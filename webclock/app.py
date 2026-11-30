@@ -679,7 +679,7 @@ def check_calendar_expansion(cal, start, end):
             raise OverflowError('Calendar occurrence limit exceeded')
 
 
-def fetch_calendar_source(url, namespace=None):
+def fetch_calendar_source(url, namespace=None, *, diagnostic_scope=None):
     key = (namespace or str(content_directory()), url)
     cached = calendar_feed_cache.get(key)
     current_time = time.time()
@@ -706,13 +706,14 @@ def fetch_calendar_source(url, namespace=None):
                                    if component.get('uid') is not None
                                    and any(key in component for key in ('rrule', 'rdate', 'recurrence-id'))}
         cached['calendar'] = cal
-        diagnostics.event('INFO', 'Calendar subscription refreshed')
+        diagnostics.event('INFO', 'Calendar subscription refreshed', scope=diagnostic_scope)
     except Exception as error:
         # Request errors can contain the private subscription URL; never log it.
         cached['error'] = ('event_limit' if isinstance(error, OverflowError) else
                            'fetch_failed' if isinstance(error, requests.RequestException) else 'invalid_feed')
         app.logger.warning('Calendar sync failed (%s)', type(error).__name__,
-                           extra={'diagnostic_message': 'Calendar subscription sync failed'})
+                           extra={'diagnostic_message': 'Calendar subscription sync failed',
+                                  'diagnostic_scope': diagnostic_scope})
     return cached
 
 
@@ -773,7 +774,8 @@ def fetch_calendar_events(start=None, end=None, source_ids=None, strict=False, n
         # One slow provider should not serialize every other calendar download.
         with ThreadPoolExecutor(max_workers=min(MAX_CALENDAR_SOURCES, len(pending))) as pool:
             namespace = str(content_directory())
-            list(pool.map(lambda url: fetch_calendar_source(url, namespace), pending))
+            diagnostic_scope = getattr(g, 'diagnostic_scope', None) if has_request_context() else None
+            list(pool.map(lambda url: fetch_calendar_source(url, namespace, diagnostic_scope=diagnostic_scope), pending))
     for source in sources:
         if source['id'] not in selected:
             continue

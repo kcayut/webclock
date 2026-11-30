@@ -308,6 +308,43 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertFalse(failed)
         self.assertEqual([row[-1] for row in rows], ['last'])
 
+    def test_stalled_request_does_not_delay_persisting_completed_operations(self):
+        diagnostics = Diagnostics()
+        path = self.root / 'history.sqlite3'
+        entered, release = Event(), Event()
+
+        def stall(environ, start_response):
+            entered.set()
+            release.wait(3)
+            return []
+
+        try:
+            with patch('webclock.api.diagnostics.WRITE_DRAIN_SECONDS', 0.01), diagnostics.collect(path):
+                diagnostics.history.record('management', 'POST', '/api/v1/schedules', 201, 'completed')
+                request = Thread(target=diagnostics.track_writes(stall),
+                                 args=({'REQUEST_METHOD': 'POST'}, lambda *args: None))
+                request.start()
+                self.assertTrue(entered.wait(2))
+            self.assertTrue(request.is_alive())
+            today = ApiHistory.days()[0]
+            rows, _, failed = ApiHistory(path).snapshot(today, today)
+            self.assertFalse(failed)
+            self.assertEqual([row[-1] for row in rows], ['completed'])
+        finally:
+            release.set()
+            request.join()
+
+    def test_background_calendar_logs_use_the_callers_scope(self):
+        with patch.object(clock.requests, 'get', side_effect=clock.requests.ConnectionError):
+            request = Thread(target=clock.fetch_calendar_source,
+                             args=('https://fixture.invalid/feed', 'test:diagnostics'),
+                             kwargs={'diagnostic_scope': 'managed:9:0'})
+            request.start()
+            request.join()
+        message = 'Calendar subscription sync failed'
+        self.assertIn(message, [row[2] for row in clock.diagnostics.logs('WARNING', 'managed:9:0')])
+        self.assertNotIn(message, [row[2] for row in clock.diagnostics.logs('WARNING', 'self:10:1')])
+
     def test_history_path_preserves_custom_notes_and_sqlite_sidecars(self):
         for filename in ('api-usage.sqlite3', 'api-usage.sqlite3-journal'):
             notes = self.root / filename

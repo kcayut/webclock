@@ -31,6 +31,7 @@ IDEMPOTENT_CREATES = frozenset(('/api/v1/control/schedules', '/api/v1/control/ev
                                '/api/v2/device/join', '/api/v2/device/token/join'))
 WATCH_SECONDS = 25
 WATCH_LIMIT = 128
+WRITE_DRAIN_SECONDS = 5
 WATCH_ID = re.compile(r'[a-f0-9]{32}')
 ITEM_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 
@@ -137,9 +138,12 @@ class Diagnostics(logging.Handler):
         finally:
             with self._requests:
                 self._stopping = True
-                self._requests.wait_for(lambda: self._inflight_writes == 0)
             stop.set()
             worker.join()
+            # Preserve completed operations before waiting on a possibly stalled request.
+            save()
+            with self._requests:
+                self._requests.wait_for(lambda: self._inflight_writes == 0, timeout=WRITE_DRAIN_SECONDS)
             save()
             self.history = None
             signal.signal(signal.SIGTERM, previous)
@@ -160,8 +164,9 @@ class Diagnostics(logging.Handler):
                     self._requests.notify_all()
         return tracked
 
-    def event(self, level, message):
-        scope = getattr(g, 'diagnostic_scope', None) if has_request_context() else None
+    def event(self, level, message, *, scope=None):
+        if scope is None and has_request_context():
+            scope = getattr(g, 'diagnostic_scope', None)
         with self._guard:
             self._logs[level].append((time(), level, message, scope))
 
@@ -169,7 +174,7 @@ class Diagnostics(logging.Handler):
         # Only explicitly approved messages go to the web UI. Never format exceptions or arguments.
         message = getattr(record, 'diagnostic_message', None)
         if message and record.levelname in self._logs:
-            self.event(record.levelname, message)
+            self.event(record.levelname, message, scope=getattr(record, 'diagnostic_scope', None))
 
     def _advance_minute(self):
         minute = int((monotonic() - self._started) // 60)
