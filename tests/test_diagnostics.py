@@ -335,15 +335,16 @@ class DiagnosticsTest(unittest.TestCase):
             request.join()
 
     def test_background_calendar_logs_use_the_callers_scope(self):
-        with patch.object(clock.requests, 'get', side_effect=clock.requests.ConnectionError):
+        with (patch.object(clock.diagnostics, '_logs', Diagnostics()._logs),
+              patch.object(clock.requests, 'get', side_effect=clock.requests.ConnectionError)):
             request = Thread(target=clock.fetch_calendar_source,
                              args=('https://fixture.invalid/feed', 'test:diagnostics'),
                              kwargs={'diagnostic_scope': 'managed:9:0'})
             request.start()
             request.join()
-        message = 'Calendar subscription sync failed'
-        self.assertIn(message, [row[2] for row in clock.diagnostics.logs('WARNING', 'managed:9:0')])
-        self.assertNotIn(message, [row[2] for row in clock.diagnostics.logs('WARNING', 'self:10:1')])
+            message = 'Calendar subscription sync failed'
+            self.assertIn(message, [row[2] for row in clock.diagnostics.logs('WARNING', 'managed:9:0')])
+            self.assertNotIn(message, [row[2] for row in clock.diagnostics.logs('WARNING', 'self:10:1')])
 
     def test_history_path_preserves_custom_notes_and_sqlite_sidecars(self):
         for filename in ('api-usage.sqlite3', 'api-usage.sqlite3-journal'):
