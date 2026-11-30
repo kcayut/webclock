@@ -58,7 +58,9 @@ def register_access_control(app, service_getter):
                     return None
                 return failure('restore_recovery_required', 503)
             g.deployment_mode = service.mode()
-            g.auth_generation = service.state()['generation']
+            state = service.state()
+            g.auth_generation = state['generation']
+            g.diagnostic_scope = f"{g.deployment_mode}:{g.auth_generation}:{state.get('scope_changed_at', 0)}"
         except (AuthStateError, OSError, ValueError):
             g.deployment_mode = 'recovery'
             if request.endpoint in public:

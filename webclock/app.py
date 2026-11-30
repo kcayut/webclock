@@ -1693,7 +1693,13 @@ register_diagnostics(app, diagnostics, auth_service, template_context)
 
 
 def collect_api_history():
-    return diagnostics.collect(STATE_DIR / 'api-usage.sqlite3')
+    notes = Path(NOTES_FILE).resolve()
+    for name in ('api-usage.sqlite3', 'api-operations.sqlite3'):
+        database = STATE_DIR / name
+        files = ((STATE_DIR / (name + suffix)).resolve() for suffix in ('', '-journal', '-wal', '-shm'))
+        if not any(notes == path or notes in path.parents or path in notes.parents for path in files):
+            return diagnostics.collect(database)
+    raise RuntimeError('Could not choose an API history path separate from NOTES_FILE.')
 
 
 def main():

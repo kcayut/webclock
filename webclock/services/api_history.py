@@ -33,11 +33,11 @@ class ApiHistory:
         today = _today()
         return tuple((today - timedelta(days=age)).isoformat() for age in range(RETENTION_DAYS))
 
-    def record(self, source, method, route, status, item_id):
+    def record(self, source, method, route, status, item_id, *, scope=''):
         with self._guard:
             self._overflow |= len(self._pending) == PENDING_LIMIT
             stamp = datetime.now(TAIPEI).isoformat(timespec='milliseconds')
-            self._pending.append((stamp, source, method, route, status, item_id))
+            self._pending.append((stamp, source, method, route, status, item_id, scope))
 
     def flush(self):
         """Commit one batch and retain it in RAM for retry if storage fails."""
@@ -52,15 +52,19 @@ class ApiHistory:
                     with closing(sqlite3.connect(self.path, timeout=0.5)) as db, db:
                         db.execute('''CREATE TABLE IF NOT EXISTS operations (
                             id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, source TEXT NOT NULL,
-                            method TEXT NOT NULL, route TEXT NOT NULL, status INTEGER NOT NULL, item_id TEXT)''')
+                            method TEXT NOT NULL, route TEXT NOT NULL, status INTEGER NOT NULL, item_id TEXT,
+                            scope TEXT NOT NULL DEFAULT '')''')
+                        if not any(column[1] == 'scope' for column in db.execute('PRAGMA table_info(operations)')):
+                            # Prior local candidates have no attributable authorization scope.
+                            db.execute("ALTER TABLE operations ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
                         db.execute('CREATE INDEX IF NOT EXISTS operations_stamp ON operations(stamp)')
                         if cutoff != self._pruned:
                             db.execute('DELETE FROM operations WHERE stamp < ?', (cutoff,))
                             # The earlier aggregate history ages out under its original retention rule.
                             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage'").fetchone():
                                 db.execute('DELETE FROM usage WHERE day < ?', (cutoff,))
-                        db.executemany('''INSERT INTO operations(stamp, source, method, route, status, item_id)
-                            VALUES (?, ?, ?, ?, ?, ?)''', (row for row in batch if row[0][:10] >= cutoff))
+                        db.executemany('''INSERT INTO operations(stamp, source, method, route, status, item_id, scope)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)''', (row for row in batch if row[0][:10] >= cutoff))
                 self._pruned = cutoff
                 self.write_failed = False
             except (OSError, sqlite3.Error):
@@ -73,19 +77,20 @@ class ApiHistory:
                 self.write_failed = True
             return not self.write_failed
 
-    def snapshot(self, first, last, page=1):
+    def snapshot(self, first, last, page=1, *, scope=''):
         offset = (page - 1) * PAGE_SIZE
         failed = False
         with self._io_guard:
             with self._guard:
-                queued = [row for row in reversed(self._pending) if first <= row[0][:10] <= last]
+                queued = [row[:-1] for row in reversed(self._pending)
+                          if row[-1] == scope and first <= row[0][:10] <= last]
             rows = queued[offset:offset + PAGE_SIZE + 1]
             if len(rows) <= PAGE_SIZE and self.path.exists():
                 try:
                     with closing(sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=0.5)) as db:
                         rows.extend(db.execute('''SELECT stamp, source, method, route, status, item_id FROM operations
-                            WHERE stamp >= ? AND stamp <= ? ORDER BY id DESC LIMIT ? OFFSET ?''',
-                            (first, last + 'T23:59:59.999+08:00',
+                            WHERE scope = ? AND stamp >= ? AND stamp <= ? ORDER BY id DESC LIMIT ? OFFSET ?''',
+                            (scope, first, last + 'T23:59:59.999+08:00',
                              PAGE_SIZE + 1 - len(rows), max(0, offset - len(queued)))))
                 except sqlite3.Error:
                     failed = True

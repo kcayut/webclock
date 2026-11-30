@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
-from threading import Event
+from threading import Event, Thread
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +24,7 @@ class DiagnosticsTest(unittest.TestCase):
         for change in (patch.object(clock, 'SETTINGS_FILE', str(self.root / 'settings.json')),
                        patch.object(clock, 'NOTES_FILE', str(self.root / 'manual_notes.json')),
                        patch.object(clock.diagnostics, '_watchers', {}),
+                       patch.object(clock.diagnostics, '_stopping', False),
                        patch.dict(os.environ, WEBCLOCK_HA_APP='0', DEVICE_API_TOKEN='')):
             change.start()
             self.addCleanup(change.stop)
@@ -56,6 +58,7 @@ class DiagnosticsTest(unittest.TestCase):
     def test_self_mode_counts_calls_without_recording_request_data_or_writing_files(self):
         client = clock.app.test_client()
         path = '/api/v1/device/config'
+        scope = 'self:1:0'
         watch = {'X-WebClock-Diagnostics-Watch': 'a' * 32}
         files_before = list(self.root.iterdir())
         response = client.get(path + '?private=secret-query-string')
@@ -65,7 +68,7 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertEqual(client.get(path + '?private=secret-query-string').status_code, 200)
         self.assertEqual(client.get(path, headers={'If-None-Match': response.headers['ETag']}).status_code, 304)
         self.assertEqual(client.open('/api/secret-path-segment', method='TRACE').status_code, 404)
-        stats = clock.diagnostics.stats()
+        stats = clock.diagnostics.stats(scope)
         key = ('legacy_device', 'GET', path)
         current = next(row[3:] for row in stats if row[:3] == key)
         self.assertEqual(current[0], 2)
@@ -77,12 +80,12 @@ class DiagnosticsTest(unittest.TestCase):
             self.assertIn(path, response.text)
             self.assertNotIn('secret-query-string', response.text)
             self.assertNotIn('secret-path-segment', response.text)
-        self.assertEqual(clock.diagnostics.stats(), stats)
+        self.assertEqual(clock.diagnostics.stats(scope), stats)
         stop = dict(watch, **{'X-WebClock-Diagnostics-Stop': '1'})
         self.assertEqual(client.get('/api/diagnostics/api', headers=stop).status_code, 204)
         client.get('/api/diagnostics/api?period=live', headers=watch)  # A late refresh cannot reopen it.
         client.get(path)
-        self.assertEqual(clock.diagnostics.stats(), [])
+        self.assertEqual(clock.diagnostics.stats(scope), [])
         self.assertEqual(list(self.root.iterdir()), files_before)
 
     def test_retention_filtering_and_safe_log_records(self):
@@ -230,7 +233,7 @@ class DiagnosticsTest(unittest.TestCase):
                 self.assertEqual(rendered.status_code, 200)
                 self.assertIn(alarm_id, rendered.text)
                 self.assertNotIn('/api/v1/device/status', rendered.text)
-        rows, more, failed = ApiHistory(path).snapshot(today, today)
+        rows, more, failed = ApiHistory(path).snapshot(today, today, scope='self:1:0')
         self.assertFalse(failed)
         self.assertEqual([(row[2], row[3], row[-1]) for row in rows],
                          [('POST', '/api/v1/device/register', 'desk'),
@@ -238,3 +241,79 @@ class DiagnosticsTest(unittest.TestCase):
                           ('POST', '/api/v1/schedules', alarm_id)])
         self.assertNotIn(b'discarded', path.read_bytes())
         self.assertNotIn(b'private-title', path.read_bytes())
+
+    def test_managed_history_and_live_counts_do_not_leak_after_switch_to_self(self):
+        password = 'administrator test password'
+        auth = AuthService(self.root / 'auth.json')
+        auth.setup('admin', password, enable_managed=True)
+        owner = auth.owner_id()
+        admin, anonymous = clock.app.test_client(), clock.app.test_client()
+        path = '/api/diagnostics/api'
+        base = 'https://localhost'
+
+        def csrf():
+            return {'X-CSRF-Token': admin.get('/api/csrf', base_url=base).json['csrf_token']}
+
+        with patch.dict(clock.app.config, SECRET_KEY=auth.session_secret()):
+            self.assertLess(admin.post('/login', json={'username': 'admin', 'password': password},
+                                       headers=csrf(), base_url=base).status_code, 400)
+            with clock.diagnostics.collect(self.root / 'history.sqlite3'):
+                response = admin.post('/api/v1/schedules', json={'name': 'Protected', 'time': '07:30'},
+                                      headers=csrf(), base_url=base)
+                self.assertEqual(response.status_code, 201)
+                self.assertTrue(clock.diagnostics.history.flush())
+                alarm_id = response.json['id']
+                self.assertIn(alarm_id, admin.get(path, base_url=base).text)
+                self.assertEqual(admin.get(path + '?period=live', base_url=base,
+                                           headers={'X-WebClock-Diagnostics-Watch': 'c' * 32}).status_code, 200)
+                self.assertEqual(admin.get('/api/v1/schedules', base_url=base).status_code, 200)
+                self.assertIn('GET /api/v1/schedules', admin.get(path + '?period=live', base_url=base).text)
+                auth.switch_mode('self', owner, admin_owner_id=owner, password=password,
+                                 expected_generation=auth.state()['generation'], confirm_shared=True)
+                for url, protected in ((path, alarm_id), (path + '?period=live', 'GET /api/v1/schedules'),
+                                       ('/api/diagnostics/logs?level=INFO', 'POST /api/v1/schedules')):
+                    response = anonymous.get(url)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertNotIn(protected, response.text)
+
+    def test_normal_shutdown_drains_write_before_flushing(self):
+        diagnostics = Diagnostics()
+        path = self.root / 'history.sqlite3'
+        entered, release = Event(), Event()
+
+        def write(environ, start_response):
+            entered.set()
+            if release.wait(3):
+                diagnostics.history.record('management', 'POST', '/api/v1/schedules', 201, 'last')
+            return []
+
+        tracked = diagnostics.track_writes(write)
+
+        def release_on_shutdown():
+            deadline = monotonic() + 2
+            while not diagnostics._stopping and monotonic() < deadline:
+                sleep(0.001)
+            release.set()
+
+        with diagnostics.collect(path):
+            request = Thread(target=tracked, args=({'REQUEST_METHOD': 'POST'}, lambda *args: None))
+            request.start()
+            self.assertTrue(entered.wait(2))
+            release_thread = Thread(target=release_on_shutdown)
+            release_thread.start()
+        request.join()
+        release_thread.join()
+        today = ApiHistory.days()[0]
+        rows, _, failed = ApiHistory(path).snapshot(today, today)
+        self.assertFalse(failed)
+        self.assertEqual([row[-1] for row in rows], ['last'])
+
+    def test_history_path_preserves_custom_notes_and_sqlite_sidecars(self):
+        for filename in ('api-usage.sqlite3', 'api-usage.sqlite3-journal'):
+            notes = self.root / filename
+            notes.write_text('[]')
+            with (patch.object(clock, 'STATE_DIR', self.root), patch.object(clock, 'NOTES_FILE', str(notes)),
+                  patch.object(clock.diagnostics, 'collect') as collect):
+                clock.collect_api_history()
+                collect.assert_called_once_with(self.root / 'api-operations.sqlite3')
+            self.assertEqual(notes.read_text(), '[]')

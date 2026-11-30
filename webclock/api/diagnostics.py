@@ -5,10 +5,11 @@ from datetime import datetime
 import logging
 import re
 import signal
-from threading import Event, Lock, Thread
+from threading import Condition, Event, Lock, Thread
 from time import monotonic, time
 
-from flask import Blueprint, abort, g, render_template, request
+from flask import Blueprint, abort, g, has_request_context, render_template, request
+from werkzeug.exceptions import ServiceUnavailable
 from werkzeug.serving import WSGIRequestHandler
 
 from webclock.csrf import same_origin
@@ -99,7 +100,11 @@ class Diagnostics(logging.Handler):
         self._previous = Counter()
         self._totals = {}
         self._watchers = {}
+        self._watch_scope = None
         self._logs = {level: deque(maxlen=100) for level in LEVELS}
+        self._requests = Condition()
+        self._inflight_writes = 0
+        self._stopping = False
         self.history = None
         self.event('INFO', 'WebClock runtime initialized')
 
@@ -123,20 +128,42 @@ class Diagnostics(logging.Handler):
 
         previous = signal.signal(signal.SIGTERM, shutdown)
         worker = Thread(target=write_batches, name='api-history', daemon=True)
-        self.history = history
+        with self._requests:
+            self.history = history
+            self._stopping = False
         worker.start()
         try:
             yield
         finally:
+            with self._requests:
+                self._stopping = True
+                self._requests.wait_for(lambda: self._inflight_writes == 0)
             stop.set()
             worker.join()
             save()
             self.history = None
             signal.signal(signal.SIGTERM, previous)
 
+    def track_writes(self, application):
+        def tracked(environ, start_response):
+            if environ['REQUEST_METHOD'] not in WRITE_METHODS:
+                return application(environ, start_response)
+            with self._requests:
+                if self._stopping:
+                    return ServiceUnavailable()(environ, start_response)
+                self._inflight_writes += 1
+            try:
+                return application(environ, start_response)
+            finally:
+                with self._requests:
+                    self._inflight_writes -= 1
+                    self._requests.notify_all()
+        return tracked
+
     def event(self, level, message):
+        scope = getattr(g, 'diagnostic_scope', None) if has_request_context() else None
         with self._guard:
-            self._logs[level].append((time(), level, message))
+            self._logs[level].append((time(), level, message, scope))
 
     def emit(self, record):
         # Only explicitly approved messages go to the web UI. Never format exceptions or arguments.
@@ -157,11 +184,16 @@ class Diagnostics(logging.Handler):
             del self._watchers[token]
         return any(active for active, _ in self._watchers.values())
 
-    def watch(self, token, active):
+    def watch(self, token, active, scope=None):
         if not token or not WATCH_ID.fullmatch(token):
             return
         now = monotonic()
         with self._guard:
+            if scope != self._watch_scope:
+                if not active:
+                    return
+                self._watch_scope = scope
+                self._watchers.clear()
             watching = self._watching(now)
             prior = self._watchers.get(token)
             if (active and prior and not prior[0]) or (prior is None and len(self._watchers) >= WATCH_LIMIT):
@@ -179,6 +211,7 @@ class Diagnostics(logging.Handler):
         if request.blueprint == 'diagnostics':
             return response
         status = response.status_code
+        scope = getattr(g, 'diagnostic_scope', None)
         is_api = request.path.startswith('/api/')
         # Matched route templates and a fixed method set bound memory and exclude request data.
         rule = request.url_rule.rule if request.url_rule else '—'
@@ -195,14 +228,15 @@ class Diagnostics(logging.Handler):
                          or (status == 302 and rule == '/setup' and location == request.script_root + '/login'))
             if completed:
                 history = self.history
-                if history is not None:
-                    history.record(api_source(rule), method, route, status, operation_item(route, response))
+                if history is not None and scope is not None:
+                    history.record(api_source(rule), method, route, status, operation_item(route, response), scope=scope)
                 self.event('INFO', f'HTTP {method} {route} · {status}')
         elif is_api:
             if rule != '—' and status < 500:
                 request.environ['webclock.quiet_access'] = True
             with self._guard:
-                watching = bool(self._watchers) and self._watching(monotonic())
+                watching = (scope in (None, self._watch_scope) and bool(self._watchers)
+                            and self._watching(monotonic()))
                 if watching:
                     self._advance_minute()
                     key = (api_source(rule), method, route)
@@ -221,16 +255,17 @@ class Diagnostics(logging.Handler):
             self.event('ERROR', f'HTTP {method} {rule} · {status}')
         return response
 
-    def logs(self, level):
+    def logs(self, level, scope=None):
         with self._guard:
             buffers = (self._logs[level],) if level in self._logs else self._logs.values()
-            rows = sorted((entry for buffer in buffers for entry in buffer), reverse=True)
+            rows = sorted((entry[:3] for buffer in buffers for entry in buffer
+                           if entry[3] in (None, scope)), reverse=True)
         return [(datetime.fromtimestamp(stamp).astimezone().isoformat(sep=' ', timespec='seconds'),
                  level, message) for stamp, level, message in rows]
 
-    def stats(self):
+    def stats(self, scope=None):
         with self._guard:
-            if not self._watching(monotonic()):
+            if scope != self._watch_scope or not self._watching(monotonic()):
                 return []
             self._advance_minute()
             rows = [(source, method, rule, counts['total'],
@@ -243,6 +278,7 @@ class Diagnostics(logging.Handler):
 def register_diagnostics(app, diagnostics, auth, context):
     api = Blueprint('diagnostics', __name__)
     app.after_request(diagnostics.observe)
+    app.wsgi_app = diagnostics.track_writes(app.wsgi_app)
 
     @api.before_request
     def authorize():
@@ -252,20 +288,21 @@ def register_diagnostics(app, diagnostics, auth, context):
             abort(403)
 
     def snapshot(view):
+        scope = g.diagnostic_scope
         if view == 'logs':
-            return {'rows': diagnostics.logs(request.args.get('level', ''))}
+            return {'rows': diagnostics.logs(request.args.get('level', ''), scope)}
         history = diagnostics.history
         days = ApiHistory.days()
         period = request.args.get('period', 'week')
         if period == 'live':
-            rows = diagnostics.stats()
+            rows = diagnostics.stats(scope)
             return {'rows': rows, 'total': sum(row[3] for row in rows), 'period': period, 'days': days,
                     'per_minute': sum(row[4] for row in rows) if rows and rows[0][4] is not None else None}
         if period not in days:
             period = 'week'
         first, last = (days[-1], days[0]) if period == 'week' else (period, period)
         page = max(1, min(request.args.get('page', 1, type=int), 1000000))
-        rows, more, failed = history.snapshot(first, last, page) if history else ([], False, False)
+        rows, more, failed = history.snapshot(first, last, page, scope=scope) if history else ([], False, False)
         return {'rows': rows, 'period': period, 'days': days, 'page': page, 'more': more, 'history_failed': failed}
 
     @api.get('/admin/diagnostics/logs', defaults={'view': 'logs'})
@@ -279,10 +316,10 @@ def register_diagnostics(app, diagnostics, auth, context):
         if view == 'api':
             token = request.headers.get('X-WebClock-Diagnostics-Watch')
             if request.headers.get('X-WebClock-Diagnostics-Stop') == '1':
-                diagnostics.watch(token, False)
+                diagnostics.watch(token, False, g.diagnostic_scope)
                 return '', 204
             if request.args.get('period') == 'live':
-                diagnostics.watch(token, True)
+                diagnostics.watch(token, True, g.diagnostic_scope)
         return render_template('diagnostics_data.html', view=view, **snapshot(view), **context())
 
     app.register_blueprint(api)
