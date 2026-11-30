@@ -1,0 +1,63 @@
+{% set d = translations[language] %}
+{% if view == 'api' and period != 'live' %}
+{% if history_failed %}<p class="error" role="status">{{ d.diagnostic_history_error }}</p>{% endif %}
+{% if rows %}
+<table>
+    <thead><tr>
+        <th scope="col">{{ d.diagnostic_time }}</th><th scope="col">{{ d.diagnostic_source }}</th>
+        <th scope="col">{{ d.diagnostic_route }}</th><th scope="col">{{ d.diagnostic_item }}</th><th scope="col">HTTP</th>
+    </tr></thead>
+    <tbody>
+        {% for stamp, source, method, route, status, item_id in rows %}
+        <tr><td class="diagnostic-time">{{ stamp[:10] }} {{ stamp[11:23] }}</td>
+            <td>{{ d['diagnostic_source_' + source] }}</td><td><code>{{ method }} {{ route }}</code></td>
+            <td><code>{{ item_id or '—' }}</code></td><td>{{ status }}</td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<p class="help">{{ d.diagnostic_empty }}</p>
+{% endif %}
+{% if page > 1 or more %}
+<nav class="management-toolbar diagnostic-controls" aria-label="{{ d.diagnostic_history_pages }}">
+    {% if page > 1 %}<a class="button" href="{{ url_for('diagnostics.page', view='api', period=period, page=page - 1) }}">{{ d.diagnostic_previous }}</a>{% endif %}
+    {% if more %}<a class="button" href="{{ url_for('diagnostics.page', view='api', period=period, page=page + 1) }}">{{ d.diagnostic_next }}</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+{% if view == 'api' %}
+<dl class="diagnostic-overview">
+    <div><dt>{{ d.diagnostic_total }}</dt><dd>{{ total }}</dd></div>
+    <div><dt>{{ d.diagnostic_per_minute }}</dt><dd>{{ per_minute if per_minute is not none else '—' }}</dd></div>
+</dl>
+{% endif %}
+{% if rows %}
+    {% if view == 'logs' %}
+    <table>
+        <thead><tr><th scope="col">{{ d.diagnostic_time }}</th><th scope="col">{{ d.diagnostic_level }}</th><th scope="col">{{ d.diagnostic_message }}</th></tr></thead>
+        <tbody>
+            {% for time, level, message in rows %}
+            <tr><td class="diagnostic-time">{{ time }}</td><td><strong>{{ level }}</strong></td><td><code>{{ message }}</code></td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <table>
+        <thead><tr>
+            <th scope="col">{{ d.diagnostic_source }}</th><th scope="col">{{ d.diagnostic_route }}</th>
+            <th scope="col">{{ d.diagnostic_total }}</th><th scope="col">{{ d.diagnostic_per_minute }}</th>
+            <th scope="col">304</th><th scope="col">4xx</th><th scope="col">5xx</th>
+        </tr></thead>
+        <tbody>
+            {% for source, method, route, count, minute, unchanged, client_errors, server_errors in rows %}
+            <tr><td>{{ d['diagnostic_source_' + source] }}</td><td><code>{{ method }} {{ route }}</code></td>
+                <td class="diagnostic-number">{{ count }}</td><td class="diagnostic-number">{{ minute if minute is not none else '—' }}</td>
+                <td class="diagnostic-number">{{ unchanged }}</td><td class="diagnostic-number">{{ client_errors }}</td><td class="diagnostic-number">{{ server_errors }}</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+{% else %}
+<p class="help">{{ d.diagnostic_empty }}</p>
+{% endif %}
+{% endif %}

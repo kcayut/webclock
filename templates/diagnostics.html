@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="{{ language }}">
+<head>
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta id="csrf-token" name="csrf-token" content="{{ csrf_token() }}">
+    {% set d = translations[language] %}
+    {% set title = d['diagnostic_' + view] %}
+    <title>{{ title }} · WebClock</title>
+    {% include 'brand_head.html' %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='management.css') }}">
+    <style>
+        .diagnostic-controls { justify-content: flex-start; }
+        .diagnostic-controls select { width: auto; margin: 0; }
+        .diagnostic-table { overflow-x: auto; }
+        .diagnostic-table table { width: 100%; border-collapse: collapse; font-size: 15px; text-align: start; }
+        .diagnostic-table th, .diagnostic-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; }
+        .diagnostic-table th, .diagnostic-number, .diagnostic-time { white-space: nowrap; }
+        .diagnostic-table code { overflow-wrap: anywhere; }
+        [data-management-page="diagnostic-api"] .diagnostic-table th:nth-child(2) { min-width: 220px; }
+        [data-management-page="diagnostic-logs"] .diagnostic-table th:last-child { min-width: 200px; }
+        .diagnostic-overview { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 0 0 16px; }
+        .diagnostic-overview dt { color: var(--muted); }
+        .diagnostic-overview dd { margin: 0; font-size: 24px; font-weight: 600; }
+    </style>
+    <script defer src="{{ url_for('static', filename='diagnostics.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='management.js') }}"></script>
+</head>
+<body class="management" data-management-page="diagnostic-{{ view }}" data-initial-panel="diagnostic-{{ view }}">
+    {% include 'management_nav.html' %}
+    <main id="management-main" class="management-content" tabindex="-1">
+        <section class="is-current" data-management-panel="diagnostic-{{ view }}">
+            <div class="page-heading"><div>
+                <h1>{{ title }}</h1>
+                <p class="page-description">{{ d['diagnostic_' + view + '_hint'] }}</p>
+            </div></div>
+            <form id="diagnostic-controls" class="management-toolbar diagnostic-controls"
+                  action="{{ url_for('diagnostics.page', view=view) }}" data-url="{{ url_for('diagnostics.data', view=view) }}">
+                {% if view == 'logs' %}
+                <label for="diagnostic-level">{{ d.diagnostic_level }}</label>
+                <select id="diagnostic-level" name="level" data-diagnostic-filter>
+                    <option value="">{{ d.diagnostic_all_levels }}</option>
+                    {% for level in levels %}
+                    <option value="{{ level }}"{% if request.args.get('level') == level %} selected{% endif %}>{{ level }}</option>
+                    {% endfor %}
+                </select>
+                {% elif days %}
+                <label for="diagnostic-period">{{ d.diagnostic_period }}</label>
+                <select id="diagnostic-period" name="period" data-diagnostic-filter>
+                    <option value="week"{% if period == 'week' %} selected{% endif %}>{{ d.diagnostic_week }}</option>
+                    <option value="live"{% if period == 'live' %} selected{% endif %}>{{ d.diagnostic_live }}</option>
+                    {% for day in days %}
+                    <option value="{{ day }}"{% if period == day %} selected{% endif %}>{{ day }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+                {% if view == 'api' %}<input type="hidden" name="page" value="{{ page|default(1) }}">{% endif %}
+                <button type="submit">{{ d.diagnostic_refresh }}</button>
+                <span id="diagnostic-error" class="error" role="status" hidden>{{ d.diagnostic_error }}</span>
+            </form>
+            <div id="diagnostic-data" class="panel diagnostic-table" role="region" tabindex="0" aria-label="{{ title }}">
+                {% include 'diagnostics_data.html' %}
+            </div>
+        </section>
+    </main>
+</body>
+</html>

@@ -245,9 +245,12 @@ exec "$REAL_PYTHON" "$@"
 
     def test_http_tls_and_incomplete_tls_configuration(self):
         for values, expected in (({}, None), ({'WEBCLOCK_TLS_CERT': 'cert.pem', 'WEBCLOCK_TLS_KEY': 'key.pem'}, ('cert.pem', 'key.pem'))):
-            with patch.dict(os.environ, values, clear=True), patch.object(clock.app, 'run') as run:
+            with (patch.dict(os.environ, values, clear=True), patch.object(clock.app, 'run') as run,
+                  patch.object(clock, 'collect_api_history') as collect):
                 clock.main()
-                run.assert_called_once_with(host='0.0.0.0', port=5000, ssl_context=expected)
+                collect.assert_called_once_with()
+                run.assert_called_once_with(host='0.0.0.0', port=5000, ssl_context=expected, use_reloader=False,
+                                            request_handler=clock.DiagnosticsRequestHandler)
         for key in ('WEBCLOCK_TLS_CERT', 'WEBCLOCK_TLS_KEY'):
             with patch.dict(os.environ, {key: 'file.pem'}, clear=True), patch.object(clock.app, 'run') as run:
                 with self.assertRaisesRegex(ValueError, 'both'):

@@ -17,6 +17,8 @@
 {% elif name == 'sounds' %}<path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
 {% elif name == 'backup' %}<path d="M4 8v11c0 3 16 3 16 0V8M4 13c0 3 16 3 16 0"/><ellipse cx="12" cy="6" rx="8" ry="3"/>
 {% elif name == 'updates' %}<path d="M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 13 3M18 18A8 8 0 0 1 5 15"/>
+{% elif name == 'diagnostic-logs' %}<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8m-8 4h5"/>
+{% elif name == 'diagnostic-api' %}<path d="M4 4v16h16M8 15l4-5 4 2 4-6"/>
 {% elif name == 'integrations' %}<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8-8M16 6l2 2m-4 0 2 2"/>
 {% elif name == 'mode' %}<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>
 {% elif name == 'about' %}<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>
@@ -41,7 +43,7 @@
         {% for panel, path, key in [('calendar', url_for('admin', _anchor='calendar-title'), 'management_calendar'), ('alarms', url_for('server_api.management.management', _anchor='alarms'), 'management_alarms'), ('devices', url_for('server_api.management.management', _anchor='devices'), 'management_devices')] %}
         <a href="{{ path }}" data-management-link="{{ panel }}">{{ nav_icon(panel) }}<span data-i18n="{{ key }}">{{ m[key] }}</span></a>
         {% endfor %}
-        {% set system_current = request.endpoint in ('admin', 'updates.page', 'control_management.integrations', 'mode.page') %}
+        {% set system_current = request.endpoint in ('admin', 'updates.page', 'control_management.integrations', 'mode.page', 'diagnostics.page') %}
         <details class="management-nav-group"{% if system_current %} open{% endif %}>
             <summary>{{ nav_icon('system') }}<span data-i18n="management_system">{{ m.management_system }}</span><svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
             <div class="management-nav-children">
@@ -50,6 +52,11 @@
                 <a href="{{ url_for('admin', _anchor='effects') }}" data-management-link="effects">{{ nav_icon('effects') }}<span data-i18n="sounds_effects">{{ m.sounds_effects }}</span></a>
                 <a href="{{ url_for('admin', _anchor='backup') }}" data-management-link="backup">{{ nav_icon('backup') }}<span data-i18n="management_backup">{{ m.management_backup }}</span></a>
                 <a href="{{ url_for('updates.page') }}" data-management-link="updates">{{ nav_icon('updates') }}<span data-i18n="management_updates">{{ m.management_updates }}</span></a>
+                {% if g.deployment_mode == 'self' or mode_management_available %}
+                {% for view in ('logs', 'api') %}
+                <a href="{{ url_for('diagnostics.page', view=view) }}" data-management-link="diagnostic-{{ view }}">{{ nav_icon('diagnostic-' + view) }}<span data-i18n="diagnostic_{{ view }}">{{ m['diagnostic_' + view] }}</span></a>
+                {% endfor %}
+                {% endif %}
                 <a href="{{ url_for('control_management.integrations') }}" data-management-link="integrations">{{ nav_icon('integrations') }}<span data-i18n="management_integrations">{{ m.management_integrations }}</span></a>
                 {% if mode_management_available %}<a href="{{ url_for('mode.page') }}" data-management-link="mode">{{ nav_icon('mode') }}<span data-i18n="management_mode">{{ m.management_mode }}</span></a>{% endif %}
             </div>

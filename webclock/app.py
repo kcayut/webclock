@@ -34,6 +34,7 @@ from webclock.services.event_service import (
 from webclock.services.device_service import DeviceService
 from webclock.api.device import conditional
 from webclock.api import register_api
+from webclock.api.diagnostics import Diagnostics, DiagnosticsRequestHandler, register_diagnostics
 from webclock.csrf import register_csrf
 from webclock.services.auth_service import AuthService
 from webclock.services.display_settings import (
@@ -70,6 +71,8 @@ portable_backup.recover(STATE_DIR, Path(NOTES_FILE))
 
 app = Flask(__name__, root_path=str(ROOT))
 app.wsgi_app = IngressPathMiddleware(app.wsgi_app)
+diagnostics = Diagnostics()
+app.logger.addHandler(diagnostics)
 _auth_services = {}
 
 
@@ -228,7 +231,8 @@ def load_display_settings(path=None):
     except ValueError as exc:
         # Includes invalid JSON/UTF-8 and display schema validation only.
         app.logger.error('Invalid display settings at %s (%s); using defaults, original file retained',
-                         SETTINGS_FILE, type(exc).__name__)
+                         SETTINGS_FILE, type(exc).__name__,
+                         extra={'diagnostic_message': 'Invalid display settings; using defaults'})
         saved = {}
     return dict(DEFAULT_SETTINGS, **saved)
 
@@ -254,7 +258,8 @@ def save_display_settings(settings):
                 except OSError:
                     os.unlink(backup.name)
                     raise
-            app.logger.warning('Damaged display settings preserved at %s before repair', backup.name)
+            app.logger.warning('Damaged display settings preserved at %s before repair', backup.name,
+                               extra={'diagnostic_message': 'Damaged display settings backed up before repair'})
     save_json(settings_path(), settings)
 
 
@@ -701,11 +706,13 @@ def fetch_calendar_source(url, namespace=None):
                                    if component.get('uid') is not None
                                    and any(key in component for key in ('rrule', 'rdate', 'recurrence-id'))}
         cached['calendar'] = cal
+        diagnostics.event('INFO', 'Calendar subscription refreshed')
     except Exception as error:
         # Request errors can contain the private subscription URL; never log it.
         cached['error'] = ('event_limit' if isinstance(error, OverflowError) else
                            'fetch_failed' if isinstance(error, requests.RequestException) else 'invalid_feed')
-        app.logger.warning('Calendar sync failed (%s)', type(error).__name__)
+        app.logger.warning('Calendar sync failed (%s)', type(error).__name__,
+                           extra={'diagnostic_message': 'Calendar subscription sync failed'})
     return cached
 
 
@@ -716,7 +723,8 @@ def get_calendar_events(start=None, end=None, source_ids=None, strict=False):
     except (OSError, ValueError, TypeError, KeyError) as error:
         if strict:
             raise AccessError('Calendar catalog is unavailable; retry later', 503, 'calendar_not_ready') from error
-        app.logger.warning('Could not read native calendar events')
+        app.logger.warning('Could not read native calendar events',
+                           extra={'diagnostic_message': 'Could not read native calendar events'})
         native = []
     # Serialize source edits and fetches so an in-flight removed feed cannot reappear.
     with settings_lock:
@@ -743,7 +751,8 @@ def fetch_calendar_events(start=None, end=None, source_ids=None, strict=False, n
     except (OSError, ValueError, KeyError) as error:
         if strict:
             raise AccessError('Calendar catalog is unavailable; retry later', 503, 'calendar_not_ready') from error
-        app.logger.warning('Could not read calendar settings')
+        app.logger.warning('Could not read calendar settings',
+                           extra={'diagnostic_message': 'Could not read calendar settings'})
         sources = []
     namespace = str(content_directory())
     active_keys = {(namespace, source['url']) for source in sources}
@@ -819,7 +828,8 @@ def fetch_calendar_events(start=None, end=None, source_ids=None, strict=False, n
             cached['error'] = 'event_limit' if isinstance(error, OverflowError) else 'invalid_feed'
             if strict:
                 raise AccessError('Calendar catalog is unavailable; retry later', 503, 'calendar_not_ready') from error
-            app.logger.warning('Calendar events failed (%s)', type(error).__name__)
+            app.logger.warning('Calendar events failed (%s)', type(error).__name__,
+                               extra={'diagnostic_message': 'Could not read events from calendar subscription'})
     return sorted(events, key=lambda event: (event['starts_at'], event['source_id'], event['uid']))
 
 
@@ -956,7 +966,8 @@ def control():
         try:
             save_display_settings(updated)
         except OSError:
-            app.logger.exception('Could not save display settings')
+            app.logger.exception('Could not save display settings',
+                                 extra={'diagnostic_message': 'Could not save display settings'})
             return jsonify({'error': 'Could not save settings'}), 500
         active_settings().update(updated)
         return jsonify(status='ok', settings=active_settings(), revision=revision(active_settings()))
@@ -1121,7 +1132,8 @@ def backup():
                 save_json(notes_path(), previous_notes)
                 raise
         except OSError:
-            app.logger.exception('Backup restore failed; previous data retained in before-import.json')
+            app.logger.exception('Backup restore failed; previous data retained in before-import.json',
+                                 extra={'diagnostic_message': 'Backup restore failed'})
             return jsonify(error='Could not restore backup'), 500
         active_settings().clear()
         active_settings().update(settings)
@@ -1677,6 +1689,11 @@ def refresh_restored_state():
 from webclock.api.backup import register_backup
 register_backup(app, auth_service, lambda: NOTES_FILE, lambda: {'url': ICAL_URL},
                 validate_backup_content, refresh_restored_state, lambda: DEFAULT_SETTINGS)
+register_diagnostics(app, diagnostics, auth_service, template_context)
+
+
+def collect_api_history():
+    return diagnostics.collect(STATE_DIR / 'api-usage.sqlite3')
 
 
 def main():
@@ -1686,4 +1703,6 @@ def main():
     key = os.getenv('WEBCLOCK_TLS_KEY')
     if bool(cert) != bool(key):
         raise ValueError('Set both WEBCLOCK_TLS_CERT and WEBCLOCK_TLS_KEY for HTTPS.')
-    app.run(host=host, port=port, ssl_context=(cert, key) if cert else None)
+    with collect_api_history():
+        app.run(host=host, port=port, ssl_context=(cert, key) if cert else None, use_reloader=False,
+                request_handler=DiagnosticsRequestHandler)
