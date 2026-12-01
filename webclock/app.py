@@ -117,6 +117,7 @@ DISPLAY_ASSET_FILES = (
 @lru_cache(maxsize=1)
 def display_asset_revision():
     paths = [ROOT / 'templates' / 'index.html'] + [ROOT / 'static' / name for name in DISPLAY_ASSET_FILES]
+    paths.extend(sorted((ROOT / 'static' / 'sounds').glob('*.wav')))
     hasher = hashlib.sha256()
     for path in paths:
         hasher.update(path.name.encode('utf-8'))

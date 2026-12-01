@@ -971,6 +971,7 @@
     $("schedule-volume").addEventListener("input", function () {
         $("schedule-volume-value").textContent = this.value + "%";
         if (Number(this.value) === 0) stopSoundPreview();
+        else if (soundPreview && window.AlarmAudio) window.AlarmAudio.setBuiltInVolume(Number(this.value));
     });
     function stopSoundPreview() {
         const previous = soundPreview;
@@ -991,9 +992,22 @@
         const volume = Number($("schedule-volume").value);
         if (sound === "silent" || volume === 0) { notice(t("sound_silent")); return; }
         const audio = window.AlarmAudio, custom = isRingtone(sound);
-        const unlocked = audio && audio.unlock(custom ? "silent" : sound, volume);
+        const loop = audio && audio.isBuiltInClip(sound);
+        const unlocked = audio && audio.unlock(custom ? "silent" : sound, volume, () => {
+            stopSoundPreview();
+            notice(t("audio_unavailable"), true);
+        });
         if (!custom || !unlocked) {
-            notice(t(unlocked ? "sound_previewed" : custom ? "ringtone_preview_unavailable" : "audio_unavailable"), !unlocked);
+            if (unlocked) {
+                this.setAttribute("aria-pressed", "true");
+                soundPreview = {};
+                if (!loop) {
+                    const timer = setTimeout(stopSoundPreview, audio.duration(sound));
+                    soundPreview.cancel = () => clearTimeout(timer);
+                }
+            }
+            notice(t(unlocked ? (loop ? "sound_preview_looping" : "sound_previewed") :
+                custom ? "ringtone_preview_unavailable" : "audio_unavailable"), !unlocked);
             return;
         }
         this.setAttribute("aria-pressed", "true");

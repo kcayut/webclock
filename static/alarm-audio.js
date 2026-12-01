@@ -1,20 +1,24 @@
 /* Native audio only: keep this file parseable by iOS 9 Safari. */
 (function () {
     'use strict';
-    var context = null, unlocked = false, nodes = [], ringtone = null;
+    var context = null, unlocked = false, nodes = [], clipPlayback = null, builtInCache = null;
+    var script = typeof document !== 'undefined' && document.currentScript;
     var ringtoneRoutes = {management: '/api/ringtones/', self: '/api/v1/ringtones/', device: '/api/v2/device/ringtones/'};
     var tones = {
         bell: {notes: [880, 1320], duration: 0.45},
         beep: {notes: [880], duration: 0.16},
-        digital: {notes: [660, 880, 660], duration: 0.16, wave: 'square', gain: 0.06},
         chime: {notes: [523.25, 659.25, 783.99], duration: 0.35},
-        melody: {notes: [523.25, 659.25, 783.99, 659.25, 1046.5], duration: 0.18, wave: 'triangle'},
-        pulse: {notes: [740, 740, 740, 740], duration: 0.09, wave: 'square', gain: 0.06},
-        sonar: {notes: [440, 880], duration: 0.5}
+        melody: {notes: [523.25, 659.25, 783.99, 659.25, 1046.5], duration: 0.18, wave: 'triangle'}
+    };
+    var clips = {
+        digital: 'morning-piano', pulse: 'woodland-marimba', sonar: 'harbor-at-dawn',
+        synthwave: 'neon-beat', jazz: 'cafe-jazz', metal: 'steel-tide',
+        birds: 'birdsong', rooster: 'rooster', school_bell: 'school-bell',
+        wake_zh: 'wake-zh', wake_en: 'wake-en', wake_ja: 'wake-ja'
     };
 
     function stop() {
-        if (ringtone) ringtone.stop();
+        if (clipPlayback) releaseClip(clipPlayback);
         for (var i = 0; i < nodes.length; i++) {
             try { nodes[i].stop(); } catch (error) {}
             try { nodes[i].disconnect(); } catch (error) {}
@@ -30,31 +34,52 @@
         return typeof volume === 'number' && isFinite(volume) ? Math.max(0, Math.min(100, volume)) / 100 : 1;
     }
 
-    function tone(sound, fromGesture, volume) {
+    function schedule(node, start, volume, envelope) {
+        var gain = context.createGain();
+        gain.gain.setValueAtTime(0, start);
+        for (var i = 0; i < envelope.length; i++) {
+            gain.gain.linearRampToValueAtTime(envelope[i][1] * volume, start + envelope[i][0]);
+        }
+        node.connect(gain);
+        gain.connect(context.destination);
+        node.onended = function () {
+            node.disconnect();
+            gain.disconnect();
+        };
+        nodes.push(node);
+        node.start(start);
+        node.stop(start + envelope[envelope.length - 1][0] + 0.01);
+    }
+
+    function oscillator(frequency, wave) {
+        var node = context.createOscillator();
+        node.type = wave || 'sine';
+        node.frequency.value = frequency;
+        return node;
+    }
+
+    function duration(sound) {
+        if (sound === 'silent') return 0;
+        var pattern = tones[sound] || tones.bell;
+        return 1000 * pattern.notes.length * (pattern.duration + 0.08);
+    }
+
+    function isBuiltInClip(sound) {
+        return Object.prototype.hasOwnProperty.call(clips, sound);
+    }
+
+    function tone(sound, fromGesture, volume, onError) {
         stop();
         volume = normalizedVolume(volume);
         if (sound === 'silent' || volume === 0) return true;
         if (!context || (!fromGesture && !isReady())) return false;
         var pattern = tones[sound] || tones.bell;
-        var notes = pattern.notes, duration = pattern.duration;
         try {
-            for (var i = 0; i < notes.length; i++) {
-                var start = context.currentTime + i * (duration + 0.08);
-                var oscillator = context.createOscillator();
-                var gain = context.createGain();
-                oscillator.type = pattern.wave || 'sine';
-                oscillator.frequency.value = notes[i];
-                gain.gain.setValueAtTime(0, start);
-                gain.gain.linearRampToValueAtTime((pattern.gain || 0.14) * volume, start + 0.01);
-                gain.gain.linearRampToValueAtTime(0, start + duration);
-                oscillator.connect(gain);
-                gain.connect(context.destination);
-                oscillator.onended = (function (node, envelope) {
-                    return function () { node.disconnect(); envelope.disconnect(); };
-                }(oscillator, gain));
-                nodes.push(oscillator);
-                oscillator.start(start);
-                oscillator.stop(start + duration + 0.01);
+            if (isBuiltInClip(sound)) return playBuiltIn(sound, volume, fromGesture, onError);
+            for (var i = 0; i < pattern.notes.length; i++) {
+                var start = context.currentTime + i * (pattern.duration + 0.08);
+                schedule(oscillator(pattern.notes[i], pattern.wave), start, volume,
+                         [[0.01, 0.14], [pattern.duration, 0]]);
             }
             return true;
         } catch (error) {
@@ -64,7 +89,7 @@
         }
     }
 
-    function unlock(sound, volume) {
+    function unlock(sound, volume, onError) {
         try {
             var Constructor = window.AudioContext || window.webkitAudioContext;
             if (!Constructor) return false;
@@ -76,8 +101,7 @@
                 }
             }
             unlocked = true;
-            // Play within the original tap, not after an asynchronous request.
-            return tone(sound || 'bell', true, volume);
+            return tone(sound || 'bell', true, volume, onError);
         } catch (error) {
             unlocked = false;
             return false;
@@ -88,10 +112,8 @@
         return typeof id === 'string' && id.length === 32 && /^[a-f0-9]+$/.test(id);
     }
 
-    function loadRingtone(id, audience, callback, allowed) {
+    function loadClip(url, maxSeconds, maxBytes, revalidate, callback, allowed) {
         var xhr, finished = false;
-        var maxSeconds = 300;
-        var maxBytes = 44 + 2 * 16000 * maxSeconds;
         function complete(buffer) {
             if (finished) return;
             finished = true;
@@ -106,18 +128,16 @@
             }
         }
         try {
-            if (!isRingtoneId(id) || !Object.prototype.hasOwnProperty.call(ringtoneRoutes, audience) ||
-                    !context || typeof context.decodeAudioData !== 'function' || (allowed && !allowed())) {
+            if (!context || typeof context.decodeAudioData !== 'function' || (allowed && !allowed())) {
                 complete(null);
                 return cancel;
             }
-            var url = (window.webclockBase || window.location.origin) + ringtoneRoutes[audience] + id;
             xhr = new XMLHttpRequest();
             xhr.open('GET', url, true);
             xhr.withCredentials = false;
             xhr.responseType = 'arraybuffer';
-            xhr.timeout = 30000;
-            xhr.setRequestHeader('Cache-Control', 'no-cache');
+            xhr.timeout = revalidate ? 30000 : 3000;
+            if (revalidate) xhr.setRequestHeader('Cache-Control', 'no-cache');
             xhr.onprogress = function (event) {
                 if (event.loaded > maxBytes) {
                     var request = xhr;
@@ -146,36 +166,79 @@
         return cancel;
     }
 
+    function loadRingtone(id, audience, callback, allowed) {
+        if (!isRingtoneId(id) || !Object.prototype.hasOwnProperty.call(ringtoneRoutes, audience)) {
+            if (!allowed || allowed()) callback(null);
+            return function () {};
+        }
+        var url = (window.webclockBase || window.location.origin) + ringtoneRoutes[audience] + id;
+        return loadClip(url, 300, 44 + 2 * 16000 * 300, true, callback, allowed);
+    }
+
+    function releaseClip(playback) {
+        if (clipPlayback !== playback) return false;
+        clipPlayback = null;
+        if (playback.cancel) playback.cancel();
+        if (playback.source) {
+            try { playback.source.stop(); } catch (error) {}
+            try { playback.source.disconnect(); } catch (error) {}
+        }
+        if (playback.gain) {
+            try { playback.gain.disconnect(); } catch (error) {}
+        }
+        return true;
+    }
+
+    function startClip(playback, buffer, loop, onEnded) {
+        try {
+            var clip = playback.source = context.createBufferSource();
+            var gain = playback.gain = context.createGain();
+            clip.buffer = buffer;
+            clip.loop = loop;
+            gain.gain.value = playback.volume;
+            clip.connect(gain);
+            gain.connect(context.destination);
+            clip.onended = function () { if (releaseClip(playback) && onEnded) onEnded(); };
+            clip.start();
+            return true;
+        } catch (error) { releaseClip(playback); return false; }
+    }
+
     function playRingtone(buffer, volume, onEnded) {
         volume = normalizedVolume(volume);
         if (!buffer || !isReady() || !volume) return false;
         stop();
-        var clip, gain;
-        function release() {
-            if (ringtone !== playback) return false;
-            ringtone = null;
-            try { clip.disconnect(); } catch (error) {}
-            try { gain.disconnect(); } catch (error) {}
-            return true;
+        return startClip(clipPlayback = {volume: volume}, buffer, false, onEnded);
+    }
+
+    function playBuiltIn(sound, volume, fromGesture, onError) {
+        var playback = clipPlayback = {builtIn: true, volume: volume};
+        function failed() {
+            releaseClip(playback);
+            if (onError) { onError(); return false; }
+            return tone('bell', fromGesture, playback.volume * 100);
         }
-        var playback = {stop: function () {
-            release();
-            if (clip) {
-                try { clip.stop(); } catch (error) {}
-            }
-        }};
-        try {
-            clip = context.createBufferSource();
-            gain = context.createGain();
-            ringtone = playback;
-            clip.buffer = buffer;
-            gain.gain.value = volume;
-            clip.connect(gain);
-            gain.connect(context.destination);
-            clip.onended = function () { if (release() && onEnded) onEnded(); };
-            clip.start();
-            return true;
-        } catch (error) { playback.stop(); return false; }
+        if (builtInCache && builtInCache.sound === sound) {
+            if (builtInCache.buffer) return startClip(playback, builtInCache.buffer, true) || failed();
+            if (!onError && Date.now() < builtInCache.retryAt) return failed();
+        }
+        // Activate older WebKit within the tap even when the clip still needs decoding.
+        if (fromGesture) schedule(oscillator(440), context.currentTime, 0, [[0.02, 0]]);
+        var file = 'sounds/' + clips[sound] + '.wav';
+        var url = script && script.src ? script.src.replace(/alarm-audio\.js(?=\?|$)/, file) :
+            (window.webclockBase || window.location.origin) + '/static/' + file;
+        playback.cancel = loadClip(url, 10, 44 + 2 * 24000 * 10, false, function (buffer) {
+            if (clipPlayback !== playback) return;
+            builtInCache = {sound: sound, buffer: buffer, retryAt: Date.now() + 15000};
+            if (!buffer || !isReady() || !startClip(playback, buffer, true)) failed();
+        });
+        return clipPlayback === playback || !onError;
+    }
+
+    function setBuiltInVolume(volume) {
+        if (!clipPlayback || !clipPlayback.builtIn) return;
+        clipPlayback.volume = normalizedVolume(volume);
+        if (clipPlayback.gain) clipPlayback.gain.gain.value = clipPlayback.volume;
     }
 
     function vibrate(duration) {
@@ -188,7 +251,9 @@
     }
 
     window.AlarmAudio = {unlock: unlock, play: function (sound, volume) { return tone(sound, false, volume); },
-                         stop: stop, isReady: isReady, vibrate: vibrate, isRingtoneId: isRingtoneId,
+                         stop: stop, duration: duration, isReady: isReady, vibrate: vibrate, isRingtoneId: isRingtoneId,
                          loadRingtone: loadRingtone, playRingtone: playRingtone,
-                         isRingtonePlaying: function () { return !!ringtone; }};
+                         isBuiltInClip: isBuiltInClip, setBuiltInVolume: setBuiltInVolume,
+                         isBuiltInPlaying: function () { return !!(clipPlayback && clipPlayback.builtIn); },
+                         isRingtonePlaying: function () { return !!(clipPlayback && !clipPlayback.builtIn); }};
 }());

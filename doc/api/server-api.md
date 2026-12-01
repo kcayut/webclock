@@ -165,7 +165,7 @@ webclock_state/              私人執行資料，不進 Git
 - `type`：只接受 `alarm`；其他已淘汰的排程類型會拒絕，讀取舊資料時會自動移除。
 - `rule` 擇一：`{}` 每天、`{"weekdays":[1,3,5]}`、`{"workday_only":true}`、`{"holiday_only":true}`、`{"dates":["2026-10-03"]}`。
 - `skip_holidays`：可在每天、星期或指定日期規則上過濾假日。補班日仍是工作日；`holiday_only=true` 同時 `skip_holidays=true` 會回 400。
-- `browser_sound`：`bell`、`beep`、`digital`、`chime`、`melody`、`pulse`、`sonar` 或 `silent`。這是網頁專用音色，和舊硬體 `sound` 欄位分開；`silent` 保留視覺提示。
+- `browser_sound`：`bell`、`beep`、`digital`、`chime`、`melody`、`pulse`、`sonar`、`synthwave`、`jazz`、`metal`、`birds`、`rooster`、`school_bell`、`wake_zh`、`wake_en`、`wake_ja` 或 `silent`。這是網頁專用音色，和舊硬體 `sound` 欄位分開；`silent` 保留視覺提示。`digital` 播放晨光鋼琴，`pulse` 播放林間木琴，`sonar` 播放海港晨霧，`synthwave` 播放霓虹節拍，`jazz` 播放咖啡館爵士，`metal` 播放鋼鐵浪潮。其餘新增音色依序為清晨鳥鳴、公雞啼叫、開學鐘聲，以及中、英、日語起床語音。舊排程的 `clap` 會使用 `bell`。
 - 管理端可用選填的 `custom_sound` 指定已儲存的自訂片段 ID。瀏覽器依排程授權讀取片段，無法播放時使用 `browser_sound`。
 - `browser_volume`：每個鬧鐘獨立的網頁音量，整數 0–100；新舊排程未提供時均預設 100。0 只顯示提醒，試聽與實際響鈴共用此設定；實際音量仍受裝置音量影響，不沿用舊硬體 `volume`。
 - 星期採 ISO：星期一 `1` 至星期日 `7`。與舊手動提醒 API 的 `0–6` 不同。
@@ -300,13 +300,13 @@ POST／PUT 的本文使用 `Content-Type: application/json`，布林值與整數
 
 查詢從當分鐘起算，避免剛到時刻的鬧鐘因 API 延遲就直接跳至下一次；同一分鐘內不同秒的聯動行程會保留。這份回應不是完整離線排程快照。時鐘頁約每 15 秒更新一次；已載入的下次時間可在暫時斷線時觸發，重新開頁與取得後續週期仍需連線。超過 60 秒才恢復處理的過期鬧鐘不補響。
 
-頁面使用原生 Web Audio 合成 7 種音色，另提供 `silent` 靜音模式，內建音色不需下載。每次開頁需點小鈴鐺「啟用聲音」並聽到短音；相容舊 Safari 的 `webkitAudioContext`。iOS 需要使用者操作啟用音訊，切換 App、分頁或鎖屏也可能中斷音訊與計時，因此須保持時鐘頁在前景、螢幕開啟，不保證背景或鎖屏響鈴。[Apple Web Audio 說明](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/Using_HTML5_Audio_Video/PlayingandSynthesizingSounds/PlayingandSynthesizingSounds.html)、[MDN iOS 中斷行為](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/state#resuming_interrupted_play_states_in_ios_safari)
+頁面提供 16 種內建音色及 `silent` 靜音模式。六首樂曲與六種音效使用伺服器內附的 WAV，由原生 Web Audio 循環播放。鳥鳴、公雞、鐘聲及語音保留自然間隔。每次開頁需點小鈴鐺「啟用聲音」並聽到短音；相容舊 Safari 的 `webkitAudioContext`。iOS 需要使用者操作啟用音訊，切換 App、分頁或鎖屏也可能中斷音訊與計時，因此須保持時鐘頁在前景、螢幕開啟，不保證背景或鎖屏響鈴。[Apple Web Audio 說明](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/Using_HTML5_Audio_Video/PlayingandSynthesizingSounds/PlayingandSynthesizingSounds.html)、[MDN iOS 中斷行為](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/state#resuming_interrupted_play_states_in_ios_safari)
 
 視覺提示僅讓紅邊以每 2 秒一週期改變透明度；「系統 → 閃光與震動」可切換緩慢閃動、固定亮框或關閉邊框，並選擇在響鈴開始時短震兩下。支援 `prefers-reduced-motion` 的瀏覽器也會改為常亮。使用兩次分開的點擊關閉目前顯示頁的當次鬧鐘；同一次觸控產生的 touch／click 不當成兩次操作。關閉不修改排程，也不停止其他裝置。
 
 ## 裝置 API
 
-路徑保留 `/api/v1/device/*`，設定回應的 **`schema_version` 為 2**。裝置 API 不提供舊硬體 `sound`、`volume`、`repeat`、`snooze_minutes` 播放欄位；`browser_sound` 用於指定網頁音色，不是通用硬體播放指令。ESPHome 原型明確將非靜音音色映射成同一種嗶聲，音量另乘裝置上限，詳見[硬體映射](../guides/esp-home.md#顯示聲音與按鍵)。schema 1 的舊 client 需要更新，不能將 schema 2 視為 schema 1 相容。
+路徑保留 `/api/v1/device/*`，設定回應的 **`schema_version` 為 2**。裝置 API 不提供舊硬體 `sound`、`volume`、`repeat`、`snooze_minutes` 播放欄位；`browser_sound` 用於指定網頁音色，不是通用硬體播放指令。ESPHome 原型明確將非靜音音色映射成同一種嗶聲，音量另乘裝置上限，詳見[硬體映射](../guides/esp-home.md#顯示聲音與按鍵)。為相容 schema 2 舊版韌體，`/api/v1/device/schedules` 會以 `beep` 回傳超出舊版韌體支援範圍的內建音色。schema 1 的舊 client 需要更新，不能將 schema 2 視為 schema 1 相容。
 
 | 路徑 | 方法與用途 |
 | --- | --- |

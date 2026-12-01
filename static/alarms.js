@@ -8,7 +8,7 @@
     var source = '', queue = [], active = [], handled = {}, dismissed = [];
     var cachedRingtone = null;
     var enabled = 0, confirmed = false, vibrating = false;
-    var baseTime = null, baseElapsedTime = 0, requestNumber = 0, lastTouch = -1000, lastTone = -1600;
+    var baseTime = null, baseElapsedTime = 0, requestNumber = 0, lastTouch = -1000, lastTone = -Infinity;
     var RING_LIMIT = 60 * 60 * 1000;
 
     function text(node, value) {
@@ -97,6 +97,7 @@
         text(document.getElementById('alarm-name'), '');
         text(document.getElementById('alarm-prompt'), '');
         confirmed = false;
+        lastTone = -Infinity;
         document.body.classList.remove('alarm-ringing');
         if (window.AlarmAudio) window.AlarmAudio.stop();
         render();
@@ -121,7 +122,7 @@
         }
         if (ringing !== ringingAlarm()) {
             if (window.AlarmAudio) window.AlarmAudio.stop();
-            lastTone = -1600;
+            lastTone = -Infinity;
         }
         render();
     }
@@ -136,7 +137,8 @@
             var item = data.alarms[i];
             if (!item || typeof item.id !== 'string' || typeof item.occurrence_id !== 'string' || typeof item.name !== 'string' ||
                     typeof item.starts_at !== 'number' || !isFinite(item.starts_at) ||
-                    ['bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'silent'].indexOf(item.sound) < 0 ||
+                    ['bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'synthwave', 'jazz', 'metal',
+                     'birds', 'rooster', 'school_bell', 'wake_zh', 'wake_en', 'wake_ja', 'silent'].indexOf(item.sound) < 0 ||
                     (item.volume !== undefined && (typeof item.volume !== 'number' || !isFinite(item.volume) ||
                      item.volume < 0 || item.volume > 100 || Math.floor(item.volume) !== item.volume))) {
                 throw new Error('Invalid alarm occurrence');
@@ -149,7 +151,10 @@
         var ringingCount = active.length;
         var ringing = ringingAlarm();
         active = active.filter(function (item) { return data.enabled_ids.indexOf(item.id) >= 0; });
-        if (ringing !== ringingAlarm() && window.AlarmAudio) window.AlarmAudio.stop();
+        if (ringing !== ringingAlarm()) {
+            if (window.AlarmAudio) window.AlarmAudio.stop();
+            lastTone = -Infinity;
+        }
         if (ringingCount && !active.length) stopRing(false);
         for (var key in handled) if (handled[key] < now() - 60000) delete handled[key];
         tick();
@@ -225,14 +230,13 @@
         }
         var ringing = ringingAlarm(), audio = window.AlarmAudio;
         prepareRingtone(ringing, instant);
+        var buffer = ringing && cachedRingtone && cachedRingtone.id === ringing.custom_sound && cachedRingtone.buffer;
         if (ringing && audio && elapsedNow() - lastTone >= 1600 &&
-                (!audio.isRingtonePlaying || !audio.isRingtonePlaying())) {
+                !audio.isRingtonePlaying() && (buffer || !audio.isBuiltInPlaying())) {
             var volume = ringing.volume === undefined ? 100 : ringing.volume;
-            var buffer = cachedRingtone && cachedRingtone.id === ringing.custom_sound && cachedRingtone.buffer;
-            if (!buffer || !audio.playRingtone(buffer, volume)) {
-                audio.play(ringing.sound, volume);
+            if ((buffer && audio.playRingtone(buffer, volume)) || audio.play(ringing.sound, volume)) {
+                lastTone = elapsedNow();
             }
-            lastTone = elapsedNow();
         }
         render();
     }

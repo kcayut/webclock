@@ -13,7 +13,9 @@ from .holiday_service import parse_date
 from .storage import load_json, save_json, storage_lock
 
 TAIPEI = timezone(timedelta(hours=8), 'Asia/Taipei')
-BROWSER_SOUNDS = ('bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'silent')
+LEGACY_DEVICE_SOUNDS = ('bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'silent')
+BROWSER_SOUNDS = (*LEGACY_DEVICE_SOUNDS[:-1], 'synthwave', 'jazz', 'metal', 'birds', 'rooster',
+                  'school_bell', 'wake_zh', 'wake_en', 'wake_ja', 'silent')
 FIELDS = {'id', 'name', 'type', 'time', 'rule', 'enabled', 'skipped_occurrences',
           'browser_sound', 'browser_volume', 'custom_sound', 'skip_holidays', 'calendar_link', 'targets'}
 # Retain old prototype settings on disk, outside the management/API contract.
@@ -53,10 +55,16 @@ def validate_schedule_targets(targets):
     return result if result['group_ids'] or result['device_ids'] else None
 
 
+def replace_retired_sound(row):
+    if isinstance(row, dict) and row.get('browser_sound') == 'clap':
+        return dict(row, browser_sound='bell')
+    return row
+
+
 def validate_schedule(data):
     if not isinstance(data, dict) or set(data) - FIELDS:
         raise ValueError('Invalid schedule object')
-    result = dict(data)
+    result = dict(replace_retired_sound(data))
     result.setdefault('id', uuid4().hex)
     result.setdefault('type', 'alarm')
     result.setdefault('rule', {})

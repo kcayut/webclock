@@ -12,12 +12,12 @@
     <script id="schedule-i18n" type="application/json">{{ schedule_languages|tojson }}</script>
     <script defer src="{{ url_for('static', filename='time-format.js') }}"></script>
     <script defer src="{{ url_for('static', filename='time-inputs.js') }}"></script>
-    <script defer src="{{ url_for('static', filename='alarm-audio.js') }}"></script>
+    <script defer src="{{ static_url('alarm-audio.js') }}"></script>
     <script defer src="{{ url_for('static', filename='group-assignment.js') }}"></script>
     <script defer src="{{ url_for('static', filename='device-settings.js') }}"></script>
     <script defer src="{{ url_for('static', filename='calendar-chooser.js') }}"></script>
     <script defer src="{{ url_for('static', filename='device-content.js') }}"></script>
-    <script defer src="{{ url_for('static', filename='schedules.js') }}"></script>
+    <script defer src="{{ static_url('schedules.js') }}"></script>
     <script defer src="{{ url_for('static', filename='vendor/qrcode.js') }}"></script>
     <script defer src="{{ url_for('static', filename='groups.js') }}"></script>
     <script defer src="{{ url_for('static', filename='management.js') }}"></script>

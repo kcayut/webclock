@@ -70,6 +70,36 @@ class ServerApiTest(unittest.TestCase):
         self.assertEqual(self.client.delete('/api/v1/schedules/wake').status_code, 200)
         self.assertEqual(self.client.delete('/api/v1/schedules/wake').status_code, 404)
 
+    def test_new_browser_tones_preserve_legacy_device_sync(self):
+        tones = ('synthwave', 'jazz', 'metal', 'birds', 'rooster', 'school_bell',
+                 'wake_zh', 'wake_en', 'wake_ja', 'silent')
+        for tone in tones:
+            row = dict(self.schedule, id=tone, name=tone, browser_sound=tone, browser_volume=60)
+            self.assertEqual(self.client.post('/api/v1/schedules', json=row).status_code, 201)
+        now = datetime.fromisoformat('2026-09-23T07:00:00+08:00')
+        with patch.object(clock, 'get_local_now', return_value=now):
+            browser = self.client.get('/api/v1/browser-alarms').json['alarms']
+        self.assertEqual({row['id']: row['sound'] for row in browser}, {tone: tone for tone in tones})
+        legacy = self.client.get('/api/v1/device/schedules').json
+        self.assertEqual({row['id']: row['browser_sound'] for row in legacy['schedules']},
+                         {tone: 'silent' if tone == 'silent' else 'beep' for tone in tones})
+        self.assertEqual({row['browser_volume'] for row in legacy['schedules']}, {60})
+        self.assertEqual(self.config()['schedule_revision'], legacy['revision'])
+        self.assertEqual(legacy['revision'], revision(legacy['schedules']))
+
+    def test_retired_handclaps_use_bell_in_existing_schedules(self):
+        path = self.root / 'schedules.json'
+        original = json.dumps([dict(self.schedule, browser_sound='clap', browser_volume=35)])
+        path.write_text(original)
+        self.assertNotIn('data-preview-tone="clap"', self.client.get('/admin').text)
+        self.assertNotIn('value="clap"', self.client.get('/schedules').text)
+        rows = self.client.get('/api/v1/schedules').json['schedules']
+        self.assertEqual((rows[0]['id'], rows[0]['browser_sound'], rows[0]['browser_volume']), ('wake', 'bell', 35))
+        now = datetime.fromisoformat('2026-09-23T07:00:00+08:00')
+        with patch.object(clock, 'get_local_now', return_value=now):
+            self.assertEqual(self.client.get('/api/v1/browser-alarms').json['alarms'][0]['sound'], 'bell')
+        self.assertEqual(path.read_text(), original)
+
     def test_validation_and_failed_writes_leave_data_unchanged(self):
         self.client.post('/api/v1/schedules', json=self.schedule)
         original = (self.root / 'schedules.json').read_bytes()

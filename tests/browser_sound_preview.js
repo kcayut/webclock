@@ -5,10 +5,18 @@ async page => {
     const stop = page.locator('#stop-tone');
     await page.evaluate(() => {
         window.previewNotes = 0;
+        window.previewClips = [];
         const start = OscillatorNode.prototype.start;
+        const startClip = AudioBufferSourceNode.prototype.start;
         OscillatorNode.prototype.start = function (...args) {
             window.previewNotes++;
             return start.apply(this, args);
+        };
+        AudioBufferSourceNode.prototype.start = function (...args) {
+            const clip = {loop: this.loop, duration: this.buffer.duration, ended: false};
+            window.previewClips.push(clip);
+            this.addEventListener('ended', () => { clip.ended = true; });
+            return startClip.apply(this, args);
         };
     });
     try {
@@ -22,8 +30,15 @@ async page => {
         await page.waitForTimeout(2200);
         assert(await page.evaluate(() => window.previewNotes) === stoppedCount, 'Stop must cancel future notes');
         assert(await stop.isDisabled(), 'Stop should be disabled while idle');
-        await button('digital').click();
+        await button('metal').click();
+        await page.waitForFunction(() => window.previewClips.length === 1);
+        const phrase = await page.evaluate(() => window.previewClips[0]);
+        assert(phrase.loop, 'Metal must use a native gapless loop');
+        await page.waitForTimeout(phrase.duration * 1000 + 450);
+        assert(await page.evaluate(() => window.previewClips.length === 1 && !window.previewClips[0].ended),
+            'A loop must cross the phrase boundary with the same playing audio source');
         await button('silent').click();
+        await page.waitForFunction(() => window.previewClips[0].ended);
         assert(await stop.isDisabled(), 'Silent should stop playback');
         await button('bell').click();
         await button('bell').click();

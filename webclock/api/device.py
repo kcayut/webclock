@@ -4,7 +4,7 @@ from pathlib import Path
 from flask import Blueprint, current_app, jsonify, request
 
 from webclock.services.device_service import DeviceService
-from webclock.services.schedule_service import read_legacy_schedules
+from webclock.services.schedule_service import LEGACY_DEVICE_SOUNDS, read_legacy_schedules
 from webclock.services.storage import revision, storage_lock
 
 
@@ -25,8 +25,16 @@ def device_api(state_directory, holidays, device_directory=None):
     def device_schedules():
         # Schema 2 clients cannot evaluate calendar links; never send a rule they
         # could mistake for an unconditional daily alarm.
-        return [{key: value for key, value in row.items() if key not in ('calendar_link', 'custom_sound')}
-                for row in read_legacy_schedules(state_directory()) if not row.get('calendar_link')]
+        rows = []
+        for row in read_legacy_schedules(state_directory()):
+            if row.get('calendar_link'):
+                continue
+            projected = {key: value for key, value in row.items() if key not in ('calendar_link', 'custom_sound')}
+            # Older firmware rejects the entire snapshot when it sees an unknown tone.
+            if projected['browser_sound'] not in LEGACY_DEVICE_SOUNDS:
+                projected['browser_sound'] = 'beep'
+            rows.append(projected)
+        return rows
 
     def devices():
         return DeviceService(Path((device_directory or state_directory)()) / 'devices.json')

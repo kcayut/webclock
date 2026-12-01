@@ -12,6 +12,8 @@ for (const code of [script, audioScript]) {
 assert.ok(!fs.readFileSync(path.join(root, 'index.html'), 'utf8').includes('alarms.js'));
 assert.doesNotMatch(script, /alarm-status|alarm_sync_error|alarm_unknown_holiday|alarm_sound_unavailable/,
     'alarm faults must not create automatic main-screen status text');
+const loopTones = ['digital', 'pulse', 'sonar', 'synthwave', 'jazz', 'metal', 'birds', 'rooster',
+    'school_bell', 'wake_zh', 'wake_en', 'wake_ja'];
 
 function browser(storage = {}, usePerformance = false, managed = false) {
     let instant = Date.parse('2026-09-30T00:00:00Z');
@@ -28,9 +30,13 @@ function browser(storage = {}, usePerformance = false, managed = false) {
     const sound = {ready: false, played: [], volumes: [], stopped: 0, unlocked: 0,
         vibrations: [], vibrate(value) { this.vibrations.push(value); return true; },
         isReady() { return this.ready; }, unlock() { this.ready = true; ++this.unlocked; },
-        play(value, volume) { if (this.ready) { this.played.push(value); this.volumes.push(volume); } return this.ready; },
-        stop() { ++this.stopped; this.clipPlaying = false; },
+        play(value, volume) {
+            if (this.ready) { this.played.push(value); this.volumes.push(volume); this.builtInPlaying = loopTones.includes(value); }
+            return this.ready;
+        },
+        stop() { ++this.stopped; this.clipPlaying = this.builtInPlaying = false; },
         isRingtoneId: id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id),
+        isBuiltInPlaying() { return this.builtInPlaying; },
         isRingtonePlaying() { return this.clipPlaying; },
         loadRingtone(id, audience, callback, allowed) {
             assert.ok(allowed(), 'starts requests under the current scope and lease');
@@ -39,6 +45,7 @@ function browser(storage = {}, usePerformance = false, managed = false) {
             return () => { clip.cancelled = true; };
         },
         playRingtone(buffer, volume) {
+            this.builtInPlaying = false;
             this.played.push(buffer);
             this.volumes.push(volume);
             this.clipPlaying = true;
@@ -131,6 +138,16 @@ assert.ok(reloaded.ringing(), 'next occurrence still rings without unlocking aud
 assert.equal(reloaded.sound.played.length, 0, 'locked audio still has the visual alarm');
 reloaded.dispatch('click'); reloaded.dispatch('click');
 assert.ok(!reloaded.ringing());
+
+const composed = browser({}, true);
+composed.reply([alarm(composed, 'Morning', 'jazz')]);
+composed.node('alarm-bell').onclick();
+composed.advance(1000); composed.tick();
+assert.deepEqual(composed.sound.played, ['jazz'], 'a long tone starts immediately when its alarm is due');
+composed.advance(18000); composed.tick();
+assert.deepEqual(composed.sound.played, ['jazz'], 'a native loop must play without the clock restarting it');
+composed.dispatch('click'); composed.dispatch('click');
+assert.equal(composed.sound.isBuiltInPlaying(), false, 'dismissal stops the loop');
 
 const simultaneous = browser();
 simultaneous.reply([alarm(simultaneous, 'A', 'silent'), alarm(simultaneous, 'B', 'beep')]);
@@ -256,20 +273,31 @@ assert.ok(!monotonic.ringing());
 assert.equal(monotonic.sound.unlocked, 1);
 
 let created = 0, starts = 0, stops = 0, context;
-const peaks = [], frequencies = [], waves = [];
+const peaks = [], frequencies = [], waves = [], ends = [], requests = [], sources = [];
 function LegacyAudioContext() {
-    ++created; context = this; this.currentTime = 0; this.destination = {};
+    ++created; context = this; this.currentTime = 0; this.destination = {}; this.sampleRate = 24000;
     this.createOscillator = () => ({frequency: {}, connect() {}, disconnect() {},
-        start() { ++starts; frequencies.push(this.frequency.value); waves.push(this.type); }, stop() { ++stops; }});
+        start() { ++starts; frequencies.push(this.frequency.value); waves.push(this.type); },
+        stop(time) { ++stops; if (time !== undefined) ends.push(time); }});
     this.createGain = () => ({gain: {setValueAtTime() {}, linearRampToValueAtTime(value) { if (value) peaks.push(value); }}, connect() {}, disconnect() {}});
+    this.createBufferSource = () => ({connect(gain) { this.gain = gain; }, disconnect() {},
+        start() { sources.push(this); }, stop() { this.stopped = true; }});
+    this.decodeAudioData = (_bytes, callback) => callback({duration: 6});
 }
-const legacyWindow = {webkitAudioContext: LegacyAudioContext};
-vm.runInNewContext(audioScript, {window: legacyWindow});
+const legacyWindow = {webkitAudioContext: LegacyAudioContext, location: {origin: 'http://clock.example'}};
+function SampleRequest() {
+    this.open = (_method, url) => { this.url = url; };
+    this.send = () => requests.push(this);
+    this.abort = () => { this.aborted = true; };
+    this.respond = () => { this.status = 200; this.response = new ArrayBuffer(64); this.onload(); };
+}
+vm.runInNewContext(audioScript, {window: legacyWindow, XMLHttpRequest: SampleRequest,
+    document: {currentScript: {src: 'http://clock.example/mount/static/alarm-audio.js?v=test'}}});
 assert.equal(legacyWindow.AlarmAudio.play('bell'), false);
 assert.equal(legacyWindow.AlarmAudio.unlock('bell'), true);
 assert.equal(starts, 2);
 assert.equal(legacyWindow.AlarmAudio.isReady(), true, 'old contexts without state/resume work');
-assert.equal(legacyWindow.AlarmAudio.play('digital'), true);
+assert.equal(legacyWindow.AlarmAudio.play('chime'), true);
 assert.equal(starts, 5); assert.equal(created, 1);
 context.state = 'interrupted';
 assert.equal(legacyWindow.AlarmAudio.isReady(), false);
@@ -277,6 +305,8 @@ assert.equal(legacyWindow.AlarmAudio.play('beep'), false);
 context.resume = () => { context.state = 'running'; };
 assert.equal(legacyWindow.AlarmAudio.unlock('beep'), true);
 assert.equal(starts, 6); assert.equal(created, 1);
+assert.equal(frequencies.at(-1), 880);
+assert.equal(waves.at(-1), 'sine');
 legacyWindow.AlarmAudio.stop(); assert.ok(stops >= starts);
 peaks.length = 0;
 legacyWindow.AlarmAudio.play('bell', 25);
@@ -288,13 +318,43 @@ const beforeMute = starts;
 legacyWindow.AlarmAudio.play('bell', 0);
 assert.equal(starts, beforeMute, 'muting must not create oscillators');
 const signatures = new Set();
-for (const sound of ['bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar']) {
-    frequencies.length = waves.length = 0;
+const audible = ['bell', 'beep', 'chime', 'melody'];
+for (const sound of audible) {
+    frequencies.length = waves.length = ends.length = 0;
     assert.equal(legacyWindow.AlarmAudio.play(sound, 100), true);
     assert.ok(frequencies.length);
     signatures.add(JSON.stringify([frequencies, waves]));
+    assert.ok(Math.max(...ends) <= legacyWindow.AlarmAudio.duration(sound) / 1000 + 1e-9,
+        `${sound} must finish within its advertised duration`);
 }
-assert.equal(signatures.size, 7, 'each audible style has a distinct pattern');
+assert.equal(signatures.size, audible.length, 'each audible style has a distinct pattern');
+const audio = legacyWindow.AlarmAudio;
+for (const sound of loopTones) {
+    assert.equal(audio.isBuiltInClip(sound), true);
+    assert.equal(audio.unlock(sound, 25), true);
+    const request = requests.at(-1);
+    assert.match(request.url, /^http:\/\/clock\.example\/mount\/static\/sounds\/[a-z-]+\.wav\?v=test$/);
+    request.respond();
+    const source = sources.at(-1);
+    assert.equal(source.loop, true);
+    assert.equal(source.gain.gain.value, 0.25);
+    audio.setBuiltInVolume(55);
+    assert.equal(source.gain.gain.value, 0.55);
+    assert.equal(audio.isBuiltInPlaying(), true);
+    audio.stop();
+    assert.equal(audio.isBuiltInPlaying(), false);
+    assert.equal(source.stopped, true);
+}
+audio.unlock('digital', 70);
+const pending = requests.at(-1), beforeStop = sources.length;
+audio.stop();
+assert.equal(pending.aborted, true);
+pending.respond();
+assert.equal(sources.length, beforeStop, 'stopping a pending load prevents late playback');
+audio.unlock('digital', 70);
+const fallbackNotes = starts;
+requests.at(-1).onerror();
+assert.equal(starts, fallbackNotes + 2, 'failed built-in fetch falls back to the bell during an alarm');
 const unsupported = {};
 vm.runInNewContext(audioScript, {window: unsupported});
 assert.equal(unsupported.AlarmAudio.vibrate(), false);

@@ -42,6 +42,7 @@
     volume.addEventListener('input', function () {
         document.getElementById('preview-volume-value').textContent = volume.value + '%';
         if (activeTone && Number(volume.value) === 0) stopTone('sound_silent');
+        else if (activeTone) window.AlarmAudio.setBuiltInVolume(Number(volume.value));
     });
     stopButton.addEventListener('click', function () {
         if (activeTone) activeTone.focus();
@@ -63,7 +64,7 @@
         }
         var audio = window.AlarmAudio;
         var custom = audio.isRingtoneId(sound);
-        if (!audio.unlock(custom ? 'silent' : sound, Number(volume.value))) {
+        if (!audio.unlock(custom ? 'silent' : sound, Number(volume.value), function () { stopTone('audio_unavailable'); })) {
             status(toneResult, custom ? 'ringtone_preview_unavailable' : 'audio_unavailable');
             return;
         }
@@ -86,12 +87,12 @@
                 }
                 repeat();
             }, function () { return customPreview === preview; });
-        } else {
-            // The clock repeats on every second 1-second alarm tick.
+        } else if (!audio.isBuiltInClip(sound)) {
+            var delay = Math.max(2000, audio.duration(sound) + 300);
             repeatTimer = setTimeout(function repeat() {
                 if (!audio.play(sound, Number(volume.value))) stopTone('audio_unavailable');
-                else repeatTimer = setTimeout(repeat, 2000);
-            }, 2000);
+                else repeatTimer = setTimeout(repeat, delay);
+            }, delay);
         }
     });
     document.getElementById('preview-effects').addEventListener('click', function () {

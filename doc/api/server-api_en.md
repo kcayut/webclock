@@ -140,7 +140,7 @@ The minimum schedule fields are `name` and `time`. The server creates an `id` an
 - `type`: only `alarm` is accepted. Other retired schedule types are rejected and removed from stored data on read.
 - `rule`: one of `{}` for daily, `{"weekdays":[1,3,5]}`, `{"workday_only":true}`, `{"holiday_only":true}`, or `{"dates":["2026-10-03"]}`.
 - `skip_holidays`: filters holidays for daily, weekday, or explicit-date rules. Make-up workdays remain workdays. Combining it with `holiday_only=true` returns 400.
-- `browser_sound`: `bell`, `beep`, `digital`, `chime`, `melody`, `pulse`, `sonar`, or `silent`. It is independent from old hardware sound fields.
+- `browser_sound`: `bell`, `beep`, `digital`, `chime`, `melody`, `pulse`, `sonar`, `synthwave`, `jazz`, `metal`, `birds`, `rooster`, `school_bell`, `wake_zh`, `wake_en`, `wake_ja`, or `silent`. It is independent from old hardware sound fields. `digital` plays Morning Piano, `pulse` plays Woodland Marimba, and `sonar` plays Harbor at Dawn. `synthwave` plays Neon Beat, `jazz` plays Café Jazz, and `metal` plays Steel Tide. The remaining additions are Morning Birdsong, Rooster Crow, School Bell, and three wake-up voices in Chinese, English, and Japanese. Existing schedules with `clap` use `bell`.
 - Management can set the optional `custom_sound` to the ID of a saved clip. The browser fetches it with alarm-scoped access and uses `browser_sound` as a fallback.
 - `browser_volume`: per-alarm integer from 0 to 100, defaulting to 100 for new and existing schedules. Preview and ringing use the same level; 0 keeps visual alerts only. Device volume still affects loudness. Legacy hardware `volume` is not reused.
 - Weekdays use ISO values Monday `1` through Sunday `7`; the legacy reminder API uses `0–6`.
@@ -230,13 +230,13 @@ In self mode, `GET /api/v1/browser-alarms` returns the following fields. Managed
 
 The query starts at the current minute so API latency does not skip an alarm that just became due. It is not a complete offline schedule snapshot. The page refreshes about every 15 seconds. A loaded next occurrence can fire during a brief disconnection, but reopening or loading later occurrences requires a connection. Alarms processed more than 60 seconds late are not replayed.
 
-The page synthesizes seven tones with native Web Audio and also provides `silent` mode. Users must tap the bell and hear a confirmation after every page load. iOS may interrupt audio and timers when switching apps or tabs or locking the screen; keep the page visible and the screen on. Background or locked-screen alarms are not guaranteed.
+The page offers 16 built-in tones and a `silent` mode. Six music tracks and six effects use WAV clips bundled with the server and looped with native Web Audio. Users must tap the bell and hear a confirmation after every page load. iOS may interrupt audio and timers when switching apps or tabs or locking the screen; keep the page visible and the screen on. Background or locked-screen alarms are not guaranteed.
 
 The visual alert pulses the red border every two seconds. Under System → Flash and vibration, users can choose a steady border, turn it off, or enable two short vibrations when ringing starts, and browsers with `prefers-reduced-motion` also use a steady border. Two separate taps dismiss only the current occurrence on the current page; schedules and other devices are unchanged.
 
 ## Device API
 
-Device paths remain under `/api/v1/device/*`; configuration responses use **`schema_version: 2`**. The device API does not expose old hardware playback fields. `browser_sound` and `browser_volume` describe browser playback, not portable hardware commands. The ESPHome prototype explicitly maps all non-silent tones to one beep and scales volume by a device limit; see its [hardware mapping](../guides/esp-home.md#顯示聲音與按鍵). Schema 1 prototypes must be updated.
+Device paths remain under `/api/v1/device/*`; configuration responses use **`schema_version: 2`**. The device API does not expose old hardware playback fields. `browser_sound` and `browser_volume` describe browser playback, not portable hardware commands. The ESPHome prototype explicitly maps all non-silent tones to one beep and scales volume by a device limit; see its [hardware mapping](../guides/esp-home.md#顯示聲音與按鍵). For compatibility with older schema 2 firmware, `/api/v1/device/schedules` returns `beep` for built-in tones outside the older firmware’s supported set. Schema 1 prototypes must be updated.
 
 | Path | Method and purpose |
 | --- | --- |

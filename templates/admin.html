@@ -1106,8 +1106,8 @@
     <script defer src="{{ url_for('static', filename='calendar-settings.js') }}"></script>
     {% if complete_backup_available %}<script defer src="{{ url_for('static', filename='portable-backup.js') }}"></script>{% endif %}
     <script defer src="{{ url_for('static', filename='management.js') }}"></script>
-    <script src="{{ url_for('static', filename='alarm-audio.js') }}"></script>
-    <script src="{{ url_for('static', filename='sound-settings.js') }}"></script>
+    <script src="{{ static_url('alarm-audio.js') }}"></script>
+    <script src="{{ static_url('sound-settings.js') }}"></script>
     <script src="{{ url_for('static', filename='ringtone-editor.js') }}"></script>
 </body>
 

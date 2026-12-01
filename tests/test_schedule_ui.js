@@ -801,14 +801,18 @@ const completionTimeout = setTimeout(() => {
     const previewed = [];
     assert.equal($("schedule-repeat-mode").value, "every_day", "Seven-day rules open as every day");
     assert.equal($("weekday-field").hidden, true, "Existing daily alarms hide weekday controls");
-    context.window.AlarmAudio = {stop() {}, unlock(sound, volume) { previewed.push({sound, volume}); return true; }};
+    context.window.AlarmAudio = {stop() {}, duration: () => 1000, isBuiltInClip: sound => sound === "digital", setBuiltInVolume() {},
+        unlock(sound, volume) { previewed.push({sound, volume}); return true; }};
     $("schedule-volume").value = "25";
     await $("schedule-volume").trigger("input");
     assert.equal($("schedule-volume-value").textContent, "25%");
     $("schedule-sound").value = "digital";
     await $("preview-sound").trigger("click");
     assert.deepEqual(previewed, [{sound: "digital", volume: 25}]);
-    assert.equal($("status").textContent, "sound_previewed");
+    assert.equal($("status").textContent, "sound_preview_looping");
+    assert.equal($("preview-sound").getAttribute("aria-pressed"), "true");
+    await $("preview-sound").trigger("click");
+    assert.equal($("preview-sound").getAttribute("aria-pressed"), "false");
     $("schedule-sound").value = "silent";
     await $("preview-sound").trigger("click");
     assert.equal(previewed.length, 1, "Silent preview must not play a sound");
