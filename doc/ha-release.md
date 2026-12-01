@@ -4,9 +4,18 @@
 
 ## 目前狀態
 
-- **[v1.8.0 已公開發布](https://github.com/kcayut/webclock/releases/tag/v1.8.0)**。前一個正式版為 1.7.2。[本版發行紀錄](releases/v1.8.0.md)
+- **[v1.8.1 已公開發布](https://github.com/kcayut/webclock/releases/tag/v1.8.1)**。前一個正式版為 1.8.0。[本版發行紀錄](releases/v1.8.1.md)
 - Server、Docker、HA App、HACS 整合與卡片統一版號；HA App 仍標示 `experimental`。
 - HA OS 商店／HACS 實際更新、完整備份搬家、主機斷電／重開機、實體 ARM、舊 iPad、音訊及長時間運行仍需實機驗收；詳見[更新驗證紀錄](acceptance/docker-ha-update-acceptance.md)。
+
+<a id="release-1-8-1"></a>
+## 1.8.1 發行驗證（2026-12-01）
+
+- GitHub 與 Gitea 的 `v1.8.1` 均指向 `62a64fd4eea5279140b4c84c22b98440ad0ec589`。Server 回歸、Home Assistant 整合、systemd 新裝及兩種架構的 Server 和 Home Assistant App 容器測試均通過。[發版 CI](https://github.com/kcayut/webclock/actions/runs/46667114142)
+- 五個正式資產均可匿名下載，四筆 SHA-256 校驗通過。Server 包的 221 個檔案與離線時鐘 ZIP 的 18 個檔案均與發行提交一致。Server 包含 12 個 WAV 及來源聲明。[公開發行包](https://github.com/kcayut/webclock/releases/tag/v1.8.1)
+- Server 和 Home Assistant App 映像均可匿名取得 `linux/amd64` 與 `linux/arm64`，兩種架構的 OCI 標籤均與發行提交一致。Server 映像索引的 digest 為 `sha256:13668d08f9e1d3e1bc209457d5dbe5a9c6ef9eba2d4638b99ee603f368b7909a`，App 為 `sha256:793ea371ba2728205f8062698053b5224fa4d3a453d0ffa096901c861e79691b`。
+- 公開 systemd 新裝與 Docker `1.8.0 → 1.8.1` 升級均通過，並驗證重啟、設定及資料保存。[公開安裝與升級驗證](https://github.com/kcayut/webclock/actions/runs/46668914548)
+- Linux systemd 升級、備份、還原和失敗回復演練通過。[Linux 升級與復原演練](https://github.com/kcayut/webclock/actions/runs/46667113727)
 
 <a id="release-1-8-0"></a>
 ## 1.8.0 發行驗證（2026-12-01）
