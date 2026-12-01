@@ -32,6 +32,68 @@ inline bool identifier(JsonVariantConst value, size_t max = 80) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
   });
 }
+inline bool decode_schedules(JsonArrayConst rows, Snapshot &result, bool managed = false) {
+  if (rows.isNull() || rows.size() > MAX_SCHEDULES) return false;
+  std::set<std::string> ids;
+  for (JsonObjectConst row : rows) {
+    if (!identifier(row["id"]) || !ids.insert(row["id"].as<std::string>()).second ||
+        !row["enabled"].is<bool>() || !row["rule"].is<JsonObjectConst>() ||
+        !row["skipped_occurrences"].is<JsonArrayConst>() || !row["calendar_link"].isNull()) return false;
+    if (managed ? (!row["skip_holidays"].isNull() || !row["type"].isNull())
+                : (!row["skip_holidays"].is<bool>() || row["type"] != "alarm")) return false;
+    Schedule schedule;
+    schedule.id = row["id"].as<std::string>();
+    schedule.enabled = row["enabled"].as<bool>();
+    schedule.skip_holidays = row["skip_holidays"].as<bool>();
+    const std::string when = row["time"].as<std::string>();
+    int hour, minute;
+    if (when.size() != 5 || when[2] != ':' || !alarm_detail::digits(when, 0, 2, hour) ||
+        !alarm_detail::digits(when, 3, 2, minute) || hour > 23 || minute > 59) return false;
+    schedule.minute_of_day = hour * 60 + minute;
+    if (!row["browser_volume"].is<int>() || row["browser_volume"].as<int>() < 0 ||
+        row["browser_volume"].as<int>() > 100) return false;
+    schedule.volume = row["browser_volume"].as<int>();
+    if (!identifier(row["browser_sound"], 32)) return false;
+    const std::string sound = row["browser_sound"].as<std::string>();
+    static const std::set<std::string> legacy_sounds{"bell", "beep", "digital", "chime", "melody", "pulse", "sonar", "silent"};
+    if (!managed && !legacy_sounds.count(sound)) return false;
+    schedule.silent = sound == "silent";
+    auto rule = row["rule"].as<JsonObjectConst>();
+    if (rule.size() > 1) return false;
+    if (rule.size()) {
+      if (rule["weekdays"].is<JsonArrayConst>()) {
+        auto values = rule["weekdays"].as<JsonArrayConst>();
+        if (values.size() == 0 || values.size() > 7) return false;
+        schedule.rule = Rule::WEEKDAYS;
+        for (JsonVariantConst value : values) {
+          if (!value.is<int>() || value.as<int>() < 1 || value.as<int>() > 7) return false;
+          schedule.weekdays |= 1 << (value.as<int>() - 1);
+        }
+      } else if (rule["dates"].is<JsonArrayConst>()) {
+        auto values = rule["dates"].as<JsonArrayConst>();
+        if (values.size() == 0 || values.size() > 366) return false;
+        schedule.rule = Rule::DATES;
+        for (JsonVariantConst value : values) {
+          int32_t day;
+          if (!value.is<const char *>() || !parse_date(value.as<std::string>(), day)) return false;
+          schedule.dates.push_back(day);
+        }
+      } else if (!managed && rule["workday_only"].is<bool>() && rule["workday_only"].as<bool>()) schedule.rule = Rule::WORKDAY;
+      else if (!managed && rule["holiday_only"].is<bool>() && rule["holiday_only"].as<bool>()) schedule.rule = Rule::HOLIDAY;
+      else return false;
+    }
+    if (schedule.rule == Rule::HOLIDAY && schedule.skip_holidays) return false;
+    auto skipped = row["skipped_occurrences"].as<JsonArrayConst>();
+    if (skipped.size() > 3660) return false;
+    for (JsonVariantConst value : skipped) {
+      int64_t stamp;
+      if (!value.is<const char *>() || !parse_skip(value.as<std::string>(), stamp)) return false;
+      schedule.skipped.push_back(stamp);
+    }
+    result.schedules.push_back(std::move(schedule));
+  }
+  return true;
+}
 inline bool decode(JsonObjectConst bundle, Snapshot &snapshot) {
   auto config = bundle["config"].as<JsonObjectConst>();
   auto schedules = bundle["schedules"].as<JsonObjectConst>();
@@ -58,68 +120,32 @@ inline bool decode(JsonObjectConst bundle, Snapshot &snapshot) {
     result.days[day - result.holiday_start] = type == "workday" ? 1 : 2;
   }
   if (std::find(result.days.begin(), result.days.end(), 0) != result.days.end()) return false;
-  auto rows = schedules["schedules"].as<JsonArrayConst>();
-  if (rows.size() > MAX_SCHEDULES) return false;  // ponytail: 64 records; raise only after memory/flash validation.
-  std::set<std::string> ids;
-  for (JsonObjectConst row : rows) {
-    if (!identifier(row["id"]) || !ids.insert(row["id"].as<std::string>()).second ||
-        !row["enabled"].is<bool>() || !row["skip_holidays"].is<bool>() ||
-        !row["rule"].is<JsonObjectConst>() || !row["skipped_occurrences"].is<JsonArrayConst>() ||
-        !row["calendar_link"].isNull()) return false;
-    const std::string type = row["type"].as<std::string>();
-    if (type != "alarm") return false;
-    Schedule schedule;
-    schedule.id = row["id"].as<std::string>();
-    schedule.enabled = row["enabled"].as<bool>();
-    schedule.skip_holidays = row["skip_holidays"].as<bool>();
-    const std::string when = row["time"].as<std::string>();
-    if (when.size() != 5 || when[2] != ':' || when[0] < '0' || when[0] > '2' ||
-        when[1] < '0' || when[1] > '9' || when[3] < '0' || when[3] > '5' || when[4] < '0' || when[4] > '9') return false;
-    const int hour = (when[0] - '0') * 10 + when[1] - '0';
-    if (hour > 23) return false;
-    schedule.minute_of_day = hour * 60 + (when[3] - '0') * 10 + when[4] - '0';
-    if (!row["browser_volume"].is<int>() || row["browser_volume"].as<int>() < 0 || row["browser_volume"].as<int>() > 100) return false;
-    schedule.volume = row["browser_volume"].as<int>();
-    const std::string sound = row["browser_sound"].as<std::string>();
-    const std::set<std::string> sounds{"bell", "beep", "digital", "chime", "melody", "pulse", "sonar", "silent"};
-    if (!sounds.count(sound)) return false;
-    schedule.silent = sound == "silent";
-    auto rule = row["rule"].as<JsonObjectConst>();
-    if (rule.size() > 1) return false;
-    schedule.rule = Rule::DAILY;
-    if (!rule.isNull() && rule.size()) {
-      if (rule["weekdays"].is<JsonArrayConst>()) {
-        auto values = rule["weekdays"].as<JsonArrayConst>();
-        if (values.size() == 0 || values.size() > 7) return false;
-        schedule.rule = Rule::WEEKDAYS;
-        for (JsonVariantConst value : values) {
-          if (!value.is<int>() || value.as<int>() < 1 || value.as<int>() > 7) return false;
-          schedule.weekdays |= 1 << (value.as<int>() - 1);
-        }
-      } else if (rule["dates"].is<JsonArrayConst>()) {
-        auto values = rule["dates"].as<JsonArrayConst>();
-        if (values.size() == 0 || values.size() > 366) return false;
-        schedule.rule = Rule::DATES;
-        for (JsonVariantConst value : values) {
-          int32_t day;
-          if (!value.is<const char *>() || !parse_date(value.as<std::string>(), day)) return false;
-          schedule.dates.push_back(day);
-        }
-      } else if (rule["workday_only"].is<bool>() && rule["workday_only"].as<bool>()) schedule.rule = Rule::WORKDAY;
-      else if (rule["holiday_only"].is<bool>() && rule["holiday_only"].as<bool>()) schedule.rule = Rule::HOLIDAY;
-      else return false;
-    }
-    if (schedule.rule == Rule::HOLIDAY && schedule.skip_holidays) return false;
-    auto skipped = row["skipped_occurrences"].as<JsonArrayConst>();
-    if (skipped.size() > 3660) return false;
-    for (JsonVariantConst value : skipped) {
-      int64_t stamp;
-      if (!value.is<const char *>() || !parse_skip(value.as<std::string>(), stamp)) return false;
-      schedule.skipped.push_back(stamp);
-    }
-    result.schedules.push_back(std::move(schedule));
-  }
+  if (!decode_schedules(schedules["schedules"].as<JsonArrayConst>(), result)) return false;
   snapshot = std::move(result);
+  return true;
+}
+
+inline bool decode_managed_alarms(JsonObjectConst doc, Snapshot &snapshot, AlarmLease &lease) {
+  const auto stamp = doc["server_timestamp"];
+  const auto issued = doc["lease"]["issued_at"];
+  const auto expires = doc["lease"]["expires_at"];
+  if (!revision(doc["revision"]) || doc["timezone"] != "Asia/Taipei" ||
+      !stamp.is<int64_t>() || !issued.is<int64_t>() || !expires.is<int64_t>()) return false;
+  const int64_t start = stamp.as<int64_t>(), end = expires.as<int64_t>();
+  if (start <= 0 || start > 253402300799999LL || issued.as<int64_t>() != start ||
+      end <= start || end - start > 300000) return false;
+  const std::string token = doc["lease_token"].as<std::string>();
+  const auto prefix = std::to_string(end) + ".";
+  if (token.size() != prefix.size() + 64 || token.compare(0, prefix.size(), prefix) != 0 ||
+      !std::all_of(token.begin() + prefix.size(), token.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+      })) return false;
+  Snapshot result;
+  if (!decode_schedules(doc["schedules"].as<JsonArrayConst>(), result, true)) return false;
+  result.schedule_revision = doc["revision"].as<std::string>();
+  snapshot = std::move(result);
+  lease.server_ms = start;
+  lease.duration = end - start;
   return true;
 }
 }  // namespace esphome::webclock

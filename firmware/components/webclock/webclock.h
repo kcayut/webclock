@@ -49,12 +49,24 @@ class WebClock : public Component {
   void clear_desk_save_error() { desk_save_error_ = false; }
   const std::string &ticker() const { return ticker_.all; }
   const std::string &ticker(bool reminders, bool calendar) const { return ticker_.line(reminders, calendar); }
+  const DeskTicker &desk_content() const { return ticker_; }
+  void enable_calendar_week() { calendar_week_ = true; }
+  void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
+  bool has_phone_alarms() const {
+    return phone_alarm_sync_ && !display_token_.empty() && server_url_.starts_with("https://");
+  }
+  bool phone_alarms_ready() const { return phone_alarms_ready_; }
+  int64_t next_phone_alarm(int64_t now) const {
+    return phone_alarms_ready_ && snapshot_ ? next_alarm(*snapshot_, now) : 0;
+  }
 #endif
  protected:
 #ifdef USE_WEBCLOCK_DESK
   bool usb_desk_only_{false};
   struct TickerUpdate { DeskTicker *content; uint32_t deadline; };
   void sync_desk_();
+  bool sync_phone_alarms_(bool &reported);
+  void report_phone_status_(std::string &pending_sync, bool synced, bool &named);
   bool persist_desk_(const DeskJournal &journal, const char *key = "desk_alarm_v1");
   void restore_desk_(DeskAlarm &state, int legacy_value);
   DeskJournal desk_journal_;
@@ -63,19 +75,21 @@ class WebClock : public Component {
   DeskTicker ticker_;
   uint64_t binding_{0};
   uint32_t mirror_generation_{0}, ticker_deadline_{0};
+  bool phone_alarm_sync_{false}, phone_alarms_ready_{false}, alarm_page_dirty_{false}, calendar_week_{false};
   QueueHandle_t desk_out_{nullptr}, desk_in_{nullptr}, ticker_in_{nullptr};
 #endif
   // Network/JSON work stays on a worker; only the ESPHome loop touches output/display.
-  struct Update { Snapshot *snapshot; bool authorized; };
+  struct Update { Snapshot *snapshot; bool authorized; AlarmLease lease; };
   static void task_entry_(void *arg);
   void sync_task_();
-  void publish_(const Snapshot *snapshot, bool authorized);
+  bool publish_(const Snapshot *snapshot, bool authorized, AlarmLease lease = {});
   bool record_fire_(int64_t stamp);
   time::RealTimeClock *clock_{nullptr};
   output::FloatOutput *buzzer_{nullptr};
   std::string server_url_, api_token_, device_name_, device_id_, scope_;
   QueueHandle_t updates_{nullptr}, applied_{nullptr};
   std::unique_ptr<Snapshot> snapshot_;
+  AlarmLease alarm_lease_;
   bool authorized_{false}, ringing_{false}, storage_ready_{false};
   float volume_limit_{0.25f}, ring_level_{0};
   float output_level_{-1};

@@ -36,7 +36,8 @@ interval:
                             deskclock::manual.field == deskclock::ManualClock::Idle;
           const bool edit = deskclock::editor.field != deskclock::Editor::Clock;
           const bool sounding = id(ringing) || id(service_clock).is_ringing();
-          const bool tick = (home || sounding) && deskclock::ticker.advance(text, millis());
+          const bool clock_page = deskclock::menu.page == deskclock::Menu::Clock;
+          const bool tick = ((home && clock_page) || sounding) && deskclock::ticker.advance(text, millis());
           if (id(dirty) || ((home || edit || sounding) && minute != previous_minute) || tick) {
             id(dirty) = false;
             previous_minute = minute;

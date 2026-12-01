@@ -38,6 +38,17 @@ struct Ring {
   uint8_t volume{0};
 };
 
+struct AlarmLease {
+  int64_t server_ms{0};
+  uint32_t started{0}, received{0}, duration{0};
+
+  bool active(uint32_t now) const { return now - started < duration; }
+  bool clock_ready(uint32_t now, int64_t wall) const {
+    const auto expected = (server_ms + uint32_t(now - received)) / 1000;
+    return active(now) && wall >= expected - 15 && wall <= expected + 15;
+  }
+};
+
 // Valid fractional skips cannot equal a schema 2 fixed alarm's whole minute.
 // Preserve that distinction instead of truncating fractions and skipping a ring.
 constexpr int64_t NON_MINUTE_SKIP = std::numeric_limits<int64_t>::min();
@@ -170,6 +181,20 @@ inline Ring due(const Snapshot &snapshot, int64_t now, int64_t last_fired) {
     }
   }
   return result;
+}
+
+inline int64_t next_alarm(const Snapshot &snapshot, int64_t now) {
+  const auto first_day = alarm_detail::floor_div(now + 28800, 86400);
+  for (int offset = 0; offset <= 7; ++offset) {
+    int64_t next = 0;
+    for (const auto &schedule : snapshot.schedules) {
+      const auto stamp = (first_day + offset) * 86400 - 28800 + schedule.minute_of_day * 60;
+      if (stamp >= now && stamp <= now + 7 * 86400 && (!next || stamp < next) && !schedule.silent && schedule.volume &&
+          matches(snapshot, schedule, stamp)) next = stamp;
+    }
+    if (next) return next;
+  }
+  return 0;
 }
 
 }  // namespace webclock

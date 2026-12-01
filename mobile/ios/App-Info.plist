@@ -9,8 +9,8 @@
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.1.1</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>LSRequiresIPhoneOS</key><true/>
     <key>NSAlarmKitUsageDescription</key><string>讓你設定的 WebClock 鬧鐘在指定時間響鈴。</string>
     <key>NSLocalNetworkUsageDescription</key><string>在家中連結你指定的 WebClock Server，以同步鬧鐘和管理桌鐘。</string>

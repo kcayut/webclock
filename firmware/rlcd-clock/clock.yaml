@@ -14,17 +14,66 @@ packages:
 
 esphome:
   name: rlcd-clock
+  includes:
+    - clock_tools.h
+    - <clock_tools.h>
+    - <esp_timer.h>
   on_boot:
     - priority: 600
       then:
         - lambda: |-
             deskclock::menu.environment = &id(show_environment);
+            deskclock::menu.pages_enabled = true;
+            deskclock::menu.tool_key = [](deskclock::Menu::Key key) {
+              return rlcd_tools::tools.key(deskclock::menu, key, esp_timer_get_time() / 1000, id(tool_prefs));
+            };
+            id(service_clock).enable_calendar_week();
+            id(service_clock).enable_phone_alarm_sync();
 
 globals:
   - id: show_environment
     type: bool
     restore_value: yes
     initial_value: 'true'
+  - id: tool_prefs
+    type: rlcd_tools::Prefs
+    restore_value: yes
+
+font:
+  - {file: "../views/fonts/Barlow-Bold.ttf", id: world_digits, size: 44, glyphs: '0123456789:-'}
+
+image:
+  - {platform: file, file: "server-download.png", id: server_download_qr, type: BINARY}
+
+interval:
+  - interval: 250ms
+    then:
+      - lambda: |-
+          auto &tools = rlcd_tools::tools;
+          const uint64_t now = esp_timer_get_time() / 1000;
+          if (tools.timer_alert && (!id(ringing) || id(ring_start) != tools.alert_started))
+            tools.timer_alert = false;
+          if (tools.timer.finish(now)) {
+            if (!id(ringing) && !id(service_clock).is_ringing()) {
+              tools.timer_alert = true;
+              tools.alert_started = id(ring_start) = millis();
+              id(ringing) = true;
+              deskclock::ring_cancel.reset();
+              id(mix_audio).execute();
+            }
+            id(dirty) = true;
+          }
+          const auto &menu = deskclock::menu;
+          if (menu.active() || tools.screen != rlcd_tools::Tools::Closed ||
+              (menu.page != deskclock::Menu::Stopwatch && menu.page != deskclock::Menu::Timer)) return;
+          const auto watch = tools.stopwatch.elapsed(now) / 1000;
+          const auto countdown = tools.timer.seconds(now, id(tool_prefs).duration());
+          static uint64_t previous_watch = 0;
+          static int previous_timer = 0;
+          if ((menu.page == deskclock::Menu::Stopwatch && watch != previous_watch) ||
+              (menu.page == deskclock::Menu::Timer && countdown != previous_timer)) id(dirty) = true;
+          previous_watch = watch;
+          previous_timer = countdown;
 
 external_components:
   - source: github://kylehase/ESPHome-ST7305-RLCD@5a3e9456c94e2eb85280c24e6c2e18b1f7e03406

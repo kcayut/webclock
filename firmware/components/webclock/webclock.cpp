@@ -174,10 +174,10 @@ void WebClock::dump_config() {
   ESP_LOGCONFIG(TAG, "Device ID: %s", device_id_.c_str());
 }
 void WebClock::task_entry_(void *arg) { static_cast<WebClock *>(arg)->sync_task_(); vTaskDelete(nullptr); }
-void WebClock::publish_(const Snapshot *snapshot, bool authorized) {
-  Update update{snapshot ? new Snapshot(*snapshot) : nullptr, authorized};
+bool WebClock::publish_(const Snapshot *snapshot, bool authorized, AlarmLease lease) {
+  Update update{snapshot ? new Snapshot(*snapshot) : nullptr, authorized, lease};
 #ifdef USE_WEBCLOCK_DESK
-  if (update.snapshot && !mirror_id_.empty()) {
+  if (update.snapshot && !lease.duration && !mirror_id_.empty()) {
     auto &rows = update.snapshot->schedules;
     rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const Schedule &row) {
       return row.id == mirror_id_;
@@ -187,6 +187,7 @@ void WebClock::publish_(const Snapshot *snapshot, bool authorized) {
   xQueueSend(updates_, &update, portMAX_DELAY);
   bool applied;
   xQueueReceive(applied_, &applied, portMAX_DELAY);  // ACK only after the main loop activates it.
+  return applied;
 }
 bool WebClock::record_fire_(int64_t stamp) {
   nvs_handle_t handle;
@@ -199,22 +200,43 @@ bool WebClock::record_fire_(int64_t stamp) {
 void WebClock::stop() { ringing_ = false; if (buzzer_) buzzer_->set_level(0); output_level_ = 0; }
 void WebClock::loop() {
   Update update;
-  if (updates_ && xQueueReceive(updates_, &update, 0) == pdTRUE) {
+  const bool updated = updates_ && xQueueReceive(updates_, &update, 0) == pdTRUE;
+  const uint32_t tick = millis();
+  const auto now = clock_->utcnow();
+  if (updated) {
+#ifdef USE_WEBCLOCK_DESK
+    if (has_phone_alarms() && (!snapshot_ || !update.snapshot ||
+        snapshot_->schedule_revision != update.snapshot->schedule_revision)) alarm_page_dirty_ = true;
+#endif
     snapshot_.reset(update.snapshot);
     authorized_ = update.authorized;
-    if (ringing_) {
-      const auto current = snapshot_ ? due(*snapshot_, last_fired_, last_fired_ - 60) : Ring{};
-      if (!authorized_ || !current.due) stop();
-      else ring_level_ = volume_limit_ * current.volume / 100.0f;
-    }
-    const bool applied = true;
-    xQueueSend(applied_, &applied, 0);
+    alarm_lease_ = update.lease;
   }
-  const auto now = clock_->utcnow();
-  if (authorized_ && snapshot_ && now.is_valid()) {
-    const auto ring = due(*snapshot_, now.timestamp, last_fired_);
-    if (ring.due) {
-      const int64_t stamp = static_cast<int64_t>(now.timestamp) / 60 * 60;
+  const bool leased = alarm_lease_.duration != 0;
+  if (leased && !alarm_lease_.active(tick)) {
+    authorized_ = false;
+    snapshot_.reset();
+    alarm_lease_ = {};
+  }
+  const bool ready = authorized_ && now.is_valid() && (!leased || alarm_lease_.clock_ready(tick, now.timestamp));
+#ifdef USE_WEBCLOCK_DESK
+  if (has_phone_alarms() && ready != phone_alarms_ready_) {
+    phone_alarms_ready_ = ready;
+    alarm_page_dirty_ = true;
+  }
+#endif
+  if (ringing_ && (updated || (leased && !ready))) {
+    const auto current = ready && snapshot_ ? due(*snapshot_, last_fired_, last_fired_ - 60) : Ring{};
+    if (!current.due || (leased && !current.volume)) stop();
+    else if (updated) ring_level_ = volume_limit_ * current.volume / 100.0f;
+  }
+  if (updated) xQueueSend(applied_, &ready, 0);
+  if (ready && snapshot_) {
+    const int64_t stamp_now = leased ? (alarm_lease_.server_ms + uint32_t(tick - alarm_lease_.received)) / 1000
+                                     : now.timestamp;
+    const auto ring = due(*snapshot_, stamp_now, last_fired_);
+    if (ring.due && (!leased || ring.volume)) {
+      const int64_t stamp = stamp_now / 60 * 60;
       if (record_fire_(stamp)) {
         last_fired_ = stamp;
         ringing_ = true;
@@ -337,11 +359,85 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute) {
     if (int32_t(millis() - ticker_deadline_) >= 0) *content = {};
     if (!(ticker_ == *content)) { ticker_ = std::move(*content); return true; }
   }
-  if (!ticker_.all.empty() && int32_t(millis() - ticker_deadline_) >= 0) {
+  if (ticker_.has_content() && int32_t(millis() - ticker_deadline_) >= 0) {
     ticker_ = {};
     return true;
   }
-  return before != state.value || previous_base != state.base || previous_skip != state.skip;
+  const bool alarm_changed = alarm_page_dirty_;
+  alarm_page_dirty_ = false;
+  return alarm_changed || before != state.value || previous_base != state.base || previous_skip != state.skip;
+}
+
+bool WebClock::sync_phone_alarms_(bool &reported) {
+  const auto url = server_url_ + "/api/v2/device/alarm-sync";
+  AlarmLease lease;
+  lease.started = millis();
+  auto response = request(url, display_token_);
+  lease.received = millis();
+  if (response.status == 401 || response.status == 403 || response.status == 404 || response.status == 409) {
+    publish_(nullptr, false);
+    reported = false;
+    return false;
+  }
+  if (response.status != 200) return false;
+  auto doc = parse(response);
+  Snapshot snapshot;
+  if (doc.overflowed() || !decode_managed_alarms(doc.as<JsonObjectConst>(), snapshot, lease) ||
+      !lease.active(lease.received)) {
+    publish_(nullptr, false);
+    reported = false;
+    return false;
+  }
+  const bool ready = publish_(&snapshot, true, lease);
+  const auto report = doc["report"].as<JsonObjectConst>();
+  if (reported && report["revision"] == snapshot.schedule_revision &&
+      report["clock_ready"].is<bool>() && report["clock_ready"].as<bool>() == ready) return ready;
+
+  nvs_handle_t handle;
+  if (!open_store(handle)) return false;
+  uint64_t sequence = 0;
+  auto error = nvs_get_u64(handle, "alarm_ack_seq", &sequence);
+  sequence = std::max(sequence, report["sequence"] | uint64_t{0}) + 1;
+  if ((error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND) && sequence && sequence <= 9007199254740991ULL) {
+    error = nvs_set_u64(handle, "alarm_ack_seq", sequence);
+    if (error == ESP_OK) error = nvs_commit(handle);
+  } else error = ESP_FAIL;
+  nvs_close(handle);
+  if (error != ESP_OK || !lease.active(millis())) return false;
+  const auto body = json::build_json([&](JsonObject root) {
+    root["revision"] = snapshot.schedule_revision;
+    root["lease_token"] = doc["lease_token"];
+    root["sequence"] = sequence;
+    root["clock_ready"] = ready;
+  });
+  response = request(url, display_token_, body);
+  reported = response.status == 200;
+  if (response.status == 401 || response.status == 403 || response.status == 409) publish_(nullptr, false);
+  return reported && ready;
+}
+
+void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool &named) {
+  const auto body = json::build_json([&](JsonObject root) {
+    if (!named) root["name"] = device_name_;
+    root["device_type"] = "rlcd";
+    if (synced && !pending_sync.empty()) root["acknowledged_commands"].to<JsonArray>().add(pending_sync);
+  });
+  auto response = request(server_url_ + "/api/v2/device/status", display_token_, body);
+  if (response.status == 401 || response.status == 403 || response.status == 409) {
+    publish_(nullptr, false);
+    pending_sync.clear();
+    named = false;
+  }
+  if (response.status != 200) return;
+  named = true;
+  pending_sync.clear();
+  auto doc = parse(response);
+  for (auto command : doc["commands"].as<JsonArrayConst>()) {
+    if (command["action"] == "sync" && identifier(command["id"], 64)) {
+      pending_sync = command["id"].as<std::string>();
+      break;
+    }
+  }
 }
 
 void WebClock::sync_desk_() {
@@ -376,7 +472,8 @@ void WebClock::sync_desk_() {
   if (!ticker_in_) return;
   const bool managed = !display_token_.empty();
   const uint32_t started = millis();
-  auto response = request(server_url_ + (managed ? "/api/v2/device/display" : "/api/status"),
+  const auto url = server_url_ + (managed ? "/api/v2/device/display" : "/api/status");
+  auto response = request(url + (calendar_week_ ? "?week=1" : ""),
                           display_token_, "", "", HTTP_METHOD_GET, /*event_kinds=*/true);
   auto doc = parse(response);
   auto content = std::make_unique<DeskTicker>();
@@ -415,10 +512,22 @@ void WebClock::sync_task_() {
     registered = false;
     ESP_LOGW(TAG, "Authentication refused; cached alarms disabled");
   };
+#ifdef USE_WEBCLOCK_DESK
+  bool phone_reported = false, phone_named = false;
+  uint32_t last_status = millis() - 60000;
+  std::string pending_sync;
+#endif
   while (true) {
     wifi_ap_record_t ap;
     if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || !storage_ready_) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
 #ifdef USE_WEBCLOCK_DESK
+    if (has_phone_alarms()) {
+      const bool synced = sync_phone_alarms_(phone_reported);
+      if (millis() - last_status >= 60000 || (synced && !pending_sync.empty())) {
+        report_phone_status_(pending_sync, synced, phone_named);
+        last_status = millis();
+      }
+    }
     sync_desk_();
     if (!subscribe_legacy_schedules(usb_desk_only_, !display_token_.empty())) { vTaskDelay(pdMS_TO_TICKS(30000)); continue; }
 #endif

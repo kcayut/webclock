@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.NotificationManager;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -24,6 +25,8 @@ import java.util.concurrent.Executors;
 
 public final class ClockActivity extends Activity {
     private static final String ENTRY = "file:///android_asset/index.html";
+    private static final String SERVER_DOWNLOADS = "https://github.com/kcayut/webclock/releases/latest";
+    private static final String SERVER_SOURCE = "https://github.com/kcayut/webclock/blob/main/doc/development/source-installation.md#source-install";
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private WebView web;
     private ClockServer server;
@@ -50,7 +53,17 @@ public final class ClockActivity extends Activity {
         web.getSettings().setSupportMultipleWindows(false);
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !request.isForMainFrame() || !ENTRY.equals(request.getUrl().toString());
+                Uri url = request.getUrl();
+                if (request.isForMainFrame() && request.hasGesture() &&
+                        (SERVER_DOWNLOADS.equals(url.toString()) || SERVER_SOURCE.equals(url.toString()))) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE));
+                    } catch (ActivityNotFoundException ignored) {
+                        // The bundled QR code is also available without a browser.
+                    }
+                    return true;
+                }
+                return !request.isForMainFrame() || !ENTRY.equals(url.toString());
             }
         });
         web.addJavascriptInterface(new Bridge(), "WC");

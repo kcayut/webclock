@@ -18,33 +18,64 @@ struct DisplayPrefs {
 };
 
 struct Menu {
-  enum Item { Time, Alarm, Usb, Display, Count };
-  enum Screen { Home, List, Preferences };
+  enum Item { Time, Alarm, Usb, Display, WorldTool, StopwatchTool, TimerTool, ServerDownload, Count };
+  enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
+  enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Settings, PageCount };
+  enum Key { Select, Confirm, Back };
   enum Option { UiLanguage, TimeFormat, DateFormat, AlarmStatus, Reminders, Calendar, Battery, Environment, OptionCount };
 
   Screen screen = Home;
   Item item = Time;
   Option option = UiLanguage;
+  Page page = Clock;
+  bool pages_enabled = false;
+  bool (*tool_key)(Key) = nullptr;
+  Screen preferences_parent = List;
   // The RLCD owns the existing persisted sensor preference.
   bool *environment = nullptr;
 
   bool active() const { return screen != Home; }
-  bool preferences() const { return screen == Preferences; }
-  int row_count() const { return preferences() ? (environment ? int(OptionCount) : int(Battery)) : int(Count); }
-  int selected() const { return preferences() ? int(option) : int(item); }
+  bool handle_tool(Key key) const { return tool_key && tool_key(key); }
+  bool page_by(int step) {
+    if (!pages_enabled) return false;
+    page = static_cast<Page>((page + step + PageCount) % PageCount);
+    return true;
+  }
+  bool preferences() const { return screen == Preferences || screen == CalendarPreferences; }
+  int row_count() const {
+    if (screen == ClockList || screen == CalendarPreferences) return 2;
+    if (preferences()) return environment ? int(OptionCount) : int(Battery);
+    return pages_enabled ? int(Count) : int(WorldTool);
+  }
+  int selected() const {
+    if (screen == ClockList) return item == Display;
+    if (screen == CalendarPreferences) return option - Reminders;
+    return preferences() ? int(option) : int(item);
+  }
   void open() { screen = List; item = Time; }
-  void open_preferences() { screen = Preferences; option = UiLanguage; }
+  void open_page() {
+    if (pages_enabled && page == Clock) { screen = ClockList; item = Time; }
+    else if (pages_enabled && page == Week) { screen = CalendarPreferences; option = Calendar; }
+    else open();
+  }
+  void open_preferences() { preferences_parent = screen; screen = Preferences; option = UiLanguage; }
   void next() {
     int row = (selected() + 1) % row_count();
-    if (preferences()) option = static_cast<Option>(row);
+    if (screen == ClockList) item = row ? Display : Time;
+    else if (screen == CalendarPreferences) option = static_cast<Option>(Reminders + row);
+    else if (preferences()) option = static_cast<Option>(row);
     else item = static_cast<Item>(row);
   }
-  void back() { screen = preferences() ? List : Home; }
+  void back() { screen = screen == Preferences ? preferences_parent : Home; }
   void close() { screen = Home; }
 
   std::string row_label(int row, const DisplayPrefs &p, Language language) const {
     static constexpr Text items[] = {Text::SetTime, Text::DailyAlarm, Text::UsbPair, Text::Display};
-    if (!preferences()) return translate(language, items[row]);
+    if (!preferences()) {
+      if (screen == ClockList && row == 1) row = Display;
+      return row < WorldTool ? translate(language, items[row]) : "";
+    }
+    if (screen == CalendarPreferences) row += Reminders;
     static constexpr Text options[] = {Text::Language, Text::Time, Text::Date, Text::AlarmStatus,
                                        Text::Reminders, Text::Calendar, Text::Battery, Text::Environment};
     std::string label = std::string(translate(language, options[row])) + "  ";

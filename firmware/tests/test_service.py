@@ -15,6 +15,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 import app as clock
 import test_control_api as control
 import test_managed_display as managed
+import test_mobile_api as mobile
 from webclock.services.storage import load_json, save_json
 
 
@@ -55,6 +56,67 @@ class DeskServiceTest(unittest.TestCase):
         self.addCleanup(api.doCleanups)
         api.setUp()
         return api
+
+    def test_mobile_alarm_snapshot_matches_firmware_and_reports_deletion(self):
+        api = self.fixture(mobile.MobileApiTest)
+        group = api.group()
+        device, token = api.join(group['id'])
+        different_device, different_token = api.join(api.group('Other room')['id'])
+        alarm, _ = api.create_alarm(group['id'], rule={'weekdays': [1, 3]}, browser_sound='wake_zh')
+        monday = int(datetime.fromisoformat('2026-10-05T07:30:00+08:00').timestamp())
+        tuesday = monday + 86400
+
+        def download():
+            reply = api.call(api.sync, token=token)
+            self.assertEqual(reply.status_code, 200, reply.json)
+            return reply.json
+
+        def simulated(snapshot, now=monday, **kwargs):
+            return self.firmware(dict(alarm_snapshot=snapshot, now=now, **kwargs))
+
+        snapshot = download()
+        self.assertIsNone(snapshot['report'])
+        self.assertEqual(api.call(api.sync, token=different_token).json['schedules'], [])
+        self.assertNotEqual(device, different_device)
+        result = simulated(snapshot)
+        self.assertTrue(result['ok'] and result['ring'] and result['ready_before_expiry'])
+        self.assertGreater(result['volume'], 0)
+        self.assertFalse(result['lease_at_expiry'] or result['wrong_clock_ready'])
+        self.assertFalse(simulated(snapshot, last_fired=monday)['ring'])
+        self.assertEqual(simulated(snapshot, tuesday)['next'], tuesday + 86400)
+        self.assertEqual(simulated(snapshot, monday + 2 * 86400 + 60)['next'], monday + 7 * 86400)
+        monday_only = dict(snapshot, schedules=[dict(snapshot['schedules'][0], rule={'weekdays': [1]})])
+        self.assertEqual(simulated(monday_only, monday + 60)['next'], monday + 7 * 86400)
+        self.assertFalse(simulated(snapshot, monday + 6)['ring'])
+        self.assertFalse(simulated(dict(snapshot, lease_token='wrong'))['ok'])
+        self.assertFalse(simulated(dict(snapshot, lease=dict(snapshot['lease'], expires_at=2**63 - 1)))['ok'])
+
+        route = api.mobile + '/alarms/' + alarm['schedule']['id']
+        changes = [('browser_sound', 'silent'), ('browser_sound', 'wake_en'),
+                   ('rule', {'dates': ['2026-10-06']}), ('skipped_occurrences', ['2026-10-06T07:30:00+08:00'])]
+        for key, value in changes:
+            edited = api.call(route, 'PATCH', {key: value}, match=alarm['revision'])
+            self.assertEqual(edited.status_code, 200, edited.json)
+            alarm = edited.json
+            result = simulated(download(), tuesday if key == 'skipped_occurrences' else monday)
+            self.assertTrue(result['ok'])
+            if value == 'silent':
+                self.assertEqual(result['volume'], 0)
+            if key in ('rule', 'skipped_occurrences'):
+                self.assertFalse(result['ring'])
+
+        active = download()
+        receipt = dict(revision=active['revision'], lease_token=active['lease_token'], sequence=1, clock_ready=True)
+        self.assertEqual(api.call(api.sync, 'POST', receipt, token).status_code, 200)
+        self.assertEqual(api.call(route, 'DELETE', match=alarm['revision']).status_code, 200)
+        self.assertEqual(api.call(api.sync, 'POST', receipt, token).status_code, 409)
+        removed = download()
+        self.assertEqual(removed['schedules'], [])
+        self.assertFalse(simulated(removed)['ring'])
+        receipt.update(revision=removed['revision'], lease_token=removed['lease_token'], sequence=2)
+        self.assertEqual(api.call(api.sync, 'POST', receipt, token).status_code, 200)
+        delivery = api.call(route + f'/deliveries?device_id={device}').json['deliveries'][0]
+        self.assertEqual((delivery['state'], delivery['desired']), ('applied', False))
 
     def test_offline_journal_replays_and_keeps_newer_edit_after_ack(self):
         api = self.fixture(control.ControlApiTest)
@@ -349,6 +411,19 @@ class DeskServiceTest(unittest.TestCase):
         response = paired.get("/api/v2/device/display", base_url="https://localhost", headers=headers)
         self.assertIn(response.status_code, (401, 403))
         self.assertEqual(self.firmware({"display": response.json, "previous_display": payload, "scoped": True}), empty)
+
+    def test_week_rows_require_consecutive_dates_and_clear_with_lease(self):
+        now = 1796148000000
+        week = [dict(date=f'2026-12-{day:02d}', text='', count=0) for day in range(2, 9)]
+        week[2].update(text='09:30 早會', count=2)
+        payload = dict(events=[], calendar_week=week, schema_version=3, server_timestamp=now,
+                       lease=dict(issued_at=now, expires_at=now + 300000))
+        self.assertEqual(self.firmware(dict(display=payload, scoped=True))['week'][2],
+                         dict(text='09:30 早會', count=2))
+        invalid_week = dict(payload, calendar_week=week[:-1] + [dict(week[-1], date='2026-12-09')])
+        self.assertNotIn('week', self.firmware(dict(display=invalid_week, scoped=True)))
+        expired = dict(payload, lease=dict(issued_at=now, expires_at=now))
+        self.assertNotIn('week', self.firmware(dict(display=expired, scoped=True)))
 
 
 if __name__ == "__main__":

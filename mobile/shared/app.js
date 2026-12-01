@@ -2,6 +2,8 @@
 (() => {
     const M = ClockSync;
     const T = ClockTools;
+    const serverDownloads = 'https://github.com/kcayut/webclock/releases/latest';
+    const serverSource = 'https://github.com/kcayut/webclock/blob/main/doc/development/source-installation.md#source-install';
     const app = document.getElementById('app');
     const ios = !!window.webkit?.messageHandlers?.WC;
     document.body.classList.toggle('ios', ios);
@@ -446,7 +448,11 @@
                 '<label>網址<input name="url" type="url" placeholder="https://clock.example.com" required value="' +
                 safe(state.profile?.url) + '"' + (state.profile ? ' readonly' : '') + '></label>' +
                 '<label>帳號<input name="username" autocomplete="username"></label><label>密碼<input name="password" type="password" autocomplete="current-password"></label>' +
-                '<p class="meta">自用模式可留空帳號與密碼。</p><button type="submit" class="primary">連結伺服器</button></form>' : '') + '</div>' +
+                '<p class="meta">自用模式可留空帳號與密碼。</p><button type="submit" class="primary">連結伺服器</button></form>' +
+                '<div class="server-download"><div><p class="meta">' + '還沒有管理伺服器？請從 GitHub 安裝 WebClock Server 1.8.2 以上版本。' + '</p>' +
+                '<a class="link" href="' + serverDownloads + '">' + '前往 GitHub 下載' + '</a>' +
+                '<a class="link" href="' + serverSource + '">' + '原始碼安裝' + '</a></div>' +
+                '<img src="server-download.png" width="123" height="123" alt="' + 'WebClock Server 下載頁 QR Code' + '"></div>' : '') + '</div>' +
             (connected() ? '<form class="panel targets" data-form="defaults"><h2>新鬧鐘的預設響鈴位置</h2>' +
                 targetInputs(defaults(), true) + '<button class="link" type="submit">儲存預設</button></form>' : '') +
             '<div class="panel"><h2>手機鬧鐘權限</h2>' + button('檢查系統權限', 'permission') + '</div>';

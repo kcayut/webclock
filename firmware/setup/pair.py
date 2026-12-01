@@ -120,7 +120,7 @@ def command(port, message, expected):
             if value == expected or value.startswith(expected + " "):
                 return value
             raise ValueError("桌鐘未接受設定：" + value)
-    raise ValueError("桌鐘未回應。請關閉其他序列工具，按 ● 進入選單、用 ＋ 選「USB 配對」後重試。")
+    raise ValueError("桌鐘未回應。請關閉其他序列工具，在桌鐘選單開啟「USB 配對」後重試。")
 
 
 def run():
@@ -139,7 +139,7 @@ def run():
         port.port = choice
         port.dtr = port.rts = False
         port.open()
-        input("回到桌鐘主畫面，按 ● 進入選單，用 ＋ 選「USB 配對」，看到「USB 配對」後按 Enter。")
+        input("在桌鐘按 ● 開啟選單（七頁版 RLCD 先翻到「全部設定」），選「USB 配對」並按 ●，再按 Enter。")
         ready = command(port, b"WCD1 HELLO", "READY")
         mac = ready.removeprefix("READY ")
         if not re.fullmatch("[0-9a-fA-F]{12}",mac):

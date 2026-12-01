@@ -31,6 +31,9 @@ int main() {
   assert(due(1441, 0, 1, 0, 101, 100)); // same day, reprogrammed for a later time
   saved = 1440; // midnight Taipei
   const int midnight = 1440 * 20000 - 480;
+  assert(next_daily_alarm(0, 0, midnight * 60LL) == 0);
+  assert(next_daily_alarm(saved, 0, midnight * 60LL) == midnight * 60LL);
+  assert(next_daily_alarm(saved, midnight, midnight * 60LL - 1) == (midnight + 1440) * 60LL);
   edit.begin(saved, skip, midnight - 1);
   edit.select();
   assert(edit.action == Editor::Skip && edit.target == midnight);
@@ -94,11 +97,33 @@ int main() {
 
   Menu nav;
   assert(!nav.active() && nav.item == Menu::Time);
+  assert(!nav.page_by(1) && nav.page == Menu::Clock);
+  nav.pages_enabled = true;
+  assert(nav.page_by(-1) && nav.page == Menu::Settings);
+  assert(nav.page_by(1) && nav.page == Menu::Clock);
+  nav.open_page();
+  assert(nav.screen == Menu::ClockList && nav.row_count() == 2 && nav.item == Menu::Time);
+  nav.next();
+  assert(nav.item == Menu::Display);
+  nav.open_preferences();
+  nav.back();
+  assert(nav.screen == Menu::ClockList);
+  nav.back();
+  assert(nav.page_by(1) && nav.page == Menu::NextAlarms);
+  assert(nav.page_by(1) && nav.page == Menu::Week);
+  nav.open_page();
+  assert(nav.preferences() && nav.option == Menu::Calendar && nav.row_count() == 2);
+  nav.next();
+  assert(nav.option == Menu::Reminders);
+  nav.back();
+  assert(!nav.active() && nav.page == Menu::Week);
+  assert(nav.page_by(-1) && nav.page == Menu::NextAlarms);
   nav.open();
-  assert(nav.active() && nav.item == Menu::Time);
+  assert(nav.active() && nav.item == Menu::Time && nav.row_count() == 8);
   nav.next(); assert(nav.item == Menu::Alarm);
   nav.next(); assert(nav.item == Menu::Usb);
   nav.next(); assert(nav.item == Menu::Display);
+  assert(nav.page == Menu::NextAlarms);
   DisplayPrefs prefs;
   assert(prefs.hour(0) == 0 && prefs.alarms && prefs.reminders && prefs.calendar);
   static_assert(sizeof(DisplayPrefs) == 6, "Preserve existing display preferences on firmware updates");
@@ -129,8 +154,17 @@ int main() {
   nav.next(); assert(nav.row_label(nav.selected(), prefs, Language::TraditionalChinese) == "溫濕度  隱藏");
   nav.change(prefs, lang); assert(environment);
   nav.back(); assert(!nav.preferences() && nav.item == Menu::Display);
+  nav.next(); assert(nav.item == Menu::WorldTool);
+  nav.next(); assert(nav.item == Menu::StopwatchTool);
+  nav.next(); assert(nav.item == Menu::TimerTool);
+  nav.next(); assert(nav.item == Menu::ServerDownload);
   nav.next(); assert(nav.item == Menu::Time);
   nav.back(); assert(!nav.active());
+  Menu legacy;
+  legacy.open_page();
+  assert(legacy.screen == Menu::List && legacy.row_count() == 4);
+  legacy.item = Menu::Display;
+  legacy.next(); assert(legacy.item == Menu::Time);
 
   RingCancel ring;
   assert(!ring.open && ring.choice == RingCancel::Cancel);

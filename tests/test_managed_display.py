@@ -1,5 +1,5 @@
 """Two authenticated browsers must never share private display data or ETags."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import tempfile
 import unittest
@@ -131,6 +131,39 @@ class ManagedDisplayTest(unittest.TestCase):
         ])
         self.assertEqual(self.get(client_a, 'browser-alarms').json['enabled_ids'], ['group-target'])
         self.assertEqual(self.get(client_b, 'browser-alarms').json['enabled_ids'], ['device-target'])
+
+    def test_week_is_opt_in_and_includes_only_assigned_calendar_days(self):
+        client_a, _ = self.device(self.group('Week A', content={'calendar_source_ids': ['a']}))
+        client_b, _ = self.device(self.group('Week B', content={'calendar_source_ids': ['b']}))
+        settings_file = self.root / 'calendar.json'
+        settings = clock.load_json(settings_file, {})
+        settings['calendar_targets'] = [dict(source_id='a', uid='second', scope='series', display_window={'mode': 'day'})]
+        clock.save_json(settings_file, settings)
+        day = self.instant.replace(day=6, hour=10)
+        events = [
+            clock.calendar_event('a', 'first', 'Private A', day, day + timedelta(days=1), False, self.instant),
+            clock.calendar_event('a', 'second', 'Second A', day + timedelta(hours=1), day + timedelta(hours=2),
+                                 False, self.instant),
+            clock.calendar_event('b', 'first', 'Private B', day, day + timedelta(hours=1), False, self.instant),
+        ]
+
+        def lookup(start, end, source_ids):
+            return [event for event in events if event['source_id'] in source_ids
+                    and clock.calendar_event_overlaps(event, start, end)]
+
+        with patch.object(clock, 'get_calendar_events', side_effect=lookup):
+            normal = self.get(client_a)
+            a = self.get(client_a, 'display?week=1', headers={'If-None-Match': normal.headers['ETag']})
+            b = self.get(client_b, 'display?week=1')
+        self.assertNotIn('calendar_week', normal.json)
+        self.assertNotIn('Second A', normal.get_data(as_text=True))
+        self.assertEqual(a.status_code, 200)
+        self.assertEqual(len(a.json['calendar_week']), 7)
+        self.assertEqual(a.json['calendar_week'][1], {'date': '2026-10-06', 'text': '10:00 Private A', 'count': 2})
+        self.assertEqual(a.json['calendar_week'][2], {'date': '2026-10-07', 'text': 'Private A', 'count': 1})
+        self.assertEqual(b.json['calendar_week'][1]['text'], '10:00 Private B')
+        self.assertNotIn('Private B', a.get_data(as_text=True))
+        self.assertNotIn('Private A', b.get_data(as_text=True))
 
     def test_management_schedule_device_targets_require_existing_devices(self):
         group = self.group('A')

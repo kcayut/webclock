@@ -250,8 +250,21 @@ bool sync_daily(DeskAck &ack, const std::string &device, std::string &item_id, i
   return true;
 }
 
+struct CalendarDay {
+  int32_t day{0};
+  std::string text;
+  unsigned count{0};
+
+  bool operator==(const CalendarDay &other) const {
+    return day == other.day && text == other.text && count == other.count;
+  }
+};
+
 struct DeskTicker {
   std::string all, reminders, calendar;
+  std::array<CalendarDay, 7> week{};
+
+  bool has_content() const { return !all.empty() || week.front().day; }
 
   const std::string &line(bool show_reminders, bool show_calendar) const {
     if (show_reminders && show_calendar) return all;
@@ -262,7 +275,7 @@ struct DeskTicker {
   }
 
   bool operator==(const DeskTicker &other) const {
-    return all == other.all && reminders == other.reminders && calendar == other.calendar;
+    return all == other.all && reminders == other.reminders && calendar == other.calendar && week == other.week;
   }
 };
 
@@ -304,6 +317,22 @@ inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &t
     if (event["kind"] == "reminder") append(ticker.reminders, entry, reminders_truncated);
     else if (event["kind"] == "calendar") append(ticker.calendar, entry, calendar_truncated);
     if (all_truncated && reminders_truncated && calendar_truncated) break;
+  }
+  auto days = doc["calendar_week"].as<JsonArrayConst>();
+  if (days.size() == ticker.week.size()) {
+    std::array<CalendarDay, 7> week{};
+    size_t index = 0;
+    for (JsonObjectConst entry : days) {
+      auto &day = week[index];
+      auto label = entry["text"].as<JsonString>();
+      if (!parse_date(entry["date"].as<std::string>(), day.day) ||
+          (index && day.day != week[index - 1].day + 1) ||
+          label.isNull() || label.size() > 262 || !entry["count"].is<unsigned>()) break;
+      day.text = label.c_str();
+      day.count = entry["count"].as<unsigned>();
+      ++index;
+    }
+    if (index == week.size()) ticker.week = std::move(week);
   }
   return duration;
 }

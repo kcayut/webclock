@@ -1,0 +1,218 @@
+#pragma once
+
+#include "menu.h"
+#include <array>
+#include <chrono>
+
+namespace rlcd_tools {
+
+using deskclock::Language;
+using deskclock::Menu;
+
+inline const char *localized(Language lang, const char *english, const char *chinese, const char *japanese) {
+  return lang == Language::TraditionalChinese ? chinese : lang == Language::Japanese ? japanese : english;
+}
+
+struct City {
+  const char *english, *chinese, *japanese;
+  int offset;
+  enum Season { Fixed, Europe, NorthAmerica } season = Fixed;
+
+  const char *name(Language lang) const { return localized(lang, english, chinese, japanese); }
+
+  int utc_offset(int64_t utc) const {
+    using namespace std::chrono;
+    if (season == Fixed) return offset;
+    const sys_seconds instant{seconds{utc}};
+    const auto year = year_month_day{floor<days>(instant)}.year();
+    if (season == Europe) {
+      const auto start = sys_days{year / March / Sunday[last]} + hours{1};
+      const auto end = sys_days{year / October / Sunday[last]} + hours{1};
+      return offset + (instant >= start && instant < end);
+    }
+    const auto start = sys_days{year / March / Sunday[2]} + hours{2 - offset};
+    const auto end = sys_days{year / November / Sunday[1]} + hours{1 - offset};
+    return offset + (instant >= start && instant < end);
+  }
+};
+
+// City indices are saved in preferences. Append new cities without reordering this table.
+// shortcut: bundled DST rules for these cities, replace with time-zone updates if rules change.
+inline constexpr std::array cities{
+    City{"Taipei", "台北", "台北", 8}, City{"Tokyo", "東京", "東京", 9},
+    City{"Seoul", "首爾", "ソウル", 9}, City{"Singapore", "新加坡", "シンガポール", 8},
+    City{"London", "倫敦", "ロンドン", 0, City::Europe},
+    City{"Paris", "巴黎", "パリ", 1, City::Europe},
+    City{"New York", "紐約", "ニューヨーク", -5, City::NorthAmerica},
+    City{"Los Angeles", "洛杉磯", "ロサンゼルス", -8, City::NorthAmerica},
+    City{"UTC", "UTC", "UTC", 0}};
+
+struct Prefs {
+  static constexpr int MaxDuration = 5999;
+  std::array<uint8_t, 3> city_indices{1, 4, 6};
+  uint16_t duration_seconds = 300;
+
+  uint8_t city_index(size_t slot) const {
+    return city_indices[slot] < cities.size() ? city_indices[slot] : Prefs{}.city_indices[slot];
+  }
+  int duration() const {
+    return duration_seconds && duration_seconds <= MaxDuration ? duration_seconds : 300;
+  }
+};
+
+struct Stopwatch {
+  uint64_t saved = 0, started = 0;
+  bool running = false;
+
+  uint64_t elapsed(uint64_t now) const { return saved + (running ? now - started : 0); }
+  void toggle(uint64_t now) {
+    if (running) saved = elapsed(now);
+    else started = now;
+    running = !running;
+  }
+};
+
+struct Countdown {
+  enum Phase { Ready, Running, Paused, Finished };
+  Phase phase = Ready;
+  uint64_t remaining = 0, started = 0;
+
+  uint64_t left(uint64_t now) const {
+    if (phase != Running) return remaining;
+    const auto elapsed = now - started;
+    return elapsed < remaining ? remaining - elapsed : 0;
+  }
+  int seconds(uint64_t now, int duration) const {
+    return phase == Ready ? duration : static_cast<int>((left(now) + 999) / 1000);
+  }
+  void toggle(uint64_t now, int duration) {
+    if (phase == Running) {
+      if (const auto value = left(now)) { remaining = value; phase = Paused; }
+      return;
+    }
+    if (phase != Paused) remaining = duration * 1000;
+    started = now;
+    phase = Running;
+  }
+  bool finish(uint64_t now) {
+    if (phase != Running || left(now)) return false;
+    remaining = 0;
+    phase = Finished;
+    return true;
+  }
+};
+
+inline const char *title(Menu::Page page, Language lang) {
+  switch (page) {
+    case Menu::World: return localized(lang, "World clock", "世界時鐘", "世界時計");
+    case Menu::Stopwatch: return localized(lang, "Stopwatch", "碼表", "ストップウォッチ");
+    case Menu::Timer: return localized(lang, "Timer", "倒數計時", "タイマー");
+    default: return localized(lang, "All settings", "全部設定", "すべての設定");
+  }
+}
+
+inline const char *server_download_title(Language lang) {
+  return localized(lang, "Download WebClock Server", "下載 WebClock Server", "WebClock Server 入手");
+}
+
+struct Tools {
+  enum Screen { Closed, Actions, PickCity, EditDuration, GetServer };
+  Screen screen = Closed;
+  Menu::Page page = Menu::World;
+  uint8_t row = 0, field = 0, selected_city = 0;
+  int duration_draft = 0;
+  bool timer_alert = false;
+  uint32_t alert_started = 0;
+  Stopwatch stopwatch;
+  Countdown timer;
+
+  unsigned row_count() const {
+    if (page == Menu::World) return 3;
+    return page == Menu::Timer && (timer.phase == Countdown::Ready || timer.phase == Countdown::Finished) ? 3 : 2;
+  }
+  const char *action_label(unsigned index, const Prefs &prefs, Language lang) const {
+    if (page == Menu::World) return cities[prefs.city_index(index)].name(lang);
+    if (index == 1) return localized(lang, "Reset", "重設", "リセット");
+    if (index == 2) return localized(lang, "Set duration", "設定時間", "時間設定");
+    const bool running = page == Menu::Stopwatch ? stopwatch.running : timer.phase == Countdown::Running;
+    const bool paused = page == Menu::Stopwatch ? stopwatch.saved > 0 : timer.phase == Countdown::Paused;
+    if (running) return localized(lang, "Pause", "暫停", "一時停止");
+    if (paused) return localized(lang, "Resume", "繼續", "再開");
+    return localized(lang, "Start", "開始", "開始");
+  }
+
+  bool key(const Menu &menu, Menu::Key key, uint64_t now, Prefs &prefs) {
+    if (screen == Closed) {
+      if (key != Menu::Confirm) return false;
+      if (menu.screen == Menu::List && menu.item == Menu::ServerDownload) {
+        screen = GetServer;
+        return true;
+      }
+      if (!menu.active() && menu.page >= Menu::World && menu.page <= Menu::Timer) page = menu.page;
+      else if (menu.screen == Menu::List && menu.item >= Menu::WorldTool && menu.item <= Menu::TimerTool)
+        page = static_cast<Menu::Page>(Menu::World + (menu.item - Menu::WorldTool));
+      else return false;
+      screen = Actions;
+      row = 0;
+      return true;
+    }
+
+    if (screen == GetServer) {
+      if (key == Menu::Back) screen = Closed;
+      return true;
+    }
+    if (key == Menu::Back) {
+      screen = screen == Actions ? Closed : Actions;
+      return true;
+    }
+    if (screen == PickCity) {
+      if (key == Menu::Confirm) {
+        prefs.city_indices[row] = selected_city;
+        screen = Actions;
+      } else {
+        bool duplicate;
+        do {
+          selected_city = (selected_city + 1) % cities.size();
+          duplicate = false;
+          for (size_t slot = 0; slot < prefs.city_indices.size(); ++slot)
+            duplicate |= slot != row && prefs.city_index(slot) == selected_city;
+        } while (duplicate);
+      }
+    } else if (screen == EditDuration) {
+      if (key == Menu::Select) {
+        constexpr int places[] = {600, 60, 10, 1};
+        const int place = places[field], base = field == 2 ? 6 : 10;
+        duration_draft += ((duration_draft / place + 1) % base == 0 ? 1 - base : 1) * place;
+      } else if (field < 3) {
+        ++field;
+      } else if (duration_draft > 0) {
+        prefs.duration_seconds = duration_draft;
+        timer = {};
+        screen = Actions;
+        row = 0;
+      }
+    } else if (key == Menu::Select) {
+      row = (row + 1) % row_count();
+    } else if (page == Menu::World) {
+      selected_city = prefs.city_index(row);
+      screen = PickCity;
+    } else if (row == 2) {
+      duration_draft = prefs.duration();
+      field = 0;
+      screen = EditDuration;
+    } else {
+      if (page == Menu::Stopwatch) {
+        if (row == 0) stopwatch.toggle(now);
+        else stopwatch = {};
+      } else {
+        if (row == 0) timer.toggle(now, prefs.duration());
+        else timer = {};
+      }
+      screen = Closed;
+    }
+    return true;
+  }
+};
+
+inline Tools tools;
+}  // namespace rlcd_tools

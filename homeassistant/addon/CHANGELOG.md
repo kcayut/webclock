@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.2
+
+- Server 支援手機 App 管理與已配對的 RLCD 桌鐘鬧鐘派送。
+- Server、App、HACS 整合與卡片同步至 1.8.2。
+
 ## 1.8.1
 
 - Server、App、HACS 整合與卡片同步至 1.8.1。

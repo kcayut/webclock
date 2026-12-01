@@ -22,7 +22,26 @@ int main() {
   assert(subscribe_legacy_schedules(false, false));
   const auto input = read_json();
   JsonDocument output;
-  if (input["display"].is<JsonObjectConst>()) {
+  if (input["alarm_snapshot"].is<JsonObjectConst>()) {
+    Snapshot snapshot;
+    AlarmLease lease;
+    lease.started = UINT32_MAX - 150;
+    lease.received = lease.started + 100;
+    const auto doc = input["alarm_snapshot"].as<JsonObjectConst>();
+    const bool ok = decode_managed_alarms(doc, snapshot, lease);
+    output["ok"] = ok;
+    if (ok) {
+      const int64_t now = input["now"].as<int64_t>();
+      const auto ring = due(snapshot, now, input["last_fired"].as<int64_t>());
+      output["lease_at_expiry"] = lease.active(lease.started + lease.duration);
+      output["ready_before_expiry"] = lease.clock_ready(lease.started + lease.duration - 1,
+                                                        lease.server_ms / 1000 + lease.duration / 1000 - 1);
+      output["wrong_clock_ready"] = lease.clock_ready(lease.received, lease.server_ms / 1000 - 60);
+      output["ring"] = ring.due;
+      output["volume"] = ring.volume;
+      output["next"] = next_alarm(snapshot, now);
+    }
+  } else if (input["display"].is<JsonObjectConst>()) {
     JsonDocument display(input["display"]);
     DeskTicker ticker;
     const bool scoped = input["scoped"].as<bool>();
@@ -33,6 +52,14 @@ int main() {
     output["reminders"] = ticker.line(true, false);
     output["calendar"] = ticker.line(false, true);
     output["disabled"] = ticker.line(false, false);
+    if (ticker.week.front().day) {
+      auto week = output["week"].to<JsonArray>();
+      for (const auto &day : ticker.week) {
+        JsonObject entry = week.add<JsonObject>();
+        entry["text"] = day.text;
+        entry["count"] = day.count;
+      }
+    }
   } else {
     DeskAlarm alarm;
     alarm.value = input["value"];

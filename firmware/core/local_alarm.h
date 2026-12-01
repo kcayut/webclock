@@ -3,6 +3,15 @@
 #include <cstdint>
 
 namespace deskclock {
+inline int64_t next_daily_alarm(int value, int skip, int64_t now) {
+  if (value < 1440 || value >= 2880 || now <= 0) return 0;
+  const auto midnight = (now + 28800) / 86400 * 86400 - 28800;
+  auto next = midnight + (value % 1440) * 60;
+  if (next < now) next += 86400;
+  if (next / 60 == skip) next += 86400;
+  return next;
+}
+
 // Values 0..1439 retain the time even while disabled. Add 1440 to enable.
 struct Editor {
   enum Field { Clock, Enabled, Hour, Tens, Units } field = Clock;

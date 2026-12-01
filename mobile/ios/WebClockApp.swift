@@ -36,6 +36,10 @@ struct ClockView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var web: WKWebView?
         var entry: URL?
+        private let serverPages: Set<String> = [
+            "https://github.com/kcayut/webclock/releases/latest",
+            "https://github.com/kcayut/webclock/blob/main/doc/development/source-installation.md#source-install"
+        ]
 
         override init() {
             super.init()
@@ -49,6 +53,12 @@ struct ClockView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+               let url = action.request.url, serverPages.contains(url.absoluteString) {
+                decisionHandler(.cancel)
+                UIApplication.shared.open(url)
+                return
+            }
             let sameEntry = action.targetFrame?.isMainFrame == true && action.request.url == entry
             decisionHandler(sameEntry ? .allow : .cancel)
         }

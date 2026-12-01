@@ -147,9 +147,12 @@ binary_sensor:
             deskclock::editor.select();
           } else if (clock.field != deskclock::ManualClock::Idle) {
             clock.select();
+          } else if (deskclock::menu.handle_tool(deskclock::Menu::Select)) {
+            id(dirty) = true;
+            return;
           } else if (deskclock::menu.active()) {
             deskclock::menu.next();
-          } else {
+          } else if (!deskclock::menu.page_by(1)) {
             return;
           }
           id(dirty) = true;
@@ -201,10 +204,14 @@ binary_sensor:
             } else {
               deskclock::editor = draft;
             }
+          } else if (deskclock::menu.handle_tool(deskclock::Menu::Confirm)) {
+            id(dirty) = true;
+            return;
           } else if (deskclock::menu.preferences()) {
             deskclock::menu.change(id(display_options), id(ui_language));
-          } else if (deskclock::menu.active()) {
-            switch (deskclock::menu.item) {
+          } else if (deskclock::menu.active() ||
+                     (deskclock::menu.pages_enabled && deskclock::menu.page == deskclock::Menu::NextAlarms)) {
+            switch (deskclock::menu.active() ? deskclock::menu.item : deskclock::Menu::Alarm) {
               case deskclock::Menu::Time:
                 if (const auto t = id(wall).now(); t.is_valid())
                   clock = {deskclock::ManualClock::Year, t.year, t.month, t.day_of_month, t.hour, t.minute};
@@ -227,7 +234,7 @@ binary_sensor:
                 break;
             }
           } else {
-            deskclock::menu.open();
+            deskclock::menu.open_page();
           }
           id(dirty) = true;
   - platform: gpio
@@ -255,8 +262,12 @@ binary_sensor:
             id(service_clock).clear_desk_save_error();
             deskclock::editor.cancel();
             id(dirty) = true;
+          } else if (deskclock::menu.handle_tool(deskclock::Menu::Back)) {
+            id(dirty) = true;
           } else if (deskclock::menu.active()) {
             deskclock::menu.back();
+            id(dirty) = true;
+          } else if (deskclock::menu.page_by(-1)) {
             id(dirty) = true;
           }
       - script.execute: mix_audio

@@ -20,7 +20,9 @@ export WEBCLOCK_DESK_OTA_PASSWORD WEBCLOCK_DESK_AP_PASSWORD
 firmware/.venv/bin/esphome run firmware/rlcd-clock/clock.yaml --device /dev/cu.REPLACE_WITH_USB_PORT
 ```
 
-首次開機使用英文。主畫面按 ● 進入選單，選 **Set time** 與 **Daily alarm** 即可離線設定時間與鬧鐘；要換語言，進入 **Display settings → Language**。連線時透過 `WebClock-Setup` 或 USB 配網，依[RLCD 使用手冊](使用手冊.md#配網與-usb-配對)進行 USB 配對。後續 OTA 使用相同密碼與 YAML，將 USB 埠換成桌鐘的區網 IP。
+首次開機使用英文。時鐘頁按 ● 可選 **Set time** 校時，或進入 **Display settings → Language** 更換語言。按 ＋ 翻到鬧鐘頁，再按 ● 設定每日鬧鐘。[七個頁面的操作](使用手冊.md#切換頁面)
+
+連線時透過 `WebClock-Setup` 或 USB 配網，依[RLCD 使用手冊](使用手冊.md#配網與-usb-配對)進行 USB 配對。後續 OTA 使用相同密碼與 YAML，將 USB 埠換成桌鐘的區網 IP。
 
 ## 操作與音樂
 

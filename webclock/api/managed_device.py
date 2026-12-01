@@ -229,7 +229,7 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
         if not g.device_bearer_authenticated:
             raise AccessError('A device Bearer credential is required', 401, 'device_authentication_required')
         with storage_lock:
-            identity = g.device_identity
+            identity = access_provider().authenticate(g.device_token, owner())
             device_id = identity['device_id']
             devices = device_provider()
             snapshot = alarm_snapshot_provider(identity)

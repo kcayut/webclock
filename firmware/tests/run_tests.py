@@ -37,10 +37,14 @@ with tempfile.TemporaryDirectory(prefix="webclock-firmware-test-") as folder:
     temp = Path(folder)
     fixture = temp / "fixture.json"
     fixture.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
-    for name in ("test_alarm_core", "test_sync_codec"):
-        binary = temp / name
-        subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+    tests = [(ROOT / "tests" / "test_alarm_core.cpp", "c++17"),
+             (ROOT / "tests" / "test_sync_codec.cpp", "c++17"),
+             (ROOT / "tests" / "test_clock.cpp", "c++20"),
+             (ROOT / "rlcd-clock" / "test_clock_tools.cpp", "c++20")]
+    for source, standard in tests:
+        binary = temp / source.stem
+        subprocess.run([compiler, f"-std={standard}", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                         "-I", str(ROOT / "components" / "webclock"), "-I", str(include),
-                        str(ROOT / "tests" / (name + ".cpp")), "-o", str(binary)], check=True)
-        subprocess.run([str(binary), str(fixture)] if name == "test_sync_codec" else [str(binary)], check=True)
-print("PASS: alarm engine and schema-2 codec; physical hardware not tested")
+                        "-I", str(ROOT / "core"), str(source), "-o", str(binary)], check=True)
+        subprocess.run([str(binary), str(fixture)] if source.stem == "test_sync_codec" else [str(binary)], check=True)
+print("PASS: alarm engine, schema-2 codec, desk controls and RLCD clock tools; physical hardware not tested")

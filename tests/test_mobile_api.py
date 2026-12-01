@@ -203,3 +203,15 @@ class MobileApiTest(unittest.TestCase):
         self.assertEqual(self.call(self.sync, 'POST', dict(ready, sequence=3, revision=after['revision'],
                                     lease_token=after['lease_token']), token).status_code, 200)
         self.assertEqual(self.call(deliveries).json['deliveries'][0]['state'], 'applied')
+
+    def test_device_snapshot_keeps_supported_alarms_when_over_capacity(self):
+        group = self.group()
+        _, token = self.join(group['id'])
+        rows = [dict(id=f'alarm-{n:02d}', name=f'Alarm {n}', time='07:30', enabled=n != 0,
+                     targets=dict(group_ids=[group['id']], device_ids=[])) for n in range(65)]
+        clock.save_json(Path(clock.SETTINGS_FILE).parent / 'schedules.json', rows)
+        response = self.call(self.sync, token=token)
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(len(response.json['schedules']), 64)
+        self.assertEqual(response.json['unsupported_schedule_ids'], ['alarm-00'])
+        self.assertTrue(all(row['enabled'] for row in response.json['schedules']))

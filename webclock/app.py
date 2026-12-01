@@ -1207,11 +1207,11 @@ def calendar_selected_occurrence(target, settings, zone, strict=False):
             source_ids=[target['source_id']], strict=strict) if calendar_target_matches(event, target)]
 
 
-def calendar_display_events(now, settings, whole_sources=None, targets=None, exclusions=None):
+def calendar_display_events(now, settings, whole_sources=None, targets=None, exclusions=None, *, range_days=1):
     """Apply selection and display windows after fetching raw alarm-compatible events."""
     rules = settings.get('calendar_targets', [])
     native_source = not any(row['id'] == NATIVE_CALENDAR_SOURCE for row in settings['sources'])
-    if whole_sources is None and not rules:
+    if whole_sources is None and not rules and range_days == 1:
         return get_calendar_events()  # Preserve legacy whole-source and multi-day display.
     whole = set(whole_sources if whole_sources is not None else
                 [source['id'] for source in settings['sources'] if source['display_enabled']])
@@ -1220,7 +1220,11 @@ def calendar_display_events(now, settings, whole_sources=None, targets=None, exc
     if not sources:
         return []
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + timedelta(days=1)
+    end = start + timedelta(days=range_days)
+    # Paired devices can preview their assigned calendars for the requested week.
+    is_week_preview = range_days > 1 and whole_sources is not None
+    visible_from = int((start if is_week_preview else now).timestamp() * 1000)
+    visible_until = int(end.timestamp() * 1000) if is_week_preview else visible_from + 1
     events = get_calendar_events(start=start, end=end, source_ids=sources)
     native = {row['id']: row for row in native_event_rows() if row['enabled']} if NATIVE_CALENDAR_SOURCE in sources else {}
     # Native windows can begin long before (or after) the event itself.
@@ -1260,7 +1264,7 @@ def calendar_display_events(now, settings, whole_sources=None, targets=None, exc
             rule, rule_zone = event_target(row), ZoneInfo(row['timezone'])
         if rule:
             first, last = display_bounds(event, rule, rule_zone)
-            if not first <= int(now.timestamp() * 1000) < last:
+            if first >= visible_until or last <= visible_from:
                 continue
         elif (event.get('source_id'), event.get('uid'), event.get('recurrence_id', '')) not in base_keys:
             continue
@@ -1269,6 +1273,26 @@ def calendar_display_events(now, settings, whole_sources=None, targets=None, exc
         event['time'] = '' if event.get('all_day') or begins.date() < now.date() else begins.strftime('%H:%M')
         visible.append(event)
     return sorted(visible, key=lambda event: (event['starts_at'], event['source_id'], event['uid']))
+
+
+def desk_calendar_week(now, settings, content=None):
+    now = now.astimezone(TAIPEI)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    assignments = () if content is None else (content['calendar_source_ids'],
+        content.get('calendar_targets', []), content.get('calendar_exclusions', []))
+    events = calendar_display_events(now, settings, *assignments, range_days=7)
+    days = []
+    for offset in range(7):
+        day = start + timedelta(days=offset)
+        matches = [event for event in events if calendar_event_overlaps(event, day, day + timedelta(days=1))]
+        entry = ''
+        if matches:
+            first = matches[0]
+            begins = datetime.fromtimestamp(first['starts_at'] / 1000, TAIPEI)
+            prefix = begins.strftime('%H:%M ') if not first['all_day'] and begins >= day else ''
+            entry = prefix + ' '.join(first['text'].split())[:64]
+        days.append({'date': day.date().isoformat(), 'text': entry, 'count': len(matches)})
+    return days
 
 
 @app.route('/api/calendar/display-items')
@@ -1424,6 +1448,8 @@ def status():
     payload = display_snapshot(now, notes, read_legacy_schedules(content_directory()),
                                calendar_display_events(now, calendar_settings), get_calendar_events,
                                event_kinds=request.headers.get('X-WebClock-Event-Kinds') == '1')
+    if request.args.get('week') == '1':
+        payload['calendar_week'] = desk_calendar_week(now, calendar_settings)
     settings = dict(active_settings())
     # The 1.6.0 updater compares the whole settings object during health checks.
     for key in ('alarm_flash', 'alarm_vibration'):
@@ -1588,12 +1614,15 @@ def managed_display(identity):
     group, notes, schedules, source_revision = managed_content(identity)
     settings = group['effective_settings']
     now = datetime.now(timezone(timedelta(hours=settings['timezone_offset'])))
-    calendar = calendar_display_events(now, load_calendar_settings(),
+    calendar_settings = load_calendar_settings()
+    calendar = calendar_display_events(now, calendar_settings,
                                        group['content']['calendar_source_ids'],
                                        group['content'].get('calendar_targets', []),
                                        group['content'].get('calendar_exclusions', []))
     payload = display_snapshot(now, notes, schedules, calendar, managed_calendar_events,
                                event_kinds=request.headers.get('X-WebClock-Event-Kinds') == '1')
+    if request.args.get('week') == '1':
+        payload['calendar_week'] = desk_calendar_week(now, calendar_settings, group['content'])
     payload['settings'] = settings
     response = managed_response(identity, group, notes, schedules, source_revision, payload)
     response.vary.add('X-WebClock-Event-Kinds')
@@ -1610,13 +1639,20 @@ def managed_alarms(identity):
 def managed_alarm_snapshot(identity):
     _, _, rows, _ = managed_content(identity)
     schedules, unsupported = [], []
+    bytes_left = 128 * 1024  # Device HTTP buffer also carries revisions, receipts and unsupported IDs.
     fields = ('id', 'name', 'time', 'rule', 'enabled', 'skipped_occurrences', 'browser_sound', 'browser_volume')
-    for row in rows:
+    for row in sorted(rows, key=lambda item: (not item['enabled'], item['id'])):
         if (row.get('calendar_link') or row['skip_holidays'] or row.get('custom_sound')
                 or set(row['rule']) - {'weekdays', 'dates'}):
             unsupported.append(row['id'])
-        else:
-            schedules.append({key: row[key] for key in fields})
+            continue
+        item = {key: row[key] for key in fields}
+        size = len(json.dumps(item, ensure_ascii=True)) + 1
+        if len(schedules) >= 64 or size > bytes_left:
+            unsupported.append(row['id'])
+            continue
+        schedules.append(item)
+        bytes_left -= size
     schedules.sort(key=lambda row: row['id'])
     unsupported.sort()
     state = auth_service().state()
