@@ -1,0 +1,445 @@
+<section id="wc-alarm-preview" lang="zh-Hant" aria-label="WebClock Android 與 iOS 鬧鐘原型">
+  <header class="wc-preview-header">
+    <h2>WebClock 行動鬧鐘</h2>
+    <p>Android 與 iOS · 互動原型</p>
+  </header>
+  <div class="wc-stage viz-dotted-background">
+    <section class="wc-platform wc-android" aria-label="Android 原型">
+      <h3>Android</h3>
+      <div class="wc-phone" data-platform="android"></div>
+    </section>
+    <section class="wc-platform wc-ios" aria-label="iOS 原型">
+      <h3>iOS</h3>
+      <div class="wc-phone" data-platform="ios"></div>
+    </section>
+  </div>
+</section>
+<style>
+  #wc-alarm-preview {
+    color-scheme: light dark;
+    --ink: light-dark(#182f2a, #e7f2ed);
+    --muted: light-dark(#52645d, #a6b9b0);
+    --paper: light-dark(#f6f7f1, #1a2421);
+    --card: light-dark(#fffefa, #232f2a);
+    --rule: light-dark(#dde4dc, #3c4943);
+    --accent: light-dark(#26615a, #9ddac2);
+    --on-accent: light-dark(#fffefa, #142e25);
+    --soft: light-dark(#deeee4, #31483e);
+    --hero: light-dark(#183f36, #214b40);
+    --hero-ink: #f3fbf3;
+    --hero-muted: #d0e9dc;
+    --wait: light-dark(#75501d, #f4cd91);
+    --wait-bg: light-dark(#f7eddb, #3b3122);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+    line-height: 1.45;
+  }
+  #wc-alarm-preview *, #wc-alarm-preview *::before, #wc-alarm-preview *::after { box-sizing: border-box; }
+  #wc-alarm-preview h2, #wc-alarm-preview h3, #wc-alarm-preview p { margin: 0; }
+  #wc-alarm-preview button, #wc-alarm-preview input, #wc-alarm-preview select { font: inherit; color: inherit; }
+  #wc-alarm-preview button { border: 0; background: transparent; }
+  #wc-alarm-preview button:focus-visible, #wc-alarm-preview input:focus-visible, #wc-alarm-preview select:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  #wc-alarm-preview .wc-preview-header { margin: 0 0 14px; }
+  #wc-alarm-preview .wc-preview-header h2 { font-size: 21px; font-weight: 680; }
+  #wc-alarm-preview .wc-preview-header p { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  #wc-alarm-preview .wc-stage {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 344px));
+    justify-content: center; gap: clamp(18px, 5vw, 54px); padding: 14px 12px 20px;
+  }
+  #wc-alarm-preview .wc-platform > h3 { text-align: center; font-size: 13px; font-weight: 650; margin: 0 0 8px; }
+  #wc-alarm-preview .wc-ios { --paper: light-dark(#f3f5f2, #1b2321); --card: light-dark(#fff, #26302c); }
+  #wc-alarm-preview .wc-phone {
+    position: relative; isolation: isolate; overflow: hidden; border: 5px solid light-dark(#22302d, #52635c);
+    border-radius: 34px; background: var(--paper); box-shadow: 0 14px 34px #15282026;
+  }
+  #wc-alarm-preview .wc-ios .wc-phone { border-radius: 41px; }
+  #wc-alarm-preview .wc-topline {
+    position: relative; display: flex; align-items: center; justify-content: space-between;
+    height: 39px; padding: 0 19px; font-size: 12px; font-weight: 700;
+  }
+  #wc-alarm-preview .wc-cutout {
+    position: absolute; left: 50%; translate: -50% 0; width: 8px; height: 8px;
+    border-radius: 999px; background: #1a2320;
+  }
+  #wc-alarm-preview .wc-ios .wc-cutout { width: 65px; height: 17px; }
+  #wc-alarm-preview .wc-system-icons { display: flex; align-items: center; gap: 5px; }
+  #wc-alarm-preview .wc-system-icons svg { width: 13px; height: 13px; }
+  #wc-alarm-preview .wc-battery {
+    width: 17px; height: 9px; border: 1px solid currentColor; border-radius: 3px; padding: 1px;
+  }
+  #wc-alarm-preview .wc-battery::before { display: block; content: ""; width: 80%; height: 100%; background: currentColor; border-radius: 1px; }
+  #wc-alarm-preview .wc-app { min-height: 536px; display: flex; flex-direction: column; }
+  #wc-alarm-preview .wc-toolbar { display: flex; align-items: center; justify-content: space-between; padding: 3px 17px 12px; gap: 9px; }
+  #wc-alarm-preview .wc-brand { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 680; letter-spacing: .04em; color: var(--muted); }
+  #wc-alarm-preview .wc-brand img { width: 17px; height: 17px; border-radius: 5px; }
+  #wc-alarm-preview .wc-title { font-size: 31px; font-weight: 750; letter-spacing: -.035em; line-height: 1.19; margin-top: 4px; }
+  #wc-alarm-preview .wc-add, #wc-alarm-preview .wc-primary {
+    min-height: 44px; border-radius: 14px; background: var(--accent); color: var(--on-accent); font-weight: 700;
+  }
+  #wc-alarm-preview .wc-add { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 12px; font-size: 13px; }
+  #wc-alarm-preview .wc-ios .wc-add { width: 44px; padding: 0; border-radius: 50%; background: var(--soft); color: var(--accent); }
+  #wc-alarm-preview .wc-ios .wc-add span { display: none; }
+  #wc-alarm-preview .wc-content { flex: 1; min-width: 0; padding: 0 16px 12px; }
+  #wc-alarm-preview .wc-next {
+    position: relative; overflow: hidden; isolation: isolate; border-radius: 20px; padding: 13px 17px 15px;
+    color: var(--hero-ink); background: var(--hero);
+  }
+  #wc-alarm-preview .wc-next::after {
+    position: absolute; inset: 0; z-index: -1; content: ""; pointer-events: none;
+    background: repeating-radial-gradient(circle at 94% 115%, transparent 0 19px, #d1eddb21 20px 21px, transparent 22px 34px);
+    mask-image: linear-gradient(85deg, transparent 42%, #000 90%);
+  }
+  #wc-alarm-preview .wc-ios .wc-next { border-radius: 23px; }
+  #wc-alarm-preview .wc-next-label { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--hero-muted); font-weight: 650; }
+  #wc-alarm-preview .wc-next-label svg { width: 15px; height: 15px; }
+  #wc-alarm-preview .wc-next-time { display: block; font-size: 60px; line-height: 1.02; letter-spacing: -.065em; font-weight: 580; margin: 3px 0 4px; font-variant-numeric: tabular-nums; }
+  #wc-alarm-preview .wc-next-detail { color: var(--hero-muted); font-size: 12px; overflow-wrap: anywhere; }
+  #wc-alarm-preview .wc-list-label { color: var(--muted); font-size: 12px; font-weight: 700; margin: 15px 2px 6px; }
+  #wc-alarm-preview .wc-list { display: grid; gap: 5px; }
+  #wc-alarm-preview .wc-row, #wc-alarm-preview .wc-device, #wc-alarm-preview .wc-settings-card {
+    background: var(--card); border: 1px solid var(--rule); border-radius: 15px; min-width: 0;
+  }
+  #wc-alarm-preview .wc-row { position: relative; }
+  #wc-alarm-preview .wc-ios .wc-list { gap: 0; border: 1px solid var(--rule); border-radius: 16px; background: var(--card); }
+  #wc-alarm-preview .wc-ios .wc-row { background: none; border: 0; border-radius: 0; }
+  #wc-alarm-preview .wc-ios .wc-row + .wc-row { border-top: 1px solid var(--rule); }
+  #wc-alarm-preview .wc-alarm-open { width: calc(100% - 58px); display: block; padding: 7px 0 7px 12px; text-align: start; }
+  #wc-alarm-preview .wc-alarm-time { display: block; font-size: 33px; letter-spacing: -.05em; font-weight: 620; line-height: 1.04; font-variant-numeric: tabular-nums; }
+  #wc-alarm-preview .wc-row-off .wc-alarm-time { color: var(--muted); }
+  #wc-alarm-preview .wc-alarm-meta { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  #wc-alarm-preview .wc-alarm-meta strong { color: var(--ink); font-weight: 650; }
+  #wc-alarm-preview .wc-switch {
+    position: absolute; top: 6px; right: 7px; display: grid; place-items: center; width: 46px; height: 44px;
+  }
+  #wc-alarm-preview .wc-switch input {
+    position: absolute; appearance: none; width: 100%; height: 100%; margin: 0; border: 0; border-radius: 14px;
+  }
+  #wc-alarm-preview .wc-switch span { pointer-events: none; width: 37px; height: 21px; display: flex; align-items: center; padding: 3px; border-radius: 999px; background: light-dark(#78867e, #61716a); }
+  #wc-alarm-preview .wc-switch span::after { content: ""; width: 15px; height: 15px; border-radius: 50%; background: #fff; }
+  #wc-alarm-preview .wc-switch input:checked + span { background: var(--accent); justify-content: end; }
+  #wc-alarm-preview .wc-switch input:checked + span::after { background: var(--on-accent); }
+  #wc-alarm-preview .wc-sync {
+    width: calc(100% - 20px); margin: 0 10px 7px; display: flex; gap: 6px; align-items: center;
+    min-height: 44px; padding: 4px 8px; text-align: start; border-radius: 8px;
+    background: var(--wait-bg); color: var(--wait); font-size: 11px; line-height: 1.4;
+  }
+  #wc-alarm-preview .wc-sync svg { flex: 0 0 15px; }
+  #wc-alarm-preview .wc-nav { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--rule); padding: 4px 7px; background: var(--card); }
+  #wc-alarm-preview .wc-nav button { display: grid; gap: 1px; justify-items: center; align-content: center; font-size: 11px; min-height: 48px; color: var(--muted); }
+  #wc-alarm-preview .wc-nav [aria-current] { color: var(--accent); font-weight: 700; }
+  #wc-alarm-preview .wc-nav-icon { min-width: 51px; height: 25px; border-radius: 99px; display: grid; place-items: center; }
+  #wc-alarm-preview .wc-android .wc-nav [aria-current] .wc-nav-icon { background: var(--soft); }
+  #wc-alarm-preview .wc-home { height: 15px; display: grid; place-items: center; background: var(--card); }
+  #wc-alarm-preview .wc-home::after { content: ""; width: 91px; height: 4px; border-radius: 6px; background: var(--ink); }
+  #wc-alarm-preview .wc-ios .wc-home::after { width: 104px; }
+  #wc-alarm-preview .wc-device, #wc-alarm-preview .wc-settings-card { padding: 10px 12px; margin-bottom: 7px; }
+  #wc-alarm-preview .wc-device-head { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
+  #wc-alarm-preview .wc-device-name { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+  #wc-alarm-preview .wc-device-detail { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  #wc-alarm-preview .wc-applied, #wc-alarm-preview .wc-pending { margin-top: 6px; font-size: 13px; }
+  #wc-alarm-preview .wc-applied strong, #wc-alarm-preview .wc-pending strong { font-variant-numeric: tabular-nums; }
+  #wc-alarm-preview .wc-pending { color: var(--wait); }
+  #wc-alarm-preview .wc-link { min-height: 44px; color: var(--accent); font-size: 13px; font-weight: 700; padding: 0 4px; }
+  #wc-alarm-preview .wc-primary { padding: 0 14px; }
+  #wc-alarm-preview .wc-setting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  #wc-alarm-preview .wc-settings-card label, #wc-alarm-preview .wc-form-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; }
+  #wc-alarm-preview .wc-targets label { justify-content: flex-start; }
+  #wc-alarm-preview .wc-targets input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+  #wc-alarm-preview .wc-editor { position: relative; min-height: 536px; display: flex; flex-direction: column; background: var(--paper); }
+  #wc-alarm-preview .wc-dim { position: absolute; inset: 0; z-index: 1; background: #101b1880; }
+  #wc-alarm-preview .wc-ios .wc-phone:has(.wc-editor) { min-height: 595px; }
+  #wc-alarm-preview .wc-ios .wc-editor {
+    z-index: 2; margin-top: 20px; border-radius: 25px 25px 0 0; box-shadow: 0 -4px 22px #131d1929;
+  }
+  #wc-alarm-preview .wc-ios .wc-app[inert] { position: absolute; inset: 39px 0 15px; }
+  #wc-alarm-preview .wc-ios .wc-home:has(+ .wc-dim) { position: absolute; inset: auto 0 0; }
+  #wc-alarm-preview .wc-editor-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px 0; gap: 4px; }
+  #wc-alarm-preview .wc-editor-head h3 { font-size: 15px; font-weight: 730; }
+  #wc-alarm-preview .wc-handle { width: 32px; height: 4px; margin: 7px auto 0; border-radius: 4px; background: var(--rule); }
+  #wc-alarm-preview .wc-edit-main { flex: 1; padding: 0 13px 6px; }
+  #wc-alarm-preview .wc-wheel { display: grid; grid-template-columns: 70px 11px 70px; align-items: center; justify-content: center; gap: 3px; text-align: center; margin: 0 0 8px; }
+  #wc-alarm-preview .wc-wheel-col { display: grid; justify-items: center; }
+  #wc-alarm-preview .wc-wheel-step { min-height: 38px; width: 100%; color: var(--muted); font-size: 20px; font-variant-numeric: tabular-nums; }
+  #wc-alarm-preview .wc-wheel select, #wc-alarm-preview .wc-colon {
+    font-size: 39px; font-variant-numeric: tabular-nums; line-height: 1.08; font-weight: 620;
+  }
+  #wc-alarm-preview .wc-wheel select { appearance: none; text-align: center; background: var(--soft); border: 0; border-radius: 11px; width: 100%; min-height: 45px; }
+  #wc-alarm-preview .wc-edit-group { border: 1px solid var(--rule); border-radius: 14px; background: var(--card); padding: 3px 10px; margin: 0 0 7px; }
+  #wc-alarm-preview fieldset.wc-edit-group { min-width: 0; }
+  #wc-alarm-preview .wc-edit-group legend { padding: 0 3px; color: var(--muted); font-size: 12px; font-weight: 680; }
+  #wc-alarm-preview .wc-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; margin: 0 -3px; }
+  #wc-alarm-preview .wc-day { position: relative; display: grid; place-items: center; min-height: 44px; }
+  #wc-alarm-preview .wc-day input { appearance: none; position: absolute; inset: 0; width: 100%; margin: 0; border: 0; border-radius: 9px; }
+  #wc-alarm-preview .wc-day span { pointer-events: none; display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; font-size: 12px; }
+  #wc-alarm-preview .wc-day input:checked + span { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+  #wc-alarm-preview .wc-form-row + .wc-form-row { border-top: 1px solid var(--rule); }
+  #wc-alarm-preview .wc-form-row input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--accent); }
+  #wc-alarm-preview .wc-field { min-width: 0; max-width: 65%; border: 0; background: transparent; text-align: right; padding: 7px 2px; font-size: 16px; }
+  #wc-alarm-preview .wc-edit-actions { padding: 0 13px 9px; }
+  #wc-alarm-preview .wc-edit-actions button { width: 100%; }
+  #wc-alarm-preview .wc-error { color: light-dark(#912b2b, #ffb4aa); font-size: 12px; margin-top: 4px; }
+  #wc-alarm-preview .wc-rename { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+  #wc-alarm-preview .wc-rename input { flex: 1; width: 0; min-width: 0; background: var(--paper); border: 1px solid var(--rule); border-radius: 7px; padding: 5px 7px; font-size: 16px; }
+  @media (max-width: 620px) {
+    #wc-alarm-preview .wc-stage { grid-template-columns: minmax(0, 344px); padding-inline: 6px; }
+  }
+  @media (max-width: 355px) {
+    #wc-alarm-preview .wc-toolbar { padding-inline: 12px; }
+    #wc-alarm-preview .wc-content { padding-inline: 10px; }
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('wc-alarm-preview');
+  const brand = 'data:image/png;base64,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';
+  const pages = { alarms: ['鬧鐘', 'alarm-clock'], devices: ['裝置', 'monitor'], settings: ['設定', 'settings'] };
+  const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+  const icon = name => `<i data-lucide="${name}" aria-hidden="true"></i>`;
+  const text = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const digits = n => String(n).padStart(2, '0');
+  const checked = value => value ? 'checked' : '';
+
+  // The preview uses a fixed Monday at 06:40 so both comparisons start from the same schedule.
+  function nextPhoneAlarm(alarms) {
+    let next;
+    for (const alarm of alarms.filter(item => item.enabled && item.targets.includes('phone'))) {
+      const [hour, minute] = alarm.time.split(':').map(Number);
+      for (let day = 0; day <= 7; day++) {
+        const start = day * 1440 + hour * 60 + minute;
+        if (start <= 400 || (alarm.days.length && !alarm.days.includes(day % 7))) continue;
+        if (!next || start < next.start) next = { alarm, start, day };
+        break;
+      }
+    }
+    return next;
+  }
+
+  function mount(phone) {
+    const ios = phone.dataset.platform === 'ios';
+    let screen = 'alarms';
+    let connected = true;
+    let defaults = ['phone'];
+    let nextId = 4;
+    let editing = null;
+    let editingDevice = null;
+    const names = { phone: '這支手機', study: '書房 RLCD', living: '客廳桌鐘', home: '家裡群組' };
+    const alarms = [
+      { id: 1, time: '07:30', name: '起床', days: [0, 1, 2, 3, 4], targets: ['phone', 'study'], enabled: true, sound: '晨光', vibration: true, snooze: '5 分鐘' },
+      { id: 2, time: '12:35', name: '午休', days: [0, 1, 2, 3, 4], targets: ['phone'], enabled: true, sound: '晨光', vibration: true, snooze: '5 分鐘' },
+      { id: 3, time: '09:15', name: '週末', days: [5, 6], targets: ['phone'], enabled: false, sound: '晨光', vibration: true, snooze: '5 分鐘' }
+    ];
+    const assigned = (alarm, device) => alarm.targets.includes(device) || alarm.targets.includes('home');
+    const pending = (alarm, device) => {
+      if (assigned(alarm, device) && alarm.enabled) return alarm.time + (device === 'study' ? ' 等待同步' : ' 等待裝置回報');
+      if (alarm.id === 1 && device === 'study') return '等待停用原排程';
+      return '';
+    };
+    const daysLabel = days => {
+      const selected = days.join('');
+      if (selected === '0123456') return '每天';
+      if (selected === '01234') return '週一至週五';
+      if (selected === '56') return '週六、週日';
+      return days.length ? '週' + days.map(day => weekdays[day]).join('、') : '一次';
+    };
+    const nav = () => `<nav class="wc-nav" aria-label="主要導覽">${Object.entries(pages).map(([id, [label, glyph]]) =>
+      `<button type="button" class="cursor-interaction" data-page="${id}" ${screen === id ? 'aria-current="page"' : ''}><span class="wc-nav-icon">${icon(glyph)}</span>${label}</button>`).join('')}</nav>`;
+    const targets = selection => (connected ? ['phone', 'study', 'living', 'home'] : ['phone']).map(id =>
+      `<label class="cursor-interaction"><input type="checkbox" name="targets" value="${id}" ${checked(selection.includes(id))}>${text(names[id])}</label>`).join('');
+
+    function alarmList() {
+      const next = nextPhoneAlarm(alarms);
+      return `<div class="wc-next" aria-live="polite">
+        <div class="wc-next-label">${icon('alarm-clock')} 下次手機響鈴</div>
+        <b class="wc-next-time">${next ? next.alarm.time : '—'}</b>
+        <p class="wc-next-detail">${next ? `${next.day === 0 ? '今天' : next.day === 1 ? '明天' : '週' + weekdays[next.day % 7]} · ${text(next.alarm.name)}` : '目前沒有已啟用的手機鬧鐘'}</p>
+      </div>
+      <div class="wc-list-label">我的鬧鐘</div>
+      <div class="wc-list">${alarms.map(alarm => `<article class="wc-row ${alarm.enabled ? '' : 'wc-row-off'}">
+        <button class="wc-alarm-open cursor-interaction" type="button" data-edit="${alarm.id}" aria-label="編輯 ${text(alarm.name)} ${alarm.time}">
+          <time class="wc-alarm-time" datetime="${alarm.time}">${alarm.time}</time>
+          <span class="wc-alarm-meta"><strong>${text(alarm.name)}</strong> · ${daysLabel(alarm.days)}${connected && alarm.targets.some(target => target !== 'phone') ? ' · ' + text(alarm.targets.map(target => target === 'phone' ? '手機' : names[target]).join('、')) : ''}</span>
+        </button>
+        <label class="wc-switch cursor-interaction"><input class="cursor-interaction" type="checkbox" role="switch" data-toggle="${alarm.id}" aria-label="${text(alarm.name)}鬧鐘" ${checked(alarm.enabled)}><span aria-hidden="true"></span></label>
+        ${connected && pending(alarm, 'study') ? `<button type="button" class="wc-sync cursor-interaction" data-page="devices">${icon('cloud-off')}<span>${text(names.study)} · ${pending(alarm, 'study')}</span></button>` : ''}
+      </article>`).join('')}</div>`;
+    }
+
+    function deviceCard(id, detail, content = '') {
+      return `<article class="wc-device">
+        <div class="wc-device-head"><div><div class="wc-device-name">${text(names[id])}</div><p class="wc-device-detail">${detail}</p></div>
+        <button class="wc-link cursor-interaction" type="button" data-rename="${id}" aria-label="重新命名 ${text(names[id])}">改名</button></div>
+        ${content}
+        ${editingDevice === id ? `<form class="wc-rename" data-device="${id}"><input name="name" maxlength="24" required value="${text(names[id])}" aria-label="新名稱"><button type="button" data-save class="wc-link cursor-interaction">儲存</button><button type="button" class="wc-link cursor-interaction" data-cancel-rename>取消</button></form>` : ''}
+      </article>`;
+    }
+
+    function deviceList() {
+      if (!connected) return `<div class="wc-settings-card"><p class="wc-device-name">連結 WebClock Server</p><p class="wc-device-detail">連結後可查看桌鐘與群組。</p><button type="button" class="wc-link cursor-interaction" data-page="settings">前往設定</button></div>`;
+      const feed = id => alarms.filter(item => pending(item, id)).map(item => `<p class="wc-pending">${text(item.name)} · ${pending(item, id)}</p>`).join('');
+      return `<div class="wc-list-label">桌鐘</div>
+        ${deviceCard('study', '離線', `<p class="wc-applied">上次回報的鬧鐘 <strong>07:00</strong></p>${feed('study')}`)}
+        ${deviceCard('living', '上線', feed('living'))}
+        <div class="wc-list-label">群組</div>
+        ${deviceCard('home', `${text(names.study)}、${text(names.living)}`)}`;
+    }
+
+    function settings() {
+      return `<div class="wc-settings-card"><p class="wc-device-name">WebClock Server</p>
+        <p class="wc-device-detail">${connected ? '已連結 · 家用伺服器（示範）' : '未連結 · 手機鬧鐘可單獨使用'}</p>
+        <div class="wc-setting-actions"><button type="button" class="wc-link cursor-interaction" data-connect>${connected ? '中斷示範連結' : '連結示範伺服器'}</button></div>
+      </div>${connected ? `<div class="wc-list-label">新鬧鐘的預設響鈴裝置</div><div class="wc-settings-card wc-targets" data-defaults>${targets(defaults)}</div>` : ''}`;
+    }
+
+    function wheel(name, label, value, count) {
+      return `<div class="wc-wheel-col">
+        <button type="button" class="wc-wheel-step cursor-interaction" data-step="-1" data-field="${name}" aria-label="${label}減一">${digits((value + count - 1) % count)}</button>
+        <select name="${name}" aria-label="${label}" class="cursor-interaction">${Array.from({ length: count }, (_, n) => `<option value="${n}" ${n === value ? 'selected' : ''}>${digits(n)}</option>`).join('')}</select>
+        <button type="button" class="wc-wheel-step cursor-interaction" data-step="1" data-field="${name}" aria-label="${label}加一">${digits((value + 1) % count)}</button></div>`;
+    }
+
+    function editor() {
+      const alarm = alarms.find(item => item.id === editing) || { time: '07:00', name: '', days: [], sound: '晨光', vibration: true, snooze: '5 分鐘', targets: connected ? defaults : ['phone'] };
+      const [hour, minute] = alarm.time.split(':').map(Number);
+      const options = (values, current) => values.map(value => `<option ${value === current ? 'selected' : ''}>${value}</option>`).join('');
+      return `<form class="wc-editor" aria-label="${editing ? '編輯鬧鐘' : '新增鬧鐘'}">
+        ${ios ? '<div class="wc-handle" aria-hidden="true"></div>' : ''}
+        <div class="wc-editor-head"><button type="button" class="wc-link cursor-interaction" data-close>取消</button><h3>${editing ? '編輯鬧鐘' : '新增鬧鐘'}</h3>
+        ${ios ? '<button type="button" data-save class="wc-link cursor-interaction">儲存</button>' : '<span aria-hidden="true" style="width:34px"></span>'}</div>
+        <div class="wc-edit-main">
+          <div class="wc-wheel" role="group" aria-label="設定時間">${wheel('hour', '小時', hour, 24)}<span class="wc-colon" aria-hidden="true">:</span>${wheel('minute', '分鐘', minute, 60)}</div>
+          <fieldset class="wc-edit-group"><legend>重複</legend><div class="wc-days">${weekdays.map((day, index) => `<label class="wc-day cursor-interaction"><input type="checkbox" name="days" value="${index}" aria-label="星期${day}" ${checked(alarm.days.includes(index))}><span aria-hidden="true">${day}</span></label>`).join('')}</div></fieldset>
+          <div class="wc-edit-group">
+            <label class="wc-form-row">名稱<input class="wc-field" name="name" maxlength="24" value="${text(alarm.name)}" placeholder="鬧鐘"></label>
+            <label class="wc-form-row">手機鈴聲<select class="wc-field" name="sound">${options(['晨光', '輕拍', '經典'], alarm.sound)}</select></label>
+            <label class="wc-form-row">手機震動<input type="checkbox" name="vibration" ${checked(alarm.vibration)}></label>
+            <label class="wc-form-row">手機稍後提醒<select class="wc-field" name="snooze">${options(['關閉', '5 分鐘', '10 分鐘'], alarm.snooze)}</select></label>
+          </div>
+          ${connected ? `<fieldset class="wc-edit-group wc-targets"><legend>在哪裡響鈴</legend>${targets(alarm.targets)}<p class="wc-error" role="alert" hidden>請選擇至少一個響鈴裝置。</p></fieldset>` : ''}
+        </div>
+        ${ios ? '' : '<div class="wc-edit-actions"><button type="button" data-save class="wc-primary cursor-interaction">儲存鬧鐘</button></div>'}
+      </form>`;
+    }
+
+    function render(focus) {
+      const status = `<div class="wc-topline" aria-hidden="true"><span>06:40</span><span class="wc-cutout"></span><span class="wc-system-icons">${icon('signal')}${icon('wifi')}<i class="wc-battery"></i></span></div>`;
+      const add = screen === 'alarms' ? `<button class="wc-add cursor-interaction" type="button" data-edit="0" aria-label="新增鬧鐘">＋<span>新增</span></button>` : '';
+      const content = { alarms: alarmList, devices: deviceList, settings }[screen]();
+      const app = `<div class="wc-app" ${editing !== null ? 'inert' : ''}>
+        <header class="wc-toolbar"><div><div class="wc-brand"><img src="${brand}" alt="">WebClock</div><div class="wc-title" role="heading" aria-level="4">${pages[screen][0]}</div></div>${add}</header>
+        <div class="wc-content">${content}</div>${nav()}</div>`;
+      const home = '<div class="wc-home" aria-hidden="true"></div>';
+      const main = editing === null ? app : (ios ? app + '<div class="wc-dim" aria-hidden="true"></div>' : '') + editor();
+      phone.innerHTML = status + main + home;
+      globalThis.lucide?.createIcons({ attrs: { width: 18, height: 18 } });
+      if (focus) phone.querySelector(focus)?.focus({ preventScroll: true });
+    }
+
+    function refreshWheel(select) {
+      const n = Number(select.value);
+      const count = select.options.length;
+      select.previousElementSibling.textContent = digits((n + count - 1) % count);
+      select.nextElementSibling.textContent = digits((n + 1) % count);
+    }
+
+    function closeEditor() {
+      const id = editing;
+      editing = null;
+      render(`[data-edit="${id}"]`);
+    }
+
+    phone.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const action = button.dataset;
+      if (action.page) {
+        screen = action.page;
+        editingDevice = null;
+        render(`[data-page="${screen}"][aria-current]`);
+      } else if (action.edit !== undefined) {
+        editing = Number(action.edit);
+        render('select[name="hour"]');
+      } else if (action.close !== undefined) {
+        closeEditor();
+      } else if (action.save !== undefined) {
+        save(button.form);
+      } else if (action.step) {
+        const select = button.form.elements[action.field];
+        const count = select.options.length;
+        select.value = (Number(select.value) + Number(action.step) + count) % count;
+        refreshWheel(select);
+      } else if (action.connect !== undefined) {
+        connected = !connected;
+        render('[data-connect]');
+      } else if (action.rename) {
+        editingDevice = action.rename;
+        render('.wc-rename input');
+      } else if (action.cancelRename !== undefined) {
+        const id = editingDevice;
+        editingDevice = null;
+        render(`[data-rename="${id}"]`);
+      }
+    });
+
+    phone.addEventListener('change', event => {
+      const input = event.target;
+      if (input.dataset.toggle) {
+        alarms.find(item => item.id === Number(input.dataset.toggle)).enabled = input.checked;
+        render(`[data-toggle="${input.dataset.toggle}"]`);
+      } else if (input.closest('[data-defaults]')) {
+        defaults = Array.from(phone.querySelectorAll('[data-defaults] input:checked'), item => item.value);
+      } else if (input.matches('select[name="hour"], select[name="minute"]')) {
+        refreshWheel(input);
+      } else if (input.name === 'targets' && input.checked) {
+        input.form.querySelector('[role="alert"]').hidden = true;
+      }
+    });
+
+    // Use local controls because the preview frame forbids native form submission.
+    function save(form) {
+      const data = new FormData(form);
+      const name = data.get('name').trim();
+      if (form.dataset.device) {
+        if (!name) {
+          form.elements.name.value = '';
+          form.reportValidity();
+          return;
+        }
+        names[form.dataset.device] = name;
+        editingDevice = null;
+        render(`[data-rename="${form.dataset.device}"]`);
+        return;
+      }
+      const existing = alarms.find(item => item.id === editing);
+      const selected = connected ? data.getAll('targets') : (existing?.targets ?? ['phone']);
+      if (!selected.length) {
+        form.querySelector('[role="alert"]').hidden = false;
+        form.querySelector('[name="targets"]').focus();
+        return;
+      }
+      const changes = {
+        time: `${digits(data.get('hour'))}:${digits(data.get('minute'))}`,
+        name: name || '鬧鐘', days: data.getAll('days').map(Number),
+        sound: data.get('sound'), vibration: data.has('vibration'), snooze: data.get('snooze'), targets: selected
+      };
+      if (existing) Object.assign(existing, changes);
+      else alarms.push({ id: nextId++, enabled: true, ...changes });
+      const id = existing?.id ?? nextId - 1;
+      editing = null;
+      render(`[data-edit="${id}"]`);
+    }
+
+    phone.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && editing !== null) closeEditor();
+      if (event.key === 'Enter' && !event.isComposing && event.target.matches('input[name="name"]')) {
+        event.preventDefault();
+        save(event.target.form);
+      }
+    });
+    render();
+  }
+
+  root.querySelectorAll('.wc-phone').forEach(mount);
+})();
+</script>

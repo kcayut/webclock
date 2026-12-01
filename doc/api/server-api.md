@@ -1,5 +1,7 @@
 # WebClock Server：集中管理與裝置 API
 
+手機或其他個人管理用戶端請參閱 [Mobile API 與離線同步](mobile-api.md)。
+
 程式寫入入口：管理頁「程式存取」(`/integrations`) 核發個別憑證，Home Assistant、AI 與裝置透過 `/api/v1/control/*` 建立／修改鬧鐘及本地事件、設定顯示區間與指定群組／裝置。self 保留區網管理方式，程式仍須憑證；managed 另要求管理員核發，預設 HTTPS；主機可明確允許內網 HTTP（見[連線設定](../operations/accounts-and-https.md#https)）。顯示配對不自動取得寫入權限。完整契約與例子見[程式寫入 API](control-api.md)。不含音檔上傳。
 
 ## B0–B4 管理、群組與受管裝置（2026-10-06）

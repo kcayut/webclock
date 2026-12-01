@@ -15,6 +15,7 @@ from webclock.services.storage import load_json, save_json, storage_lock
 
 SCOPES = frozenset(('schedules:read', 'schedules:write', 'events:read',
                     'events:write', 'assignments:write'))
+MOBILE_SCOPE = 'mobile:manage'
 GRANT_FIELDS = ('group_ids', 'device_ids', 'calendar_source_ids', 'schedule_ids', 'event_ids')
 MAX_CLIENTS = 100
 MAX_GRANTS = 1000
@@ -42,6 +43,8 @@ def _text(value):
 
 def _grants(data):
     scopes = data.get('scopes')
+    if scopes == [MOBILE_SCOPE] and all(data.get(field, []) == [] for field in GRANT_FIELDS):
+        return dict(scopes=scopes, **{field: [] for field in GRANT_FIELDS})
     if (not isinstance(scopes, list) or not scopes or len(scopes) > len(SCOPES)
             or any(not isinstance(scope, str) or scope not in SCOPES for scope in scopes)
             or len(set(scopes)) != len(scopes)):

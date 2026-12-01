@@ -1,0 +1,5 @@
+android/.gradle/
+android/build/
+android/local.properties
+ios/DerivedData/
+ios/**/xcuserdata/

@@ -572,7 +572,7 @@ class DeviceAccessService:
         enabled = data.get('enabled', True)
         if type(enabled) is not bool:
             raise ValueError('Enabled must be a boolean')
-        group_id = self._new_id(state['groups'])
+        group_id = self._new_id(set(state['groups']) | set(state['devices']))
         now = _stamp(self.clock())
         row = dict(id=group_id, owner_id=owner_id, name=_name(data.get('name')),
                    enabled=enabled, display_overrides=self._settings(data.get('display_overrides', {}))[0],
@@ -863,6 +863,11 @@ class DeviceAccessService:
         with storage_lock:
             self._owned_device(self._load(), owner_id, device_id)
 
+    def management_identity(self, owner_id, device_id):
+        with storage_lock:
+            state = self._load()
+            return self._active_identity(state, self._owned_device(state, owner_id, device_id), owner_id)
+
     @staticmethod
     def _public_authorization(state, row):
         group = state['groups'][row['group_id']]
@@ -998,7 +1003,8 @@ class DeviceAccessService:
                 owner_id = invitation['owner_id']
             if invitation['owner_id'] != owner_id:
                 raise AccessError('Invalid or unavailable invitation', 400, 'invalid_invitation')
-            device_id = self._new_id(state['devices'])
+            observed = DeviceService(self.path.with_name('devices.json')).ids()
+            device_id = self._new_id(set(state['devices']) | set(state['groups']) | observed)
             row = dict(id=device_id, owner_id=owner_id, group_id=invitation['group_id'], enabled=True,
                        status='active', credential_digest=digest, credential_generation=1,
                        created_at=_stamp(self.clock()), assignment_revision=1, rejoin_required=False)

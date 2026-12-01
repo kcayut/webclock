@@ -58,5 +58,5 @@ def register_api(app, state_directory, holidays, template_context, calendar_even
     api.register_blueprint(management_api(state_directory, holidays, template_context, calendar_events, calendar_sources,
                                          device_access, owner_id, scope_started))
     api.register_blueprint(device_api(state_directory, holidays,
-                                      (lambda: device_access().path.parent) if device_access else None))
+                                      (lambda: device_access().path.parent) if device_access else None, device_access))
     app.register_blueprint(api)

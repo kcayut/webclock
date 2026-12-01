@@ -1,0 +1,44 @@
+# Mobile API 與離線同步
+
+Server 使用同一份鬧鐘、群組和裝置資料提供 Web 管理與手機管理。手機自己的鬧鐘由手機儲存和執行。確認 Server 是否支援此介面時，讀取 `GET /api/health` 的 `mobile_api_version`。
+
+## 授權
+
+以下管理路徑以 `/api/v1/mobile` 為前綴。`POST /auth/token` 使用既有管理入口的授權與 CSRF，本文為 `{"name":"我的手機"}`，可選 `expires_in` 秒數。成功回 201，`client.token` 只顯示一次。受管理模式必須先登入，憑證只代表授權當下的管理帳號。自用模式沿用原有可信任管理入口。
+
+其餘 Mobile API 使用 `Authorization: Bearer <token>`。可用 `GET /me` 確認帳號和有效期，`POST /auth/revoke` 撤銷自己的憑證。管理者也可透過既有程式憑證清單撤銷。此憑證授權管理該帳號的鬧鐘、裝置和群組。裝置與程式控制 API 各用自己的憑證。傳輸須為 HTTPS，或由主機明確啟用的可信任內網 HTTP。私有回應使用 `no-store`。Home Assistant App 須經授權的 Ingress 管理入口。
+
+## 管理端點
+
+| 方法與路徑 | 用途 |
+| --- | --- |
+| `GET /capabilities`、`GET /targets` | 查看介面版本、時區，以及可指派的有效群組與裝置。App 可按 Server 和帳號保存新鬧鐘的預設對象。 |
+| `GET/POST /alarms`、`GET/PATCH/DELETE /alarms/{id}` | 列出、建立、讀取、修改及刪除 Server 鬧鐘。修改及刪除須帶 `If-Match`。 |
+| `POST /alarms/preview`、`POST /alarms/{id}/skip-next` | 預覽接受既有排程格式。跳過須同時帶 `If-Match` 與預覽得到的含時區 `expected_occurrence`。 |
+| `GET /devices`、`GET/PATCH/DELETE /devices/{id}` | 查詢、改名、撤銷。改名及撤銷須帶 `If-Match`。改名及要求同步須等新裝置第一次回報。 |
+| `PATCH /devices/{id}/authorization` | 移組、停用及恢復。須帶 `If-Match`。 |
+| `GET/PATCH /devices/{id}/display-settings`、`GET/PATCH /devices/{id}/content-settings` | 讀取、調整單台裝置設定。PATCH 沿用既有本文的 `revision`。 |
+| `POST /devices/{id}/sync` | 傳 `{"action":"sync"}`，以 202 回覆已排入。待確認的重複請求共用同一指令 ID。 |
+| `GET/POST /groups`、`GET/PATCH/DELETE /groups/{id}`、`GET /groups/{id}/members` | 群組管理和成員查詢。單筆修改及刪除須帶 `If-Match`。 |
+| `GET/POST/DELETE /groups/{id}/invite` | 查詢、建立及關閉六碼邀請。已有有效邀請時，另建回 409。關閉需帶 GET 傳回的 ETag。裝置沿用 `/api/v2/device/token/prepare` 和 `/token/join` 加入。 |
+| `GET /devices/{id}/alarm-sync`、`GET /alarms/{id}/deliveries?device_id=…` | 讀取 Server 欲下發版本與裝置回報。每筆鬧鐘可帶 1–10 個 `device_id` 查詢，刪除後仍可查原目標的取消是否套用。 |
+
+`POST /alarms` 接受 `{"request_id":"stable-request-id","schedule":{…}}`。`schedule` 沿用[排程格式](server-api.md#排程寫入與回應)，建立時至少指定一個有效群組或裝置。目標和排程保存在同一筆資料，裝置同時命中群組和單台指派仍只收到一筆。回應含 `schedule.id`、`revision`、`next_occurrence`、`timezone`。同一憑證下重送同一 `request_id` 和內容會回 `replayed: true` 及原始收據。之後用單筆 GET 確認項目是否被更新或刪除。相同 ID 搭不同內容回 409。若回 409 `request_incomplete`，先核對 Server 狀態，避免改用新 ID 重建。
+
+`If-Match` 須為帶雙引號的 `revision`，例如 `If-Match: "<revision>"`。漏帶回 428，過期回 409。Server 在同一把儲存鎖內比對並寫入。同一版本的兩次相異修改，只會接受第一筆改變內容的請求。舊管理路徑仍接受未帶版本的呼叫，能修改資料的客戶端可改帶 `If-Match` 的路徑。多執行緒共用同一個 Server 程序。部署多個寫入程序前，須先改用跨程序交易儲存。
+
+群組 ID 和已配對裝置 ID 由 Server 產生。名稱可以重複，改名、移組和停用保留 ID。撤銷後重新加入取得新 ID。Schema 2 裝置仍自行提供 ID，現有 ESP 韌體用硬體 MAC 產生。舊入口拒絕使用已配對的裝置 ID。
+
+## 裝置同步
+
+1. 裝置連線後，以自己的 Bearer 呼叫 `GET /api/v2/device/alarm-sync`。Server 回傳此裝置的完整排程快照、`revision`、臺北時區、`server_timestamp`、五分鐘 `lease`、對應的 `lease_token`，以及最近一次 `report`。這個快照供應單次日期、每日與星期鬧鐘。工作日、假日、行事曆連動及自訂音檔等規則列在 `unsupported_schedule_ids`，繼續由既有網頁鬧鐘流程處理。
+2. 依快照取代裝置的 **Server 排程區**。快照省略的 Server 鬧鐘應移除，停用的鬧鐘應停止。裝置上的獨立每日鬧鐘由本機繼續保存。失去 Server 私有快照租約時，到期停用這份 Server 排程。裝置需按單調時鐘計算租期，重啟後重新取快照。需重新指定群組或解除綁定時，以新快照為準。
+3. 排程寫入完成且時間可信後，送 `POST /api/v2/device/alarm-sync`，本文為 `{"revision":"…","lease_token":"…","sequence":12,"clock_ready":true}`。時間尚未校準可回報 `clock_ready:false`，這時 `applied_at` 為 `null`。快照租約由 Server 驗證，到期或內容改變回 409。較舊序號回 409，相同序號與內容重送取得同一份回報。App 顯示 `applied` 表示最後一次已套用同版快照，實際是否響鈴仍需裝置驗收。`desired:false` 且 `applied` 表示裝置已套用移除該鬧鐘的快照。
+
+## 離線送出順序
+
+- 同一台裝置或手機將待送請求連同本機流水號、操作內容和原始版本持久保存。相同資源逐筆送出，等前一筆確認再送下一筆。裝置保存同步回報序號，重連時可從 `report.sequence` 補回下限。設備日期、時間和時區不參與排序。
+- 連線時先取得現況與版本，再處理佇列。新增鬧鐘逾時沿用原 `request_id`。修改逾時先讀 Server 判斷是否已保存，遇版本衝突顯示目前值給使用者確認。新增群組、核發憑證和邀請是線上操作，逾時後先查清單或邀請狀態，由使用者決定是否重試。
+- 兩台不同裝置的離線紀錄沒有共同時鐘。Server 依收到並成功提交的順序處理，以版本判斷是否仍可套用。已經錯過的單次動作不補跑。相對時間要等取得可信日期時間後再換算，避免把離線時說的「明早」套到重連當天。
+
+既有 RLCD 韌體使用獨立每日鬧鐘的雙向同步。要回報這個新端點、套用群組排程及執行租約到期行為，需要裝置端加入此契約。

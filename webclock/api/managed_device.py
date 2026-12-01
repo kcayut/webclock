@@ -1,4 +1,6 @@
 """Versioned display-device transport; administrator cookies never grant access."""
+import hmac
+import re
 import time
 
 from flask import Blueprint, g, jsonify, request
@@ -18,7 +20,7 @@ NATIVE_ENDPOINTS = {'managed_device.token_prepare', 'managed_device.token_join',
 
 
 def managed_device_api(access_provider, device_provider, auth_provider, display_provider, alarms_provider,
-                       display_revision_provider=None, ringtone_provider=None):
+                       display_revision_provider=None, ringtone_provider=None, alarm_snapshot_provider=None):
     api = Blueprint('managed_device', __name__, url_prefix='/api/v2/device')
 
     def failure(error):
@@ -207,6 +209,11 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
                 raise AccessError('Device assignment changed', 403, 'device_authorization_revoked')
             return result
 
+    def alarm_lease_token(version, expires):
+        secret = auth_provider().invite_secret().encode()
+        payload = f'webclock-alarm-sync-v1:{version}:{expires}'.encode()
+        return f'{expires}.{hmac.digest(secret, payload, "sha256").hex()}'
+
     @api.route('/display')
     def display():
         return scoped_response(display_provider)
@@ -214,6 +221,44 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
     @api.route('/browser-alarms')
     def browser_alarms():
         return scoped_response(alarms_provider)
+
+    @api.route('/alarm-sync', methods=['GET', 'POST'])
+    def alarm_sync():
+        if alarm_snapshot_provider is None:
+            return jsonify(code='not_found'), 404
+        if not g.device_bearer_authenticated:
+            raise AccessError('A device Bearer credential is required', 401, 'device_authentication_required')
+        with storage_lock:
+            identity = g.device_identity
+            device_id = identity['device_id']
+            devices = device_provider()
+            snapshot = alarm_snapshot_provider(identity)
+            if request.method in ('GET', 'HEAD'):
+                lease = alarm_lease_token(snapshot['revision'], snapshot['lease']['expires_at'])
+                return jsonify(dict(snapshot, lease_token=lease, report=devices.alarm_ack(device_id))), \
+                    200, {'Cache-Control': 'no-store'}
+            fields = ('revision', 'sequence', 'clock_ready', 'lease_token')
+            value = body(fields, fields)
+            if (type(value['sequence']) is not int or not 1 <= value['sequence'] <= 2**53 - 1
+                    or type(value['clock_ready']) is not bool
+                    or not isinstance(value['revision'], str) or len(value['revision']) != 64):
+                raise ValueError('Invalid alarm acknowledgement')
+            if value['revision'] != snapshot['revision']:
+                raise AccessError('Fetch the current alarm snapshot', 409, 'alarm_snapshot_changed')
+            token = value['lease_token']
+            if not isinstance(token, str) or not re.fullmatch(r'[0-9]{1,16}\.[a-f0-9]{64}', token):
+                raise ValueError('Invalid alarm lease')
+            expires = int(token.split('.')[0])
+            if (not snapshot['server_timestamp'] < expires <= snapshot['lease']['expires_at']
+                    or not hmac.compare_digest(token, alarm_lease_token(value['revision'], expires))):
+                raise AccessError('Fetch a fresh alarm snapshot lease', 409, 'alarm_lease_invalid')
+            if device_id not in devices.ids():
+                authorized = access_provider().device_ids() if g.deployment_mode == 'managed' else None
+                devices.register({'id': device_id, 'name': 'WebClock device'}, authorized)
+            ack = devices.acknowledge_alarms(device_id, value['revision'], value['sequence'], value['clock_ready'])
+            if ack is None:
+                raise AccessError('Alarm acknowledgement would move backwards', 409, 'stale_alarm_ack')
+            return jsonify(report=ack)
 
     @api.get('/ringtones/<key>')
     def ringtone(key):

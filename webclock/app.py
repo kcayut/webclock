@@ -1447,7 +1447,7 @@ def health():
         return jsonify(status='recovery_required'), 503
     return jsonify(status='ok', version=__version__, auth_schema=1, deployment_mode=mode,
                    device_schema=2, managed_device_schema=3,
-                   managed_devices_ready=True)
+                   managed_devices_ready=True, mobile_api_version=1)
 
 
 @app.route('/api/management/language', methods=['POST'])
@@ -1607,6 +1607,28 @@ def managed_alarms(identity):
     return managed_response(identity, group, notes, schedules, source_revision, payload)
 
 
+def managed_alarm_snapshot(identity):
+    _, _, rows, _ = managed_content(identity)
+    schedules, unsupported = [], []
+    fields = ('id', 'name', 'time', 'rule', 'enabled', 'skipped_occurrences', 'browser_sound', 'browser_volume')
+    for row in rows:
+        if (row.get('calendar_link') or row['skip_holidays'] or row.get('custom_sound')
+                or set(row['rule']) - {'weekdays', 'dates'}):
+            unsupported.append(row['id'])
+        else:
+            schedules.append({key: row[key] for key in fields})
+    schedules.sort(key=lambda row: row['id'])
+    unsupported.sort()
+    state = auth_service().state()
+    scope = [identity[key] for key in ('owner_id', 'device_id', 'group_id',
+                                      'credential_generation', 'assignment_revision')]
+    version = revision([scope, state['generation'], state.get('scope_changed_at', 0), schedules, unsupported])
+    stamp = int(time.time() * 1000)
+    return dict(revision=version, schedules=schedules, timezone='Asia/Taipei',
+                unsupported_schedule_ids=unsupported, server_timestamp=stamp,
+                lease={'issued_at': stamp, 'expires_at': stamp + 300000})
+
+
 def managed_ringtone(identity, key):
     _, _, schedules, _ = managed_content(identity)
     return assigned_audio(content_directory(), schedules, key)
@@ -1619,7 +1641,8 @@ register_api(app, lambda: content_directory(), holiday_service, template_context
 app.register_blueprint(groups_api(group_service, group_owner, group_ui_catalog, lambda: device_service().list()))
 app.register_blueprint(managed_device_api(group_service, device_service, auth_service, managed_display, managed_alarms,
                                           ringtone_provider=managed_ringtone,
-                                          display_revision_provider=display_asset_revision))
+                                          display_revision_provider=display_asset_revision,
+                                          alarm_snapshot_provider=managed_alarm_snapshot))
 
 from webclock.api.mode import register_mode
 app.extensions['webclock_mode_access'] = lambda: group_service(read_only=True)
@@ -1633,6 +1656,9 @@ from webclock.api.control import register_control
 register_control(app, content_directory, auth_service, group_service, group_owner,
                  template_context, get_calendar_sources, lambda **query: get_calendar_events(**query), holiday_service,
                  credential_directory=lambda: Path(SETTINGS_FILE).parent)
+
+from webclock.api.mobile import register_mobile
+register_mobile(app, group_service, device_service, managed_alarm_snapshot)
 
 
 def validate_backup_content(files):

@@ -44,6 +44,9 @@ class WebClock : public Component {
     usb_desk_only_ = true;
   }
   bool desk_tick(DeskAlarm &state, int legacy_value, int &last_minute);
+  bool save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit kind);
+  bool desk_save_error() const { return desk_save_error_; }
+  void clear_desk_save_error() { desk_save_error_ = false; }
   const std::string &ticker() const { return ticker_.all; }
   const std::string &ticker(bool reminders, bool calendar) const { return ticker_.line(reminders, calendar); }
 #endif
@@ -52,6 +55,10 @@ class WebClock : public Component {
   bool usb_desk_only_{false};
   struct TickerUpdate { DeskTicker *content; uint32_t deadline; };
   void sync_desk_();
+  bool persist_desk_(const DeskJournal &journal, const char *key = "desk_alarm_v1");
+  void restore_desk_(DeskAlarm &state, int legacy_value);
+  DeskJournal desk_journal_;
+  bool desk_loaded_{false}, desk_storage_ready_{false}, desk_save_error_{false};
   std::string control_token_, display_token_, mirror_id_;
   DeskTicker ticker_;
   uint64_t binding_{0};

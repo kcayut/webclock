@@ -1,0 +1,8 @@
+<resources>
+    <style name="WebClock" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#1A2421</item>
+        <item name="android:colorAccent">#9DDAC2</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

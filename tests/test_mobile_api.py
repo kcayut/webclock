@@ -1,0 +1,205 @@
+"""Mobile credentials, optimistic edits and ordered device snapshot acknowledgements."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from uuid import UUID
+
+import app as clock
+from webclock.services.device_access_service import _RATE_WINDOWS
+
+
+class MobileApiTest(unittest.TestCase):
+    base = 'https://localhost'
+    mobile = '/api/v1/mobile'
+    sync = '/api/v2/device/alarm-sync'
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        for name, value in [('SETTINGS_FILE', root / 'settings.json'), ('NOTES_FILE', root / 'notes.json'),
+                            ('ICAL_URL', '')]:
+            change = patch.object(clock, name, str(value))
+            change.start()
+            self.addCleanup(change.stop)
+        _RATE_WINDOWS.clear()
+        self.addCleanup(_RATE_WINDOWS.clear)
+        self.admin = clock.app.test_client()
+        self.csrf = self.admin.get('/api/csrf', base_url=self.base).json['csrf_token']
+        self.token = self.issue('mobile')
+
+    def issue(self, name):
+        response = self.admin.post(self.mobile + '/auth/token', base_url=self.base, json={'name': name},
+                                   headers={'X-CSRF-Token': self.csrf})
+        self.assertEqual(response.status_code, 201, response.json)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        return response.json['client']['token']
+
+    def call(self, path, method='GET', data=None, token=None, match=None, headers=None):
+        supplied = {'Authorization': 'Bearer ' + (token or self.token), **(headers or {})}
+        if match:
+            supplied['If-Match'] = f'"{match}"'
+        with clock.app.test_client() as client:
+            return client.open(path, method=method, base_url=self.base, json=data, headers=supplied)
+
+    def group(self, name='Bedroom'):
+        response = self.call(self.mobile + '/groups', 'POST', {'name': name})
+        self.assertEqual(response.status_code, 201, response.json)
+        return response.json
+
+    def join(self, group_id, collision=None):
+        invitation = self.call(f'{self.mobile}/groups/{group_id}/invite', 'POST', {}).json
+        headers = {'X-WebClock-Client': 'native-v1'}
+        prepared = clock.app.test_client().post('/api/v2/device/token/prepare', base_url=self.base,
+                                                 json={}, headers=headers).json
+        body = dict(attempt_id=prepared['attempt_id'], code=invitation['code'])
+        if collision:
+            with patch('webclock.services.device_access_service.uuid4',
+                       side_effect=[UUID(collision), UUID('a' * 32)]) as allocator:
+                response = self.call('/api/v2/device/token/join', 'POST', body, prepared['token'], headers=headers)
+                self.assertEqual(allocator.call_count, 2)
+        else:
+            response = self.call('/api/v2/device/token/join', 'POST', body, prepared['token'], headers=headers)
+        self.assertEqual(response.status_code, 201, response.json)
+        return response.json['identity']['device_id'], prepared['token']
+
+    def create_alarm(self, group_id, **changes):
+        body = dict(request_id='stable-alarm-request', schedule=dict(name='Morning', time='07:30',
+                    targets=dict(group_ids=[group_id], device_ids=[]), **changes))
+        response = self.call(self.mobile + '/alarms', 'POST', body)
+        self.assertEqual(response.status_code, 201, response.json)
+        return response.json, body
+
+    def test_credentials_are_explicit_and_incompatible_with_other_surfaces(self):
+        path = self.mobile + '/me'
+        with clock.app.test_client() as client:
+            self.assertEqual(client.get(path, base_url=self.base).status_code, 401)
+            self.assertEqual(client.post(self.mobile + '/auth/token', base_url=self.base,
+                                         json={'name': 'Invalid'}).status_code, 403)
+            insecure = client.get(path, base_url='http://localhost', headers={'Authorization': 'Bearer ' + self.token})
+            self.assertEqual(insecure.json['code'], 'tls_required')
+        self.assertEqual(self.call(path).status_code, 200)
+        self.assertEqual(self.call('/api/v1/control/identity').status_code, 401)
+        self.assertEqual(self.call('/api/v2/device/identity').status_code, 401)
+        token = self.admin.post('/api/v1/control-clients', base_url=self.base,
+            json=dict(name='Program', scopes=['schedules:read']),
+            headers={'X-CSRF-Token': self.csrf}).json['client']['token']
+        self.assertEqual(self.call(path, token=token).status_code, 401)
+        self.assertEqual(self.call(path, headers={'Origin': 'https://other.invalid'}).status_code, 403)
+        self.assertEqual(self.call(self.mobile + '/auth/revoke', 'POST', {}).status_code, 200)
+        self.assertEqual(self.call(path).status_code, 401)
+
+    def test_managed_token_is_bound_to_the_signed_in_owner(self):
+        auth = clock.auth_service()
+        password = 'temporary test account password'
+        auth.setup('owner', password, enable_managed=True)
+        member = auth.create_account('member', password)['owner_id']
+        change = patch.dict(clock.app.config, SECRET_KEY=auth.session_secret())
+        change.start()
+        self.addCleanup(change.stop)
+
+        def sign_in(username):
+            self.admin = clock.app.test_client()
+            csrf = self.admin.get('/api/csrf', base_url=self.base).json['csrf_token']
+            login = self.admin.post('/login', base_url=self.base, json=dict(username=username, password=password),
+                                    headers={'X-CSRF-Token': csrf})
+            self.assertEqual(login.status_code, 200, login.json)
+            self.csrf = login.json['csrf_token']
+            self.token = self.issue(username)
+
+        sign_in('owner')
+        group = self.group()
+        alarm, _ = self.create_alarm(group['id'])
+        sign_in('member')
+        self.assertEqual(self.call(self.mobile + '/me').json['client']['owner_id'], member)
+        self.assertEqual(self.call(f"{self.mobile}/groups/{group['id']}").status_code, 404)
+        self.assertEqual(self.call(f"{self.mobile}/alarms/{alarm['schedule']['id']}").status_code, 404)
+
+    def test_concurrent_edits_create_replay_and_stale_skip(self):
+        group = self.group()
+        created, body = self.create_alarm(group['id'])
+        path = self.mobile + '/alarms/' + created['schedule']['id']
+        other = self.issue('another phone')
+        self.assertEqual(self.call(path, 'PATCH', {'time': '06:00'}).status_code, 428)
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.call, path, 'PATCH', {'time': '08:00'}, self.token, created['revision'])
+            second = pool.submit(self.call, path, 'PATCH', {'time': '09:00'}, other, created['revision'])
+            self.assertEqual(sorted([first.result().status_code, second.result().status_code]), [200, 409])
+        current = self.call(path).json
+        self.assertIn(current['schedule']['time'], ('08:00', '09:00'))
+        replay = self.call(self.mobile + '/alarms', 'POST', body)
+        self.assertEqual(replay.status_code, 200)
+        self.assertTrue(replay.json['replayed'])
+        self.assertEqual(len(self.call(self.mobile + '/alarms').json['schedules']), 1)
+        self.assertEqual(self.call(self.mobile + '/alarms', 'POST',
+                                   dict(body, schedule=dict(body['schedule'], time='10:00'))).status_code, 409)
+        now = datetime.fromisoformat('2026-12-02T02:00:00+08:00')
+        with patch('webclock.api.management.taipei_now', return_value=now):
+            stale = self.call(path + '/skip-next', 'POST', {'expected_occurrence': '2026-12-01T08:00:00+08:00'},
+                              match=current['revision'])
+            self.assertEqual(stale.json['code'], 'occurrence_changed')
+        self.assertEqual(self.call(path, 'DELETE', match=current['revision']).status_code, 200)
+        self.assertEqual(self.call(self.mobile + '/alarms', 'POST', body).status_code, 200)
+        self.assertEqual(self.call(path).status_code, 404)
+
+    def test_group_and_device_ids_survive_names_and_cannot_collide_with_legacy_writes(self):
+        group = self.group()
+        self.assertNotEqual(group['id'], self.group(group['name'])['id'])
+        legacy = 'b' * 32
+        self.assertEqual(self.call('/api/v1/device/register', 'POST', {'id': legacy, 'name': 'Old'}).status_code, 201)
+        paired, token = self.join(group['id'], collision=legacy)
+        self.assertNotEqual(paired, legacy)
+        self.assertEqual(self.call('/api/v1/device/register', 'POST', {'id': paired, 'name': 'Collision'}).json['code'],
+                         'device_id_reserved')
+        self.assertEqual(self.call('/api/v1/device/status', 'POST', {'id': paired}).json['code'], 'device_id_reserved')
+        path = f'{self.mobile}/devices/{paired}'
+        self.assertEqual(self.call(path + '/sync', 'POST', {'action': 'sync'}).json['code'], 'device_not_reported')
+        self.assertEqual(self.call('/api/v2/device/status', 'POST', {'name': 'Desk'}, token).status_code, 200)
+        current = self.call(path).json['device']
+        renamed = self.call(path, 'PATCH', {'name': 'New desk'}, match=current['revision']).json['device']
+        self.assertEqual((renamed['id'], renamed['name']), (paired, 'New desk'))
+        path = f"{self.mobile}/groups/{group['id']}"
+        updated = self.call(path, 'PATCH', {'name': 'New room'}, match=group['revision'])
+        self.assertEqual(updated.json['id'], group['id'])
+        self.assertEqual(self.call('/api/v2/device/identity', token=token).json['identity']['group_id'], group['id'])
+
+    def test_device_acknowledgement_uses_lease_order_and_clock_readiness(self):
+        group = self.group()
+        device, token = self.join(group['id'])
+        alarm, _ = self.create_alarm(group['id'])
+        path = self.mobile + '/alarms/' + alarm['schedule']['id']
+        status = f'{self.mobile}/devices/{device}/alarm-sync'
+        before = self.call(self.sync, token=token).json
+        self.assertEqual(len(before['schedules']), 1)
+        self.assertNotIn('targets', before['schedules'][0])
+        report = dict(revision=before['revision'], sequence=1, clock_ready=False, lease_token=before['lease_token'])
+        response = self.call(self.sync, 'POST', report, token)
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertIsNone(response.json['report']['applied_at'])
+        self.assertEqual(self.call(status).json['state'], 'clock_not_ready')
+        ready = dict(report, sequence=2, clock_ready=True)
+        applied = self.call(self.sync, 'POST', ready, token)
+        self.assertEqual(applied.status_code, 200, applied.json)
+        self.assertEqual(self.call(self.sync, 'POST', ready, token).json, applied.json)
+        self.assertEqual(self.call(self.sync, 'POST', report, token).json['code'], 'stale_alarm_ack')
+        self.assertEqual(self.call(status).json['state'], 'applied')
+        with patch.object(clock.time, 'time', return_value=(before['lease']['expires_at'] + 1) / 1000):
+            self.assertEqual(self.call(self.sync, 'POST', dict(ready, sequence=3), token).json['code'],
+                             'alarm_lease_invalid')
+        edit = self.call(path, 'PATCH', {'enabled': False}, match=alarm['revision'])
+        self.assertEqual(edit.status_code, 200, edit.json)
+        self.assertEqual(self.call(self.sync, 'POST', dict(ready, sequence=3), token).json['code'],
+                         'alarm_snapshot_changed')
+        self.assertEqual(self.call(status).json['state'], 'pending')
+        deleted = self.call(path, 'DELETE', match=edit.json['revision'])
+        self.assertEqual(deleted.status_code, 200, deleted.json)
+        deliveries = path + '/deliveries?device_id=' + device
+        self.assertFalse(self.call(deliveries).json['deliveries'][0]['desired'])
+        after = self.call(self.sync, token=token).json
+        self.assertEqual(after['schedules'], [])
+        self.assertEqual(self.call(self.sync, 'POST', dict(ready, sequence=3, revision=after['revision'],
+                                    lease_token=after['lease_token']), token).status_code, 200)
+        self.assertEqual(self.call(deliveries).json['deliveries'][0]['state'], 'applied')

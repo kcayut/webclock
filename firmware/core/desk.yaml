@@ -143,6 +143,7 @@ binary_sensor:
           if (deskusb::active()) return;
           auto &clock = deskclock::manual;
           if (deskclock::editor.field != deskclock::Editor::Clock) {
+            id(service_clock).clear_desk_save_error();
             deskclock::editor.select();
           } else if (clock.field != deskclock::ManualClock::Idle) {
             clock.select();
@@ -188,9 +189,17 @@ binary_sensor:
             int value = id(daily_alarm).value;
             int skip = id(daily_alarm).skip;
             const auto now = id(wall).now();
-            if (deskclock::editor.confirm(value, skip, now.is_valid() ? now.timestamp / 60 : 0)) {
-              id(daily_alarm).save(value, skip);
-              deskclock::menu.close();
+            auto draft = deskclock::editor;
+            if (draft.confirm(value, skip, now.is_valid() ? now.timestamp / 60 : 0)) {
+              using webclock::DeskEdit;
+              const auto kind = draft.action == deskclock::Editor::Skip ? DeskEdit::Skip :
+                                draft.action == deskclock::Editor::Resume ? DeskEdit::Resume : DeskEdit::Set;
+              if (id(service_clock).save_desk_alarm(id(daily_alarm), value, skip, kind)) {
+                deskclock::editor = draft;
+                deskclock::menu.close();
+              }
+            } else {
+              deskclock::editor = draft;
             }
           } else if (deskclock::menu.preferences()) {
             deskclock::menu.change(id(display_options), id(ui_language));
@@ -243,6 +252,7 @@ binary_sensor:
             deskclock::manual.field = deskclock::ManualClock::Idle;
             id(dirty) = true;
           } else if (deskclock::editor.field != deskclock::Editor::Clock) {
+            id(service_clock).clear_desk_save_error();
             deskclock::editor.cancel();
             id(dirty) = true;
           } else if (deskclock::menu.active()) {

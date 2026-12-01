@@ -87,13 +87,13 @@
         text(28, 143, tr(now.is_valid() ? Text::SkippedThis : Text::Waiting));
       }
       option(191, tr(Text::DisableAlarm), editor.action == deskclock::Editor::Disable);
-      keys(Text::ChooseKeys);
+      keys(id(service_clock).desk_save_error() ? Text::AlarmNotSaved : Text::ChooseKeys);
     } else {
       const Text fields[] = {Text::AlarmSwitch, Text::Hour, Text::MinuteTens, Text::MinuteOnes};
       time_face(hour, minute);
       text(16, 184, tr(editor.draft >= 1440 ? Text::AlarmOn : Text::AlarmOff));
       it.printf(16, 218, id(label), ink, TextAlign::TOP_LEFT, "%s  %s", tr(Text::Adjust), tr(fields[editor.field - 1]));
-      keys(Text::AdjustKeys);
+      keys(id(service_clock).desk_save_error() ? Text::AlarmNotSaved : Text::AdjustKeys);
     }
     return;
   }
@@ -140,5 +140,6 @@
       it.printf(12, 228, id(label), ink, TextAlign::TOP_LEFT, "%s  %s", tr(Text::Skipped), next.strftime("%m/%d %H:%M").c_str());
     }
   }
-  if (ticker.empty()) keys(Text::OpenMenu);
+  if (id(service_clock).desk_save_error()) keys(Text::AlarmNotSaved);
+  else if (ticker.empty()) keys(Text::OpenMenu);
   else { it.line(12, 258, 387, 258, ink); ticker_row(); }

@@ -8,9 +8,10 @@ from webclock.auth import client_transport_allowed, management_transport_allowed
 from webclock.csrf import same_origin
 from webclock.services.auth_service import AuthStateError
 from webclock.services.control_access_service import (
-    ControlAccessService, ControlAccessError, ControlAccessStateError, GRANT_FIELDS, SCOPES,
+    ControlAccessService, ControlAccessError, ControlAccessStateError, GRANT_FIELDS, MOBILE_SCOPE, SCOPES,
 )
 from webclock.services.control_service import ControlError, ControlService, assignment_targets
+from webclock.services.desk_operations import apply_operations, read_desk_alarm
 from webclock.services.device_access_service import AccessError
 from webclock.services.event_service import read_events
 from webclock.services.schedule_service import TAIPEI, read_schedules
@@ -25,11 +26,11 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
     def credentials():
         return ControlAccessService(Path((credential_directory or directory)()) / 'control-clients.json', auth)
 
-    def authenticate():
+    def authenticate(mobile=False):
         if not same_origin():
             raise ControlError('permission_denied', 403)
         mode = auth().mode()
-        if mode == 'managed' and not client_transport_allowed():
+        if (mobile or mode == 'managed') and not client_transport_allowed():
             raise ControlError('tls_required', 403)
         header = request.headers.get('Authorization', '')
         token = header[7:] if header.startswith('Bearer ') else None
@@ -41,10 +42,12 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
                 client = clients.authenticate(token, candidate, mode)
                 if client:
                     break
-        if not client:
+        if not client or (MOBILE_SCOPE in client['scopes']) != mobile:
             raise ControlError('authentication_required', 401)
-        g.control_authenticated = True
+        g.mobile_authenticated = mobile
+        g.control_authenticated = not mobile
         g.owner_id = client['owner_id']
+        g.control_client = client
         return client
 
     app.extensions['webclock_control_authorize'] = authenticate
@@ -66,6 +69,8 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
     def create_client(data):
         if not isinstance(data, dict):
             raise ControlError('invalid_request')
+        if data.get('scopes') == [MOBILE_SCOPE]:
+            raise ControlError('use_mobile_credential_endpoint')
         for field in GRANT_FIELDS:
             if not isinstance(data.get(field, []), list) or any(not isinstance(v, str) for v in data.get(field, [])):
                 raise ControlError('invalid_request')
@@ -92,6 +97,26 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
             credentials().revoke(owner(), client_id)
             return jsonify(status='revoked')
 
+    @management.post('/api/v1/mobile/auth/token')
+    def issue_mobile_token():
+        if not management_transport_allowed():
+            raise ControlError('tls_required', 403)
+        data = request.get_json()
+        if not isinstance(data, dict) or set(data) - {'name', 'expires_in'}:
+            raise ControlError('invalid_request')
+        return jsonify(client=credentials().create(owner(), auth().mode(), dict(data, scopes=[MOBILE_SCOPE]))), 201
+
+    app.extensions['webclock_mobile_revoke'] = lambda client: credentials().revoke(client['owner_id'], client['id'])
+
+    def create_mobile_alarm(data, validate):
+        client = dict(g.control_client, scopes=['schedules:write'])
+        controller = ControlService(directory(), client, groups(), holidays, calendar_events, [],
+                                    schedule_validator=validate)
+        result, status = controller.create('schedules', data)
+        return jsonify(dict(result, timezone='Asia/Taipei')), status
+
+    app.extensions['webclock_mobile_create_alarm'] = create_mobile_alarm
+
     @management.route('/integrations')
     def integrations():
         from webclock.translations.control import CONTROL_TRANSLATIONS
@@ -114,6 +139,17 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
             client = authenticate()
             result = assignment_targets(client, groups())
             return jsonify(targets=result, now=datetime.now(TAIPEI).isoformat(), timezone='Asia/Taipei')
+
+    @api.route('/desk-operations', methods=['GET', 'POST'])
+    def desk_operations():
+        with storage_lock:
+            controller = service()
+            if request.method in ('GET', 'HEAD'):
+                generation = request.args.get('generation', '')
+                if not generation.isascii() or not generation.isdecimal() or len(generation) > 10:
+                    raise ValueError('Invalid desk generation')
+                return jsonify(read_desk_alarm(controller, request.args.get('device_id'), int(generation)))
+            return jsonify(apply_operations(controller, request.get_json()))
 
     @api.route('/<any(schedules,events):kind>', methods=['GET', 'POST'])
     def collection(kind):

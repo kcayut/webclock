@@ -97,6 +97,26 @@ Home Assistant、ESP 或 AI agent 可用同一套 HTTP API 建立、修改、刪
 
 聯動模式的觸發時間由事件起點與提前分鐘數決定；`time` 是既有鬧鐘格式的必填欄位。更改事件後，下一次鬧鐘會重新計算；停用／刪除事件則不再產生該事件的觸發。事件和鬧鐘仍需各自指派給接收端。
 
+## 桌鐘每日鬧鐘的離線操作
+
+`GET /api/v1/control/desk-operations?device_id=…&generation=0` 讀取該桌鐘的每日鏡像。`POST /api/v1/control/desk-operations` 提交一至 64 筆順序遞增的操作。只有原本建立這筆每日鏡像的程式憑證可以讀寫，且須同時有鬧鐘讀寫權限。既有 `POST /schedules` 的 `<device_id>-daily-<generation>` 收據用於識別鏡像，裝置改名與本機時間均不參與識別。
+
+仍有效的鏡像回 200。只有 `404 desk_slot_detached` 表示 Server 已結束該筆鏡像，桌鐘須停用原每日鬧鐘。舊 Server 不支援此路徑時會回一般 404，桌鐘保留本機設定與待送紀錄。
+
+```json
+{
+  "device_id": "wc-001122334455",
+  "generation": 0,
+  "operations": [{"sequence": 12, "kind": "set", "value": 1890, "skip": 0}]
+}
+```
+
+`value` 用 0–1439 表示停用時保留的分鐘數，啟用時再加 1440，例中的 1890 表示 07:30 已啟用。`kind` 可為 `set`、`skip`、`resume`。略過和恢復的 `skip` 使用指定響鈴的 Unix 分鐘。`set` 的 `skip` 為 0 時清除未來略過記錄。每台裝置的序號採本機持久計數，跨世代延續。
+
+回應包含 `item_id` 和逐筆 `receipts`。`applied` 表示效果保留於套用結果，`superseded` 表示被較新的有效操作或現有排程取代，`skip_expired` 表示指定時刻已過，`detached` 表示專屬每日鏡像已被刪除或不再適用。回執永久綁定原操作內容，同序號異內容或回放尚未接收的較舊序號回 409。正常重送取得原回執，已接收的操作不會再改寫排程。停機中斷後，Server 在下一次讀取排程時完成已保存的待處理寫入。
+
+管理者可透過 `GET /api/v1/schedules/{id}/desk-operations` 或 `GET /api/v1/mobile/alarms/{id}/desk-operations` 查看逐筆結果，每頁 100 筆，以 `next_offset` 取下一頁。Server 每個帳號目錄最多保存 10,000 筆，已滿回 507，待送佇列會留在原桌鐘。完整主機備份包含這些回執。
+
 ## Home Assistant 操作
 
 先完成原有六碼加入，再於 WebClock 整合「選項」貼入**程式寫入憑證**。留空保留目前憑證；勾選移除即停止後續程式操作。憑證不會放入卡片、sensor 屬性或自動化參數；仍須保護 HA 設定及備份。

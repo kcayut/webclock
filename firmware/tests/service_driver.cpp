@@ -51,9 +51,31 @@ int main() {
       reply.set(response["body"]);
       return response["status"].as<int>();
     };
+    if (input["operations"].is<JsonArrayConst>()) {
+      DeskJournal journal;
+      journal.alarm = alarm;
+      journal.alarm.binding = 1;
+      journal.sequence = input["sequence"] | 0u;
+      for (JsonObjectConst op : input["operations"].as<JsonArrayConst>())
+        assert(journal.save(op["value"].as<int>(), op["skip"] | 0, true));
+      DeskSyncAck ack;
+      const bool ok = send_desk_operations(journal, alarm.generation, "wc-001122334455", id, ack, http);
+      if (input["while_waiting"].is<int>())
+        assert(journal.save(input["while_waiting"].as<int>(), 0, true));
+      if (ok) assert(journal.acknowledge(ack.binding, ack.generation, ack.through, ack.detached));
+      output["ok"] = ok;
+      output["id"] = id;
+      output["value"] = journal.alarm.value;
+      output["base"] = journal.alarm.base;
+      output["sequence"] = journal.sequence;
+      auto pending = output["pending"].to<JsonArray>();
+      for (uint32_t i = 0; i < journal.count; ++i) pending.add(journal.pending[i].sequence);
+      send(output);
+      return 0;
+    }
     DeskAck ack{alarm, {}};
     int last_minute = input["last_minute"] | 0;
-    const bool ok = sync_daily(ack, "wc-001122334455", id, input["now"] | 0, http);
+    const bool ok = sync_daily(ack, "wc-001122334455", id, input["now"] | 0, http, !input["readonly"].as<bool>());
     if (input["while_waiting"].is<int>()) alarm.save(input["while_waiting"].as<int>());
     if (input["skip_while_waiting"].is<int>()) alarm.skip = input["skip_while_waiting"];
     if (ok) apply_ack(alarm, ack, last_minute);

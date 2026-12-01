@@ -3,6 +3,7 @@ from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, request
 
+from webclock.services.device_access_service import AccessError
 from webclock.services.device_service import DeviceService
 from webclock.services.schedule_service import LEGACY_DEVICE_SOUNDS, read_legacy_schedules
 from webclock.services.storage import revision, storage_lock
@@ -19,7 +20,7 @@ def conditional(payload, digest=None):
     return response
 
 
-def device_api(state_directory, holidays, device_directory=None):
+def device_api(state_directory, holidays, device_directory=None, device_access=None):
     api = Blueprint('device', __name__, url_prefix='/api/v1/device')
 
     def device_schedules():
@@ -38,6 +39,13 @@ def device_api(state_directory, holidays, device_directory=None):
 
     def devices():
         return DeviceService(Path((device_directory or state_directory)()) / 'devices.json')
+
+    def legacy_report(data, write):
+        with storage_lock:
+            device_id = data.get('id') if isinstance(data, dict) else None
+            if device_access and isinstance(device_id, str) and device_id in device_access().device_ids():
+                raise AccessError('This ID is reserved for a paired device', 409, 'device_id_reserved')
+            return write(data)
 
     @api.route('/config')
     def config():
@@ -63,10 +71,10 @@ def device_api(state_directory, holidays, device_directory=None):
 
     @api.route('/register', methods=['POST'])
     def register():
-        return jsonify(device=devices().register(request.get_json())), 201
+        return jsonify(device=legacy_report(request.get_json(), devices().register)), 201
 
     @api.route('/status', methods=['POST'])
     def report():
-        return jsonify(devices().report(request.get_json()))
+        return jsonify(legacy_report(request.get_json(), devices().report))
 
     return api

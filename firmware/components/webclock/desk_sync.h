@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sync_codec.h"
+#include <array>
 #include <cstdio>
 #include <ctime>
 #include <string>
@@ -37,6 +38,58 @@ struct DailySetting {
 };
 struct DeskAck { DeskAlarm sent; DailySetting remote; int consumed_minute{0}; };
 
+enum class DeskEdit : uint8_t { Set, Skip, Resume };
+
+struct DeskOperation {
+  uint64_t binding;
+  uint32_t sequence, generation;
+  int value, skip;
+  DeskEdit kind;
+};
+
+struct DeskJournal {
+  DeskAlarm alarm;
+  uint32_t sequence{0}, count{0};
+  std::array<DeskOperation, 64> pending{};
+
+  bool save(int value, int skip, bool paired, DeskEdit kind = DeskEdit::Set) {
+    if (paired && (count == pending.size() || sequence == UINT32_MAX)) return false;
+    const int occurrence = kind == DeskEdit::Resume ? alarm.skip : skip;
+    alarm.save(value, skip);
+    if (paired) pending[count++] = {alarm.binding, ++sequence, alarm.generation, value, occurrence, kind};
+    return true;
+  }
+
+  bool acknowledge(uint64_t binding, uint32_t generation, uint32_t through, bool detached) {
+    auto begin = pending.begin(), end = begin + count;
+    auto accepted = std::find_if(begin, end, [&](const DeskOperation &op) {
+      return op.binding == binding && op.generation == generation && op.sequence == through;
+    });
+    if (accepted == end) return false;
+    if (alarm.binding == binding && alarm.generation == generation) {
+      alarm.base = detached ? -2 : accepted->value;
+      alarm.base_skip = detached || accepted->kind == DeskEdit::Resume ? 0 : accepted->skip;
+      if (detached && !std::any_of(accepted + 1, end, [&](const DeskOperation &op) {
+            return op.binding == binding && op.generation == generation;
+          })) {
+        alarm.value %= 1440;
+        alarm.skip = 0;
+      }
+    }
+    count = std::remove_if(begin, end, [&](const DeskOperation &op) {
+      return op.binding == binding && op.generation == generation && op.sequence <= through;
+    }) - begin;
+    return true;
+  }
+};
+
+struct DeskSyncAck {
+  DeskAck poll;
+  uint64_t binding{0};
+  uint32_t generation{0}, through{0}, sequence{0};
+  bool detached{false};
+};
+
 inline void apply_ack(DeskAlarm &state, const DeskAck &ack, int &last_minute) {
   if (state.binding != ack.sent.binding || state.generation != ack.sent.generation ||
       state.base != ack.sent.base || state.base_skip != ack.sent.base_skip) return;
@@ -65,27 +118,74 @@ inline std::string skip_time(int minute) {
   return stamp;
 }
 
+template<class Call>
+bool ensure_mirror(const std::string &device, uint32_t generation, std::string &item_id, Call call) {
+  if (!item_id.empty()) return true;
+  JsonDocument body, doc;
+  // The initial request body must stay identical across edits, restarts and OTA.
+  body["request_id"] = device + "-daily-" + std::to_string(generation);
+  auto row = body["schedule"].to<JsonObject>();
+  row["name"] = "桌鐘每日鬧鐘 " + device;
+  row["time"] = "07:00";
+  row["enabled"] = false;
+  int status = call("POST", "/schedules", body, doc);
+  if ((status != 200 && status != 201) || !identifier(doc["schedule"]["id"])) return false;
+  item_id = doc["schedule"]["id"].as<std::string>();
+  return true;
+}
+
+template<class Call>
+bool send_desk_operations(const DeskJournal &journal, uint32_t generation, const std::string &device,
+                          std::string &item_id, DeskSyncAck &ack, Call call) {
+  if (!ensure_mirror(device, generation, item_id, call)) return false;
+  JsonDocument body, doc;
+  body["device_id"] = device;
+  body["generation"] = generation;
+  auto operations = body["operations"].to<JsonArray>();
+  for (uint32_t i = 0; i < journal.count; ++i) {
+    const auto &op = journal.pending[i];
+    if (op.binding != journal.alarm.binding || op.generation != generation) continue;
+    auto row = operations.add<JsonObject>();
+    row["sequence"] = op.sequence;
+    row["value"] = op.value;
+    row["skip"] = op.skip;
+    row["kind"] = op.kind == DeskEdit::Skip ? "skip" : op.kind == DeskEdit::Resume ? "resume" : "set";
+  }
+  if (body.overflowed() || operations.size() == 0 || call("POST", "/desk-operations", body, doc) != 200 ||
+      doc.overflowed() || doc["item_id"] != item_id || !doc["receipts"].is<JsonArrayConst>()) return false;
+  auto receipts = doc["receipts"].as<JsonArrayConst>();
+  if (receipts.size() != operations.size()) return false;
+  size_t position = 0;
+  for (JsonObjectConst receipt : receipts) {
+    const auto order = operations[position++]["sequence"].as<uint32_t>();
+    const auto result = receipt["result"];
+    if (!receipt["sequence"].is<uint32_t>() || receipt["sequence"].as<uint32_t>() != order ||
+        (result != "applied" && result != "superseded" && result != "detached" && result != "skip_expired")) return false;
+    ack.through = order;
+    ack.detached = result == "detached";
+  }
+  if (position != operations.size()) return false;
+  ack.binding = journal.alarm.binding;
+  ack.generation = generation;
+  return true;
+}
+
 // Returns false on transport/validation/revision failure: keep pending state for retry.
 template<class Call>
-bool sync_daily(DeskAck &ack, const std::string &device, std::string &item_id, int now_minute, Call call) {
+bool sync_daily(DeskAck &ack, const std::string &device, std::string &item_id, int now_minute, Call call,
+                bool allow_write = true) {
   const auto &state = ack.sent;
-  if (state.base == -2 || state.value < 0 || state.value >= 2880) return false;
+  if (state.base == -2 || state.value < 0 || state.value >= 2880 ||
+      !ensure_mirror(device, state.generation, item_id, call)) return false;
   auto &result = ack.remote;
   JsonDocument body, doc;
-  if (item_id.empty()) {
-    // The initial request body must stay identical across edits, restarts and OTA.
-    body["request_id"] = device + "-daily-" + std::to_string(state.generation);
-    auto row = body["schedule"].to<JsonObject>();
-    row["name"] = "桌鐘每日鬧鐘 " + device;
-    row["time"] = "07:00";
-    row["enabled"] = false;
-    int status = call("POST", "/schedules", body, doc);
-    if ((status != 200 && status != 201) || !identifier(doc["schedule"]["id"])) return false;
-    item_id = doc["schedule"]["id"].as<std::string>();
-  }
-  const auto path = "/schedules/" + item_id;
+  const auto path = allow_write ? "/schedules/" + item_id :
+      "/desk-operations?device_id=" + device + "&generation=" + std::to_string(state.generation);
   int status = call("GET", path, JsonDocument{}, doc);
-  if (status == 404 && doc["code"] == "not_found") { result = {-2, 0}; return true; }
+  if (status == 404 && doc["code"] == (allow_write ? "not_found" : "desk_slot_detached")) {
+    result = {-2, 0};
+    return true;
+  }
   auto row = doc["schedule"].as<JsonObjectConst>();
   if (status != 200 || !revision(doc["revision"]) || row["id"] != item_id ||
       !row["enabled"].is<bool>() || !row["time"].is<const char *>() ||
@@ -119,7 +219,7 @@ bool sync_daily(DeskAck &ack, const std::string &device, std::string &item_id, i
   auto active = [now_minute](int skip) { return skip >= now_minute ? skip : 0; };
   const DailySetting ancestor{state.base == -1 ? 420 : state.base, active(state.base_skip)};
   const DailySetting local{state.value, active(state.skip)};
-  if (!(result == ancestor) || result == local) return true;
+  if (!allow_write || !(result == ancestor) || result == local) return true;
   body.clear();
   body["revision"] = doc["revision"].as<std::string>();
   if (local.skip != result.skip) {

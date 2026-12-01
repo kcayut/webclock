@@ -19,6 +19,7 @@ from . import ringtones
 from .auth_service import AuthService
 from .control_access_service import ControlAccessService
 from .control_service import read_control_requests
+from .desk_operations import read_history
 from .device_access_service import DeviceAccessService
 from .device_service import DeviceService, _identifier
 from .display_settings import DEFAULT_NIGHT, migrate_clock_style, validate_settings
@@ -35,7 +36,8 @@ MAX_FILE_SIZE = MAX_PLAINTEXT + len(MAGIC) + 16 + 12 + 16
 PENDING_DIR = '.portable-restore-pending'
 PREVIOUS_DIR = '.portable-restore-previous'
 SCOPED_FILES = frozenset(('settings.json', 'manual_notes.json', 'calendar.json',
-                          'schedules.json', 'events.json', 'control-requests.json', 'ringtones.json'))
+                          'schedules.json', 'events.json', 'control-requests.json', 'ringtones.json',
+                          'desk-operations.json', 'desk-operations-pending.json'))
 ROOT_FILES = SCOPED_FILES | {'auth.json', 'auth-required', 'device-access.json',
                              'devices.json', 'control-clients.json'}
 MAX_INVENTORY_FILES = len(ROOT_FILES) + 100 * len(SCOPED_FILES)
@@ -206,6 +208,8 @@ def validate(payload, validate_content=None):
                 if any(row['owner_id'] != owner for row in read_events(directory)):
                     raise BackupError('invalid_owner_data')
                 if any(row['owner_id'] != owner for row in read_control_requests(directory).values()):
+                    raise BackupError('invalid_owner_data')
+                if any(row['owner_id'] != owner for row in read_history(directory).values()):
                     raise BackupError('invalid_owner_data')
             access = DeviceAccessService(root / 'device-access.json', lambda: '', validate_settings,
                                          lambda: {'night': dict(DEFAULT_NIGHT)}, lambda: {})._load()

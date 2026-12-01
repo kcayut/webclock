@@ -135,10 +135,17 @@ std::string fingerprint(const std::string &url, const std::string &token) {
 }  // namespace
 
 void WebClock::setup() {
+#ifdef USE_WEBCLOCK_DESK
+  desk_storage_ready_ = nvs_flash_init_partition("webclock") == ESP_OK;
+#endif
   if (server_url_.empty()) return;
   device_id_ = "wc-" + get_mac_address();
   scope_ = fingerprint(server_url_, api_token_);
+#ifdef USE_WEBCLOCK_DESK
+  storage_ready_ = desk_storage_ready_;
+#else
   storage_ready_ = nvs_flash_init_partition("webclock") == ESP_OK;
+#endif
   if (!storage_ready_) ESP_LOGE(TAG, "Cache partition unavailable; alarms disabled until storage is repaired");
   nvs_handle_t handle;
   if (storage_ready_ && open_store(handle)) {
@@ -151,8 +158,8 @@ void WebClock::setup() {
   }
 #ifdef USE_WEBCLOCK_DESK
   binding_ = strtoull(fingerprint(server_url_, control_token_).substr(0, 16).c_str(), nullptr, 16);
-  desk_out_ = xQueueCreate(1, sizeof(DeskAlarm));
-  desk_in_ = xQueueCreate(1, sizeof(DeskAck));
+  desk_out_ = xQueueCreate(1, sizeof(DeskJournal));
+  desk_in_ = xQueueCreate(1, sizeof(DeskSyncAck));
   ticker_in_ = xQueueCreate(1, sizeof(TickerUpdate));
 #endif
   updates_ = xQueueCreate(1, sizeof(Update));
@@ -226,19 +233,103 @@ void WebClock::loop() {
 }
 
 #ifdef USE_WEBCLOCK_DESK
-bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute) {
+bool WebClock::persist_desk_(const DeskJournal &journal, const char *key) {
+  nvs_handle_t handle;
+  if (!desk_storage_ready_ || !open_store(handle)) return false;
+  auto error = nvs_set_blob(handle, key, &journal, sizeof(journal));
+  if (error == ESP_OK) error = nvs_commit(handle);
+  nvs_close(handle);
+  if (error != ESP_OK) return false;
+  return true;
+}
+
+void WebClock::restore_desk_(DeskAlarm &state, int legacy_value) {
   if (state.value < 0 || state.value >= 2880)
     state.value = legacy_value >= 0 && legacy_value < 2880 ? legacy_value : 420;
-  if (!control_token_.empty() && binding_ && state.binding != binding_) {
-    state.binding = binding_;
-    state.base = -1;
-    state.generation = 0;
-    state.base_skip = 0;
+  desk_journal_.alarm = state;
+  desk_loaded_ = true;
+  nvs_handle_t handle;
+  if (!desk_storage_ready_ || !open_store(handle)) {
+    desk_storage_ready_ = false;
+    return;
   }
+  DeskJournal stored;
+  size_t length = sizeof(stored);
+  const auto error = nvs_get_blob(handle, "desk_alarm_v1", &stored, &length);
+  nvs_close(handle);
+  if (error == ESP_OK && length == sizeof(stored) && stored.count <= stored.pending.size()
+      && stored.alarm.value >= 0 && stored.alarm.value < 2880) {
+    desk_journal_ = stored;
+    state = desk_journal_.alarm;
+    return;
+  }
+  if (error != ESP_ERR_NVS_NOT_FOUND) {
+    desk_storage_ready_ = false;
+    ESP_LOGE(TAG, "Desk alarm journal unavailable");
+    return;
+  }
+  if (!control_token_.empty() && binding_ && state.binding == binding_ && state.base != -2 &&
+      (state.value != state.base || state.skip != state.base_skip)) {
+    DeskJournal migrated = desk_journal_;
+    migrated.save(state.value, state.skip, true);
+    if (persist_desk_(migrated)) desk_journal_ = migrated;
+    else desk_storage_ready_ = false;
+  }
+}
+
+bool WebClock::save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit kind) {
+  DeskJournal next = desk_journal_;
+  const bool paired = !control_token_.empty() && binding_;
+  desk_save_error_ = !desk_loaded_ || (paired && next.alarm.binding != binding_) ||
+                     !next.save(value, skip, paired, kind) || !persist_desk_(next);
+  if (desk_save_error_) {
+    ESP_LOGE(TAG, "Cannot save desk alarm and pending operation");
+    return false;
+  }
+  desk_journal_ = next;
+  state = next.alarm;
+  return true;
+}
+
+bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute) {
   const int before = state.value, previous_base = state.base, previous_skip = state.skip;
-  DeskAck ack;
-  if (desk_in_ && xQueueReceive(desk_in_, &ack, 0)) apply_ack(state, ack, last_minute);
-  if (desk_out_) xQueueOverwrite(desk_out_, &state);
+  if (!desk_loaded_) restore_desk_(state, legacy_value);
+  if (desk_storage_ready_ && !control_token_.empty() && binding_ && desk_journal_.alarm.binding != binding_) {
+    DeskJournal next = desk_journal_;
+    next.alarm.binding = binding_;
+    next.alarm.base = -1;
+    next.alarm.generation = 0;
+    next.alarm.base_skip = 0;
+    // Preserve unsent operations from the old credential locally before changing owner.
+    char prior[11];
+    snprintf(prior, sizeof(prior), "dj%08lx", static_cast<unsigned long>(next.sequence));
+    if (!next.count || persist_desk_(desk_journal_, prior)) {
+      next.count = 0;
+      if (next.save(next.alarm.value, next.alarm.skip, true) && persist_desk_(next)) desk_journal_ = next;
+    }
+  }
+  DeskSyncAck ack;
+  if (desk_in_ && xQueueReceive(desk_in_, &ack, 0)) {
+    DeskJournal next = desk_journal_;
+    int consumed = last_minute;
+    bool changed = false;
+    if (ack.through) {
+      changed = next.acknowledge(ack.binding, ack.generation, ack.through, ack.detached);
+    } else if (ack.sequence == next.sequence) {
+      auto &updated = next.alarm;
+      apply_ack(updated, ack.poll, consumed);
+      const auto &old = desk_journal_.alarm;
+      changed = updated.value != old.value || updated.base != old.base || updated.skip != old.skip ||
+                updated.base_skip != old.base_skip || updated.generation != old.generation;
+    }
+    if (!changed || persist_desk_(next)) {
+      desk_journal_ = next;
+      last_minute = consumed;
+    }
+  }
+  state = desk_journal_.alarm;
+  if (desk_out_ && desk_storage_ready_ && binding_ && state.binding == binding_)
+    xQueueOverwrite(desk_out_, &desk_journal_);
   TickerUpdate incoming;
   if (ticker_in_ && xQueueReceive(ticker_in_, &incoming, 0)) {
     std::unique_ptr<DeskTicker> content(incoming.content);
@@ -254,10 +345,15 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute) {
 }
 
 void WebClock::sync_desk_() {
-  DeskAlarm state;
-  if (!control_token_.empty() && desk_out_ && desk_in_ && xQueuePeek(desk_out_, &state, 0)) {
-    if (state.generation != mirror_generation_) {
-      mirror_generation_ = state.generation;
+  DeskJournal journal;
+  if (!control_token_.empty() && desk_out_ && desk_in_ && xQueuePeek(desk_out_, &journal, 0)) {
+    auto end = journal.pending.begin() + journal.count;
+    auto queued = std::find_if(journal.pending.begin(), end, [&](const DeskOperation &op) {
+      return op.binding == journal.alarm.binding;
+    });
+    const uint32_t generation = queued == end ? journal.alarm.generation : queued->generation;
+    if (generation != mirror_generation_) {
+      mirror_generation_ = generation;
       mirror_id_.clear();
     }
     auto call = [&](const char *method, const std::string &path, const JsonDocument &data, JsonDocument &doc) {
@@ -268,9 +364,14 @@ void WebClock::sync_desk_() {
       doc = parse(response);
       return response.status;
     };
-    DeskAck ack{state, {}};
+    DeskSyncAck ack;
+    ack.poll.sent = journal.alarm;
+    ack.sequence = journal.sequence;
     const auto now = clock_->utcnow();
-    if (sync_daily(ack, device_id_, mirror_id_, now.is_valid() ? now.timestamp / 60 : 0, call)) xQueueOverwrite(desk_in_, &ack);
+    const bool synced = queued != end
+        ? send_desk_operations(journal, generation, device_id_, mirror_id_, ack, call)
+        : sync_daily(ack.poll, device_id_, mirror_id_, now.is_valid() ? now.timestamp / 60 : 0, call, false);
+    if (synced) xQueueOverwrite(desk_in_, &ack);
   }
   if (!ticker_in_) return;
   const bool managed = !display_token_.empty();

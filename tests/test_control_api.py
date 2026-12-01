@@ -146,6 +146,24 @@ class ControlApiTest(unittest.TestCase):
         self.assertEqual(self.call(token, 'POST', 'schedules', body).status_code, 403)
         self.assertEqual(self.call(token, 'GET', 'schedules').json['schedules'], [])
 
+    def test_explicit_schedule_targets_require_grants_and_cannot_mix_with_assignments(self):
+        self.issue()
+        with clock.app.test_request_context('/'):
+            group = clock.group_service().create_group(clock.auth_service().owner_id(), {'name': 'Room'})
+        body = dict(request_id='explicit-targets', schedule=dict(name='Wake', time='07:30',
+                    targets=dict(group_ids=[group['id']], device_ids=[])))
+        ungranted = self.issue()['token']
+        granted = self.issue(group_ids=[group['id']])['token']
+        self.assertEqual(self.call(ungranted, 'POST', 'schedules', body).status_code, 403)
+        mixed = dict(body, assignment_target='group:' + group['id'])
+        self.assertEqual(self.call(granted, 'POST', 'schedules', mixed).status_code, 409)
+        self.assertEqual(load_json(self.root / 'schedules.json', []), [])
+        created = self.call(granted, 'POST', 'schedules', body)
+        self.assertEqual(created.status_code, 201)
+        result = created.json
+        self.assertEqual(self.call(granted, 'PATCH', 'schedules/' + result['schedule']['id'],
+            dict(revision=result['revision'], schedule={'targets': None})).json['code'], 'explicit_schedule_targets')
+
     def test_events_linked_alarms_and_group_device_assignment_boundaries(self):
         self.issue()  # Initialize self owner before creating targets.
         with clock.app.test_request_context('/'):

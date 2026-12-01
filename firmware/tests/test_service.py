@@ -15,6 +15,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 import app as clock
 import test_control_api as control
 import test_managed_display as managed
+from webclock.services.storage import load_json, save_json
 
 
 class DeskServiceTest(unittest.TestCase):
@@ -54,6 +55,110 @@ class DeskServiceTest(unittest.TestCase):
         self.addCleanup(api.doCleanups)
         api.setUp()
         return api
+
+    def test_offline_journal_replays_and_keeps_newer_edit_after_ack(self):
+        api = self.fixture(control.ControlApiTest)
+        token = api.issue()['token']
+
+        def http(req):
+            reply = api.call(token, req['method'], req['path'][1:], req['body'])
+            return dict(status=reply.status_code, body=reply.json)
+
+        initial = self.firmware({'value': 1860, 'base': -1}, http)
+        resource = '/api/v1/schedules/' + initial['id']
+        self.assertEqual(api.admin.put(resource, json={'time': '08:00'}).status_code, 200)
+        edits = dict(initial, operations=[{'value': 1885}, {'value': 1890}])
+        offline = self.firmware(edits, lambda _: dict(status=0, body={}))
+        self.assertEqual((offline['value'], offline['pending']), (1890, [1, 2]))
+
+        def lose_receipt(req):
+            response = http(req)
+            if req['path'] == '/desk-operations':
+                self.assertEqual(response['status'], 200, response['body'])
+                return dict(status=0, body={})
+            return response
+
+        lost = self.firmware(edits, lose_receipt)
+        self.assertEqual(lost['pending'], [1, 2])
+        after = self.firmware(dict(edits, id='', while_waiting=1891), http)
+        self.assertEqual((after['value'], after['base'], after['pending']), (1891, 1890, [3]))
+        history = api.admin.get(resource + '/desk-operations').json['operations']
+        self.assertEqual([row['result'] for row in history], ['applied', 'superseded'])
+        self.assertEqual(history[0]['server_before']['time'], '08:00')
+        retry = self.firmware(dict(after, sequence=2, operations=[{'value': 1891}]), http)
+        self.assertEqual(retry['pending'], [])
+        self.assertEqual(api.admin.get('/api/v1/schedules').json['schedules'][0]['time'], '07:31')
+
+    def test_server_recovers_desk_receipt_before_other_writes(self):
+        api = self.fixture(control.ControlApiTest)
+        token = api.issue()['token']
+        device_id = 'wc-001122334455'
+        created = api.call(token, 'POST', 'schedules', {'request_id': device_id + '-daily-0',
+            'schedule': dict(enabled=False, time='07:00', name='桌鐘每日鬧鐘 ' + device_id)})
+        self.assertEqual(created.status_code, 201, created.json)
+        item = created.json['schedule']['id']
+        body = dict(device_id=device_id, generation=0, operations=[dict(sequence=1, value=1890, skip=0, kind='set')])
+        def fail_history(path, value):
+            if Path(path).name == 'desk-operations.json':
+                raise OSError('synthetic journal write failure')
+            save_json(path, value)
+
+        with patch('webclock.services.desk_operations.save_json', side_effect=fail_history):
+            self.assertEqual(api.call(token, 'POST', 'desk-operations', body).status_code, 500)
+        self.assertEqual(load_json(api.root / 'schedules.json', [])[0]['time'], '07:30')
+        self.assertTrue((api.root / 'desk-operations-pending.json').is_file())
+        self.assertEqual(api.admin.put('/api/v1/schedules/' + item, json={'time': '08:00'}).status_code, 200)
+        self.assertFalse((api.root / 'desk-operations-pending.json').exists())
+        repeat = api.call(token, 'POST', 'desk-operations', body)
+        self.assertEqual(repeat.json['receipts'], [{'sequence': 1, 'result': 'applied'}])
+        self.assertEqual(api.admin.get('/api/v1/schedules').json['schedules'][0]['time'], '08:00')
+
+        another = api.issue(schedule_ids=[item])['token']
+        self.assertEqual(api.call(another, 'POST', 'desk-operations', body).status_code, 404)
+        changed = dict(body, operations=[dict(sequence=1, value=1990, skip=0, kind='set')])
+        self.assertEqual(api.call(token, 'POST', 'desk-operations', changed).status_code, 409)
+        time = datetime.fromisoformat('2020-01-01T07:30:00+08:00')
+        expired = dict(body, operations=[dict(sequence=2, value=1890, skip=int(time.timestamp()) // 60, kind='skip')])
+        self.assertEqual(api.call(token, 'POST', 'desk-operations', expired).json['receipts'],
+                         [{'sequence': 2, 'result': 'skip_expired'}])
+        self.assertEqual(api.admin.get('/api/v1/schedules').json['schedules'][0]['time'], '08:00')
+        self.assertEqual(api.admin.put('/api/v1/schedules/' + item, json={'rule': {'weekdays': [1]}}).status_code, 200)
+        detached = api.call(token, 'POST', 'desk-operations',
+                            dict(body, operations=[dict(sequence=3, value=2000, skip=0, kind='set')]))
+        self.assertEqual(detached.json['receipts'], [{'sequence': 3, 'result': 'detached'}])
+        self.assertEqual(api.admin.get('/api/v1/schedules').json['schedules'][0]['rule'], {'weekdays': [1]})
+
+    def test_batch_keeps_both_enable_and_skip_and_stops_mirroring_group_assignment(self):
+        api = self.fixture(control.ControlApiTest)
+        token = api.issue()['token']
+        device = 'wc-001122334455'
+        created = api.call(token, 'POST', 'schedules', {'request_id': device + '-daily-0',
+            'schedule': dict(enabled=False, time='07:00', name='桌鐘每日鬧鐘 ' + device)}).json['schedule']
+        when = datetime.fromisoformat('2090-06-13T07:30:00+08:00')
+        operations = [dict(sequence=1, value=1890, skip=0, kind='set'),
+                      dict(sequence=2, value=1890, skip=int(when.timestamp()) // 60, kind='skip')]
+        response = api.call(token, 'POST', 'desk-operations', dict(device_id=device, generation=0, operations=operations))
+        self.assertEqual([row['result'] for row in response.json['receipts']], ['applied', 'applied'])
+        view = 'desk-operations?device_id=' + device + '&generation=0'
+        self.assertTrue(api.call(token, 'GET', view).json['schedule']['enabled'])
+        self.assertEqual(api.call(token, 'GET', view).json['schedule']['skipped_occurrences'], [when.isoformat()])
+        group = api.admin.post('/api/v1/groups', json=dict(name='Shared', content=dict(schedule_ids=[created['id']])))
+        self.assertEqual(group.status_code, 201, group.json)
+        self.assertEqual(api.call(token, 'GET', view).json['code'], 'desk_slot_detached')
+        state = dict(id=created['id'], value=1890, base=1890, readonly=True)
+        unavailable = self.firmware(state, lambda _: dict(status=404, body={'code': 'not_found'}))
+        self.assertEqual((unavailable['ok'], unavailable['value']), (False, 1890))
+
+        def http(req):
+            reply = api.call(token, req['method'], req['path'][1:], req['body'])
+            return dict(status=reply.status_code, body=reply.json)
+
+        detached = self.firmware(state, http)
+        self.assertEqual((detached['ok'], detached['value'], detached['base']), (True, 450, -2))
+        newer = [dict(sequence=3, value=1950, skip=0, kind='set')]
+        response = api.call(token, 'POST', 'desk-operations', dict(device_id=device, generation=0, operations=newer))
+        self.assertEqual(response.json['receipts'][0]['result'], 'detached')
+        self.assertEqual(api.admin.get('/api/v1/schedules').json['schedules'][0]['time'], '07:30')
 
     def test_alarm_round_trip_offline_conflict_and_delete(self):
         api = self.fixture(control.ControlApiTest)

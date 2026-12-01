@@ -47,6 +47,7 @@ def register_access_control(app, service_getter):
         g.owner_id = None
         g.device_bearer_authenticated = False
         g.control_authenticated = False
+        g.mobile_authenticated = False
         if request.endpoint in {'static', 'public_time', 'service_worker'}:
             return None
         try:
@@ -75,11 +76,11 @@ def register_access_control(app, service_getter):
             return None
         if request.endpoint in {'auth.login', 'auth.setup', 'csrf_token'}:
             return None
-        if request.blueprint == 'control':
+        if request.blueprint in ('control', 'mobile'):
             guard = app.extensions.get('webclock_control_authorize')
             if guard is None:
                 return failure('control_not_ready', 503)
-            guard()
+            guard(mobile=request.blueprint == 'mobile')
             return None
         if request.blueprint == 'managed_device':
             # The device guard validates its independent credential before CSRF;

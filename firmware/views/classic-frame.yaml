@@ -75,7 +75,7 @@
       it.print(x(400), y(244), id(label_small), ink, TextAlign::CENTER, tr(now.is_valid() ? Text::SkippedThis : Text::Waiting));
     }
     button(120, 295, 560, tr(Text::DisableAlarm), editor.action == deskclock::Editor::Disable);
-    hint(Text::ChooseKeys);
+    hint(id(service_clock).desk_save_error() ? Text::AlarmNotSaved : Text::ChooseKeys);
     return;
   }
   if (edit) {
@@ -112,7 +112,7 @@
   } else if (edit || prefs.alarms) {
     if (!edit && id(daily_alarm).base == -2) {
       it.printf(x(400), y(372), id(label_small), ink, TextAlign::CENTER, "%s / %s",
-                tr(Text::RemoteChanged), tr(Text::AlarmOff));
+                tr(Text::RemoteChanged), tr(alarm >= 1440 ? Text::AlarmOn : Text::AlarmOff));
     } else if (!edit && alarm >= 1440 && now.is_valid() && id(daily_alarm).skip >= now.timestamp / 60) {
       auto when = ESPTime::from_epoch_local(int64_t(id(daily_alarm).skip) * 60);
       it.printf(x(400), y(372), id(label_small), ink, TextAlign::CENTER, "%s  %s",
@@ -122,7 +122,8 @@
                 tr(alarm >= 1440 ? Text::AlarmOn : Text::AlarmOff), hh, mm);
     }
   }
-  if (edit) hint(Text::AdjustKeys);
+  if (edit) hint(id(service_clock).desk_save_error() ? Text::AlarmNotSaved : Text::AdjustKeys);
+  else if (!sounding && id(service_clock).desk_save_error()) hint(Text::AlarmNotSaved);
   else if (!ticker.empty())
     deskclock::draw_line(it, *id(ticker_atlas), ticker, deskclock::ticker.start, y(430), ink, x(22), cell_scale);
   else if (!sounding) hint(Text::OpenMenu);

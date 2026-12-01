@@ -75,10 +75,11 @@ def read_control_requests(directory):
 
 class ControlService:
     # All callers hold storage_lock, including credential revalidation.
-    def __init__(self, directory, client, access, holidays, calendar_events, source_ids):
+    def __init__(self, directory, client, access, holidays, calendar_events, source_ids, schedule_validator=None):
         self.directory, self.client = Path(directory), client
         self.access, self.holidays = access, holidays
         self.calendar_events, self.source_ids = calendar_events, set(source_ids) | {'local', 'webclock'}
+        self.schedule_validator = schedule_validator
         self.path = self.directory / 'control-requests.json'
         self._receipts = None
         self._owned = None
@@ -158,11 +159,23 @@ class ControlService:
                           creator_client_id=(old or {}).get('creator_client_id', self.client['id']))
             return validate_event(values)
         # Program credentials carry no grant to the owner's ringtone library.
-        if data.get('custom_sound') and data['custom_sound'] != (old or {}).get('custom_sound'):
+        if self.schedule_validator is None and data.get('custom_sound') and data['custom_sound'] != (old or {}).get('custom_sound'):
             raise ControlError('permission_denied', 403)
         row = validate_schedule(values)
         if row['type'] != 'alarm':
             raise ControlError('invalid_request')
+        if self.schedule_validator is not None:
+            self.schedule_validator(row)
+            return row
+        if 'targets' in data:
+            self.require('assignments:write')
+            if not row.get('targets'):
+                raise ControlError('explicit_schedule_targets', 409)
+            allowed = {entry['target'] for entry in assignment_targets(self.client, self.access)}
+            for targets in (row.get('targets'), (old or {}).get('targets')):
+                if targets and any(f'{kind}:{value}' not in allowed for kind in ('group', 'device')
+                                   for value in targets[kind + '_ids']):
+                    raise ControlError('permission_denied', 403)
         link = row.get('calendar_link')
         if link and (old is None or 'calendar_link' in data):
             sources = set(link['source_ids'])
@@ -190,6 +203,8 @@ class ControlService:
         if target is not None and (not isinstance(target, str)
                 or not re.fullmatch(r'(group|device):[A-Za-z0-9_-]{1,128}', target)):
             raise ControlError('invalid_request')
+        if kind == 'schedules' and isinstance(body.get('schedule'), dict) and 'targets' in body['schedule']:
+            raise ControlError('explicit_schedule_targets', 409)
         self.require(kind + ':read')
         receipt, status = self.create(kind, body, target=target)
         item_id = receipt['schedule' if kind == 'schedules' else 'event']['id']
@@ -277,7 +292,9 @@ class ControlService:
 
     def target(self, kind, item_id, target_kind, target_id, body=None):
         self.require('assignments:write')
-        self.item(kind, item_id)
+        row = self.item(kind, item_id)
+        if kind == 'schedules' and row.get('targets'):
+            raise ControlError('explicit_schedule_targets', 409)
         if target_kind not in ('group', 'device'):
             raise ControlError('not_found', 404)
         if target_id not in self.client[target_kind + '_ids']:

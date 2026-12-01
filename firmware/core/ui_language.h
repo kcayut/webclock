@@ -29,7 +29,7 @@ enum class Text {
   Pm, ClimateFormat, Enabled, Disabled, RemoteChanged, Skipped, OpenMenu,
   Alarm, Cancel, Confirm, Time, Date, AlarmStatus, Reminders,
   Calendar, Battery, Environment, Hours24, Hours12, FullDate, ShortDate,
-  Shown, Hidden,
+  Shown, Hidden, AlarmNotSaved,
 };
 
 inline const char *translate(Language language, Text text) {
@@ -75,6 +75,7 @@ inline const char *translate(Language language, Text text) {
     case Text::AlarmSwitch: return pick("Alarm on/off", "鬧鐘開關", "アラームのオン／オフ");
     case Text::AlarmOn: return pick("Alarm on", "鬧鐘已啟用", "アラーム有効");
     case Text::AlarmOff: return pick("Alarm off", "鬧鐘已停用", "アラーム無効");
+    case Text::AlarmNotSaved: return pick("Alarm not saved", "鬧鐘設定無變更", "設定は前のまま");
     case Text::Am: return pick("AM", "上午", "午前");
     case Text::Pm: return pick("PM", "下午", "午後");
     case Text::ClimateFormat: return pick("Temp %s°C   Humidity %s%%", "溫度 %s°C   濕度 %s%%", "温度 %s°C   湿度 %s%%");

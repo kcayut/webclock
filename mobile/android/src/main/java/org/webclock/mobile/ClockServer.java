@@ -1,0 +1,208 @@
+package org.webclock.mobile;
+
+import android.content.Context;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.CookieManager;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.net.ssl.HttpsURLConnection;
+
+final class ClockServer {
+    static final class Failure extends Exception {
+        final String code;
+        final int status;
+        Failure(String code) { this(code, 0); }
+        Failure(String code, int status) {
+            super(code);
+            this.code = code;
+            this.status = status;
+        }
+    }
+
+    private static final String MOBILE = "/api/v1/mobile";
+    private static final String KEY = "webclock-server-v1";
+    private static final Pattern ROUTE = Pattern.compile(
+        "^(?:/targets|/(alarms|devices|groups)(/[A-Za-z0-9_-]{1,128})?(/(alarm-sync|authorization|sync|deliveries))?"
+        + "(\\?device_id=[A-Za-z0-9_-]{1,128}(&device_id=[A-Za-z0-9_-]{1,128}){0,9})?)$");
+    private final Context context;
+
+    ClockServer(Context context) { this.context = context; }
+
+    private SecretKey key(boolean create) throws Exception {
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        if (store.containsAlias(KEY)) return (SecretKey) store.getKey(KEY, null);
+        if (!create) throw new Failure("storage");
+        KeyGenerator maker = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        maker.init(new KeyGenParameterSpec.Builder(KEY, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
+        return maker.generateKey();
+    }
+
+    private JSONObject credentials() throws Exception {
+        String encrypted = context.getSharedPreferences(KEY, Context.MODE_PRIVATE).getString("link", null);
+        if (encrypted == null) return null;
+        byte[] bytes = Base64.decode(encrypted, Base64.NO_WRAP);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key(false), new GCMParameterSpec(128, Arrays.copyOfRange(bytes, 0, 12)));
+        return new JSONObject(new String(cipher.doFinal(bytes, 12, bytes.length - 12), StandardCharsets.UTF_8));
+    }
+
+    private void store(JSONObject profile, String token) throws Exception {
+        JSONObject secret = new JSONObject(profile.toString()).put("token", token);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key(true));
+        byte[] encrypted = cipher.doFinal(secret.toString().getBytes(StandardCharsets.UTF_8));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(cipher.getIV());
+        out.write(encrypted);
+        if (!context.getSharedPreferences(KEY, Context.MODE_PRIVATE).edit()
+            .putString("link", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)).commit()) throw new Failure("storage");
+    }
+
+    private static String baseURL(String raw) throws Failure {
+        try {
+            URI url = new URI(raw.trim());
+            if (!"https".equalsIgnoreCase(url.getScheme()) || url.getHost() == null || url.getUserInfo() != null ||
+                url.getQuery() != null || url.getFragment() != null || url.getPort() > 65535) throw new IllegalArgumentException();
+            for (String part : url.getRawPath().split("/")) {
+                if (!part.matches("[A-Za-z0-9_.-]*") || part.equals(".") || part.equals("..")) throw new IllegalArgumentException();
+            }
+            return new URI("https", null, url.getHost().toLowerCase(java.util.Locale.ROOT),
+                url.getPort() == 443 ? -1 : url.getPort(), url.getPath().replaceAll("/+$", ""), null, null).toString();
+        } catch (Exception invalid) {
+            throw new Failure("transport");
+        }
+    }
+
+    JSONObject link(JSONObject args) throws Exception {
+        String base = baseURL(args.getString("url"));
+        JSONObject expected = args.optJSONObject("expected");
+        if (expected != null && !base.equals(expected.optString("url"))) throw new Failure("scope");
+        JSONObject saved = credentials();
+        String user = args.optString("username").trim();
+        String pass = args.optString("password");
+        if (user.isEmpty() != pass.isEmpty() || user.length() > 255 || pass.length() > 1024) throw new Failure("invalid_login");
+        if (user.isEmpty() && saved != null && base.equals(saved.getString("url"))) {
+            try {
+                JSONObject client = send("GET", base + MOBILE + "/me", saved.getString("token"), null, null, null, null)
+                    .getJSONObject("client");
+                if (!saved.getString("owner").equals(client.getString("owner_id")) ||
+                    (expected != null && !saved.getString("owner").equals(expected.optString("owner")))) throw new Failure("scope");
+                saved.remove("token");
+                return saved.put("paused", false);
+            } catch (Failure invalid) { if (invalid.status != 401) throw invalid; }
+        }
+        CookieManager cookies = new CookieManager();
+        String csrf = send("GET", base + "/api/csrf", null, null, null, null, cookies).getString("csrf_token");
+        if (!user.isEmpty()) {
+            csrf = send("POST", base + "/login", null, new JSONObject().put("username", user).put("password", pass),
+                null, csrf, cookies).getString("csrf_token");
+        }
+        JSONObject client = send("POST", base + MOBILE + "/auth/token", null,
+            new JSONObject().put("name", "WebClock Android"), null, csrf, cookies).getJSONObject("client");
+        String owner = client.getString("owner_id");
+        String token = client.getString("token");
+        if (expected != null && !owner.equals(expected.optString("owner"))) {
+            try { send("POST", base + MOBILE + "/auth/revoke", token, new JSONObject(), null, null, null); }
+            catch (Exception ignored) { }
+            throw new Failure("scope");
+        }
+        JSONObject profile = new JSONObject().put("url", base).put("owner", owner)
+            .put("client", client.getString("id")).put("paused", false);
+        store(profile, token);
+        return profile;
+    }
+
+    JSONObject request(JSONObject input) throws Exception {
+        JSONObject saved = credentials();
+        if (saved == null) throw new Failure("unauthorized");
+        JSONObject scope = input.optJSONObject("scope");
+        if (scope == null || !saved.getString("url").equals(scope.optString("url")) ||
+            !saved.getString("owner").equals(scope.optString("owner")) ||
+            !saved.getString("client").equals(scope.optString("client"))) throw new Failure("unauthorized");
+        String method = input.getString("method");
+        String route = input.getString("route");
+        if (!List.of("GET", "POST", "PATCH", "DELETE").contains(method) || !ROUTE.matcher(route).matches()) {
+            throw new Failure("invalid");
+        }
+        return send(method, saved.getString("url") + MOBILE + route, saved.getString("token"),
+            input.optJSONObject("body"), input.optString("match"), null, null);
+    }
+
+    void unlink() throws Failure {
+        if (!context.getSharedPreferences(KEY, Context.MODE_PRIVATE).edit().remove("link").commit()) {
+            throw new Failure("storage");
+        }
+    }
+
+    private JSONObject send(String method, String url, String token, JSONObject body, String match,
+                            String csrf, CookieManager cookies) throws Exception {
+        HttpsURLConnection connection = null;
+        try {
+            URI uri = URI.create(url);
+            connection = (HttpsURLConnection) uri.toURL().openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(12000);
+            connection.setReadTimeout(12000);
+            connection.setUseCaches(false);
+            connection.setRequestMethod(method);
+            connection.setRequestProperty("Accept", "application/json");
+            if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
+            if (csrf != null) connection.setRequestProperty("X-CSRF-Token", csrf);
+            if (match != null && match.matches("[A-Za-z0-9_-]{1,128}")) connection.setRequestProperty("If-Match", "\"" + match + "\"");
+            if (cookies != null) {
+                for (Map.Entry<String, List<String>> item : cookies.get(uri, Map.of()).entrySet()) {
+                    connection.setRequestProperty(item.getKey(), String.join("; ", item.getValue()));
+                }
+            }
+            if (body != null) {
+                connection.setRequestProperty("Content-Type", "application/json");
+                connection.setDoOutput(true);
+                byte[] data = body.toString().getBytes(StandardCharsets.UTF_8);
+                connection.setFixedLengthStreamingMode(data.length);
+                try (var writer = connection.getOutputStream()) { writer.write(data); }
+            }
+            int status = connection.getResponseCode();
+            if (cookies != null) cookies.put(uri, connection.getHeaderFields());
+            boolean accepted = status >= 200 && status < 300;
+            InputStream response = accepted ? connection.getInputStream() : connection.getErrorStream();
+            JSONObject json = null;
+            if (response != null) {
+                try (response; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[8192];
+                    for (int read; (read = response.read(buffer)) != -1;) {
+                        if (output.size() + read > 8_000_000) throw new Failure("invalid");
+                        output.write(buffer, 0, read);
+                    }
+                    try { json = new JSONObject(output.toString(StandardCharsets.UTF_8.name())); }
+                    catch (org.json.JSONException invalid) { if (accepted) throw new Failure("invalid"); }
+                }
+            }
+            if (!accepted) throw new Failure(status == 401 ? "unauthorized" :
+                json == null ? "server" : json.optString("code", "server"), status);
+            if (json == null) throw new Failure("invalid");
+            return json;
+        } catch (IOException error) {
+            throw new Failure("network");
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+}

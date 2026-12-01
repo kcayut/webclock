@@ -179,6 +179,9 @@ def read_schedules(directory):
                                         if key not in LEGACY_DEVICE_FIELDS}) for row in rows]
         if len({row['id'] for row in validated}) != len(validated):
             raise ValueError('Duplicate schedule IDs')
+        if path.with_name('desk-operations-pending.json').exists():
+            from .desk_operations import recover_desk_operations
+            return recover_desk_operations(path, rows, validated)
         return validated
 
 
@@ -198,12 +201,15 @@ def save_schedules(directory, rows):
     with storage_lock:
         read_schedules(directory)  # Never overwrite malformed stored data.
         path = Path(directory) / 'schedules.json'
-        legacy = {row['id']: {key: value for key, value in row.items() if key in LEGACY_DEVICE_FIELDS}
-                  for row in load_json(path, [])}
-        validated = [validate_schedule(row) for row in rows]
-        if len(validated) > 1000 or len({row['id'] for row in validated}) != len(validated):
-            raise ValueError('Duplicate schedule ID or schedule limit reached')
-        save_json(path, [dict(legacy.get(row['id'], {}), **row) for row in validated])
+        store_schedule_rows(path, load_json(path, []), rows)
+
+
+def store_schedule_rows(path, raw, rows):
+    legacy = {row['id']: {key: value for key, value in row.items() if key in LEGACY_DEVICE_FIELDS} for row in raw}
+    validated = [validate_schedule(row) for row in rows]
+    if len(validated) > 1000 or len({row['id'] for row in validated}) != len(validated):
+        raise ValueError('Duplicate schedule ID or schedule limit reached')
+    save_json(path, [dict(legacy.get(row['id'], {}), **row) for row in validated])
 
 
 def matches_date(schedule, holidays, value):

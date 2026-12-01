@@ -3,18 +3,28 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import uuid
 
-from flask import Blueprint, abort, g, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, g, jsonify, render_template, request
 
+from webclock.services.device_access_service import AccessError
 from webclock.services.device_service import DeviceService
+from webclock.services.desk_operations import read_history
 from webclock.services.display_service import browser_alarm_payload
 from webclock.services.schedule_service import BROWSER_SOUNDS, TAIPEI, read_schedules, read_legacy_schedules, save_schedules, validate_schedule, next_occurrence, prefetch_calendar_sources
 from webclock.services import ringtones
-from webclock.services.storage import storage_lock
+from webclock.services.storage import revision, storage_lock
 from webclock.translations.schedules import SCHEDULE_TRANSLATIONS
 
 
 def taipei_now():
     return datetime.now(TAIPEI)
+
+
+def check_revision(current, required=True):
+    value = request.headers.get('If-Match')
+    if value is None and required:
+        raise AccessError('Send the last observed revision in If-Match', 428, 'precondition_required')
+    if value is not None and value != f'"{current}"':
+        raise AccessError('Reload before retrying this change', 409, 'revision_conflict')
 
 
 def management_api(state_directory, holidays, template_context, calendar_events=None, calendar_sources=None,
@@ -59,15 +69,33 @@ def management_api(state_directory, holidays, template_context, calendar_events=
             raise ValueError('Schedule targets are unavailable')
         access = device_access()
         owner = owner_id()
-        groups = {group['id'] for group in access.list_groups(owner)}
-        devices = {device['id'] for device in access.list_devices(owner, include_legacy=False)}
+        mobile = getattr(g, 'mobile_authenticated', False)
+        groups = {group['id'] for group in access.list_groups(owner) if not mobile or group['enabled']}
+        devices = {device['id'] for device in access.list_devices(owner, include_legacy=False)
+                   if not mobile or device['enabled'] and device['group_enabled'] and not device['rejoin_required']}
         if set(targets['group_ids']) - groups or set(targets['device_ids']) - devices:
             raise ValueError('Selected schedule target no longer exists')
+
+    def validate_mobile_create(row):
+        if not row.get('targets'):
+            raise ValueError('Select at least one Server alarm target')
+        check_sound(row)
+        check_sources(row)
+        check_targets(row)
+
+    def mobile_alarm_result(row):
+        event = next_occurrence(row, holidays, taipei_now(), calendar_events)
+        response = jsonify(schedule=row, revision=revision(row),
+                           next_occurrence=event['datetime'] if event else None, timezone='Asia/Taipei')
+        response.set_etag(revision(row))
+        return response
 
     def skip_occurrence(row, event, now, expected=None):
         if any(datetime.fromisoformat(value) >= now for value in row['skipped_occurrences']):
             raise ValueError('Occurrence already skipped; wait for resume')
         if expected is not None and (event is None or event['datetime'] != expected):
+            if getattr(g, 'mobile_authenticated', False):
+                raise AccessError('Preview the next occurrence again', 409, 'occurrence_changed')
             raise ValueError('Occurrence changed; preview again')
         if event is None:
             raise ValueError('No upcoming occurrence to skip')
@@ -100,21 +128,25 @@ def management_api(state_directory, holidays, template_context, calendar_events=
 
     @api.route('/api/v1/schedules', methods=['GET', 'POST'])
     def schedule_collection():
+        mobile = getattr(g, 'mobile_authenticated', False)
         with storage_lock:
-            rows = schedules()
             if request.method == 'POST':
                 data = request.get_json()
+                if mobile:
+                    return current_app.extensions['webclock_mobile_create_alarm'](data, validate_mobile_create)
                 if not isinstance(data, dict):
                     raise ValueError('Expected a schedule object')
                 row = validate_schedule(dict(data, id=data.get('id', uuid.uuid4().hex)))
                 check_sound(row)
                 check_sources(row)
                 check_targets(row)
+                rows = schedules()
                 if len(rows) >= 1000 or any(item['id'] == row['id'] for item in rows):
                     raise ValueError('Duplicate schedule ID or schedule limit reached')
                 rows.append(row)
                 store(rows)
                 return jsonify(row), 201
+            rows = schedules()
         # Calendar I/O must not hold the schedule storage lock.
         now = taipei_now()
         enriched, upcoming = [], []
@@ -122,6 +154,8 @@ def management_api(state_directory, holidays, template_context, calendar_events=
         for row in rows:
             event = next_occurrence(row, holidays, now, calendar_events)
             enriched.append(dict(row, next_occurrence=event['datetime'] if event else None))
+            if mobile:
+                enriched[-1]['revision'] = revision(row)
             if event:
                 upcoming.append(event)
         return jsonify(schedules=enriched, ringtones=ringtones.catalog(state_directory()),
@@ -159,11 +193,15 @@ def management_api(state_directory, holidays, template_context, calendar_events=
 
     @api.route('/api/v1/schedules/<schedule_id>', methods=['PUT', 'DELETE'])
     def schedule_item(schedule_id):
+        mobile = getattr(g, 'mobile_authenticated', False)
         with storage_lock:
             rows = schedules()
             old = next((row for row in rows if row['id'] == schedule_id), None)
             if old is None:
                 abort(404)
+            if request.method in ('GET', 'HEAD'):
+                return mobile_alarm_result(old)
+            check_revision(revision(old), required=mobile)
             if request.method == 'DELETE':
                 store([row for row in rows if row['id'] != schedule_id])
                 return jsonify(status='deleted')
@@ -179,12 +217,16 @@ def management_api(state_directory, holidays, template_context, calendar_events=
             if 'calendar_link' in data:
                 check_sources(row)
             if 'targets' in data:
+                if mobile and not row.get('targets'):
+                    raise ValueError('Select at least one Server alarm target')
                 check_targets(row)
             if skip:
                 now = taipei_now()
                 skip_occurrence(row, next_occurrence(row, holidays, now, calendar_events), now, expected)
             rows[rows.index(old)] = row
             store(rows)
+            if mobile:
+                return mobile_alarm_result(row)
             return jsonify(row)
 
     @api.route('/api/v1/browser-alarms')
@@ -193,8 +235,25 @@ def management_api(state_directory, holidays, template_context, calendar_events=
                                         not_before=scope_started() if scope_started else 0)
         return jsonify(dict(payload, server_timestamp=int(taipei_now().timestamp() * 1000)))
 
+    @api.get('/api/v1/schedules/<schedule_id>/desk-operations')
+    def desk_history(schedule_id):
+        offset = request.args.get('offset', '0')
+        if not offset.isascii() or not offset.isdecimal() or len(offset) > 5:
+            raise ValueError('Expected a non-negative offset')
+        start = int(offset)
+        with storage_lock:
+            schedules()  # Recover any interrupted operation before returning its receipt.
+            owner = owner_id()
+            rows = [row for row in read_history(state_directory()).values()
+                    if row['owner_id'] == owner and row['item_id'] == schedule_id]
+            rows.sort(key=lambda row: (row['received_at'], row['stream'], row['operation']['sequence']), reverse=True)
+            fields = ('operation', 'generation', 'result', 'received_at', 'server_before')
+            return jsonify(operations=[{field: row[field] for field in fields} for row in rows[start:start + 100]],
+                           next_offset=start + 100 if start + 100 < len(rows) else None)
+
     @api.route('/api/v1/schedules/<schedule_id>/skip-next', methods=['POST'])
     def skip_next(schedule_id):
+        mobile = getattr(g, 'mobile_authenticated', False)
         data = request.get_json() if request.data else {}
         if (not isinstance(data, dict) or set(data) - {'expected_occurrence'}
                 or ('expected_occurrence' in data and not isinstance(data['expected_occurrence'], str))):
@@ -204,11 +263,17 @@ def management_api(state_directory, holidays, template_context, calendar_events=
             row = next((row for row in rows if row['id'] == schedule_id), None)
             if row is None:
                 abort(404)
+            check_revision(revision(row), required=mobile)
+            if mobile and not data.get('expected_occurrence'):
+                raise ValueError('Expected the occurrence to skip')
             now = taipei_now()
             event = next_occurrence(row, holidays, now, calendar_events)
             skip_occurrence(row, event, now, data.get('expected_occurrence'))
             store(rows)
-            return jsonify(skipped=event, next_event=next_occurrence(row, holidays, now, calendar_events))
+            result = dict(skipped=event, next_event=next_occurrence(row, holidays, now, calendar_events))
+            if mobile:
+                result['revision'] = revision(row)
+            return jsonify(result)
 
     @api.route('/api/v1/holidays')
     def holiday_day():

@@ -86,6 +86,8 @@ class DeviceService:
             for command in device.get("commands", []) if command.get("action") == "sync"
         ]
         result["sync_status"] = _sync_status(device)
+        if "alarm_sync" in device:
+            result["alarm_sync"] = deepcopy(device["alarm_sync"])
         last_seen = result.get("last_seen")
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(last_seen)).total_seconds() if last_seen else None
         result["online"] = age is not None and 0 <= age < 120
@@ -175,6 +177,31 @@ class DeviceService:
     def list(self):
         with storage_lock:
             return [self._public(device) for device in self._load().values()]
+
+    def ids(self):
+        with storage_lock:
+            return set(self._load())
+
+    def alarm_ack(self, device_id):
+        with storage_lock:
+            return self._load().get(device_id, {}).get('alarm_sync')
+
+    def acknowledge_alarms(self, device_id, revision, sequence, clock_ready):
+        with storage_lock:
+            devices = self._load()
+            device = devices[device_id]
+            previous = device.get('alarm_sync')
+            if previous and sequence <= previous['sequence']:
+                if (sequence == previous['sequence'] and revision == previous['revision']
+                        and clock_ready == previous['clock_ready']):
+                    return previous
+                return None
+            stamp = _now()
+            ack = dict(revision=revision, sequence=sequence, clock_ready=clock_ready,
+                       applied_at=stamp if clock_ready else None, reported_at=stamp)
+            device.update(alarm_sync=ack, last_seen=stamp)
+            save_json(self.path, devices)
+            return ack
 
     def remove(self, device_id):
         device_id = _identifier(device_id)
