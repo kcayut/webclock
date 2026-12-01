@@ -140,7 +140,7 @@ reloaded.dispatch('click'); reloaded.dispatch('click');
 assert.ok(!reloaded.ringing());
 
 const composed = browser({}, true);
-composed.reply([alarm(composed, 'Morning', 'jazz')]);
+composed.reply([{...alarm(composed, 'Morning', 'beep'), browser_sound: 'jazz'}]);
 composed.node('alarm-bell').onclick();
 composed.advance(1000); composed.tick();
 assert.deepEqual(composed.sound.played, ['jazz'], 'a long tone starts immediately when its alarm is due');
@@ -148,6 +148,11 @@ composed.advance(18000); composed.tick();
 assert.deepEqual(composed.sound.played, ['jazz'], 'a native loop must play without the clock restarting it');
 composed.dispatch('click'); composed.dispatch('click');
 assert.equal(composed.sound.isBuiltInPlaying(), false, 'dismissal stops the loop');
+const futureTone = browser();
+futureTone.reply([{...alarm(futureTone, 'Morning', 'beep'), browser_sound: 'future-tone'}]);
+futureTone.node('alarm-bell').onclick();
+futureTone.advance(1000); futureTone.tick();
+assert.deepEqual(futureTone.sound.played, ['beep'], 'an unrecognized optional tone keeps the fallback');
 
 const simultaneous = browser();
 simultaneous.reply([alarm(simultaneous, 'A', 'silent'), alarm(simultaneous, 'B', 'beep')]);

@@ -294,7 +294,8 @@ POST／PUT 的本文使用 `Content-Type: application/json`，布林值與整數
 | `alarms[].occurrence_id` | 這一次發生的識別碼，供顯示頁避免重複響鈴 |
 | `alarms[].name` | 鬧鐘名稱 |
 | `alarms[].starts_at` | 下次發生時間，單位為 Unix 毫秒 |
-| `alarms[].sound` | 網頁音色，來自排程的 `browser_sound` |
+| `alarms[].sound` | 相容音色，新音色回傳 `beep` |
+| `alarms[].browser_sound` | 選填的新音色代號。網頁能辨識時優先播放，否則播放 `sound` |
 | `alarms[].volume` | 0–100 的網頁音量，來自 `browser_volume`；回應省略此欄位時，網頁使用 100 |
 | `holiday_coverage`、`holiday_known` | 假日資料涵蓋範圍與是否已知 |
 

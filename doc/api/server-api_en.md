@@ -224,7 +224,8 @@ In self mode, `GET /api/v1/browser-alarms` returns the following fields. Managed
 | `alarms` | fixed alarms' next occurrence plus due/current and first future linked events, up to 1000 |
 | `alarms[].occurrence_id` | occurrence identifier used to prevent duplicate playback |
 | `alarms[].starts_at` | trigger time in Unix milliseconds |
-| `alarms[].sound` | browser tone from `browser_sound` |
+| `alarms[].sound` | compatible tone. New tones use `beep` here |
+| `alarms[].browser_sound` | optional new tone. Pages play it when recognized and fall back to `sound` otherwise |
 | `alarms[].volume` | 0–100 from `browser_volume`; pages default to 100 when the response omits this field |
 | `holiday_coverage`, `holiday_known` | holiday-data range and availability |
 

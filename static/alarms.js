@@ -10,6 +10,7 @@
     var enabled = 0, confirmed = false, vibrating = false;
     var baseTime = null, baseElapsedTime = 0, requestNumber = 0, lastTouch = -1000, lastTone = -Infinity;
     var RING_LIMIT = 60 * 60 * 1000;
+    var browserSounds = ['synthwave', 'jazz', 'metal', 'birds', 'rooster', 'school_bell', 'wake_zh', 'wake_en', 'wake_ja'];
 
     function text(node, value) {
         if (node.textContent !== value) node.textContent = value;
@@ -137,8 +138,7 @@
             var item = data.alarms[i];
             if (!item || typeof item.id !== 'string' || typeof item.occurrence_id !== 'string' || typeof item.name !== 'string' ||
                     typeof item.starts_at !== 'number' || !isFinite(item.starts_at) ||
-                    ['bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'synthwave', 'jazz', 'metal',
-                     'birds', 'rooster', 'school_bell', 'wake_zh', 'wake_en', 'wake_ja', 'silent'].indexOf(item.sound) < 0 ||
+                    ['bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'silent'].indexOf(item.sound) < 0 ||
                     (item.volume !== undefined && (typeof item.volume !== 'number' || !isFinite(item.volume) ||
                      item.volume < 0 || item.volume > 100 || Math.floor(item.volume) !== item.volume))) {
                 throw new Error('Invalid alarm occurrence');
@@ -234,7 +234,9 @@
         if (ringing && audio && elapsedNow() - lastTone >= 1600 &&
                 !audio.isRingtonePlaying() && (buffer || !audio.isBuiltInPlaying())) {
             var volume = ringing.volume === undefined ? 100 : ringing.volume;
-            if ((buffer && audio.playRingtone(buffer, volume)) || audio.play(ringing.sound, volume)) {
+            var sound = ringing.sound === 'beep' && browserSounds.indexOf(ringing.browser_sound) >= 0 ?
+                ringing.browser_sound : ringing.sound;
+            if ((buffer && audio.playRingtone(buffer, volume)) || audio.play(sound, volume)) {
                 lastTone = elapsedNow();
             }
         }

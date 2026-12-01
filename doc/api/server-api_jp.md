@@ -224,7 +224,8 @@ self モードの `GET /api/v1/browser-alarms` の主な項目を以下に示し
 | `alarms` | 固定アラームの次回と、現在／次の連動予定。最大 1000 件 |
 | `alarms[].occurrence_id` | 重複再生を防ぐ発生 ID |
 | `alarms[].starts_at` | Unix ミリ秒の発生時刻 |
-| `alarms[].sound` | `browser_sound` の Web 音色 |
+| `alarms[].sound` | 互換音色。新しい音色では `beep` |
+| `alarms[].browser_sound` | 任意の新しい音色。対応する画面で優先し、未対応の場合は `sound` を使用 |
 | `alarms[].volume` | `browser_volume` の 0–100。応答にこの項目がなければ 100 |
 | `holiday_coverage`、`holiday_known` | 休日データ範囲と既知状態 |
 

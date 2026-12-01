@@ -79,7 +79,10 @@ class ServerApiTest(unittest.TestCase):
         now = datetime.fromisoformat('2026-09-23T07:00:00+08:00')
         with patch.object(clock, 'get_local_now', return_value=now):
             browser = self.client.get('/api/v1/browser-alarms').json['alarms']
-        self.assertEqual({row['id']: row['sound'] for row in browser}, {tone: tone for tone in tones})
+        self.assertEqual({row['id']: row['sound'] for row in browser},
+                         {tone: 'silent' if tone == 'silent' else 'beep' for tone in tones})
+        self.assertEqual({row['id']: row['browser_sound'] for row in browser if 'browser_sound' in row},
+                         {tone: tone for tone in tones if tone != 'silent'})
         legacy = self.client.get('/api/v1/device/schedules').json
         self.assertEqual({row['id']: row['browser_sound'] for row in legacy['schedules']},
                          {tone: 'silent' if tone == 'silent' else 'beep' for tone in tones})
