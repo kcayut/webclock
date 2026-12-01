@@ -695,14 +695,18 @@ details[open] > summary { margin-bottom: 10px; }
 .sound-player-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .sound-player-heading h2 { margin: 0; }
 #stop-tone:disabled { cursor: default; }
+.sound-category { margin-top: 20px; }
 .sound-library { display: grid; border-block: 1px solid var(--line); }
 .sound-library > button, .ringtone-row-heading button {
     justify-content: space-between; padding: 8px 12px; border: 0;
     border-radius: 0; background: transparent; font-weight: 500;
 }
-.sound-library > button + button, .ringtone-row { border-top: 1px solid var(--line); }
+.sound-library > button + button, .ringtone-row + .ringtone-row { border-top: 1px solid var(--line); }
 .sound-library > button:hover, .ringtone-row-heading button:hover { background: var(--hover); }
-.sound-library button[aria-pressed="true"] { background: var(--tint); color: var(--tint-ink); font-weight: 700; }
+.sound-library button[aria-pressed="true"], #preview-voice[aria-pressed="true"] { background: var(--tint); color: var(--tint-ink); font-weight: 700; }
+.voice-preview-row { display: flex; align-items: center; gap: 8px; max-width: 21rem; }
+.voice-preview-row select { flex: 1; }
+#preview-voice { flex: none; }
 .ringtone-row-heading { display: flex; align-items: stretch; }
 .ringtone-row-heading .ringtone-disclosure { flex: 1; min-width: 0; gap: 8px; text-align: start; overflow-wrap: anywhere; }
 .ringtone-row-heading [data-preview-tone] { flex: none; gap: 8px; color: var(--accent); }

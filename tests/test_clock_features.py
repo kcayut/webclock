@@ -77,7 +77,11 @@ class ClockFeaturesTest(unittest.TestCase):
 
     def test_alarm_effects_and_preview_library(self):
         page = self.client.get('/admin').text
-        self.assertEqual(tuple(re.findall(r'data-preview-tone="([^"]+)"', page)), clock.BROWSER_SOUNDS)
+        buttons = re.findall(r'data-preview-tone="([^"]+)"', page)
+        voice_menu = re.search(r'<select id="voice-tone"[^>]*>(.*?)</select>', page, re.S).group(1)
+        voices = re.findall(r'<option value="([^"]+)"', voice_menu)
+        self.assertEqual(voices, ['wake_zh', 'wake_en', 'wake_ja'])
+        self.assertCountEqual(buttons + voices, clock.BROWSER_SOUNDS)
         for field, default in [('alarm_flash', 'pulse'), ('alarm_vibration', False)]:
             self.assertEqual(clock.load_display_settings()[field], default)
             self.assertNotIn(field, self.status_at('2026-10-01T10:30')['settings'])

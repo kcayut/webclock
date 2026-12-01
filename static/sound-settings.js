@@ -6,6 +6,8 @@
     var flash = document.getElementById('alarm_flash');
     var vibration = document.getElementById('alarm_vibration');
     var volume = document.getElementById('preview-volume');
+    var voiceTone = document.getElementById('voice-tone');
+    var voicePreview = document.getElementById('preview-voice');
     var toneResult = document.getElementById('tone-result');
     var stopButton = document.getElementById('stop-tone');
     var activeTone = null, customPreview = null, repeatTimer;
@@ -48,10 +50,13 @@
         if (activeTone) activeTone.focus();
         stopTone('sounds_stopped');
     });
+    voiceTone.addEventListener('change', function () {
+        if (activeTone === voicePreview) stopTone('sounds_stopped');
+    });
     document.addEventListener('click', function (event) {
-        var button = event.target.closest('[data-preview-tone]');
+        var button = event.target.closest('[data-preview-tone], #preview-voice');
         if (!button) return;
-        var sound = button.getAttribute('data-preview-tone');
+        var sound = button === voicePreview ? voiceTone.value : button.getAttribute('data-preview-tone');
         if (activeTone === button) {
             stopTone('sounds_stopped');
             return;

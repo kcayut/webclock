@@ -15,13 +15,40 @@
             <label for="preview-volume"><span data-i18n="sounds_volume">{{ labels.sounds_volume }}</span> <output id="preview-volume-value" for="preview-volume">70%</output></label>
             <input id="preview-volume" type="range" min="0" max="100" value="70">
         </div>
+        {% for category, sounds in [
+            ('simple', ['bell', 'beep', 'chime', 'school_bell', 'silent']),
+            ('music', ['digital', 'melody', 'pulse', 'synthwave', 'jazz', 'metal']),
+            ('nature', ['sonar', 'birds', 'rooster'])
+        ] %}
+        {% set label = 'sounds_category_' + category %}
+        <section class="sound-category" aria-labelledby="sound-category-{{ category }}">
+            <h3 id="sound-category-{{ category }}" data-i18n="{{ label }}">{{ labels[label] }}</h3>
+            <div class="sound-library">
+                {% for sound in browser_sounds if sound in sounds %}
+                <button type="button" data-preview-tone="{{ sound }}"{% if sound != 'silent' %} aria-pressed="false"{% endif %}>
+                    <span data-i18n="sound_{{ sound }}">{{ labels['sound_' + sound] }}</span>
+                    <span class="tone-icon" aria-hidden="true">{{ '▶' if sound != 'silent' else '–' }}</span>
+                </button>
+                {% endfor %}
+            </div>
+        </section>
+        {% endfor %}
+        <section class="sound-category" aria-labelledby="sound-category-voice">
+            <h3 id="sound-category-voice" data-i18n="sounds_category_voice">{{ labels.sounds_category_voice }}</h3>
+            <div class="voice-preview-row">
+                <select id="voice-tone" aria-labelledby="sound-category-voice">
+                    {% for sound in browser_sounds if sound in ['wake_zh', 'wake_en', 'wake_ja'] %}
+                    <option value="{{ sound }}" data-i18n="sound_{{ sound }}">{{ labels['sound_' + sound] }}</option>
+                    {% endfor %}
+                </select>
+                <button type="button" id="preview-voice" aria-pressed="false">
+                    <span data-i18n="ringtone_listen">{{ labels.ringtone_listen }}</span><span class="tone-icon" aria-hidden="true">▶</span>
+                </button>
+            </div>
+        </section>
+        {% if ringtones %}
+        <h3 class="sound-category" data-i18n="sounds_category_custom">{{ labels.sounds_category_custom }}</h3>
         <div class="sound-library">
-            {% for sound in browser_sounds %}
-            <button type="button" data-preview-tone="{{ sound }}"{% if sound != 'silent' %} aria-pressed="false"{% endif %}>
-                <span data-i18n="sound_{{ sound }}">{{ labels['sound_' + sound] }}</span>
-                <span class="tone-icon" aria-hidden="true">{{ '▶' if sound != 'silent' else '–' }}</span>
-            </button>
-            {% endfor %}
             {% for tone in ringtones %}
             <div class="ringtone-row">
                 <div class="ringtone-row-heading">
@@ -58,6 +85,7 @@
             </div>
             {% endfor %}
         </div>
+        {% endif %}
         <p role="status" id="tone-result" class="help"></p>
     </section>
     {% include 'ringtone_editor.html' %}

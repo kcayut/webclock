@@ -47,7 +47,21 @@ async page => {
         await page.locator('#preview-volume').fill('0');
         assert(await stop.isDisabled(), 'Muting should stop playback');
         await page.locator('#preview-volume').fill('70');
+        const voices = page.locator('#voice-tone');
+        const previewVoice = page.locator('#preview-voice');
+        assert(await voices.inputValue() === 'wake_zh', 'Chinese should be selected initially');
+        for (const language of ['zh', 'en', 'ja']) {
+            await voices.selectOption('wake_' + language);
+            assert(await stop.isDisabled(), 'Changing voice should end the previous preview');
+            const count = await page.evaluate(() => window.previewClips.length);
+            const response = page.waitForResponse(result => result.url().includes('/wake-' + language + '.wav') && result.ok());
+            await previewVoice.click();
+            await response;
+            await page.waitForFunction(n => window.previewClips.length === n + 1, count);
+            assert(await previewVoice.getAttribute('aria-pressed') === 'true', 'Selected voice should play');
+        }
         await button('pulse').click();
+        assert(await previewVoice.getAttribute('aria-pressed') === 'false', 'Other categories should stop the voice');
         const effectsLink = page.locator('[data-management-link="effects"]');
         if (!await effectsLink.isVisible()) await page.locator('#management-menu-toggle').click();
         await effectsLink.click();
