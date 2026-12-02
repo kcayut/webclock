@@ -86,4 +86,66 @@ int main() {
   assert(press(Menu::Confirm) && tools.screen == Tools::GetServer);
   assert(press(Menu::Select) && tools.screen == Tools::GetServer);
   assert(press(Menu::Back) && tools.screen == Tools::Closed && menu.item == Menu::ServerDownload);
+
+  menu.close();
+  menu.page = Menu::Pomodoro;
+  assert(press(Menu::Confirm) && tools.row_count() == 2);
+  assert(std::string(tools.action_label(0, prefs, Language::English)) == "Start focus");
+  assert(press(Menu::Confirm) && tools.pomodoro.countdown.phase == Countdown::Running);
+  assert(tools.timer.phase == Countdown::Finished && prefs.duration() == 1);
+  const auto start = tick;
+  tick += 1000;
+  assert(press(Menu::Confirm) && press(Menu::Confirm));
+  assert(tools.pomodoro.countdown.phase == Countdown::Paused);
+  tick += 5000;
+  assert(!tools.pomodoro.finish(tick) && tools.pomodoro.countdown.left(tick) == 1499000);
+  assert(press(Menu::Confirm) && press(Menu::Confirm));
+  menu.page = Menu::Clock;
+  tick = start + 1505000;
+  assert(tools.pomodoro.finish(tick));
+  assert(!tools.pomodoro.finish(tick + 1000));
+  assert(tools.pomodoro.stage == Pomodoro::ShortBreak && tools.pomodoro.round == 1);
+  menu.page = Menu::Pomodoro;
+  assert(press(Menu::Confirm) && std::string(tools.action_label(0, prefs, Language::English)) == "Start break");
+  assert(press(Menu::Confirm));
+  tick += 300000;
+  assert(tools.pomodoro.finish(tick) && tools.pomodoro.round == 2);
+  for (int round = 2; round <= Pomodoro::Rounds; ++round) {
+    auto &pomodoro = tools.pomodoro;
+    assert(pomodoro.stage == Pomodoro::Focus && pomodoro.round == round);
+    assert(press(Menu::Confirm) && press(Menu::Confirm));
+    tick += 1500000;
+    assert(pomodoro.finish(tick));
+    assert(pomodoro.stage == (round == Pomodoro::Rounds ? Pomodoro::LongBreak : Pomodoro::ShortBreak));
+    const auto duration = pomodoro.duration();
+    assert(duration == (round == Pomodoro::Rounds ? 900 : 300));
+    assert(press(Menu::Confirm) && press(Menu::Confirm));
+    tick += duration * 1000;
+    assert(pomodoro.finish(tick));
+  }
+  assert(tools.pomodoro.round == 1 && tools.pomodoro.stage == Pomodoro::Focus);
+  assert(press(Menu::Confirm) && press(Menu::Confirm));
+  assert(press(Menu::Confirm) && press(Menu::Select) && press(Menu::Confirm));
+  assert(tools.pomodoro.round == 1 && tools.pomodoro.countdown.phase == Countdown::Ready);
+  assert(!tools.pomodoro.finish(tick + 1500000));
+
+  Tools simultaneous;
+  simultaneous.timer.toggle(0, 1);
+  simultaneous.pomodoro.countdown.toggle(0, 1);
+  assert(simultaneous.finish_timers(1000));
+  assert(simultaneous.take_alert(false) == Menu::Timer);
+  assert(simultaneous.take_alert(true) == Menu::Clock);
+  assert(!simultaneous.finish_timers(2000));
+  assert(simultaneous.take_alert(false) == Menu::Pomodoro);
+  assert(simultaneous.take_alert(false) == Menu::Clock);
+
+  Tools staggered;
+  staggered.pomodoro.countdown.toggle(0, 1);
+  staggered.timer.toggle(0, 2);
+  assert(staggered.finish_timers(1000));
+  assert(staggered.take_alert(true) == Menu::Clock);
+  assert(staggered.finish_timers(2000));
+  assert(staggered.take_alert(false) == Menu::Pomodoro);
+  assert(staggered.take_alert(true) == Menu::Clock);
+  assert(staggered.take_alert(false) == Menu::Timer);
 }

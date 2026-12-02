@@ -51,29 +51,31 @@ interval:
       - lambda: |-
           auto &tools = rlcd_tools::tools;
           const uint64_t now = esp_timer_get_time() / 1000;
-          if (tools.timer_alert && (!id(ringing) || id(ring_start) != tools.alert_started))
-            tools.timer_alert = false;
-          if (tools.timer.finish(now)) {
-            if (!id(ringing) && !id(service_clock).is_ringing()) {
-              tools.timer_alert = true;
-              tools.alert_started = id(ring_start) = millis();
-              id(ringing) = true;
-              deskclock::ring_cancel.reset();
-              id(mix_audio).execute();
-            }
+          using deskclock::Menu;
+          if (tools.alert_page != Menu::Clock && (!id(ringing) || id(ring_start) != tools.alert_started))
+            tools.alert_page = Menu::Clock;
+          if (tools.finish_timers(now)) id(dirty) = true;
+          const auto alert = tools.take_alert(id(ringing) || id(service_clock).is_ringing());
+          if (alert != Menu::Clock) {
+            tools.alert_page = alert;
+            tools.alert_started = id(ring_start) = millis();
+            id(ringing) = true;
+            deskclock::ring_cancel.reset();
+            id(mix_audio).execute();
             id(dirty) = true;
           }
           const auto &menu = deskclock::menu;
-          if (menu.active() || tools.screen != rlcd_tools::Tools::Closed ||
-              (menu.page != deskclock::Menu::Stopwatch && menu.page != deskclock::Menu::Timer)) return;
-          const auto watch = tools.stopwatch.elapsed(now) / 1000;
-          const auto countdown = tools.timer.seconds(now, id(tool_prefs).duration());
-          static uint64_t previous_watch = 0;
-          static int previous_timer = 0;
-          if ((menu.page == deskclock::Menu::Stopwatch && watch != previous_watch) ||
-              (menu.page == deskclock::Menu::Timer && countdown != previous_timer)) id(dirty) = true;
-          previous_watch = watch;
-          previous_timer = countdown;
+          if (menu.active() || tools.screen != rlcd_tools::Tools::Closed) return;
+          uint64_t shown;
+          switch (menu.page) {
+            case Menu::Stopwatch: shown = tools.stopwatch.elapsed(now) / 1000; break;
+            case Menu::Timer: shown = tools.timer.seconds(now, id(tool_prefs).duration()); break;
+            case Menu::Pomodoro: shown = tools.pomodoro.countdown.seconds(now, tools.pomodoro.duration()); break;
+            default: return;
+          }
+          static uint64_t previous_seconds = 0;
+          if (shown != previous_seconds) id(dirty) = true;
+          previous_seconds = shown;
 
 external_components:
   - source: github://kylehase/ESPHome-ST7305-RLCD@5a3e9456c94e2eb85280c24e6c2e18b1f7e03406

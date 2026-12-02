@@ -102,11 +102,40 @@ struct Countdown {
   }
 };
 
+struct Pomodoro {
+  enum Stage { Focus, ShortBreak, LongBreak };
+  static constexpr int Rounds = 4;
+  Stage stage = Focus;
+  int round = 1;
+  Countdown countdown;
+
+  int duration() const {
+    if (stage == Focus) return 25 * 60;
+    return (stage == ShortBreak ? 5 : 15) * 60;
+  }
+  const char *stage_name(Language lang) const {
+    if (stage == Focus) return localized(lang, "Focus", "專注", "集中");
+    if (stage == ShortBreak) return localized(lang, "Short break", "短休息", "短い休憩");
+    return localized(lang, "Long break", "長休息", "長い休憩");
+  }
+  bool finish(uint64_t now) {
+    if (!countdown.finish(now)) return false;
+    if (stage == Focus) stage = round < Rounds ? ShortBreak : LongBreak;
+    else {
+      round = stage == ShortBreak ? round + 1 : 1;
+      stage = Focus;
+    }
+    countdown = {};
+    return true;
+  }
+};
+
 inline const char *title(Menu::Page page, Language lang) {
   switch (page) {
     case Menu::World: return localized(lang, "World clock", "世界時鐘", "世界時計");
     case Menu::Stopwatch: return localized(lang, "Stopwatch", "碼表", "ストップウォッチ");
     case Menu::Timer: return localized(lang, "Timer", "倒數計時", "タイマー");
+    case Menu::Pomodoro: return localized(lang, "Pomodoro", "番茄鐘", "ポモドーロ");
     default: return localized(lang, "All settings", "全部設定", "すべての設定");
   }
 }
@@ -121,10 +150,26 @@ struct Tools {
   Menu::Page page = Menu::World;
   uint8_t row = 0, field = 0, selected_city = 0;
   int duration_draft = 0;
-  bool timer_alert = false;
+  Menu::Page alert_page = Menu::Clock;
   uint32_t alert_started = 0;
   Stopwatch stopwatch;
   Countdown timer;
+  Pomodoro pomodoro;
+
+  bool finish_timers(uint64_t now) {
+    const bool timer_done = timer.finish(now);
+    const bool pomodoro_done = pomodoro.finish(now);
+    if (timer_done) queue_alert(Menu::Timer);
+    if (pomodoro_done) queue_alert(Menu::Pomodoro);
+    return timer_done || pomodoro_done;
+  }
+  Menu::Page take_alert(bool sounding) {
+    if (sounding) return Menu::Clock;
+    const auto next = pending_alerts[0];
+    pending_alerts[0] = pending_alerts[1];
+    pending_alerts[1] = Menu::Clock;
+    return next;
+  }
 
   unsigned row_count() const {
     if (page == Menu::World) return 3;
@@ -134,10 +179,14 @@ struct Tools {
     if (page == Menu::World) return cities[prefs.city_index(index)].name(lang);
     if (index == 1) return localized(lang, "Reset", "重設", "リセット");
     if (index == 2) return localized(lang, "Set duration", "設定時間", "時間設定");
-    const bool running = page == Menu::Stopwatch ? stopwatch.running : timer.phase == Countdown::Running;
-    const bool paused = page == Menu::Stopwatch ? stopwatch.saved > 0 : timer.phase == Countdown::Paused;
+    const auto &countdown = page == Menu::Pomodoro ? pomodoro.countdown : timer;
+    const bool running = page == Menu::Stopwatch ? stopwatch.running : countdown.phase == Countdown::Running;
+    const bool paused = page == Menu::Stopwatch ? stopwatch.saved > 0 : countdown.phase == Countdown::Paused;
     if (running) return localized(lang, "Pause", "暫停", "一時停止");
     if (paused) return localized(lang, "Resume", "繼續", "再開");
+    if (page == Menu::Pomodoro)
+      return pomodoro.stage == Pomodoro::Focus ? localized(lang, "Start focus", "開始專注", "集中を開始")
+                                               : localized(lang, "Start break", "開始休息", "休憩を開始");
     return localized(lang, "Start", "開始", "開始");
   }
 
@@ -148,7 +197,7 @@ struct Tools {
         screen = GetServer;
         return true;
       }
-      if (!menu.active() && menu.page >= Menu::World && menu.page <= Menu::Timer) page = menu.page;
+      if (!menu.active() && menu.page >= Menu::World && menu.page <= Menu::Pomodoro) page = menu.page;
       else if (menu.screen == Menu::List && menu.item >= Menu::WorldTool && menu.item <= Menu::TimerTool)
         page = static_cast<Menu::Page>(Menu::World + (menu.item - Menu::WorldTool));
       else return false;
@@ -204,6 +253,9 @@ struct Tools {
       if (page == Menu::Stopwatch) {
         if (row == 0) stopwatch.toggle(now);
         else stopwatch = {};
+      } else if (page == Menu::Pomodoro) {
+        if (row == 0) pomodoro.countdown.toggle(now, pomodoro.duration());
+        else pomodoro = {};
       } else {
         if (row == 0) timer.toggle(now, prefs.duration());
         else timer = {};
@@ -211,6 +263,13 @@ struct Tools {
       screen = Closed;
     }
     return true;
+  }
+
+ private:
+  std::array<Menu::Page, 2> pending_alerts{Menu::Clock, Menu::Clock};
+  void queue_alert(Menu::Page alert) {
+    if (pending_alerts[0] == Menu::Clock) pending_alerts[0] = alert;
+    else if (pending_alerts[0] != alert) pending_alerts[1] = alert;
   }
 };
 

@@ -20,7 +20,7 @@ struct DisplayPrefs {
 struct Menu {
   enum Item { Time, Alarm, Usb, Display, WorldTool, StopwatchTool, TimerTool, ServerDownload, Count };
   enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
-  enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Settings, PageCount };
+  enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings, PageCount };
   enum Key { Select, Confirm, Back };
   enum Option { UiLanguage, TimeFormat, DateFormat, AlarmStatus, Reminders, Calendar, Battery, Environment, OptionCount };
 

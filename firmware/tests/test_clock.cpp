@@ -100,6 +100,10 @@ int main() {
   assert(!nav.page_by(1) && nav.page == Menu::Clock);
   nav.pages_enabled = true;
   assert(nav.page_by(-1) && nav.page == Menu::Settings);
+  assert(nav.page_by(-1) && nav.page == Menu::Pomodoro);
+  assert(nav.page_by(-1) && nav.page == Menu::Timer);
+  assert(nav.page_by(1) && nav.page == Menu::Pomodoro);
+  assert(nav.page_by(1) && nav.page == Menu::Settings);
   assert(nav.page_by(1) && nav.page == Menu::Clock);
   nav.open_page();
   assert(nav.screen == Menu::ClockList && nav.row_count() == 2 && nav.item == Menu::Time);

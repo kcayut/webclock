@@ -73,7 +73,7 @@
     const std::string actions = language("● Menu", "● 選單", "● メニュー");
     small(12, y, language("< Prev", "< 翻頁", "< 前へ"));
     for (int page = 0; page < deskclock::Menu::PageCount; ++page) {
-      const int x = 200 + 13 * (page - deskclock::Menu::PageCount / 2);
+      const int x = 200 + 13 * (2 * page + 1 - deskclock::Menu::PageCount) / 2;
       if (page == menu.page) it.filled_circle(x, y + 8, 3, ink);
       else it.circle(x, y + 8, 2, ink);
     }
@@ -82,8 +82,9 @@
   };
 
   if (id(ringing) || id(service_clock).is_ringing()) {
-    const bool timer_alarm = tools.timer_alert && id(ringing) && id(ring_start) == tools.alert_started;
-    if (timer_alarm) tool_header(deskclock::Menu::Timer);
+    const bool timer_alarm = tools.alert_page != deskclock::Menu::Clock && id(ringing) &&
+                             id(ring_start) == tools.alert_started;
+    if (timer_alarm) tool_header(tools.alert_page);
     else header(tr(Text::AlarmRinging));
     if (stop.open) {
       text(16, 53, tr(Text::StopQuestion));
@@ -220,17 +221,25 @@
     return;
   }
 
-  if (menu.page == deskclock::Menu::Stopwatch || menu.page == deskclock::Menu::Timer) {
+  if (menu.page == deskclock::Menu::Stopwatch || menu.page == deskclock::Menu::Timer ||
+      menu.page == deskclock::Menu::Pomodoro) {
     tool_header(menu.page);
     const uint64_t tick = esp_timer_get_time() / 1000;
     const bool stopwatch = menu.page == deskclock::Menu::Stopwatch;
+    const bool pomodoro = menu.page == deskclock::Menu::Pomodoro;
+    const auto &countdown = pomodoro ? tools.pomodoro.countdown : tools.timer;
+    const int duration = pomodoro ? tools.pomodoro.duration() : tools_config.duration();
     const uint64_t elapsed = tools.stopwatch.elapsed(tick);
-    const uint64_t seconds = stopwatch ? elapsed / 1000 : tools.timer.seconds(tick, tools_config.duration());
-    const bool running = stopwatch ? tools.stopwatch.running : tools.timer.phase == rlcd_tools::Countdown::Running;
-    const bool paused = stopwatch ? elapsed > 0 : tools.timer.phase == rlcd_tools::Countdown::Paused;
-    const bool finished = !stopwatch && tools.timer.phase == rlcd_tools::Countdown::Finished;
+    const uint64_t seconds = stopwatch ? elapsed / 1000 : countdown.seconds(tick, duration);
+    const bool running = stopwatch ? tools.stopwatch.running : countdown.phase == rlcd_tools::Countdown::Running;
+    const bool paused = stopwatch ? elapsed > 0 : countdown.phase == rlcd_tools::Countdown::Paused;
+    const bool finished = !stopwatch && countdown.phase == rlcd_tools::Countdown::Finished;
     time_face((stopwatch ? seconds % 3600 : seconds) / 60, seconds % 60);
-    if (stopwatch && seconds >= 3600)
+    if (pomodoro) {
+      const std::string stage = std::string(tools.pomodoro.stage_name(lang)) + "  " +
+          std::to_string(tools.pomodoro.round) + "/" + std::to_string(rlcd_tools::Pomodoro::Rounds);
+      small(200 - deskclock::line_width(stage) / 4, 190, stage);
+    } else if (stopwatch && seconds >= 3600)
       it.printf(200, 198, id(label), ink, TextAlign::CENTER, "%llu h", static_cast<unsigned long long>(seconds / 3600));
     else if (stopwatch && !running && elapsed)
       it.printf(200, 198, id(label), ink, TextAlign::CENTER, ".%02d", int(elapsed / 10 % 100));

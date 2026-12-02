@@ -139,7 +139,7 @@ def run():
         port.port = choice
         port.dtr = port.rts = False
         port.open()
-        input("在桌鐘按 ● 開啟選單（七頁版 RLCD 先翻到「全部設定」），選「USB 配對」並按 ●，再按 Enter。")
+        input("在桌鐘按 ● 開啟選單（可翻頁的 RLCD 先到「全部設定」），選「USB 配對」並按 ●，再按 Enter。")
         ready = command(port, b"WCD1 HELLO", "READY")
         mac = ready.removeprefix("READY ")
         if not re.fullmatch("[0-9a-fA-F]{12}",mac):
