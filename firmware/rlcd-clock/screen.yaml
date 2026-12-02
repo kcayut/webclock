@@ -115,6 +115,17 @@
     keys(Text::AdjustKeys);
     return;
   }
+  const auto &duration_editor = deskclock::ring_duration_editor;
+  if (duration_editor.field != deskclock::RingDurationEditor::Closed) {
+    const auto &override = id(desk_ring_override);
+    const bool from_server = override.applies(id(daily_alarm));
+    header(tr(Text::AlarmDuration));
+    it.printf(200, 121, id(digits), ink, TextAlign::CENTER, "%02d", from_server ? override.minutes : duration_editor.value);
+    const auto field = duration_editor.field == deskclock::RingDurationEditor::Tens ? Text::MinuteTens : Text::MinuteOnes;
+    it.print(200, 204, id(label), ink, TextAlign::CENTER, tr(from_server ? Text::SetOnServer : field));
+    keys(from_server ? Text::BackMenu : Text::AdjustKeys);
+    return;
+  }
   if (editor.field != deskclock::Editor::Clock) {
     header(tr(Text::DailyAlarm));
     const int hour = editor.draft % 1440 / 60, minute = editor.draft % 60;

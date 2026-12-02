@@ -23,7 +23,7 @@ from webclock.api.ringtones import assigned_audio, register_ringtones
 from webclock.services import portable_backup, ringtones
 from webclock.services.storage import load_json, save_json, revision, storage_lock
 from webclock.services.holiday_service import HolidayService
-from webclock.services.schedule_service import BROWSER_SOUNDS, TAIPEI, next_event, read_schedules, read_legacy_schedules, calendar_target_matches
+from webclock.services.schedule_service import BROWSER_SOUNDS, DEFAULT_RING_DURATION_MINUTES, TAIPEI, available_alarm_sound, next_event, read_schedules, read_legacy_schedules, calendar_target_matches
 from webclock.services.display_service import browser_alarm_payload, parse_display_window
 from webclock.services.calendar_display_service import (
     validate_display_targets, display_rule, display_bounds, display_item_id,
@@ -39,7 +39,7 @@ from webclock.csrf import register_csrf
 from webclock.services.auth_service import AuthService
 from webclock.services.display_settings import (
     CLOCK_STYLES, CLOCK_THEMES, DEFAULT_NIGHT, effective_clock_theme,
-    migrate_clock_style, validate_settings, validate_time,
+    migrate_clock_style, validate_owner_settings, validate_settings, validate_time,
 )
 from webclock.auth import register_auth
 from webclock.access_control import register_access_control
@@ -88,7 +88,8 @@ def auth_service():
 # request also checks the server-side session record for immediate revocation.
 app.secret_key = auth_service().session_secret()
 upload_window = register_access_control(app, auth_service)
-register_ringtones(app, lambda: content_directory(), lambda: Path(SETTINGS_FILE).parent, upload_window)
+register_ringtones(app, lambda: content_directory(), lambda: Path(SETTINGS_FILE).parent, upload_window,
+                   lambda: active_settings().get('default_alarm_sound'))
 register_csrf(app)
 register_auth(app, auth_service)
 holiday_service = HolidayService()
@@ -226,7 +227,7 @@ def active_settings():
 def load_display_settings(path=None):
     try:
         with open(path or settings_path(), encoding='utf-8') as f:
-            saved = validate_settings(migrate_clock_style(json.load(f)))
+            saved = validate_owner_settings(migrate_clock_style(json.load(f)))
     except FileNotFoundError:
         saved = {}
     except ValueError as exc:
@@ -239,14 +240,14 @@ def load_display_settings(path=None):
 
 
 def save_display_settings(settings):
-    settings = validate_settings(settings)
+    settings = validate_owner_settings(settings)
     try:
         original = settings_path().read_bytes()
     except FileNotFoundError:
         original = None
     if original is not None:
         try:
-            validate_settings(json.loads(original.decode('utf-8')))
+            validate_owner_settings(json.loads(original.decode('utf-8')))
         except ValueError:
             # Callers hold settings_lock. Preserve the exact bytes before repair.
             with tempfile.NamedTemporaryFile(dir=content_directory(),
@@ -837,7 +838,8 @@ def fetch_calendar_events(start=None, end=None, source_ids=None, strict=False, n
 
 
 def template_context():
-    language = active_settings().get('language', DEFAULT_SETTINGS['language'])
+    settings = active_settings()
+    language = settings.get('language', DEFAULT_SETTINGS['language'])
     if has_request_context():
         language = session.get('management_language', language)
     if language not in SUPPORTED_LANGUAGES:
@@ -846,7 +848,8 @@ def template_context():
         'app_base': request.script_root.rstrip('/') if has_request_context() else '',
         'display_only': has_request_context() and request.environ.get('webclock.surface') == 'display',
         'language': language,
-        'time_format': active_settings().get('time_format', '24h'),
+        'time_format': settings.get('time_format', '24h'),
+        'default_alarm_sound': settings.get('default_alarm_sound', 'bell'),
         'languages': SUPPORTED_LANGUAGES,
         'translations': {code: UI_TRANSLATIONS[code] for code in SUPPORTED_LANGUAGES},
     }
@@ -937,8 +940,10 @@ def admin(error=None, editing_id=None):
         code: {**labels, **{key: SCHEDULE_TRANSLATIONS[code][key] for key in preview_keys}}
         for code, labels in context['translations'].items()
     }
+    clips = ringtones.catalog(content_directory())
+    context['default_alarm_sound'] = available_alarm_sound(settings.get('default_alarm_sound'), clips)
     return render_template(
-        'admin.html', browser_sounds=BROWSER_SOUNDS, ringtones=ringtones.catalog(content_directory()),
+        'admin.html', browser_sounds=BROWSER_SOUNDS, ringtones=clips,
         notes=notes,
         target_groups=[{key: row[key] for key in ('id', 'name', 'enabled')} for row in access.list_groups(owner)],
         target_devices=[{key: row[key] for key in ('id', 'name', 'group_id', 'group_name')}
@@ -957,7 +962,7 @@ def control():
         with storage_lock, settings_lock:
             return jsonify(settings={'night': DEFAULT_NIGHT, **active_settings()}, revision=revision(active_settings()))
     try:
-        changes = validate_settings(request.get_json())
+        changes = validate_owner_settings(request.get_json())
     except (ValueError, TypeError):
         return jsonify({'error': 'Invalid settings'}), 400
     with storage_lock, settings_lock:
@@ -965,6 +970,9 @@ def control():
         # Management pages always send their last loaded version.
         if 'If-Match' in request.headers and not request.if_match.contains(revision(active_settings())):
             return jsonify(error='Settings changed; reload before saving', code='settings_changed'), 409
+        sound = changes.get('default_alarm_sound')
+        if sound is not None and sound not in BROWSER_SOUNDS and sound not in ringtones.library(content_directory()):
+            return jsonify(error='Unknown ringtone'), 400
         updated = dict(active_settings(), **changes)
         try:
             save_display_settings(updated)
@@ -1110,7 +1118,10 @@ def backup():
                     or type(data['version']) is not int or data['version'] != 1
                     or ('owner_id' in data and data['owner_id'] != content_owner())):
                 raise ValueError('Unknown backup format')
-            settings = dict(DEFAULT_SETTINGS, **validate_settings(migrate_clock_style(data['settings'])))
+            settings = dict(DEFAULT_SETTINGS, **validate_owner_settings(migrate_clock_style(data['settings'])))
+            sound = settings.get('default_alarm_sound')
+            if sound is not None and sound not in BROWSER_SOUNDS and sound not in ringtones.library(content_directory()):
+                raise ValueError('Unknown ringtone')
             if not {'mode', 'brightness', 'timezone_offset', 'language'} <= set(data['settings']):
                 raise ValueError('Incomplete settings')
             if not isinstance(data['notes'], list) or len(data['notes']) > 1000:
@@ -1486,6 +1497,12 @@ def management_language():
     return jsonify(language=data['language'])
 
 
+def owner_display_defaults():
+    settings = dict(active_settings())
+    settings.pop('default_alarm_sound', None)
+    return dict(settings, night=dict(DEFAULT_NIGHT, **settings.get('night', {})))
+
+
 def group_service(read_only=False):
     identity = auth_service()
     if not read_only and request.method not in ('GET', 'HEAD', 'OPTIONS'):
@@ -1493,7 +1510,7 @@ def group_service(read_only=False):
     return DeviceAccessService(
         Path(SETTINGS_FILE).parent / 'device-access.json',
         identity.invite_secret(), validate_settings,
-        lambda: dict(active_settings(), night=dict(DEFAULT_NIGHT, **active_settings().get('night', {}))),
+        owner_display_defaults,
         group_content_catalog, scope_started=lambda: identity.state().get('scope_changed_at', 0) / 1000)
 
 
@@ -1526,7 +1543,7 @@ def group_ui_catalog():
                 manual_notes=[{'id': row['id'], 'text': row['text']} for row in load_notes()
                               if 'targets' not in row],
                 schedules=[{'id': row['id'], 'name': row['name']} for row in read_schedules(content_directory())],
-                defaults=dict(active_settings(), night=dict(DEFAULT_NIGHT, **active_settings().get('night', {}))))
+                defaults=owner_display_defaults())
 
 
 def device_service():
@@ -1647,6 +1664,7 @@ def managed_alarm_snapshot(identity):
             unsupported.append(row['id'])
             continue
         item = {key: row[key] for key in fields}
+        item['ring_duration_minutes'] = row.get('ring_duration_minutes', DEFAULT_RING_DURATION_MINUTES)
         size = len(json.dumps(item, ensure_ascii=True)) + 1
         if len(schedules) >= 64 or size > bytes_left:
             unsupported.append(row['id'])

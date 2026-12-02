@@ -59,6 +59,7 @@ interval:
           if (alert != Menu::Clock) {
             tools.alert_page = alert;
             tools.alert_started = id(ring_start) = millis();
+            id(ring_limit_ms) = 60000;
             id(ringing) = true;
             deskclock::ring_cancel.reset();
             id(mix_audio).execute();

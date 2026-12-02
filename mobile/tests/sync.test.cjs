@@ -6,6 +6,32 @@ const base = { id: 'existing', name: '起床', time: '07:30', enabled: true,
     rule: { weekdays: [1, 2, 3, 4, 5] }, targets: { group_ids: ['bedroom'], device_ids: [] } };
 const latest = (fields, revision = 'r2') => ({ schedule: { ...base, ...fields }, revision });
 
+test('alarm duration uses ten minutes for older rows and can be set and reset', () => {
+    const remote = S.adopt(base, 'r1');
+    assert.equal(remote.desired.ring_duration_minutes, 10);
+    remote.desired.ring_duration_minutes = 3;
+    const flight = S.plan(remote, 'client');
+    assert.deepEqual(flight.body, { ring_duration_minutes: 3 });
+    const saved = S.acknowledge(remote, flight, latest({ ring_duration_minutes: 3 }));
+    saved.desired.ring_duration_minutes = 10;
+    assert.deepEqual(S.plan(saved, 'client').body, { ring_duration_minutes: 10 });
+});
+
+test('queued duration changes require server support without changing the saved request', () => {
+    const remote = S.adopt(base, 'r1');
+    remote.desired.name = 'New name';
+    assert.equal(S.requiresServerDuration(remote), false);
+    remote.desired.ring_duration_minutes = 4;
+    assert.equal(S.requiresServerDuration(remote), true);
+    remote.flight = S.plan(remote, 'client');
+    remote.desired.ring_duration_minutes = 10;
+    assert.equal(S.requiresServerDuration(remote), true);
+    assert.deepEqual(S.plan(remote, 'client').body, { name: 'New name', ring_duration_minutes: 4 });
+    remote.flight = null;
+    remote.desired = null;
+    assert.equal(S.requiresServerDuration(remote), false);
+});
+
 test('once dates use the intended clock and survive midnight', () => {
     const moment = new Date('2026-12-01T16:05:00Z');
     assert.equal(S.dateAt('00:05', 'Asia/Taipei', moment), '2026-12-03');

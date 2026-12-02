@@ -1,0 +1,7 @@
+"alarm" = "鬧鐘";
+"snooze" = "稍後提醒";
+"stop" = "停止";
+"timer_done" = "計時結束";
+"countdown" = "倒數計時";
+"restore_weekly" = "恢復每週鬧鐘";
+"alarm_id" = "鬧鐘識別碼";

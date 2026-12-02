@@ -36,7 +36,16 @@ struct DailySetting {
   int value, skip;
   bool operator==(const DailySetting &other) const { return value == other.value && skip == other.skip; }
 };
-struct DeskAck { DeskAlarm sent; DailySetting remote; int consumed_minute{0}; };
+struct DeskRingOverride {
+  uint64_t binding{0};
+  uint32_t generation{0};
+  uint8_t minutes{0};
+  bool applies(const DeskAlarm &alarm) const {
+    return binding && binding == alarm.binding && generation == alarm.generation && alarm.base >= 0 &&
+           minutes >= 1 && minutes <= 60;
+  }
+};
+struct DeskAck { DeskAlarm sent; DailySetting remote; int consumed_minute{0}; uint8_t ring_minutes{0}; };
 
 enum class DeskEdit : uint8_t { Set, Skip, Resume };
 
@@ -191,7 +200,7 @@ bool sync_daily(DeskAck &ack, const std::string &device, std::string &item_id, i
       !row["enabled"].is<bool>() || !row["time"].is<const char *>() ||
       !row["skip_holidays"].is<bool>() || !row["browser_volume"].is<int>() ||
       !row["browser_sound"].is<const char *>() || row["type"] != "alarm" || !row["rule"].is<JsonObjectConst>() ||
-      !row["skipped_occurrences"].is<JsonArrayConst>()) return false;
+      !row["skipped_occurrences"].is<JsonArrayConst>() || !decode_ring_minutes(row, ack.ring_minutes)) return false;
   std::string when = row["time"].as<std::string>();
   int hour, minute;
   if (when.size() != 5 || when[2] != ':' || !alarm_detail::digits(when,0,2,hour) ||

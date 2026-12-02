@@ -16,10 +16,15 @@ TAIPEI = timezone(timedelta(hours=8), 'Asia/Taipei')
 LEGACY_DEVICE_SOUNDS = ('bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'silent')
 BROWSER_SOUNDS = (*LEGACY_DEVICE_SOUNDS[:-1], 'synthwave', 'jazz', 'metal', 'birds', 'rooster',
                   'school_bell', 'wake_zh', 'wake_en', 'wake_ja', 'silent')
+DEFAULT_RING_DURATION_MINUTES = 10
 FIELDS = {'id', 'name', 'type', 'time', 'rule', 'enabled', 'skipped_occurrences',
-          'browser_sound', 'browser_volume', 'custom_sound', 'skip_holidays', 'calendar_link', 'targets'}
+          'browser_sound', 'browser_volume', 'custom_sound', 'ring_duration_minutes', 'skip_holidays', 'calendar_link', 'targets'}
 # Retain old prototype settings on disk, outside the management/API contract.
 LEGACY_DEVICE_FIELDS = {'sound', 'volume', 'repeat', 'snooze_minutes'}
+
+
+def available_alarm_sound(sound, clips):
+    return sound if sound in BROWSER_SOUNDS or any(clip['id'] == sound for clip in clips) else 'bell'
 
 
 def validate_calendar_target(target, sources):
@@ -92,6 +97,9 @@ def validate_schedule(data):
         raise ValueError('Invalid custom ringtone')
     if type(result['browser_volume']) is not int or not 0 <= result['browser_volume'] <= 100:
         raise ValueError('Browser volume must be an integer from 0 to 100')
+    duration = result.get('ring_duration_minutes', DEFAULT_RING_DURATION_MINUTES)
+    if type(duration) is not int or not 1 <= duration <= 60:
+        raise ValueError('Ring duration must be a whole number from 1 to 60 minutes')
     if type(result['skip_holidays']) is not bool:
         raise ValueError('Invalid holiday exclusion setting')
     if 'targets' in result:

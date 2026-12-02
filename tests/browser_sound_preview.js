@@ -3,6 +3,8 @@ async page => {
     const assert = (value, message) => { if (!value) throw new Error(message); };
     const button = sound => page.locator('[data-preview-tone="' + sound + '"]');
     const stop = page.locator('#stop-tone');
+    const defaultTone = page.locator('#default-tone');
+    const defaultPreview = page.locator('[data-preview-select="default-tone"]');
     await page.evaluate(() => {
         window.previewNotes = 0;
         window.previewClips = [];
@@ -20,6 +22,8 @@ async page => {
         };
     });
     try {
+        assert(await defaultTone.locator('option').first().getAttribute('value') === 'silent', 'Silent should be the first default option');
+        assert(await button('silent').count() === 0, 'Silent has no library preview');
         await button('beep').click();
         await page.waitForFunction(() => window.previewNotes >= 3, null, {timeout: 7000});
         assert(await button('beep').getAttribute('aria-pressed') === 'true', 'Beep should repeat');
@@ -37,9 +41,15 @@ async page => {
         await page.waitForTimeout(phrase.duration * 1000 + 450);
         assert(await page.evaluate(() => window.previewClips.length === 1 && !window.previewClips[0].ended),
             'A loop must cross the phrase boundary with the same playing audio source');
-        await button('silent').click();
+        await stop.click();
         await page.waitForFunction(() => window.previewClips[0].ended);
-        assert(await stop.isDisabled(), 'Silent should stop playback');
+        await defaultTone.selectOption('bell');
+        await defaultPreview.click();
+        assert(await defaultPreview.getAttribute('aria-pressed') === 'true', 'An audible default can be previewed');
+        await defaultTone.selectOption('silent');
+        assert(await defaultPreview.isDisabled() && await stop.isDisabled(), 'Selecting Silent should stop the default preview');
+        await defaultTone.selectOption('bell');
+        assert(await defaultPreview.isEnabled(), 'Selecting an audible tone should restore preview');
         await button('bell').click();
         await button('bell').click();
         assert(await stop.isDisabled(), 'An active tone should toggle off');

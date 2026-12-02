@@ -2,6 +2,8 @@
 from datetime import datetime
 
 from webclock.translations.common import SUPPORTED_LANGUAGES
+from . import ringtones
+from .schedule_service import BROWSER_SOUNDS
 
 
 DEFAULT_NIGHT = {'enabled': False, 'start': '22:00', 'end': '07:00', 'brightness': 15, 'black': False}
@@ -46,6 +48,16 @@ def validate_time(value):
     if not isinstance(value, str) or datetime.strptime(value, '%H:%M').strftime('%H:%M') != value:
         raise ValueError('Invalid time')
     return value
+
+
+def validate_owner_settings(data):
+    if not isinstance(data, dict) or 'default_alarm_sound' not in data:
+        return validate_settings(data)
+    display = dict(data)
+    sound = display.pop('default_alarm_sound')
+    if not isinstance(sound, str) or (sound not in BROWSER_SOUNDS and not ringtones.ID.fullmatch(sound)):
+        raise ValueError('Invalid default alarm sound')
+    return dict(validate_settings(display), default_alarm_sound=sound)
 
 
 def validate_settings(data):

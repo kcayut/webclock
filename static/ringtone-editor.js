@@ -476,6 +476,8 @@
                 const names = error.ids.map(id => document.getElementById('tone-label-' + id)?.textContent);
                 feedback.removeAttribute('data-i18n');
                 feedback.textContent = t('ringtone_delete_blocked').replace('{names}', () => names.filter(Boolean).join(', '));
+            } else if (error.code === 'ringtone_is_default') {
+                status(error.code, feedback);
             } else if (error.code === 'invalid_ringtone_name') {
                 status('ringtone_name_error', feedback);
             } else {

@@ -80,6 +80,9 @@ struct ClockView: UIViewRepresentable {
 
         private func perform(_ input: [String: Any]) async throws -> Any {
             switch input["op"] as? String {
+            case "appearance":
+                return ["language": MobileLanguage.selected,
+                        "textScale": UIFontMetrics.default.scaledValue(for: 16, compatibleWith: web?.traitCollection) / 16]
             case "load":
                 guard let data = try PhoneJournal.read() else { return NSNull() }
                 return try JSONSerialization.jsonObject(with: data)

@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDevelopmentRegion</key><string>zh_TW</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleDisplayName</key><string>WebClock</string>
     <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
@@ -12,8 +12,8 @@
     <key>CFBundleShortVersionString</key><string>0.1.1</string>
     <key>CFBundleVersion</key><string>2</string>
     <key>LSRequiresIPhoneOS</key><true/>
-    <key>NSAlarmKitUsageDescription</key><string>讓你設定的 WebClock 鬧鐘在指定時間響鈴。</string>
-    <key>NSLocalNetworkUsageDescription</key><string>在家中連結你指定的 WebClock Server，以同步鬧鐘和管理桌鐘。</string>
+    <key>NSAlarmKitUsageDescription</key><string>Ring WebClock alarms at the times you set.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Connect to your WebClock Server to sync alarms and manage desk clocks.</string>
     <key>NSSupportsLiveActivities</key><true/>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations</key>

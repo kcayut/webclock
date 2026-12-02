@@ -135,9 +135,9 @@ struct PhoneAlarm: Codable, Equatable {
     }
 
     func configuration(id: UUID, schedule: Alarm.Schedule) -> AlarmManager.AlarmConfiguration<ClockAlarmInfo> {
-        let title = LocalizedStringResource(stringLiteral: name)
-        let repeatButton = AlarmButton(text: "稍後提醒", textColor: .white, systemImageName: "zzz")
-        let stop = AlarmButton(text: "停止", textColor: .white, systemImageName: "stop.circle")
+        let title = name.isEmpty ? MobileLanguage.alarm("alarm") : LocalizedStringResource(stringLiteral: name)
+        let repeatButton = AlarmButton(text: MobileLanguage.alarm("snooze"), textColor: .white, systemImageName: "zzz")
+        let stop = AlarmButton(text: MobileLanguage.alarm("stop"), textColor: .white, systemImageName: "stop.circle")
         let secondary = snooze > 0 ? repeatButton : nil
         let behavior: AlarmPresentation.Alert.SecondaryButtonBehavior? = snooze > 0 ? .countdown : nil
         let alert: AlarmPresentation.Alert
@@ -148,7 +148,8 @@ struct PhoneAlarm: Codable, Equatable {
         }
         let presentation = AlarmPresentation(alert: alert, countdown: snooze > 0 ? .init(title: title) : nil)
         let attributes = AlarmAttributes(presentation: presentation,
-            metadata: ClockAlarmInfo(name: name), tintColor: Color(red: 0.15, green: 0.38, blue: 0.35))
+            metadata: ClockAlarmInfo(name: name.isEmpty ? MobileLanguage.text("alarm") : name),
+            tintColor: Color(red: 0.15, green: 0.38, blue: 0.35))
         let restore = skipDate != nil && schedule != self.schedule ? RestoreWeeklyAlarm(id: id) : nil
         return .init(countdownDuration: snooze > 0 ? .init(preAlert: nil, postAlert: TimeInterval(snooze * 60)) : nil,
             schedule: schedule, attributes: attributes, stopIntent: restore,
@@ -157,8 +158,8 @@ struct PhoneAlarm: Codable, Equatable {
 }
 
 struct RestoreWeeklyAlarm: LiveActivityIntent {
-    static let title: LocalizedStringResource = "恢復每週鬧鐘"
-    @Parameter(title: "鬧鐘識別碼") var alarmID: String
+    static let title = LocalizedStringResource("restore_weekly", defaultValue: "Restore weekly alarm")
+    @Parameter(title: LocalizedStringResource("alarm_id", defaultValue: "Alarm identifier")) var alarmID: String
 
     init() {}
     init(id: UUID) { alarmID = id.uuidString }
@@ -304,15 +305,15 @@ enum PhoneWake {
         if remaining <= 0 { return wasScheduled ? "expired" : "failed" }
         if wasScheduled { return "stopped" }
         guard !cancellationFailed else { return "failed" }
-        let title: LocalizedStringResource = "計時結束"
+        let title = MobileLanguage.alarm("timer_done")
         let alert: AlarmPresentation.Alert
         if #available(iOS 26.1, *) {
             alert = .init(title: title)
         } else {
-            alert = .init(title: title, stopButton: AlarmButton(text: "停止", textColor: .white, systemImageName: "stop.circle"))
+            alert = .init(title: title, stopButton: AlarmButton(text: MobileLanguage.alarm("stop"), textColor: .white, systemImageName: "stop.circle"))
         }
-        let presentation = AlarmPresentation(alert: alert, countdown: .init(title: "倒數計時"))
-        let attributes = AlarmAttributes(presentation: presentation, metadata: ClockAlarmInfo(name: "倒數計時"),
+        let presentation = AlarmPresentation(alert: alert, countdown: .init(title: MobileLanguage.alarm("countdown")))
+        let attributes = AlarmAttributes(presentation: presentation, metadata: ClockAlarmInfo(name: MobileLanguage.text("countdown")),
                                          tintColor: Color(red: 0.15, green: 0.38, blue: 0.35))
         do {
             _ = try await AlarmManager.shared.schedule(id: timer.id, configuration: .timer(duration: remaining, attributes: attributes))

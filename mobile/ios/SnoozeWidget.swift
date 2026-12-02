@@ -25,7 +25,7 @@ struct WebClockSnoozeWidget: Widget {
             } compactLeading: {
                 Image(systemName: "alarm")
             } compactTrailing: {
-                remaining(context.state).frame(width: 45)
+                remaining(context.state).frame(width: 52)
             } minimal: {
                 Image(systemName: "alarm")
             }
@@ -37,8 +37,10 @@ struct WebClockSnoozeWidget: Widget {
             Text(timerInterval: countdown.startDate...max(countdown.startDate, countdown.fireDate), countsDown: true)
                 .monospacedDigit()
                 .multilineTextAlignment(.trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
         } else {
-            Text("鬧鐘")
+            Text(verbatim: MobileLanguage.text("alarm"))
         }
     }
 }

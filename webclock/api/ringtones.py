@@ -7,7 +7,7 @@ from flask import Blueprint, Response, abort, g, jsonify, request
 from webclock.csrf import same_origin
 from webclock.services import ringtones
 from webclock.services.schedule_service import read_legacy_schedules, read_schedules
-from webclock.services.storage import save_json
+from webclock.services.storage import save_json, storage_lock
 
 
 def audio_response(directory, key):
@@ -27,7 +27,7 @@ def assigned_audio(directory, rows, key):
     return audio_response(directory, key)
 
 
-def register_ringtones(app, directory, state_root, upload_window):
+def register_ringtones(app, directory, state_root, upload_window, default_alarm_sound):
     api = Blueprint('ringtones', __name__)
 
     @api.before_request
@@ -73,17 +73,20 @@ def register_ringtones(app, directory, state_root, upload_window):
             return jsonify(ringtones.add(target, name, raw, state_root())), 201
 
     def delete_clips(keys):
-        target = directory()
-        rows = ringtones.library(target)
-        if any(key not in rows for key in keys):
-            abort(404)
-        used = {row.get('custom_sound') for row in read_schedules(target)}
-        if used.intersection(keys):
-            return jsonify(code='ringtone_in_use', ids=[key for key in keys if key in used]), 409
-        for key in keys:
-            del rows[key]
-        save_json(Path(target) / 'ringtones.json', rows)
-        return '', 204
+        with storage_lock:
+            target = directory()
+            rows = ringtones.library(target)
+            if any(key not in rows for key in keys):
+                abort(404)
+            if default_alarm_sound() in keys:
+                return jsonify(code='ringtone_is_default'), 409
+            used = {row.get('custom_sound') for row in read_schedules(target)}
+            if used.intersection(keys):
+                return jsonify(code='ringtone_in_use', ids=[key for key in keys if key in used]), 409
+            for key in keys:
+                del rows[key]
+            save_json(Path(target) / 'ringtones.json', rows)
+            return '', 204
 
     @api.delete('/api/ringtones')
     def delete_selected():

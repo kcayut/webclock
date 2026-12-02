@@ -556,7 +556,7 @@ def check_saved_data(current, target, snapshot):
     required = {'mode', 'brightness', 'timezone_offset', 'language'}
     optional = {'night', 'time_format', 'show_seconds', 'show_date', 'date_format',
                 'show_weekday', 'message_duration', 'message_transition', 'clock_style', 'clock_theme',
-                'alarm_flash', 'alarm_vibration'}
+                'alarm_flash', 'alarm_vibration', 'default_alarm_sound'}
     if (not isinstance(snapshot, dict) or not required <= set(snapshot)
             or set(snapshot) - (required | optional)
             or snapshot.get('time_format', '24h') not in ('24h', '12h')

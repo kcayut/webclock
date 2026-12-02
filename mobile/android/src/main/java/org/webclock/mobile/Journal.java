@@ -40,6 +40,12 @@ final class Journal {
                 throw new IllegalArgumentException("invalid alarm time");
             }
             alarm.getJSONArray("days");
+            if (alarm.has("ring_duration_minutes")) {
+                Object minutes = alarm.get("ring_duration_minutes");
+                if (!(minutes instanceof Integer value) || value < 1 || value > 60) {
+                    throw new IllegalArgumentException("invalid alarm ring duration");
+                }
+            }
         }
         return items;
     }

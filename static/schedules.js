@@ -7,6 +7,7 @@
     const $ = id => document.getElementById(id);
     const t = key => labels[key] || key;
     const soundField = $("schedule-sound");
+    let defaultAlarmSound = soundField.getAttribute("data-default-sound") || "bell";
     const isRingtone = value => typeof value === "string" && value.length === 32 && /^[a-f0-9]+$/.test(value);
     let ringtoneNames = new Map(Array.from(soundField.querySelectorAll("[data-ringtone]"), option => [option.value, option.textContent]));
     let soundPreview = null;
@@ -445,6 +446,7 @@
         }
         syncServerTime(data.server_time);
         updateRingtoneOptions(data.ringtones);
+        if (data.default_alarm_sound) defaultAlarmSound = data.default_alarm_sound;
         calendarSources = data.calendar_sources || [];
         if (!$("editor").hidden) renderCalendarSources(selectedCalendarSources());
         schedules = data.schedules;
@@ -832,9 +834,11 @@
         scheduleTargetDeviceSignature = "";
         renderScheduleTargets(true);
         $("schedule-id").value = schedule ? schedule.id : "";
-        selectScheduleSound(schedule && (schedule.custom_sound || schedule.browser_sound) || "bell");
+        selectScheduleSound(schedule ? (schedule.custom_sound || schedule.browser_sound || "bell") : defaultAlarmSound);
         $("schedule-volume").value = String(schedule && schedule.browser_volume != null ? schedule.browser_volume : 100);
         $("schedule-volume-value").textContent = $("schedule-volume").value + "%";
+        $("schedule-advanced").open = false;
+        $("schedule-ring-duration").value = String(schedule?.ring_duration_minutes ?? $("schedule-ring-duration").defaultValue);
         const link = schedule && schedule.calendar_link;
         $("schedule-skip-holidays").checked = !!(schedule && !link && schedule.skip_holidays);
         calendarEvents = [];
@@ -883,6 +887,12 @@
         focusTarget.focus({preventScroll: true});
     }
     $("add-schedule").addEventListener("click", () => edit(null));
+    $("schedule-ring-duration").addEventListener("invalid", () => { $("schedule-advanced").open = true; });
+    $("schedule-advanced").addEventListener("toggle", function () {
+        if (this.open && this.getBoundingClientRect().bottom > document.querySelector(".schedule-editor-footer").getBoundingClientRect().top) {
+            this.scrollIntoView({block: "center"});
+        }
+    });
     $("cancel-edit").addEventListener("click", closeEditor);
     $("schedule-repeat-mode").addEventListener("change", () => {
         $("repeat-error").textContent = "";
@@ -1053,6 +1063,10 @@
         if (customSound || schedules.some(schedule => schedule.id === id && schedule.custom_sound)) data.custom_sound = customSound;
         data.browser_sound = customSound ? "bell" : soundField.value;
         data.browser_volume = Number($("schedule-volume").value);
+        if ($("schedule-ring-duration").value !== $("schedule-ring-duration").defaultValue ||
+                schedules.some(schedule => schedule.id === id && schedule.ring_duration_minutes !== undefined)) {
+            data.ring_duration_minutes = Number($("schedule-ring-duration").value);
+        }
         const targetDeviceIds = Array.from(scheduleTargetIds).sort();
         const targetGroupIds = Array.from(scheduleTargetGroupIds).sort();
         if (targetDeviceIds.length || targetGroupIds.length) {

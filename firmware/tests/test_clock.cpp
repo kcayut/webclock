@@ -123,7 +123,7 @@ int main() {
   assert(!nav.active() && nav.page == Menu::Week);
   assert(nav.page_by(-1) && nav.page == Menu::NextAlarms);
   nav.open();
-  assert(nav.active() && nav.item == Menu::Time && nav.row_count() == 8);
+  assert(nav.active() && nav.item == Menu::Time && nav.row_count() == 9);
   nav.next(); assert(nav.item == Menu::Alarm);
   nav.next(); assert(nav.item == Menu::Usb);
   nav.next(); assert(nav.item == Menu::Display);
@@ -158,6 +158,7 @@ int main() {
   nav.next(); assert(nav.row_label(nav.selected(), prefs, Language::TraditionalChinese) == "溫濕度  隱藏");
   nav.change(prefs, lang); assert(environment);
   nav.back(); assert(!nav.preferences() && nav.item == Menu::Display);
+  nav.next(); assert(nav.item == Menu::AlarmDuration);
   nav.next(); assert(nav.item == Menu::WorldTool);
   nav.next(); assert(nav.item == Menu::StopwatchTool);
   nav.next(); assert(nav.item == Menu::TimerTool);
@@ -166,9 +167,17 @@ int main() {
   nav.back(); assert(!nav.active());
   Menu legacy;
   legacy.open_page();
-  assert(legacy.screen == Menu::List && legacy.row_count() == 4);
+  assert(legacy.screen == Menu::List && legacy.row_count() == 5);
   legacy.item = Menu::Display;
+  legacy.next(); assert(legacy.item == Menu::AlarmDuration);
   legacy.next(); assert(legacy.item == Menu::Time);
+
+  uint8_t saved_minutes = 10;
+  RingDurationEditor duration{RingDurationEditor::Tens, 60};
+  duration.select(); assert(duration.value == 1);
+  duration.confirm(saved_minutes); assert(saved_minutes == 10 && duration.field == RingDurationEditor::Units);
+  duration.select(); assert(duration.value == 2);
+  duration.confirm(saved_minutes); assert(saved_minutes == 2 && duration.field == RingDurationEditor::Closed);
 
   RingCancel ring;
   assert(!ring.open && ring.choice == RingCancel::Cancel);

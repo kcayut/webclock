@@ -129,7 +129,7 @@
                             <div class="field setting-row"><label for="schedule-name" data-schedule-i18n="name_optional">{{ t.name_optional }}</label><input id="schedule-name" maxlength="120" data-schedule-placeholder="name_placeholder" placeholder="{{ t.name_placeholder }}" autocomplete="off"></div>
                             <div id="schedule-sound-field" class="field setting-row">
                                 <label for="schedule-sound" data-schedule-i18n="browser_sound">{{ t.browser_sound }}</label>
-                                <div class="sound-choice"><select id="schedule-sound">
+                                <div class="sound-choice"><select id="schedule-sound" data-default-sound="{{ default_alarm_sound }}">
                                     {% for sound in browser_sounds %}<option value="{{ sound }}" data-schedule-i18n="sound_{{ sound }}">{{ t['sound_' + sound] }}</option>{% endfor %}
                                     {% for ringtone in ringtones %}<option value="{{ ringtone.id }}" data-ringtone>{{ ringtone.name }}</option>{% endfor %}
                                 </select><button id="preview-sound" type="button" data-schedule-i18n="preview_sound" aria-pressed="false">{{ t.preview_sound }}</button></div>
@@ -138,6 +138,13 @@
                                 <label for="schedule-volume" data-schedule-i18n="browser_volume">{{ t.browser_volume }}</label>
                                 <div><div class="volume-choice"><input id="schedule-volume" type="range" min="0" max="100" step="1" value="100" aria-describedby="volume-hint"><output id="schedule-volume-value" for="schedule-volume">100%</output></div><p id="volume-hint" class="help" data-schedule-i18n="volume_hint">{{ t.volume_hint }}</p></div>
                             </div>
+                            <details id="schedule-advanced" class="schedule-advanced">
+                                <summary data-schedule-i18n="advanced_settings">{{ t.advanced_settings }}</summary>
+                                <div class="field setting-row">
+                                    <label for="schedule-ring-duration" data-schedule-i18n="ring_duration">{{ t.ring_duration }}</label>
+                                    <div><input id="schedule-ring-duration" type="number" inputmode="numeric" min="1" max="60" step="1" value="10" required aria-describedby="ring-duration-hint"><p id="ring-duration-hint" class="help" data-schedule-i18n="ring_duration_hint">{{ t.ring_duration_hint }}</p></div>
+                                </div>
+                            </details>
                             <label class="check setting-switch"><span data-schedule-i18n="enabled">{{ t.enabled }}</span><input id="schedule-enabled" type="checkbox" role="switch" checked></label>
                             <div id="schedule-target-group-field" class="field setting-row">
                                 <span class="setting-label" data-schedule-i18n="target_groups">{{ t.target_groups }}</span>

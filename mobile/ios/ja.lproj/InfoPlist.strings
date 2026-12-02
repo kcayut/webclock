@@ -1,0 +1,2 @@
+"NSAlarmKitUsageDescription" = "設定した時刻に WebClock のアラームを鳴らします。";
+"NSLocalNetworkUsageDescription" = "WebClock サーバーに接続してアラームを同期し、卓上時計を管理します。";

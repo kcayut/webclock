@@ -22,7 +22,7 @@ from .control_service import read_control_requests
 from .desk_operations import read_history
 from .device_access_service import DeviceAccessService
 from .device_service import DeviceService, _identifier
-from .display_settings import DEFAULT_NIGHT, migrate_clock_style, validate_settings
+from .display_settings import DEFAULT_NIGHT, migrate_clock_style, validate_owner_settings, validate_settings
 from .event_service import read_events
 from .schedule_service import read_schedules
 from .storage import save_json, storage_lock
@@ -200,9 +200,12 @@ def validate(payload, validate_content=None):
             for directory in [root] + sorted((root / 'owners').iterdir() if (root / 'owners').exists() else []):
                 owner = auth['data_owner_id'] if directory == root else directory.name
                 settings = files.get((directory.relative_to(root).as_posix() + '/' if directory != root else '') + 'settings.json', {})
-                validate_settings(migrate_clock_style(settings))
+                validate_owner_settings(migrate_clock_style(settings))
                 clips = ringtones.library(directory)
                 ringtones.validate_library(clips)
+                default_sound = settings.get('default_alarm_sound', '')
+                if ringtones.ID.fullmatch(default_sound) and default_sound not in clips:
+                    raise BackupError('invalid_ringtone_reference')
                 if any(row.get('custom_sound') and row['custom_sound'] not in clips for row in read_schedules(directory)):
                     raise BackupError('invalid_ringtone_reference')
                 if any(row['owner_id'] != owner for row in read_events(directory)):

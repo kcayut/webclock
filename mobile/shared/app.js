@@ -1,9 +1,10 @@
-/* global ClockSync, ClockTools */
+/* global ClockSync, ClockTools, ClockI18n */
 (() => {
     const M = ClockSync;
     const T = ClockTools;
     const serverDownloads = 'https://github.com/kcayut/webclock/releases/latest';
     const serverSource = 'https://github.com/kcayut/webclock/blob/main/doc/development/source-installation.md#source-install';
+    const I = ClockI18n;
     const app = document.getElementById('app');
     const ios = !!window.webkit?.messageHandlers?.WC;
     document.body.classList.toggle('ios', ios);
@@ -31,6 +32,20 @@
     let presetDrag = null;
     let clockAnchor = null;
     let clockTick;
+    let locale = I.resolve(navigator.language);
+    const t = (key, values) => I.text(locale, key, values);
+
+    async function appearance() {
+        const system = await call('appearance').catch(() => null);
+        const language = I.resolve(system?.language ?? navigator.language);
+        const changed = locale !== language;
+        locale = language;
+        document.documentElement.lang = locale;
+        const scale = Number(system?.textScale) || 1;
+        document.documentElement.style.fontSize = Math.max(85, Math.min(200, scale * 100)) + '%';
+        document.documentElement.classList.toggle('large-text', scale >= 1.4);
+        return changed;
+    }
 
     window.clockReply = (id, envelope) => {
         const reply = pending.get(id);
@@ -53,7 +68,7 @@
     const connected = () => !!state.profile && !state.profile.paused;
     const dateLabel = (value, timeZone) => {
         const date = new Date(value);
-        return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('zh-TW', {
+        return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(locale, {
             month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone
         }).format(date) : '';
     };
@@ -62,21 +77,21 @@
     })[c]);
     const tabs = { alarms: ['◴', '鬧鐘'], world: ['◎', '世界時鐘'], watch: ['⏱︎', '碼錶'], timer: ['⌛︎', '計時器'] };
     const labels = { ...tabs, devices: ['▣', '裝置'], settings: ['⚙', '設定'] };
-    const days = [...'一二三四五六日'];
+    const alarmName = alarm => alarm.name || t('鬧鐘');
     const checked = value => value ? ' checked' : '';
     const button = (label, task, value = '', style = 'link') =>
         '<button type="button" class="' + style + '" data-task="' + task + '" data-value="' + safe(value) + '">' + label + '</button>';
     const message = code => ({
-        unauthorized: '伺服器授權已失效。請到設定重新連結，待同步的變更已保留。',
-        network: '連不到伺服器。已儲存的變更會在可連線時重試。',
-        scope: '這個伺服器或帳號與目前連結不同。',
-        transport: '請輸入有效的 HTTPS 伺服器網址。',
-        invalid_login: '帳號、密碼或手機憑證無法驗證。',
-        device_not_reported: '裝置尚未向伺服器回報。',
-        permission: '請允許手機鬧鐘權限，才能在鎖定時響鈴。',
-        storage: '無法寫入手機儲存空間。',
-        unsupported: '這個裝置尚未支援排程套用回報。'
-    })[code] || '操作尚未完成。請確認伺服器支援 Mobile API、連線與權限。';
+        unauthorized: t('伺服器授權已失效。請到設定重新連結，待同步的變更已保留。'),
+        network: t('連不到伺服器。已儲存的變更會在可連線時重試。'),
+        scope: t('這個伺服器或帳號與目前連結不同。'),
+        transport: t('請輸入有效的 HTTPS 伺服器網址。'),
+        invalid_login: t('帳號、密碼或手機憑證無法驗證。'),
+        device_not_reported: t('裝置尚未向伺服器回報。'),
+        permission: t('請允許手機鬧鐘權限，才能在鎖定時響鈴。'),
+        storage: t('無法寫入手機儲存空間。'),
+        unsupported: t('這個裝置尚未支援排程套用回報。')
+    })[code] || t('操作尚未完成。請確認伺服器支援 Mobile API、連線與權限。');
 
     function persist(edit, arm = false) {
         const work = serial.then(async () => {
@@ -98,22 +113,23 @@
     function remoteStatus(remote) {
         if (!remote) return '';
         if (remote.issue) return ({
-            conflict: '伺服器也改了這筆鬧鐘，可在編輯頁查看和處理。',
-            gone: '伺服器已移除這筆鬧鐘。手機變更已保留。',
-            token_changed: '原憑證送出的新增結果尚未確認。待同步紀錄仍保留。',
-            expired: '單次鬧鐘已過期，已保留同步紀錄。',
-            request_incomplete: '伺服器尚未完成原請求，已保留同步紀錄。'
-        })[remote.issue] || '伺服器拒絕這筆變更。可調整後重試。';
-        if (!connected()) return '伺服器連結已暫停';
-        if (remote.flight || !M.equal(remote.base, remote.desired)) return '等待同步到伺服器';
-        return '已寫入伺服器 · 可查看裝置套用狀態';
+            conflict: t('伺服器也改了這筆鬧鐘，可在編輯頁查看和處理。'),
+            gone: t('伺服器已移除這筆鬧鐘。手機變更已保留。'),
+            token_changed: t('原憑證送出的新增結果尚未確認。待同步紀錄仍保留。'),
+            expired: t('單次鬧鐘已過期，已保留同步紀錄。'),
+            request_incomplete: t('伺服器尚未完成原請求，已保留同步紀錄。')
+        })[remote.issue] || t('伺服器拒絕這筆變更。可調整後重試。');
+        if (!connected()) return t('伺服器連結已暫停');
+        if (remote.flight || !M.equal(remote.base, remote.desired)) return t('等待同步到伺服器');
+        return t('已寫入伺服器 · 可查看裝置套用狀態');
     }
 
-    async function applyMutation(id) {
+    async function applyMutation(id, supportsDuration) {
         let selected;
         await persist(next => {
             const remote = row(id, next)?.remote;
             if (!remote || remote.issue) return;
+            if (!supportsDuration && M.requiresServerDuration(remote)) return;
             if (remote.flight?.method === 'POST' && remote.flight.client !== next.profile.client) {
                 remote.issue = 'token_changed';
                 return;
@@ -169,13 +185,15 @@
         if (!force && !state.alarms.some(outstanding)) return;
         refreshWork = true;
         try {
+            const targets = await api('GET', '/targets');
+            const supportsDuration = targets.alarm_ring_duration === true;
             for (const id of state.alarms.filter(outstanding).map(alarm => alarm.id)) {
                 if (!connected()) return;
-                await applyMutation(id);
+                await applyMutation(id, supportsDuration);
             }
             if (!connected()) return;
-            const [targets, devices, groups, alarms] = await Promise.all([
-                api('GET', '/targets'), api('GET', '/devices'), api('GET', '/groups'), api('GET', '/alarms')
+            const [devices, groups, alarms] = await Promise.all([
+                api('GET', '/devices'), api('GET', '/groups'), api('GET', '/alarms')
             ]);
             await persist(next => {
                 next.cache = { targets, devices: devices.devices, groups: groups.groups, schedules: alarms.schedules };
@@ -183,10 +201,14 @@
                     if (!local.remote?.id || outstanding(local) || local.remote.issue) continue;
                     const latest = alarms.schedules.find(item => item.id === local.remote.id);
                     local.remote = latest ? M.adopt(latest) : null;
+                    if (!ios && local.phone && latest && supportsDuration) {
+                        local.ring_duration_minutes = local.remote.desired.ring_duration_minutes;
+                    }
                 }
                 next.alarms = next.alarms.filter(local => local.phone || outstanding(local) || local.remote?.issue);
             });
-            syncNotice = '';
+            syncNotice = !supportsDuration && state.alarms.some(alarm => outstanding(alarm) && M.requiresServerDuration(alarm.remote)) ?
+                t('請更新伺服器以同步響鈴時長。') : '';
         } catch (error) {
             syncNotice = error.code === 'network' && screen === 'alarms' ? '' : message(error.code);
         } finally {
@@ -206,6 +228,7 @@
     }
     window.clockResume = () => {
         if (!state) return;
+        void appearance().then(changed => { if (changed) drawIfIdle(); });
         void refreshClock().then(() => tickTools(), () => {});
         void status();
         if (!busy) void sync(true);
@@ -215,14 +238,14 @@
     const labelTargets = target => ['devices', 'groups'].flatMap(type =>
         (target?.[type === 'devices' ? 'device_ids' : 'group_ids'] || []).map(id => nameFor(type, id)));
     function dayLabel(rule) {
-        if (rule.dates?.length) return rule.dates.length === 1 ? rule.dates[0] : '指定日期';
-        if (rule.workday_only) return '工作日';
-        if (rule.holiday_only) return '假日';
+        if (rule.dates?.length) return rule.dates.length === 1 ? rule.dates[0] : t('指定日期');
+        if (rule.workday_only) return t('工作日');
+        if (rule.holiday_only) return t('假日');
         const selected = rule.weekdays ?? [1, 2, 3, 4, 5, 6, 7];
-        if (selected.length === 7) return '每天';
-        if (selected.join('') === '12345') return '週一至週五';
-        if (selected.join('') === '67') return '週末';
-        return '週' + selected.map(day => days[day - 1]).join('、');
+        if (selected.length === 7) return t('每天');
+        if (selected.join('') === '12345') return t('週一至週五');
+        if (selected.join('') === '67') return t('週末');
+        return selected.map(day => I.weekday(locale, day, 'short')).join(locale === 'en' ? ', ' : '、');
     }
 
     function skipPlan(alarm, server, now) {
@@ -243,8 +266,8 @@
         const phoneLabel = localNext && dateLabel(localNext);
         const deskLabel = remoteNext && dateLabel(remoteNext, 'Asia/Taipei');
         const label = phoneLabel && deskLabel && phoneLabel !== deskLabel
-            ? '手機 ' + phoneLabel + ' 響鈴 · 裝置 ' + deskLabel + ' 響鈴（臺北時間）'
-            : (phoneLabel || deskLabel) + ' 響鈴' + (deskLabel && !phoneLabel ? '（臺北時間）' : '');
+            ? t('手機 {phone} 響鈴 · 裝置 {desk} 響鈴（臺北時間）', { phone: phoneLabel, desk: deskLabel })
+            : deskLabel && !phoneLabel ? t('{time} 響鈴（臺北時間）', { time: deskLabel }) : t('{time} 響鈴', { time: phoneLabel || deskLabel });
         return { localDate, remoteAt, label, pending: !!pending };
     }
 
@@ -255,29 +278,29 @@
         const skips = server ? alarm.skipped_occurrences : alarm.remote?.desired?.skipped_occurrences;
         const plan = !active || alarm.skipDate || skips?.length ? skipPlan(alarm, server, now) : null;
         const skipped = active && plan?.pending;
-        const labels = server ? ['伺服器', ...labelTargets(alarm.targets)]
-            : [alarm.phone ? '這支手機' : '', ...labelTargets(alarm.remote?.desired?.targets)].filter(Boolean);
+        const labels = server ? [t('伺服器'), ...labelTargets(alarm.targets)]
+            : [alarm.phone ? t('這支手機') : '', ...labelTargets(alarm.remote?.desired?.targets)].filter(Boolean);
         const when = server ? dayLabel(alarm.rule || {}) : alarm.days.length
-            ? dayLabel({ weekdays: alarm.days }) : active ? '一次' : (alarm.enabled ? '已結束' : '一次');
+            ? dayLabel({ weekdays: alarm.days }) : active ? t('一次') : (alarm.enabled ? t('已結束') : t('一次'));
         const states = [];
         const phoneStatus = phone.items?.[alarm.id];
         const phoneIssue = !server && alarm.phone && (phoneStatus === 'cancel_failed' ||
             (active && (phoneStatus === 'failed' || phone.permission === 'failed')));
-        if (phoneIssue) states.push('手機鬧鐘尚未更新');
+        if (phoneIssue) states.push(t('手機鬧鐘尚未更新'));
         if (!server && alarm.remote) {
             const remoteTime = alarm.remote.desired?.time;
-            states.push((remoteTime && alarm.time !== remoteTime ? '裝置 ' + remoteTime + ' · ' : '') + remoteStatus(alarm.remote));
+            states.push((remoteTime && alarm.time !== remoteTime ? t('裝置') + ' ' + remoteTime + ' · ' : '') + remoteStatus(alarm.remote));
         }
         const skip = plan && (!active || skipped) ? '<div class="alarm-skip">' +
-            (skipped ? '<p role="status">' + (phoneIssue ? '跳過尚未套用' : '已設定跳過這次') + '</p>' : button('跳過這次', 'skip-alarm',
+            (skipped ? '<p role="status">' + (phoneIssue ? t('跳過尚未套用') : t('已設定跳過這次')) + '</p>' : button(t('跳過這次'), 'skip-alarm',
                 JSON.stringify([ref, plan.localDate, plan.remoteAt]))) + '<p>' +
-            (!active ? '跳過後 ' : phoneIssue ? '預定 ' : '下次 ') + safe(plan.label) + '</p></div>' : '';
+            (!active ? t('跳過後') + ' ' : phoneIssue ? t('預定') + ' ' : t('下次') + ' ') + safe(plan.label) + '</p></div>' : '';
         return '<article class="row ' + (active && !skipped ? '' : 'off') + '">' +
             '<button class="alarm-open" type="button" data-task="edit" data-value="' + safe(ref) +
-            '" aria-label="編輯 ' + safe(alarm.name + ' ' + alarm.time) + '"><time class="alarm-time">' + safe(alarm.time) +
-            '</time><span class="meta"><strong>' + safe(alarm.name) + '</strong> · ' + safe([when, ...labels].join(' · ')) +
+            '" aria-label="' + safe(t('編輯 {name}', { name: alarmName(alarm) + ' ' + alarm.time })) + '"><time class="alarm-time">' + safe(alarm.time) +
+            '</time><span class="meta"><strong>' + safe(alarmName(alarm)) + '</strong> · ' + safe([when, ...labels].join(' · ')) +
             '</span></button><label class="switch"><input type="checkbox" role="switch" data-toggle="' + safe(ref) +
-            '" aria-label="' + safe(alarm.name) + '"' + checked(active && !skipped) + '><span aria-hidden="true"></span></label>' +
+            '" aria-label="' + safe(alarmName(alarm)) + '"' + checked(active && !skipped) + '><span aria-hidden="true"></span></label>' +
             skip + (states.length ? '<p class="sync">' + safe(states.join(' · ')) + '</p>' : '') + '</article>';
     }
 
@@ -288,32 +311,33 @@
             .filter(item => item.time && phone.items?.[item.alarm.id] === 'armed')
             .sort((a, b) => a.time - b.time)[0];
         const remoteRows = serverRows();
-        return '<section class="next" aria-label="下次手機響鈴"><p>下次手機響鈴</p><time>' +
+        return '<section class="next" aria-label="' + t('下次手機響鈴') + '"><p>' + t('下次手機響鈴') + '</p><time>' +
             (upcoming ? safe(upcoming.alarm.time) : '—') + '</time><p>' +
-            (upcoming ? safe(dateLabel(upcoming.time) + ' · ' + upcoming.alarm.name) : '目前沒有已排程的手機鬧鐘') + '</p></section>' +
+            (upcoming ? safe(dateLabel(upcoming.time) + ' · ' + alarmName(upcoming.alarm)) : t('目前沒有已排程的手機鬧鐘')) + '</p></section>' +
             (phone.permission === 'required' || phone.permission === 'notification' || phone.permission === 'fullscreen'
-                ? '<div class="panel notice" role="status">手機鬧鐘需要' + (phone.permission === 'notification' ? '通知' :
-                    phone.permission === 'fullscreen' ? '全螢幕通知' : '響鈴') + '權限。' + button('前往設定', 'permission') + '</div>' : '') +
+                ? '<div class="panel notice" role="status">' + t(({ notification: '請開啟鬧鐘通知。',
+                    fullscreen: '請允許全螢幕鬧鐘通知。', required: '請允許手機鬧鐘權限，才能在鎖定時響鈴。' })[phone.permission]) +
+                    button(t('前往設定'), 'permission') + '</div>' : '') +
             (phone.permission === 'failed' || Object.values(phone.items || {}).includes('cancel_failed') ?
-                '<p class="notice" role="status">系統鬧鐘尚未更新。請重新開啟 App 或檢查系統權限。</p>' : '') +
-            '<h2 class="section-title">我的鬧鐘</h2>' + (alarms.length ?
-                '<div class="list">' + alarms.map(item => alarmCard(item)).join('') + '</div>' : '<p class="empty">點選「新增」設定第一個鬧鐘。</p>') +
-            (remoteRows.length ? '<h2 class="section-title">伺服器鬧鐘 · 臺北時間</h2><div class="list">' +
+                '<p class="notice" role="status">' + t('系統鬧鐘尚未更新。請重新開啟 App 或檢查系統權限。') + '</p>' : '') +
+            '<h2 class="section-title">' + t('我的鬧鐘') + '</h2>' + (alarms.length ?
+                '<div class="list">' + alarms.map(item => alarmCard(item)).join('') + '</div>' : '<p class="empty">' + t('點選「新增」設定第一個鬧鐘。') + '</p>') +
+            (remoteRows.length ? '<h2 class="section-title">' + t('伺服器鬧鐘 · 臺北時間') + '</h2><div class="list">' +
                 remoteRows.map(item => alarmCard(item, true)).join('') + '</div>' : '') +
-            (deletions.length ? '<h2 class="section-title">待同步的刪除</h2>' + deletions.map(item =>
-                '<div class="panel"><h3>' + safe(item.name) + '</h3><p class="meta">' + safe(remoteStatus(item.remote)) + '</p>' +
-                (item.remote.issue ? button('處理同步', 'edit', item.id) : '') + '</div>').join('') : '');
+            (deletions.length ? '<h2 class="section-title">' + t('待同步的刪除') + '</h2>' + deletions.map(item =>
+                '<div class="panel"><h3>' + safe(alarmName(item)) + '</h3><p class="meta">' + safe(remoteStatus(item.remote)) + '</p>' +
+                (item.remote.issue ? button(t('處理同步'), 'edit', item.id) : '') + '</div>').join('') : '');
     }
 
     function targetInputs(selected, includesPhone = false) {
-        const result = includesPhone ? '<label><input type="checkbox" name="phone"' + checked(selected.phone) + '>這支手機</label>' : '';
+        const result = includesPhone ? '<label><input type="checkbox" name="phone"' + checked(selected.phone) + '>' + t('這支手機') + '</label>' : '';
         return result + ['devices', 'groups'].map(type => {
             const key = type === 'devices' ? 'device_ids' : 'group_ids';
             const options = state.cache.targets[type].concat((selected[key] || []).filter(id =>
                 !state.cache.targets[type].some(item => item.id === id)).map(id => ({ id, name: nameFor(type, id) })));
             return options.map(item => '<label><input type="checkbox" name="' + key + '" value="' + safe(item.id) +
                 '"' + checked(selected[key]?.includes(item.id)) + '>' +
-                safe((type === 'groups' ? '群組 · ' : '') + item.name) + '</label>').join('');
+                safe((type === 'groups' ? t('群組 ·') + ' ' : '') + item.name) + '</label>').join('');
         }).join('');
     }
     const defaults = () => ({ phone: true, device_ids: [], group_ids: [], ...state.defaults });
@@ -321,6 +345,11 @@
         device_ids: data.getAll('device_ids').sort(), group_ids: data.getAll('group_ids').sort()
     });
     const hasTargets = target => !!(target.device_ids?.length || target.group_ids?.length);
+    const usesServerDuration = (remote, targets) => hasTargets(targets) ||
+        !!(remote?.id && remote.desired && !hasTargets(remote.desired.targets || {}));
+    const supportsServerDuration = () => state.cache.targets?.alarm_ring_duration === true;
+    const canEditRingDuration = (remote, targets, phone) =>
+        (!ios && phone) || (supportsServerDuration() && usesServerDuration(remote, targets));
     const newAlarm = () => ({ id: uuid(), name: '', time: '07:00', days: [], date: '',
         phone: connected() ? defaults().phone : true, enabled: true, sound: 'system', snooze: 5, vibrate: true, remote: null });
     function fromServer(schedule) {
@@ -345,8 +374,8 @@
         const record = delivery['alarm:' + remote.id];
         return {
             devices: candidates,
-            states: { pending: '等待裝置同步', applied: '裝置已回報套用', clock_not_ready: '裝置時間尚未校準',
-                unsupported: '裝置不支援此排程', removed: '裝置已回報移除', unknown: '尚無裝置同步回報' },
+            states: { pending: t('等待裝置同步'), applied: t('裝置已回報套用'), clock_not_ready: t('裝置時間尚未校準'),
+                unsupported: t('裝置不支援此排程'), removed: t('裝置已回報移除'), unknown: t('尚無裝置同步回報') },
             values: upToDate && record?.revision === remote.revision ? record.values : {},
             upToDate
         };
@@ -356,106 +385,118 @@
         const remote = alarm.remote;
         const target = remote?.desired?.targets || (existing ? {} : defaults());
         const selected = { ...target, phone: alarm.phone };
+        const duration = (supportsServerDuration() ? remote?.desired?.ring_duration_minutes : undefined) ??
+            alarm.ring_duration_minutes ?? M.defaultRingMinutes;
+        const allowDuration = canEditRingDuration(remote, target, selected.phone);
         const advanced = alarm.advanced;
         const [hour, minute] = alarm.time.split(':').map(Number);
         const options = (count, value) => Array.from({ length: count }, (_, n) =>
             '<option value="' + n + '"' + (n === value ? ' selected' : '') + '>' + String(n).padStart(2, '0') + '</option>').join('');
         const details = remote?.issue === 'conflict' && remote.base
-            ? '<div class="panel notice" role="status">伺服器目前為 ' + safe(remote.base.name + ' · ' + remote.base.time) +
-                '<div class="actions">' + button('採用伺服器版本', 'use-server') + button('以手機變更覆寫', 'retry') + '</div></div>'
+            ? '<div class="panel notice" role="status">' + t('伺服器目前為') + ' ' + safe(remote.base.name + ' · ' + remote.base.time) +
+                '<div class="actions">' + button(t('採用伺服器版本'), 'use-server') + button(t('以手機變更覆寫'), 'retry') + '</div></div>'
             : remote?.issue ? '<div class="panel notice" role="status">' + safe(remoteStatus(remote)) +
                 (remote.issue === 'token_changed' ? recoverView(remote) :
-                    button(remote.issue === 'gone' ? '重新建立伺服器排程' : '重試同步', 'retry')) + '</div>' : '';
+                    button(remote.issue === 'gone' ? t('重新建立伺服器排程') : t('重試同步'), 'retry')) + '</div>' : '';
         const deliveryInfo = remote?.id && connected() ? serverDelivery(remote, target) : null;
         return '<form class="editor" data-form="alarm"' + (ios ? ' role="dialog" aria-modal="true" aria-labelledby="edit-title"' : '') +
-            '><header class="edit-head">' + button('取消', 'close') +
-            '<h1 id="edit-title">' + (existing ? '編輯鬧鐘' : '新增鬧鐘') + '</h1>' +
-            (ios ? '<button class="link" type="submit">儲存</button>' : '<span aria-hidden="true"></span>') + '</header><section class="content">' +
+            '><header class="edit-head">' + button(t('取消'), 'close') +
+            '<h1 id="edit-title">' + (existing ? t('編輯鬧鐘') : t('新增鬧鐘')) + '</h1>' +
+            (ios ? '<button class="link" type="submit">' + t('儲存') + '</button>' : '<span aria-hidden="true"></span>') + '</header><section class="content">' +
             (notice ? '<p class="notice" role="status">' + safe(notice) + '</p>' : '') + details +
-            '<div class="edit-time"><label>小時<select name="hour"' + (advanced ? ' disabled' : '') + '>' + options(24, hour) +
-            '</select></label><span aria-hidden="true">:</span><label>分鐘<select name="minute"' +
+            '<div class="edit-time"><label>' + t('小時') + '<select name="hour"' + (advanced ? ' disabled' : '') + '>' + options(24, hour) +
+            '</select></label><span aria-hidden="true">:</span><label>' + t('分鐘') + '<select name="minute"' +
             (advanced ? ' disabled' : '') + '>' + options(60, minute) + '</select></label></div>' +
-            (advanced ? '<p class="notice">這筆排程含進階規則，可在手機修改名稱及響鈴裝置。</p>' : '<fieldset class="panel"><legend>重複</legend><div class="days">' +
-                days.map((day, i) => '<label><input type="checkbox" name="days" value="' + (i + 1) +
-                    '" aria-label="星期' + day + '"' + checked(alarm.days.includes(i + 1)) + '><span aria-hidden="true">' + day + '</span></label>').join('') +
-                '</div><p class="meta">未選星期時，響鈴一次。</p></fieldset>') +
-            '<div class="panel"><label class="field">名稱<input name="name" placeholder="鬧鐘" maxlength="60" value="' + safe(alarm.name) + '"></label>' +
-            (!advanced ? '<label class="field">手機鈴聲<select name="sound"><option value="system">系統預設</option><option value="classic"' +
-                (alarm.sound === 'classic' ? ' selected' : '') + '>經典</option></select></label>' +
-                (!ios ? '<label class="field">手機震動<input name="vibrate" type="checkbox"' + checked(alarm.vibrate) + '></label>' : '') +
-                '<label class="field">手機稍後提醒<select name="snooze">' + [0, 5, 10].map(value =>
-                    '<option value="' + value + '"' + (alarm.snooze === value ? ' selected' : '') + '>' + (value ? value + ' 分鐘' : '關閉') + '</option>').join('') +
+            (advanced ? '<p class="notice">' + t('這筆排程的時間與重複規則可在網頁管理中調整。') + '</p>' : '<fieldset class="panel"><legend>' + t('重複') + '</legend><div class="days">' +
+                [1, 2, 3, 4, 5, 6, 7].map(day => '<label><input type="checkbox" name="days" value="' + day +
+                    '" aria-label="' + I.weekday(locale, day, 'long') + '"' + checked(alarm.days.includes(day)) + '><span aria-hidden="true">' +
+                    I.weekday(locale, day, locale === 'en' ? 'short' : 'narrow') + '</span></label>').join('') +
+                '</div><p class="meta">' + t('未選星期時，響鈴一次。') + '</p></fieldset>') +
+            '<div class="panel"><label class="field">' + t('名稱') + '<input name="name" placeholder="' + t('鬧鐘') + '" maxlength="60" value="' + safe(alarm.name) + '"></label>' +
+            (!advanced ? '<label class="field">' + t('手機鈴聲') + '<select name="sound"><option value="system">' + t('系統預設') + '</option><option value="classic"' +
+                (alarm.sound === 'classic' ? ' selected' : '') + '>' + t('經典') + '</option></select></label>' +
+                (!ios ? '<label class="field">' + t('手機震動') + '<input name="vibrate" type="checkbox"' + checked(alarm.vibrate) + '></label>' : '') +
+                '<label class="field">' + t('手機稍後提醒') + '<select name="snooze">' + [0, 5, 10].map(value =>
+                    '<option value="' + value + '"' + (alarm.snooze === value ? ' selected' : '') + '>' + (value ? t('{count} 分鐘', { count: value }) : t('關閉')) + '</option>').join('') +
                 '</select></label>' : '') + '</div>' +
-            (connected() ? '<fieldset class="panel targets"><legend>在哪裡響鈴</legend>' + targetInputs(selected, !advanced) +
-                '<p class="meta">手機使用本機時區。裝置與群組使用臺北時間。</p></fieldset>' : '') +
-            (deliveryInfo?.devices.length ? '<div class="panel"><h2>裝置套用狀態</h2>' +
+            (connected() ? '<fieldset class="panel targets"><legend>' + t('在哪裡響鈴') + '</legend>' + targetInputs(selected, !advanced) +
+                '<p class="meta">' + t('手機使用本機時區。裝置與群組使用臺北時間。') + '</p></fieldset>' : '') +
+            '<details class="panel alarm-advanced"><summary>' + t('進階設定') + '</summary>' +
+            '<div data-ring-duration-field' + (allowDuration ? '' : ' hidden') + '><label class="field">' + t('響鈴時長（分鐘）') +
+            '<input type="number" name="ring_duration_minutes" inputmode="numeric" min="1" max="60" step="1" required value="' +
+            safe(duration) + '" aria-describedby="mobile-ring-duration-hint"' + (allowDuration ? '' : ' disabled') + '></label>' +
+            '<p id="mobile-ring-duration-hint" class="meta">' + t('可設定 1–60 分鐘，預設為 10 分鐘。') + '</p></div>' +
+            '<p data-ring-duration-upgrade class="meta"' + (!supportsServerDuration() && usesServerDuration(remote, target) ? '' : ' hidden') +
+            '>' + t('請更新伺服器以同步響鈴時長。') + '</p>' +
+            (ios ? '<p class="meta">' + t('iPhone 本機響鈴由 iOS 控制。這項設定適用於伺服器鬧鐘。') + '</p>' : '') + '</details>' +
+            (deliveryInfo?.devices.length ? '<div class="panel"><h2>' + t('裝置套用狀態') + '</h2>' +
                 deliveryInfo.devices.map(d => '<p class="meta">' + safe(d.name) + ' · ' +
-                    safe(deliveryInfo.states[deliveryInfo.values[d.id]] || (deliveryInfo.upToDate ? '尚未查詢' : '等待伺服器同步')) + '</p>').join('') +
-                    (deliveryInfo.upToDate ? button('更新套用狀態', 'deliveries', remote.id) : '') + '</div>' : '') +
-            (existing && alarm.enabled && !alarm.deleted && !remove ? button('關閉鬧鐘', 'disable-alarm', editor.ref) : '') +
-            (existing ? remove ? '<div class="panel"><p>刪除這筆鬧鐘及其已連動的排程？</p><div class="actions">' +
-                button('刪除鬧鐘', 'delete', '', 'link danger') + button('取消刪除', 'cancel-delete') + '</div></div>' :
-                button('刪除鬧鐘', 'confirm-delete', '', 'link danger') : '') + '</section>' +
-            (ios ? '' : '<div class="edit-actions"><button type="submit" class="primary">儲存鬧鐘</button></div>') + '</form>';
+                    safe(deliveryInfo.states[deliveryInfo.values[d.id]] || (deliveryInfo.upToDate ? t('尚未查詢') : t('等待伺服器同步'))) + '</p>').join('') +
+                    (deliveryInfo.upToDate ? button(t('更新套用狀態'), 'deliveries', remote.id) : '') + '</div>' : '') +
+            (existing && alarm.enabled && !alarm.deleted && !remove ? button(t('關閉鬧鐘'), 'disable-alarm', editor.ref) : '') +
+            (existing ? remove ? '<div class="panel"><p>' + t('刪除這筆鬧鐘及其已連動的排程？') + '</p><div class="actions">' +
+                button(t('刪除鬧鐘'), 'delete', '', 'link danger') + button(t('取消刪除'), 'cancel-delete') + '</div></div>' :
+                button(t('刪除鬧鐘'), 'confirm-delete', '', 'link danger') : '') + '</section>' +
+            (ios ? '' : '<div class="edit-actions"><button type="submit" class="primary">' + t('儲存鬧鐘') + '</button></div>') + '</form>';
     }
 
     function recoverView(remote) {
         if (!connected()) return '';
-        if (!editor.recover) return button('核對原新增請求', 'check-creation');
+        if (!editor.recover) return button(t('核對原新增請求'), 'check-creation');
         const attempted = remote.flight.body.schedule;
         const linked = new Set(state.alarms.map(alarm => alarm.remote?.id));
         const candidates = state.cache.schedules.filter(item => !linked.has(item.id) && M.equal(M.shape(item), M.shape(attempted)));
-        return '<p>請在伺服器核對 ' + safe(attempted.name + ' ' + attempted.time) + ' 是否已建立。</p>' +
-            candidates.map(item => button('連回既有排程 ' + safe(item.id.slice(-8)), 'bind-creation', item.id)).join('') +
-            button('已確認伺服器未建立', 'reset-creation');
+        return '<p>' + safe(t('請在伺服器核對 {name} 是否已建立。', { name: attempted.name + ' ' + attempted.time })) + '</p>' +
+            candidates.map(item => button(t('連回既有排程') + ' ' + safe(item.id.slice(-8)), 'bind-creation', item.id)).join('') +
+            button(t('已確認伺服器未建立'), 'reset-creation');
     }
 
     function devicesView() {
-        if (!connected()) return '<div class="panel"><h2>連結 WebClock Server</h2><p class="meta">連結後可管理桌鐘與群組。</p>' +
-            button('前往設定', 'screen', 'settings') + '</div>';
+        if (!connected()) return '<div class="panel"><h2>' + t('連結 WebClock Server') + '</h2><p class="meta">' + t('連結後可管理桌鐘與群組。') + '</p>' +
+            button(t('前往設定'), 'screen', 'settings') + '</div>';
         const cards = type => state.cache[type].map(item => {
             const selected = deviceDetail?.type === type && deviceDetail.id === item.id;
             const paired = type === 'devices';
-            const info = paired ? item.online === true ? '上線' : item.online === false ? '離線' : '尚未回報'
-                : state.cache.devices.filter(d => d.group_id === item.id).length + ' 台裝置';
+            const info = paired ? item.online === true ? t('上線') : item.online === false ? t('離線') : t('尚未回報')
+                : t('{count} 台裝置', { count: state.cache.devices.filter(d => d.group_id === item.id).length });
             return '<article class="panel"><h2>' + safe(item.name || item.id) + '</h2><p class="meta">' + info + '</p>' +
-                (selected ? '<div class="actions">' + (item.revision ? button('改名', 'rename', '') : '') +
-                    (paired && item.reported ? button('要求同步', 'device-sync') : '') + '</div>' +
+                (selected ? '<div class="actions">' + (item.revision ? button(t('改名'), 'rename', '') : '') +
+                    (paired && item.reported ? button(t('要求同步'), 'device-sync') : '') + '</div>' +
                     (paired && delivery[item.id] ? '<p class="meta">' + safe(delivery[item.id]) + '</p>' : '') +
-                    (paired && item.can_revoke && item.revision ? '<form data-form="move"><label>群組<select name="group_id">' +
+                    (paired && item.can_revoke && item.revision ? '<form data-form="move"><label>' + t('群組') + '<select name="group_id">' +
                         state.cache.groups.map(g => '<option value="' + safe(g.id) + '"' +
                             (item.group_id === g.id ? ' selected' : '') + '>' + safe(g.name) + '</option>').join('') +
-                        '</select></label><button class="link" type="submit">儲存群組</button></form>' : '') +
-                    (tool === 'rename' ? '<form data-form="rename"><label>新名稱<input name="name" required maxlength="60" value="' +
-                        safe(item.name) + '"></label><button class="link" type="submit">儲存名稱</button></form>' : '') :
-                    button('查看', 'device', type + ':' + item.id)) + '</article>';
+                        '</select></label><button class="link" type="submit">' + t('儲存群組') + '</button></form>' : '') +
+                    (tool === 'rename' ? '<form data-form="rename"><label>' + t('新名稱') + '<input name="name" required maxlength="60" value="' +
+                        safe(item.name) + '"></label><button class="link" type="submit">' + t('儲存名稱') + '</button></form>' : '') :
+                    button(t('查看'), 'device', type + ':' + item.id)) + '</article>';
         }).join('');
-        return '<div class="actions">' + button('重新整理', 'refresh') + button('新增群組', 'new-group') + '</div>' +
-            (tool === 'new-group' ? '<form class="panel" data-form="group"><label>群組名稱<input name="name" required maxlength="60"></label>' +
-                '<button class="primary" type="submit">建立群組</button></form>' : '') +
-            '<h2 class="section-title">裝置</h2>' + (cards('devices') || '<p class="empty">目前沒有裝置</p>') +
-            '<h2 class="section-title">群組</h2>' + (cards('groups') || '<p class="empty">目前沒有群組</p>');
+        return '<div class="actions">' + button(t('重新整理'), 'refresh') + button(t('新增群組'), 'new-group') + '</div>' +
+            (tool === 'new-group' ? '<form class="panel" data-form="group"><label>' + t('群組名稱') + '<input name="name" required maxlength="60"></label>' +
+                '<button class="primary" type="submit">' + t('建立群組') + '</button></form>' : '') +
+            '<h2 class="section-title">' + t('裝置') + '</h2>' + (cards('devices') || '<p class="empty">' + t('目前沒有裝置') + '</p>') +
+            '<h2 class="section-title">' + t('群組') + '</h2>' + (cards('groups') || '<p class="empty">' + t('目前沒有群組') + '</p>');
     }
     function settingsView() {
         return '<div class="panel"><h2>WebClock Server</h2><p class="meta">' +
-            (connected() ? safe(state.profile.url) : state.profile ? '連結已暫停。手機鬧鐘可獨立使用。' : '未連結。手機鬧鐘可獨立使用。') +
-            '</p>' + (connected() ? '<div class="actions">' + button('暫停連結', 'pause') +
-                button('重新授權', 'show-link') + '</div>' : state.profile ? button('移除連結', 'confirm-unlink') : '') +
-            (tool === 'confirm-unlink' ? '<div class="notice"><p>手機鬧鐘及已寫入伺服器的鬧鐘都會保留。</p>' +
-                '<div class="actions">' + button('移除這個伺服器連結', 'unlink', '', 'link danger') +
-                button('取消', 'cancel-unlink') + '</div></div>' : '') +
+            (connected() ? safe(state.profile.url) : state.profile ? t('連結已暫停。手機鬧鐘可獨立使用。') : t('未連結。手機鬧鐘可獨立使用。')) +
+            '</p>' + (connected() ? '<div class="actions">' + button(t('暫停連結'), 'pause') +
+                button(t('重新授權'), 'show-link') + '</div>' : state.profile ? button(t('移除連結'), 'confirm-unlink') : '') +
+            (tool === 'confirm-unlink' ? '<div class="notice"><p>' + t('手機鬧鐘及已寫入伺服器的鬧鐘都會保留。') + '</p>' +
+                '<div class="actions">' + button(t('移除這個伺服器連結'), 'unlink', '', 'link danger') +
+                button(t('取消'), 'cancel-unlink') + '</div></div>' : '') +
             (!connected() || tool === 'show-link' ? '<form data-form="link">' +
-                '<label>網址<input name="url" type="url" placeholder="https://clock.example.com" required value="' +
+                '<label>' + t('網址') + '<input name="url" type="url" placeholder="https://clock.example.com" required value="' +
                 safe(state.profile?.url) + '"' + (state.profile ? ' readonly' : '') + '></label>' +
-                '<label>帳號<input name="username" autocomplete="username"></label><label>密碼<input name="password" type="password" autocomplete="current-password"></label>' +
-                '<p class="meta">自用模式可留空帳號與密碼。</p><button type="submit" class="primary">連結伺服器</button></form>' +
-                '<div class="server-download"><div><p class="meta">' + '還沒有管理伺服器？請從 GitHub 安裝 WebClock Server 1.8.2 以上版本。' + '</p>' +
-                '<a class="link" href="' + serverDownloads + '">' + '前往 GitHub 下載' + '</a>' +
-                '<a class="link" href="' + serverSource + '">' + '原始碼安裝' + '</a></div>' +
-                '<img src="server-download.png" width="123" height="123" alt="' + 'WebClock Server 下載頁 QR Code' + '"></div>' : '') + '</div>' +
-            (connected() ? '<form class="panel targets" data-form="defaults"><h2>新鬧鐘的預設響鈴位置</h2>' +
-                targetInputs(defaults(), true) + '<button class="link" type="submit">儲存預設</button></form>' : '') +
-            '<div class="panel"><h2>手機鬧鐘權限</h2>' + button('檢查系統權限', 'permission') + '</div>';
+                '<label>' + t('帳號') + '<input name="username" autocomplete="username"></label><label>' + t('密碼') + '<input name="password" type="password" autocomplete="current-password"></label>' +
+                '<p class="meta">' + t('自用模式可留空帳號與密碼。') + '</p><button type="submit" class="primary">' + t('連結伺服器') + '</button></form>' +
+                '<div class="server-download"><div><p class="meta">' + t('還沒有管理伺服器？請從 GitHub 安裝 WebClock Server 1.8.2 以上版本。') + '</p>' +
+                '<a class="link" href="' + serverDownloads + '">' + t('前往 GitHub 下載') + '</a>' +
+                '<a class="link" href="' + serverSource + '">' + t('原始碼安裝') + '</a></div>' +
+                '<img src="server-download.png" width="123" height="123" alt="' + t('WebClock Server 下載頁 QR Code') + '"></div>' : '') + '</div>' +
+            (connected() ? '<form class="panel targets" data-form="defaults"><h2>' + t('新鬧鐘的預設響鈴位置') + '</h2>' +
+                targetInputs(defaults(), true) + '<button class="link" type="submit">' + t('儲存預設') + '</button></form>' : '') +
+            '<div class="panel"><h2>' + t('手機鬧鐘權限') + '</h2>' + button(t('檢查系統權限'), 'permission') + '</div>';
     }
 
     function toolStamp() {
@@ -465,7 +506,7 @@
     async function refreshClock() {
         const stamp = await call('clock');
         if (!stamp || !Number.isFinite(stamp.mono) || !Number.isFinite(stamp.wall) || typeof stamp.boot !== 'string') {
-            throw new Error('無法讀取系統時鐘，請再試一次。');
+            throw new Error(t('無法讀取系統時鐘，請再試一次。'));
         }
         clockAnchor = { stamp, at: performance.now() };
         return stamp;
@@ -477,36 +518,37 @@
     const currentWatch = () => state.tools?.watch ?? T.newWatch();
 
     function cityMatches() {
-        return T.findCities(cityQuery || '', selectedCities()).map(([zone, name]) =>
-            '<li>' + button(safe(name) + '<span class="meta">' + safe(zone) + '</span>', 'city-save', zone) + '</li>').join('') ||
-            '<li class="empty">找不到符合的城市。</li>';
+        return T.findCities(cityQuery || '', selectedCities(), locale).map(([zone]) =>
+            '<li>' + button(safe(T.cityName(zone, locale)) + '<span class="meta">' + safe(zone) + '</span>', 'city-save', zone) + '</li>').join('') ||
+            '<li class="empty">' + t('找不到符合的城市。') + '</li>';
     }
     function worldView() {
         if (cityQuery !== null) {
-            return '<div class="city-picker panel"><label>搜尋城市<input type="search" data-city-query value="' + safe(cityQuery) +
-                '" placeholder="城市或時區" autocomplete="off"></label>' + button('取消', 'city-close') +
+            return '<div class="city-picker panel"><label>' + t('搜尋城市') + '<input type="search" data-city-query value="' + safe(cityQuery) +
+                '" placeholder="' + t('城市或時區') + '" autocomplete="off"></label>' + button(t('取消'), 'city-close') +
                 '<ul class="city-results" data-city-results>' + cityMatches() + '</ul></div>';
         }
         const current = new Date();
         return '<div class="list">' + (selectedCities().map(zone => {
-            const display = T.cityTime(zone, current);
-            return '<article class="panel world-row"><div><h2>' + safe(T.cityNames.get(zone)) + '</h2><p class="meta" data-world-day="' +
+            const display = T.cityTime(zone, current, locale);
+            const name = T.cityName(zone, locale);
+            return '<article class="panel world-row"><div><h2>' + safe(name) + '</h2><p class="meta" data-world-day="' +
                 zone + '">' + display.day + ' · ' + display.date + '</p></div><time data-world-time="' + zone + '">' + display.time +
                 '</time><button type="button" class="link world-remove" data-task="city-remove" data-value="' + zone +
-                '" aria-label="移除' + safe(T.cityNames.get(zone)) + '">移除</button></article>';
-        }).join('') || '<p class="empty">點選「新增城市」查看當地時間。</p>') + '</div>';
+                '" aria-label="' + safe(t('移除 {name}', { name })) + '">' + t('移除') + '</button></article>';
+        }).join('') || '<p class="empty">' + t('點選「新增城市」查看當地時間。') + '</p>') + '</div>';
     }
 
     function watchView() {
         const current = currentWatch();
         const hasRun = current.spent > 0 || current.laps.length > 0;
-        const controls = current.start ? button('分圈', 'watch-lap', '', 'secondary') + button('停止', 'watch-pause', '', 'primary') :
-            (hasRun ? button('重設', 'watch-reset', '', 'secondary') : '') + button(hasRun ? '繼續' : '開始', 'watch-start', '', 'primary');
+        const controls = current.start ? button(t('分圈'), 'watch-lap', '', 'secondary') + button(t('停止'), 'watch-pause', '', 'primary') :
+            (hasRun ? button(t('重設'), 'watch-reset', '', 'secondary') : '') + button(hasRun ? t('繼續') : t('開始'), 'watch-start', '', 'primary');
         const times = current.laps.map((total, index) => '<tr><td>' + (index + 1) + '</td><td>' +
             T.formatWatch(total - (current.laps[index - 1] ?? 0)) + '</td><td>' + T.formatWatch(total) + '</td></tr>').reverse();
-        return '<section class="watch-face"><time data-watch-time aria-label="碼錶經過時間">' +
+        return '<section class="watch-face"><time data-watch-time aria-label="' + t('碼錶經過時間') + '">' +
             T.formatWatch(T.watchTime(current, toolStamp())) + '</time><div class="time-actions">' + controls + '</div></section>' +
-            (times.length ? '<div class="panel laps"><table><thead><tr><th scope="col">圈次</th><th scope="col">分圈</th><th scope="col">累計</th></tr></thead>' +
+            (times.length ? '<div class="panel laps"><table><thead><tr><th scope="col">' + t('圈次') + '</th><th scope="col">' + t('分圈') + '</th><th scope="col">' + t('累計') + '</th></tr></thead>' +
                 '<tbody>' + times.join('') + '</tbody></table></div>' : '');
     }
 
@@ -518,35 +560,36 @@
 
     function timerFields(durationMs) {
         const parts = T.formatTimer(durationMs).split(':');
-        return '<div class="timer-fields" role="group" aria-label="倒數時間">' + timerUnits.map(([name, label, hint, max], index) =>
-            '<label><input name="' + name + '" type="number" aria-label="' + hint + '" inputmode="numeric" min="0" max="' + max +
-            '" step="1" required value="' + parts[index] + '"><span aria-hidden="true">' + label + '</span></label>').join('<span class="timer-colon" aria-hidden="true">:</span>') + '</div>';
+        return '<div class="timer-fields" role="group" aria-label="' + t('倒數時間') + '">' + timerUnits.map(([name, label, hint, max], index) =>
+            '<label><input name="' + name + '" type="number" aria-label="' + t(hint) + '" inputmode="numeric" min="0" max="' + max +
+            '" step="1" required value="' + parts[index] + '"><span aria-hidden="true">' + t(label) + '</span></label>').join('<span class="timer-colon" aria-hidden="true">:</span>') + '</div>';
     }
 
     function presetView() {
         if (presetEditor) {
-            const heading = presetEditor.id ? '編輯常用時間' : '新增常用時間';
+            const heading = presetEditor.id ? t('編輯常用時間') : t('新增常用時間');
             return '<form class="timer-preset-editor" data-form="timer-preset" aria-labelledby="preset-title">' +
-                '<h2 id="preset-title">' + heading + '</h2><label class="preset-name">名稱<input name="preset-name" maxlength="40" ' +
-                'placeholder="例如 煮咖啡" value="' + safe(presetEditor.name) + '"></label>' + timerFields(presetEditor.durationMs) +
-                '<div class="timer-controls">' + button('取消', 'timer-preset-close', '', 'secondary') +
-                '<button class="primary" type="submit">儲存</button></div>' + (presetEditor.id ?
-                    '<details class="preset-delete"><summary>刪除這筆</summary>' + button('確認刪除', 'timer-preset-delete', presetEditor.id, 'link danger') + '</details>' : '') + '</form>';
+                '<h2 id="preset-title">' + heading + '</h2><label class="preset-name">' + t('名稱') + '<input name="preset-name" maxlength="40" ' +
+                'placeholder="' + t('例如 煮咖啡') + '" value="' + safe(presetEditor.name) + '"></label>' + timerFields(presetEditor.durationMs) +
+                '<div class="timer-controls">' + button(t('取消'), 'timer-preset-close', '', 'secondary') +
+                '<button class="primary" type="submit">' + t('儲存') + '</button></div>' + (presetEditor.id ?
+                    '<details class="preset-delete"><summary>' + t('刪除這筆') + '</summary>' + button(t('確認刪除'), 'timer-preset-delete', presetEditor.id, 'link danger') + '</details>' : '') + '</form>';
         }
         const items = presets();
         const rows = items.map((item, index) => {
             const time = T.formatTimer(item.durationMs);
             const title = item.name || time;
             return '<li class="preset-row" data-preset-id="' + safe(item.id) + '"><button type="button" class="preset-handle" data-preset-handle' +
-                (items.length < 2 ? ' disabled' : '') + ' aria-keyshortcuts="ArrowUp ArrowDown" aria-label="排序 ' + safe(title) +
-                '，第 ' + (index + 1) + ' 筆，共 ' + items.length + ' 筆，可拖曳或按上下方向鍵"><span aria-hidden="true"></span></button>' +
+                (items.length < 2 ? ' disabled' : '') + ' aria-keyshortcuts="ArrowUp ArrowDown" aria-label="' +
+                safe(t('排序 {name}，第 {index} 筆，共 {count} 筆，可拖曳或按上下方向鍵', { name: title, index: index + 1, count: items.length })) +
+                '"><span aria-hidden="true"></span></button>' +
                 '<button type="button" class="preset-choice" data-task="timer-preset" data-value="' + safe(item.id) +
                 '" aria-pressed="' + (item.id === selectedPresetId) + '"><span>' + safe(title) + '</span>' +
                 (item.name ? '<time>' + time + '</time>' : '') + '</button><button type="button" class="link preset-edit" data-task="timer-preset-edit" data-value="' +
-                safe(item.id) + '" aria-label="編輯 ' + safe(title) + '">編輯</button></li>';
+                safe(item.id) + '" aria-label="' + safe(t('編輯 {name}', { name: title })) + '">' + t('編輯') + '</button></li>';
         });
-        return '<section class="timer-presets" aria-labelledby="preset-title"><div class="preset-heading"><h2 id="preset-title">常用時間</h2>' +
-            button('＋ 新增', 'timer-preset-add') + '</div>' + (rows.length ? '<ul>' + rows.join('') + '</ul>' : '') + '</section>';
+        return '<section class="timer-presets" aria-labelledby="preset-title"><div class="preset-heading"><h2 id="preset-title">' + t('常用時間') + '</h2>' +
+            button(t('＋ 新增'), 'timer-preset-add') + '</div>' + (rows.length ? '<ul>' + rows.join('') + '</ul>' : '') + '</section>';
     }
 
     const timerStopped = timer => phone.timer === 'stopped' && phone.timerId === timer.run?.id;
@@ -554,28 +597,28 @@
     const timerPhase = (timer, left) => left <= 0 ? 'done' : timer.run ? 'running' : 'paused';
     function timerView() {
         const cancelFailed = Object.values(phone.items || {}).includes('cancel_failed') || phone.timer === 'cancel_failed';
-        const cancellation = cancelFailed ? '<p class="notice" role="status">有系統排程尚未取消，請重新開啟 App 或檢查權限。</p>' : '';
+        const cancellation = cancelFailed ? '<p class="notice" role="status">' + t('有系統排程尚未取消，請重新開啟 App 或檢查權限。') + '</p>' : '';
         const timer = timerState();
         if (!timer) {
             return '<div class="timer-page">' + cancellation + (presetEditor ? '' :
                 '<form data-form="timer" class="timer-setup">' + timerFields(timerDraftDuration()) +
-                '<button type="submit" class="primary">開始</button></form>') + presetView() + '</div>';
+                '<button type="submit" class="primary">' + t('開始') + '</button></form>') + presetView() + '</div>';
         }
         const left = remainingTime(timer);
         const phase = timerPhase(timer, left);
-        const controls = button(phase === 'done' ? '重設' : '取消', 'timer-reset', '', 'secondary') +
-            button(({ running: '暫停', paused: '繼續', done: '再一次' })[phase], 'timer-' + phase, '', 'primary');
+        const controls = button(phase === 'done' ? t('重設') : t('取消'), 'timer-reset', '', 'secondary') +
+            button(({ running: t('暫停'), paused: t('繼續'), done: t('再一次') })[phase], 'timer-' + phase, '', 'primary');
         const alert = phase === 'running' && (phone.permission !== 'ok' || phone.timer !== 'armed');
         const missed = phase === 'done' && !timerStopped(timer) && phone.timer === 'failed';
         return '<section class="timer-page timer-face" data-timer-phase="' + phase + '"><div class="timer-readout">' +
-            '<p class="meta" role="status">' + (timerStopped(timer) ? '已停止' : ({ running: '正在倒數', paused: '已暫停', done: '計時結束' })[phase]) +
-            (timer.label ? ' · ' + safe(timer.label) : '') + '</p><time data-timer-time aria-label="剩餘時間">' + T.formatTimer(left) +
-            '</time></div><progress class="timer-progress" aria-label="剩餘倒數進度" max="' + timer.durationMs + '" value="' + left + '"></progress>' +
+            '<p class="meta" role="status">' + (timerStopped(timer) ? t('已停止') : ({ running: t('正在倒數'), paused: t('已暫停'), done: t('計時結束') })[phase]) +
+            (timer.label ? ' · ' + safe(timer.label) : '') + '</p><time data-timer-time aria-label="' + t('剩餘時間') + '">' + T.formatTimer(left) +
+            '</time></div><progress class="timer-progress" aria-label="' + t('剩餘倒數進度') + '" max="' + timer.durationMs + '" value="' + left + '"></progress>' +
             '<div class="timer-controls">' + controls + '</div>' + cancellation +
-            (alert ? '<div class="notice" role="status">' + (({ required: '請允許鬧鐘權限以啟用背景響鈴。',
-                notification: '請開啟通知權限，以在鎖定畫面看到計時提醒。', fullscreen: '可開啟全螢幕通知，以在鎖定畫面顯示計時結果。'
-            })[phone.permission] || '系統還沒排程背景響鈴。') + button('檢查權限', 'permission') + '</div>' : '') +
-            (missed ? '<p class="notice" role="status">這次倒數未啟用系統響鈴。</p>' : '') + '</section>';
+            (alert ? '<div class="notice" role="status">' + (({ required: t('請允許鬧鐘權限以啟用背景響鈴。'),
+                notification: t('請開啟通知權限，以在鎖定畫面看到計時提醒。'), fullscreen: t('可開啟全螢幕通知，以在鎖定畫面顯示計時結果。')
+            })[phone.permission] || t('系統還沒排程背景響鈴。')) + button(t('檢查權限'), 'permission') + '</div>' : '') +
+            (missed ? '<p class="notice" role="status">' + t('這次倒數未啟用系統響鈴。') + '</p>' : '') + '</section>';
     }
 
     function tickTools() {
@@ -583,7 +626,7 @@
         if (document.hidden || !state || editor) return;
         if (screen === 'world' && cityQuery === null) {
             const now = new Date();
-            const entries = new Map(selectedCities().map(zone => [zone, T.cityTime(zone, now)]));
+            const entries = new Map(selectedCities().map(zone => [zone, T.cityTime(zone, now, locale)]));
             app.querySelectorAll('[data-world-time]').forEach(node => { node.textContent = entries.get(node.dataset.worldTime).time; });
             app.querySelectorAll('[data-world-day]').forEach(node => {
                 const shown = entries.get(node.dataset.worldDay);
@@ -611,17 +654,17 @@
         if (!state) return;
         const views = { alarms: alarmsView, world: worldView, watch: watchView, timer: timerView, devices: devicesView, settings: settingsView };
         const manage = ['devices', 'settings'].map(key => '<button type="button" class="link" data-task="screen" data-value="' + key +
-            '"' + (screen === key ? ' aria-current="page"' : '') + '>' + labels[key][1] + '</button>').join('');
+            '"' + (screen === key ? ' aria-current="page"' : '') + '>' + t(labels[key][1]) + '</button>').join('');
         const base = () => '<header class="app-head"><div class="app-bar"><div class="brand"><img src="icon.png" alt="">WebClock</div>' +
-            '<div class="app-manage">' + manage + '</div></div><div class="app-bar app-title"><h1>' + labels[screen][1] + '</h1>' +
-            (screen === 'alarms' ? '<button type="button" class="add" data-task="edit" aria-label="新增鬧鐘">＋<span> 新增</span></button>' :
-                screen === 'world' && cityQuery === null ? button('＋<span> 新增城市</span>', 'city-open', '', 'link city-add') : '') + '</div>' +
+            '<div class="app-manage">' + manage + '</div></div><div class="app-bar app-title"><h1>' + t(labels[screen][1]) + '</h1>' +
+            (screen === 'alarms' ? '<button type="button" class="add" data-task="edit" aria-label="' + t('新增鬧鐘') + '">＋<span> ' + t('新增') + '</span></button>' :
+                screen === 'world' && cityQuery === null ? button('＋<span> ' + t('新增城市') + '</span>', 'city-open', '', 'link city-add') : '') + '</div>' +
             '</header><section class="content">' + (notice || (connected() && syncNotice) ?
                 '<p class="notice" role="status">' + safe(notice || syncNotice) + '</p>' : '') +
-            views[screen]() + '</section><nav aria-label="主要導覽">' +
+            views[screen]() + '</section><nav aria-label="' + t('主要導覽') + '">' +
             Object.entries(tabs).map(([key, [icon, label]]) =>
                 '<button type="button" data-task="screen" data-value="' + key + '"' + (key === screen ? ' aria-current="page"' : '') +
-                '><span aria-hidden="true">' + icon + '</span>' + label + '</button>').join('') + '</nav>';
+                '><span aria-hidden="true">' + icon + '</span>' + t(label) + '</button>').join('') + '</nav>';
         if (!editor) app.innerHTML = base();
         else if (ios) app.innerHTML = '<div class="behind" inert>' + base() + '</div><div class="shade" aria-hidden="true"></div>' + editView();
         else app.innerHTML = editView();
@@ -647,11 +690,15 @@
             Object.assign(alarm, { time, days: chosenDays, date: chosenDays.length ? '' : alarm.date,
                 sound: data.get('sound'), snooze: Number(data.get('snooze')), vibrate: !ios && data.has('vibrate') });
         }
-        alarm.name = data.get('name').trim() || '鬧鐘';
+        alarm.name = data.get('name').trim();
         if (connected()) alarm.phone = !advanced && data.has('phone');
         const targets = connected() ? selectedTargets(data) : alarm.remote?.desired?.targets || {};
         const untargeted = original.remote?.id && original.remote.desired && !hasTargets(original.remote.desired.targets);
-        if (!alarm.phone && !hasTargets(targets) && !untargeted) throw new Error('請選擇至少一個響鈴位置。');
+        if (!alarm.phone && !hasTargets(targets) && !untargeted) throw new Error(t('請選擇至少一個響鈴位置。'));
+        const minutes = data.get('ring_duration_minutes');
+        const duration = minutes === null ? M.defaultRingMinutes : Number(minutes);
+        const changedDuration = minutes !== null && duration !== Number(form.elements.ring_duration_minutes.defaultValue);
+        if (!ios && alarm.phone && minutes !== null) alarm.ring_duration_minutes = duration;
         if (hasTargets(targets) || untargeted) {
             const previous = alarm.remote?.desired;
             let rule = previous?.rule;
@@ -661,10 +708,12 @@
                     : { dates: [M.dateAt(alarm.time, 'Asia/Taipei')] };
                 }
             }
-            const desired = { name: previous && alarm.name === original.name ? previous.name : alarm.name,
+            const desired = { name: previous && alarm.name === original.name ? previous.name : alarmName(alarm),
                 time: previous && alarm.time === original.time ? previous.time : alarm.time,
                 rule, enabled: previous?.enabled ?? alarm.enabled, targets,
-                skipped_occurrences: previous?.skipped_occurrences ?? [] };
+                skipped_occurrences: previous?.skipped_occurrences ?? [],
+                ring_duration_minutes: supportsServerDuration() && (changedDuration || !previous) ? duration :
+                    previous?.ring_duration_minutes ?? M.defaultRingMinutes };
             if (!alarm.remote) alarm.remote = { id: null, base: null, flight: null, issue: null, desired };
             else {
                 alarm.remote.desired = desired;
@@ -684,6 +733,9 @@
                 let desired = alarm.remote.desired;
                 if (original?.remote?.desired && desired && stored.remote.desired) {
                     desired = { ...stored.remote.desired, ...M.diff(original.remote.desired, desired) };
+                    if (!ios && alarm.phone && supportsServerDuration()) {
+                        alarm.ring_duration_minutes = desired.ring_duration_minutes ?? M.defaultRingMinutes;
+                    }
                 }
                 const issue = original && stored.remote.issue === original.remote?.issue ? alarm.remote.issue : stored.remote.issue;
                 alarm.remote = { ...stored.remote, desired, issue };
@@ -695,11 +747,11 @@
     async function toggle(ref, on, skip = null) {
         const server = ref.startsWith('server:') ? serverRows().find(item => item.id === ref.slice(7)) : null;
         const original = server ? fromServer(server) : row(ref);
-        if (!original) throw new Error('這筆鬧鐘已更新，請重新選擇。');
+        if (!original) throw new Error(t('這筆鬧鐘已更新，請重新選擇。'));
         const now = new Date();
         const plan = skipPlan(server || original, !!server, now);
         if (skip && (!plan || original.enabled || plan.localDate !== skip.localDate || plan.remoteAt !== skip.remoteAt)) {
-            throw new Error('下一次響鈴時間已更新，請重新確認。');
+            throw new Error(t('下一次響鈴時間已更新，請重新確認。'));
         }
         const alarm = M.clone(original);
         alarm.enabled = on;
@@ -758,7 +810,7 @@
             const attempted = remote.flight.body.schedule;
             if (latest) {
                 if (!M.equal(M.shape(latest.schedule), M.shape(attempted)) || next.alarms.some(item => item.remote?.id === id)) {
-                    throw new Error('這筆伺服器排程已變更或已經連結。');
+                    throw new Error(t('這筆伺服器排程已變更或已經連結。'));
                 }
                 const adopted = M.adopt(latest.schedule, latest.revision);
                 adopted.desired = remote.desired ? { ...adopted.base, ...M.diff(attempted, remote.desired) } : null;
@@ -884,7 +936,7 @@
         else if (task === 'cancel-unlink') tool = null;
         else if (task === 'unlink') {
             if (refreshWork || state.alarms.some(item => outstanding(item) || item.remote?.issue)) {
-                throw new Error('還有待同步紀錄。請恢復連結並處理後再移除。');
+                throw new Error(t('還有待同步紀錄。請恢復連結並處理後再移除。'));
             }
             await call('unlink');
             await persist(next => {
@@ -909,18 +961,18 @@
             if (type === 'devices') {
                 try {
                     const result = await api('GET', '/devices/' + encode(id) + '/alarm-sync');
-                    delivery[id] = ({ pending: '等待套用排程', clock_not_ready: '裝置時間尚未校準',
-                        applied: '裝置回報已套用 · ' + dateLabel(result.report?.applied_at) })[result.state];
+                    delivery[id] = ({ pending: t('等待套用排程'), clock_not_ready: t('裝置時間尚未校準'),
+                        applied: t('裝置回報已套用 ·') + ' ' + dateLabel(result.report?.applied_at) })[result.state];
                 } catch (error) { delivery[id] = message(error.status === 404 ? 'unsupported' : error.code); }
             }
         } else if (task === 'device-sync') {
             await api('POST', '/devices/' + encode(deviceDetail.id) + '/sync', { action: 'sync' });
-            notice = '已要求裝置重新同步，等待回報。';
+            notice = t('已要求裝置重新同步，等待回報。');
         } else if (task === 'deliveries') {
             editDraft(buttonElement.form);
             const remote = editor.alarm.remote;
             const status = serverDelivery(remote, remote.desired?.targets);
-            if (!status.upToDate) throw new Error('請先儲存變更，等伺服器同步後再查詢。');
+            if (!status.upToDate) throw new Error(t('請先儲存變更，等伺服器同步後再查詢。'));
             const candidates = status.devices.map(item => item.id);
             const updates = {};
             for (let start = 0; start < candidates.length; start += 10) {
@@ -934,7 +986,7 @@
                 }
             }
             const current = await api('GET', '/alarms/' + encode(value));
-            if (current.revision !== remote.revision) throw new Error('伺服器排程已更新。請回鬧鐘清單重新開啟。');
+            if (current.revision !== remote.revision) throw new Error(t('伺服器排程已更新。請回鬧鐘清單重新開啟。'));
             delivery['alarm:' + value] = { revision: remote.revision, values: updates };
         }
     }
@@ -943,13 +995,13 @@
         const kind = form.dataset.form;
         if (kind === 'timer') {
             const duration = inputDuration(data);
-            if (!duration) throw new Error('倒數時間至少要 1 秒。');
+            if (!duration) throw new Error(t('倒數時間至少要 1 秒。'));
             const choice = presets().find(item => item.id === selectedPresetId && item.durationMs === duration);
             await startTimer(duration, duration, choice?.name);
             timerDraft = null;
         } else if (kind === 'timer-preset' && presetEditor) {
             const durationMs = inputDuration(data);
-            if (!durationMs) throw new Error('常用時間至少要 1 秒。');
+            if (!durationMs) throw new Error(t('常用時間至少要 1 秒。'));
             const item = { id: presetEditor.id ?? uuid(), name: data.get('preset-name').trim(), durationMs };
             await editTools(tools => { tools.timerPresets = T.saveTimerPreset(tools.timerPresets, item); });
             if (!presetEditor.id || selectedPresetId === item.id) {
@@ -964,7 +1016,7 @@
             editor = null;
             void sync();
         } else if (kind === 'link') {
-            if (refreshWork) throw new Error('正在同步，請稍後重新連結。');
+            if (refreshWork) throw new Error(t('正在同步，請稍後重新連結。'));
             const profile = await call('link', { url: data.get('url'), username: data.get('username'),
                 password: data.get('password'), expected: state.profile || null });
             await persist(next => { next.profile = profile; });
@@ -972,12 +1024,12 @@
             void sync(true);
         } else if (kind === 'defaults') {
             const targets = selectedTargets(data);
-            if (!data.has('phone') && !hasTargets(targets)) throw new Error('請選擇至少一個預設響鈴位置。');
+            if (!data.has('phone') && !hasTargets(targets)) throw new Error(t('請選擇至少一個預設響鈴位置。'));
             await persist(next => { next.defaults = { ...targets, phone: data.has('phone') }; });
-            notice = '已儲存預設響鈴位置。';
+            notice = t('已儲存預設響鈴位置。');
         } else if (kind === 'group') {
             const name = data.get('name').trim();
-            if (!name) throw new Error('請輸入群組名稱。');
+            if (!name) throw new Error(t('請輸入群組名稱。'));
             await api('POST', '/groups', { name });
             tool = null;
             void sync(true);
@@ -985,13 +1037,13 @@
             const { type, id } = deviceDetail;
             const item = state.cache[type].find(one => one.id === id);
             const body = kind === 'move' ? { group_id: data.get('group_id') } : { name: data.get('name').trim() };
-            if (!Object.values(body)[0]) throw new Error('請輸入有效資料。');
+            if (!Object.values(body)[0]) throw new Error(t('請輸入有效資料。'));
             try {
                 await api('PATCH', '/' + type + '/' + encode(id) + (kind === 'move' ? '/authorization' : ''), body, item.revision);
                 tool = null;
             } catch (error) {
                 if (error.status !== 409) throw error;
-                notice = '這筆裝置資料也被修改。已要求更新，請核對後再儲存。';
+                notice = t('這筆裝置資料也被修改。已要求更新，請核對後再儲存。');
                 tool = null;
             }
             void sync(true);
@@ -1111,7 +1163,21 @@
     });
     app.addEventListener('change', event => {
         if (event.target.dataset.toggle) void run(() => toggle(event.target.dataset.toggle, event.target.checked));
+        if (editor && event.target.matches('input[name="phone"], input[name="device_ids"], input[name="group_ids"]')) {
+            const form = event.target.form;
+            if (form.dataset.form !== 'alarm') return;
+            const data = new FormData(form);
+            const targets = selectedTargets(data);
+            const remote = editor.original.remote;
+            const allowed = canEditRingDuration(remote, targets, data.has('phone'));
+            form.querySelector('[data-ring-duration-field]').hidden = !allowed;
+            form.elements.ring_duration_minutes.disabled = !allowed;
+            form.querySelector('[data-ring-duration-upgrade]').hidden = supportsServerDuration() || !usesServerDuration(remote, targets);
+        }
     });
+    app.addEventListener('invalid', event => {
+        if (event.target.name === 'ring_duration_minutes') event.target.closest('details').open = true;
+    }, true);
     app.addEventListener('input', event => {
         if (event.target.matches('[data-city-query]')) {
             cityQuery = event.target.value;
@@ -1152,6 +1218,7 @@
 
     (async () => {
         try {
+            await appearance();
             state = (await call('load')) || { alarms: [], profile: null, defaults: {},
                 cache: { targets: { devices: [], groups: [] }, devices: [], groups: [], schedules: [] } };
             for (const alarm of state.alarms) {
@@ -1161,7 +1228,7 @@
             draw();
             window.clockResume();
         } catch {
-            app.textContent = '無法開啟手機鬧鐘資料。請重新啟動 App。';
+            app.textContent = t('無法開啟手機鬧鐘資料。請重新啟動 App。');
         }
     })();
 })();

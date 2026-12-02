@@ -32,6 +32,14 @@ inline bool identifier(JsonVariantConst value, size_t max = 80) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
   });
 }
+inline bool decode_ring_minutes(JsonObjectConst row, uint8_t &minutes) {
+  const auto value = row["ring_duration_minutes"];
+  if (value.isUnbound()) return true;
+  if (!value.is<int>() || value.as<int>() < 1 || value.as<int>() > 60) return false;
+  minutes = value.as<int>();
+  return true;
+}
+
 inline bool decode_schedules(JsonArrayConst rows, Snapshot &result, bool managed = false) {
   if (rows.isNull() || rows.size() > MAX_SCHEDULES) return false;
   std::set<std::string> ids;
@@ -53,6 +61,7 @@ inline bool decode_schedules(JsonArrayConst rows, Snapshot &result, bool managed
     if (!row["browser_volume"].is<int>() || row["browser_volume"].as<int>() < 0 ||
         row["browser_volume"].as<int>() > 100) return false;
     schedule.volume = row["browser_volume"].as<int>();
+    if (!decode_ring_minutes(row, schedule.ring_minutes)) return false;
     if (!identifier(row["browser_sound"], 32)) return false;
     const std::string sound = row["browser_sound"].as<std::string>();
     static const std::set<std::string> legacy_sounds{"bell", "beep", "digital", "chime", "melody", "pulse", "sonar", "silent"};

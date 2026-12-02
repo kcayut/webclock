@@ -82,6 +82,7 @@ class MobileApiTest(unittest.TestCase):
             insecure = client.get(path, base_url='http://localhost', headers={'Authorization': 'Bearer ' + self.token})
             self.assertEqual(insecure.json['code'], 'tls_required')
         self.assertEqual(self.call(path).status_code, 200)
+        self.assertIs(self.call(self.mobile + '/targets').json['alarm_ring_duration'], True)
         self.assertEqual(self.call('/api/v1/control/identity').status_code, 401)
         self.assertEqual(self.call('/api/v2/device/identity').status_code, 401)
         token = self.admin.post('/api/v1/control-clients', base_url=self.base,
@@ -145,6 +146,29 @@ class MobileApiTest(unittest.TestCase):
         self.assertEqual(self.call(self.mobile + '/alarms', 'POST', body).status_code, 200)
         self.assertEqual(self.call(path).status_code, 404)
 
+    def test_server_default_sound_applies_to_mobile_creation_and_replay(self):
+        group_id = self.group()['id']
+        headers = {'X-CSRF-Token': self.csrf}
+        with patch.object(clock, 'display_settings', dict(clock.DEFAULT_SETTINGS)):
+            response = self.admin.post('/api/control', base_url=self.base, headers=headers,
+                                       json={'default_alarm_sound': 'silent'})
+            self.assertEqual(response.status_code, 200)
+            created, body = self.create_alarm(group_id)
+            self.assertEqual(created['schedule']['browser_sound'], 'silent')
+
+            response = self.admin.post('/api/control', base_url=self.base, headers=headers,
+                                       json={'default_alarm_sound': 'sonar'})
+            self.assertEqual(response.status_code, 200)
+            replay = self.call(self.mobile + '/alarms', 'POST', body)
+            self.assertEqual(replay.status_code, 200)
+            self.assertEqual(replay.json['schedule']['browser_sound'], 'silent')
+
+            body['request_id'] = 'explicit-sound-choice'
+            body['schedule']['browser_sound'] = 'beep'
+            explicit = self.call(self.mobile + '/alarms', 'POST', body)
+            self.assertEqual(explicit.status_code, 201)
+            self.assertEqual(explicit.json['schedule']['browser_sound'], 'beep')
+
     def test_group_and_device_ids_survive_names_and_cannot_collide_with_legacy_writes(self):
         group = self.group()
         self.assertNotEqual(group['id'], self.group(group['name'])['id'])
@@ -174,6 +198,7 @@ class MobileApiTest(unittest.TestCase):
         status = f'{self.mobile}/devices/{device}/alarm-sync'
         before = self.call(self.sync, token=token).json
         self.assertEqual(len(before['schedules']), 1)
+        self.assertEqual(before['schedules'][0]['ring_duration_minutes'], 10)
         self.assertNotIn('targets', before['schedules'][0])
         report = dict(revision=before['revision'], sequence=1, clock_ready=False, lease_token=before['lease_token'])
         response = self.call(self.sync, 'POST', report, token)
@@ -189,8 +214,9 @@ class MobileApiTest(unittest.TestCase):
         with patch.object(clock.time, 'time', return_value=(before['lease']['expires_at'] + 1) / 1000):
             self.assertEqual(self.call(self.sync, 'POST', dict(ready, sequence=3), token).json['code'],
                              'alarm_lease_invalid')
-        edit = self.call(path, 'PATCH', {'enabled': False}, match=alarm['revision'])
+        edit = self.call(path, 'PATCH', {'enabled': False, 'ring_duration_minutes': 4}, match=alarm['revision'])
         self.assertEqual(edit.status_code, 200, edit.json)
+        self.assertEqual(self.call(self.sync, token=token).json['schedules'][0]['ring_duration_minutes'], 4)
         self.assertEqual(self.call(self.sync, 'POST', dict(ready, sequence=3), token).json['code'],
                          'alarm_snapshot_changed')
         self.assertEqual(self.call(status).json['state'], 'pending')

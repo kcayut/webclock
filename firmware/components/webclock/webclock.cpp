@@ -19,7 +19,6 @@ namespace esphome::webclock {
 static const char *const TAG = "webclock";
 static constexpr size_t MAX_RESPONSE = 192 * 1024;
 static constexpr size_t MAX_CACHE = 224 * 1024;
-static constexpr uint32_t RING_MS = 60000;
 
 namespace {
 struct FreeBuffer { void operator()(uint8_t *p) const { free(p); } };
@@ -197,7 +196,7 @@ bool WebClock::record_fire_(int64_t stamp) {
   nvs_close(handle);
   return error == ESP_OK;
 }
-void WebClock::stop() { ringing_ = false; if (buzzer_) buzzer_->set_level(0); output_level_ = 0; }
+void WebClock::stop() { active_rings_.clear(); ringing_ = false; if (buzzer_) buzzer_->set_level(0); output_level_ = 0; }
 void WebClock::loop() {
   Update update;
   const bool updated = updates_ && xQueueReceive(updates_, &update, 0) == pdTRUE;
@@ -226,9 +225,7 @@ void WebClock::loop() {
   }
 #endif
   if (ringing_ && (updated || (leased && !ready))) {
-    const auto current = ready && snapshot_ ? due(*snapshot_, last_fired_, last_fired_ - 60) : Ring{};
-    if (!current.due || (leased && !current.volume)) stop();
-    else if (updated) ring_level_ = volume_limit_ * current.volume / 100.0f;
+    active_rings_.reconcile(ready ? snapshot_.get() : nullptr, leased);
   }
   if (updated) xQueueSend(applied_, &ready, 0);
   if (ready && snapshot_) {
@@ -239,18 +236,18 @@ void WebClock::loop() {
       const int64_t stamp = stamp_now / 60 * 60;
       if (record_fire_(stamp)) {
         last_fired_ = stamp;
-        ringing_ = true;
-        ring_started_ = millis();
-        ring_level_ = volume_limit_ * ring.volume / 100.0f;
-        ESP_LOGI(TAG, "Alarm started; stop button or 60-second timeout");
+        active_rings_.start(*snapshot_, stamp, tick, leased);
+        ring_started_ = tick;
+        ESP_LOGI(TAG, "Alarm started");
       } else {
         last_fired_ = stamp;  // Avoid retrying a failed flash write on every loop iteration.
         ESP_LOGE(TAG, "Cannot persist alarm deduplication marker; occurrence not played");
       }
     }
   }
-  if (ringing_ && millis() - ring_started_ >= RING_MS) stop();
-  const float level = ringing_ && (millis() - ring_started_) % 1000 < 350 ? ring_level_ : 0;
+  ring_level_ = volume_limit_ * active_rings_.expire(tick) / 100.0f;
+  ringing_ = active_rings_.ringing();
+  const float level = ringing_ && (tick - ring_started_) % 1000 < 350 ? ring_level_ : 0;
   if (level != output_level_) { buzzer_->set_level(level); output_level_ = level; }
 }
 
@@ -313,8 +310,9 @@ bool WebClock::save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit k
   return true;
 }
 
-bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute) {
+bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, DeskRingOverride &ring_override) {
   const int before = state.value, previous_base = state.base, previous_skip = state.skip;
+  const uint8_t before_minutes = ring_override.minutes;
   if (!desk_loaded_) restore_desk_(state, legacy_value);
   if (desk_storage_ready_ && !control_token_.empty() && binding_ && desk_journal_.alarm.binding != binding_) {
     DeskJournal next = desk_journal_;
@@ -347,9 +345,14 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute) {
     if (!changed || persist_desk_(next)) {
       desk_journal_ = next;
       last_minute = consumed;
+      if (!ack.through && ack.sequence == next.sequence && next.alarm.binding == ack.poll.sent.binding &&
+          next.alarm.generation == ack.poll.sent.generation && next.alarm.base == ack.poll.remote.value) {
+        ring_override = {next.alarm.binding, next.alarm.generation, ack.poll.ring_minutes};
+      }
     }
   }
   state = desk_journal_.alarm;
+  if (ring_override.minutes && (control_token_.empty() || !ring_override.applies(state))) ring_override = {};
   if (desk_out_ && desk_storage_ready_ && binding_ && state.binding == binding_)
     xQueueOverwrite(desk_out_, &desk_journal_);
   TickerUpdate incoming;
@@ -365,7 +368,8 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute) {
   }
   const bool alarm_changed = alarm_page_dirty_;
   alarm_page_dirty_ = false;
-  return alarm_changed || before != state.value || previous_base != state.base || previous_skip != state.skip;
+  return alarm_changed || before != state.value || previous_base != state.base || previous_skip != state.skip ||
+         before_minutes != ring_override.minutes;
 }
 
 bool WebClock::sync_phone_alarms_(bool &reported) {

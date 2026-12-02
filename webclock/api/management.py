@@ -9,7 +9,7 @@ from webclock.services.device_access_service import AccessError
 from webclock.services.device_service import DeviceService
 from webclock.services.desk_operations import read_history
 from webclock.services.display_service import browser_alarm_payload
-from webclock.services.schedule_service import BROWSER_SOUNDS, TAIPEI, read_schedules, read_legacy_schedules, save_schedules, validate_schedule, next_occurrence, prefetch_calendar_sources
+from webclock.services.schedule_service import BROWSER_SOUNDS, TAIPEI, available_alarm_sound, read_schedules, read_legacy_schedules, save_schedules, validate_schedule, next_occurrence, prefetch_calendar_sources
 from webclock.services import ringtones
 from webclock.services.storage import revision, storage_lock
 from webclock.translations.schedules import SCHEDULE_TRANSLATIONS
@@ -76,9 +76,16 @@ def management_api(state_directory, holidays, template_context, calendar_events=
         if set(targets['group_ids']) - groups or set(targets['device_ids']) - devices:
             raise ValueError('Selected schedule target no longer exists')
 
-    def validate_mobile_create(row):
+    def apply_default_sound(row, submitted):
+        if 'browser_sound' in submitted or 'custom_sound' in submitted:
+            return
+        sound = available_alarm_sound(template_context()['default_alarm_sound'], ringtones.catalog(state_directory()))
+        row['browser_sound' if sound in BROWSER_SOUNDS else 'custom_sound'] = sound
+
+    def validate_mobile_create(row, submitted):
         if not row.get('targets'):
             raise ValueError('Select at least one Server alarm target')
+        apply_default_sound(row, submitted)
         check_sound(row)
         check_sources(row)
         check_targets(row)
@@ -108,9 +115,11 @@ def management_api(state_directory, holidays, template_context, calendar_events=
     @api.route('/schedules')
     def management():
         context = template_context()
+        clips = ringtones.catalog(state_directory())
+        context['default_alarm_sound'] = available_alarm_sound(context['default_alarm_sound'], clips)
         return render_template('schedules.html', schedule_translations=SCHEDULE_TRANSLATIONS[context['language']],
                                schedule_languages=SCHEDULE_TRANSLATIONS, browser_sounds=BROWSER_SOUNDS,
-                               ringtones=ringtones.catalog(state_directory()), **context)
+                               ringtones=clips, **context)
 
     @api.route('/api/v1/calendar-events')
     def calendar_event_catalog():
@@ -133,9 +142,11 @@ def management_api(state_directory, holidays, template_context, calendar_events=
             if request.method == 'POST':
                 data = request.get_json()
                 if mobile:
-                    return current_app.extensions['webclock_mobile_create_alarm'](data, validate_mobile_create)
+                    return current_app.extensions['webclock_mobile_create_alarm'](
+                        data, lambda row: validate_mobile_create(row, data['schedule']))
                 if not isinstance(data, dict):
                     raise ValueError('Expected a schedule object')
+                apply_default_sound(data, data)
                 row = validate_schedule(dict(data, id=data.get('id', uuid.uuid4().hex)))
                 check_sound(row)
                 check_sources(row)
@@ -158,12 +169,15 @@ def management_api(state_directory, holidays, template_context, calendar_events=
                 enriched[-1]['revision'] = revision(row)
             if event:
                 upcoming.append(event)
-        return jsonify(schedules=enriched, ringtones=ringtones.catalog(state_directory()),
+        clips = ringtones.catalog(state_directory())
+        context = template_context()
+        return jsonify(schedules=enriched, ringtones=clips,
                        next_event=min(upcoming, key=lambda event: (event['datetime'], event['id']), default=None),
                        calendar_sources=source_catalog(),
                        day=holidays.get_day_type(now.date()), server_time=now.isoformat(),
                        holiday_coverage=holidays.export()['coverage'], timezone='Asia/Taipei',
-                       time_format=template_context()['time_format'])
+                       time_format=context['time_format'],
+                       **({} if mobile else {'default_alarm_sound': available_alarm_sound(context['default_alarm_sound'], clips)}))
 
     @api.route('/api/v1/schedules/preview', methods=['POST'])
     def preview_schedule():

@@ -1,0 +1,2 @@
+"NSAlarmKitUsageDescription" = "Ring WebClock alarms at the times you set.";
+"NSLocalNetworkUsageDescription" = "Connect to your WebClock Server to sync alarms and manage desk clocks.";

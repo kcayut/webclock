@@ -87,7 +87,8 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot):
 
     @api.get('/targets')
     def targets():
-        return jsonify(groups=[row for row in access_provider().list_groups(g.owner_id) if row['enabled']],
+        return jsonify(alarm_ring_duration=True,
+                       groups=[row for row in access_provider().list_groups(g.owner_id) if row['enabled']],
                        devices=[row for row in devices() if row.get('group_enabled') and row.get('enabled')
                                 and not row.get('rejoin_required')])
 

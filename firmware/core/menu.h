@@ -18,7 +18,7 @@ struct DisplayPrefs {
 };
 
 struct Menu {
-  enum Item { Time, Alarm, Usb, Display, WorldTool, StopwatchTool, TimerTool, ServerDownload, Count };
+  enum Item { Time, Alarm, Usb, Display, AlarmDuration, WorldTool, StopwatchTool, TimerTool, ServerDownload, Count };
   enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
   enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings, PageCount };
   enum Key { Select, Confirm, Back };
@@ -70,7 +70,7 @@ struct Menu {
   void close() { screen = Home; }
 
   std::string row_label(int row, const DisplayPrefs &p, Language language) const {
-    static constexpr Text items[] = {Text::SetTime, Text::DailyAlarm, Text::UsbPair, Text::Display};
+    static constexpr Text items[] = {Text::SetTime, Text::DailyAlarm, Text::UsbPair, Text::Display, Text::AlarmDuration};
     if (!preferences()) {
       if (screen == ClockList && row == 1) row = Display;
       return row < WorldTool ? translate(language, items[row]) : "";

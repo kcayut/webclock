@@ -25,7 +25,7 @@ final class Countdown {
         }
 
         JSONObject ring() throws Exception {
-            return new JSONObject().put("name", "計時結束").put("time", "00:00")
+            return new JSONObject().put("timer", true).put("time", "00:00")
                 .put("days", new org.json.JSONArray()).put("phone", true).put("enabled", true)
                 .put("sound", "system").put("vibrate", true);
         }

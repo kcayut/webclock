@@ -1,0 +1,9 @@
+<resources>
+    <string name="alarm">鬧鐘</string>
+    <string name="alarm_channel">鬧鐘響鈴</string>
+    <string name="timer_done">計時結束</string>
+    <string name="snooze">稍後提醒</string>
+    <string name="snooze_minutes">稍後 %1$d 分鐘</string>
+    <string name="snooze_failed">無法設定稍後提醒</string>
+    <string name="stop">停止</string>
+</resources>

@@ -6,6 +6,30 @@
             <p class="page-description" data-i18n="sounds_hint">{{ labels.sounds_hint }}</p>
         </div>
     </div>
+    <form id="default-alarm-tone" class="panel default-alarm-tone" aria-labelledby="default-tone-heading">
+        <div class="default-tone-heading">
+            <h2 id="default-tone-heading" data-i18n="sounds_default_title">{{ labels.sounds_default_title }}</h2>
+            <p class="default-tone-current"><span data-i18n="sounds_current_default">{{ labels.sounds_current_default }}</span>
+                <strong id="default-tone-name"{% if default_alarm_sound in browser_sounds %} data-i18n="sound_{{ default_alarm_sound }}"{% endif %}>{{ labels['sound_' + default_alarm_sound] if default_alarm_sound in browser_sounds else (ringtones | selectattr('id', 'equalto', default_alarm_sound) | first).name }}</strong>
+            </p>
+        </div>
+        <p id="default-tone-hint" class="help" data-i18n="sounds_default_hint">{{ labels.sounds_default_hint }}</p>
+        <div class="default-tone-actions">
+            <select id="default-tone" aria-labelledby="default-tone-heading" aria-describedby="default-tone-hint">
+                {% for sound in ['silent'] + (browser_sounds | reject('equalto', 'silent') | list) %}
+                <option value="{{ sound }}" data-i18n="sound_{{ sound }}"{% if sound == default_alarm_sound %} selected{% endif %}>{{ labels['sound_' + sound] }}</option>
+                {% endfor %}
+                {% for tone in ringtones %}
+                <option value="{{ tone.id }}"{% if tone.id == default_alarm_sound %} selected{% endif %}>{{ tone.name }}</option>
+                {% endfor %}
+            </select>
+            <button type="button" data-preview-select="default-tone" aria-pressed="false"{% if default_alarm_sound == 'silent' %} disabled{% endif %}>
+                <span data-i18n="ringtone_listen">{{ labels.ringtone_listen }}</span><span class="tone-icon" aria-hidden="true">▶</span>
+            </button>
+            <button type="submit" class="primary" aria-disabled="true" data-i18n="sounds_set_default">{{ labels.sounds_set_default }}</button>
+        </div>
+        <p id="default-tone-result" class="help" role="status"></p>
+    </form>
     <section class="panel" aria-labelledby="tones-heading">
         <div class="sound-player-heading">
             <h2 id="tones-heading" data-i18n="sounds_library">{{ labels.sounds_library }}</h2>
@@ -16,7 +40,7 @@
             <input id="preview-volume" type="range" min="0" max="100" value="70">
         </div>
         {% for category, sounds in [
-            ('simple', ['bell', 'beep', 'chime', 'school_bell', 'silent']),
+            ('simple', ['bell', 'beep', 'chime', 'school_bell']),
             ('music', ['digital', 'melody', 'pulse', 'synthwave', 'jazz', 'metal']),
             ('nature', ['sonar', 'birds', 'rooster'])
         ] %}
@@ -25,9 +49,9 @@
             <h3 id="sound-category-{{ category }}" data-i18n="{{ label }}">{{ labels[label] }}</h3>
             <div class="sound-library">
                 {% for sound in browser_sounds if sound in sounds %}
-                <button type="button" data-preview-tone="{{ sound }}"{% if sound != 'silent' %} aria-pressed="false"{% endif %}>
+                <button type="button" data-preview-tone="{{ sound }}" aria-pressed="false">
                     <span data-i18n="sound_{{ sound }}">{{ labels['sound_' + sound] }}</span>
-                    <span class="tone-icon" aria-hidden="true">{{ '▶' if sound != 'silent' else '–' }}</span>
+                    <span class="tone-icon" aria-hidden="true">▶</span>
                 </button>
                 {% endfor %}
             </div>
@@ -41,7 +65,7 @@
                     <option value="{{ sound }}" data-i18n="sound_{{ sound }}">{{ labels['sound_' + sound] }}</option>
                     {% endfor %}
                 </select>
-                <button type="button" id="preview-voice" aria-pressed="false">
+                <button type="button" id="preview-voice" data-preview-select="voice-tone" aria-pressed="false">
                     <span data-i18n="ringtone_listen">{{ labels.ringtone_listen }}</span><span class="tone-icon" aria-hidden="true">▶</span>
                 </button>
             </div>

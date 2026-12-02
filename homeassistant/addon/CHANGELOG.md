@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.4
+
+- 網頁鬧鐘預設響 10 分鐘，進階設定可逐筆調整為 1–60 分鐘。
+- 「系統 → 聲音設定」可設定 Server 新鬧鐘的預設鈴聲，包含靜音。從網頁或 App 建立時均會套用。
+- Server、Home Assistant App、HACS 整合與卡片版號同步。
+
 ## 1.8.3
 
 - 正式提供手機 App 管理及已配對 RLCD 的鬧鐘派送。Server、App、HACS 整合與卡片版號一致。

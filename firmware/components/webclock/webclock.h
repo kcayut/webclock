@@ -43,7 +43,7 @@ class WebClock : public Component {
     set_desk_tokens(control, display);
     usb_desk_only_ = true;
   }
-  bool desk_tick(DeskAlarm &state, int legacy_value, int &last_minute);
+  bool desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, DeskRingOverride &ring_override);
   bool save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit kind);
   bool desk_save_error() const { return desk_save_error_; }
   void clear_desk_save_error() { desk_save_error_ = false; }
@@ -91,6 +91,7 @@ class WebClock : public Component {
   std::unique_ptr<Snapshot> snapshot_;
   AlarmLease alarm_lease_;
   bool authorized_{false}, ringing_{false}, storage_ready_{false};
+  ActiveAlarms active_rings_;
   float volume_limit_{0.25f}, ring_level_{0};
   float output_level_{-1};
   uint32_t ring_started_{0};

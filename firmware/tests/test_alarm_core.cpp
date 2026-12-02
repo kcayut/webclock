@@ -123,5 +123,25 @@ int main() {
   assert(!matches(snapshot, schedule, NON_MINUTE_SKIP));
   snapshot.schedules.clear();
   assert(!due(snapshot, monday, monday - 60).due);
+
+  Schedule short_ring, long_ring;
+  short_ring.id = "short";
+  short_ring.ring_minutes = 1;
+  long_ring.id = "long";
+  long_ring.volume = 25;
+  snapshot.schedules = {short_ring, long_ring};
+  ActiveAlarms active;
+  const uint32_t start = UINT32_MAX - 3000;
+  active.start(snapshot, monday, start, true);
+  assert(active.expire(start + 59999) == 100 && active.ringing());
+  assert(active.expire(start + 60000) == 25 && active.ringing());
+  assert(active.expire(start + 599999) == 25 && active.ringing());
+  assert(active.expire(start + 600000) == 0 && !active.ringing());
+  active.start(snapshot, monday, 0, true);
+  snapshot.schedules[0].enabled = false;
+  active.reconcile(&snapshot, true);
+  assert(active.expire(1) == 25);
+  active.reconcile(nullptr, true);
+  assert(!active.ringing());
   std::cout << "alarm_core checks passed\n";
 }

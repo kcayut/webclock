@@ -1,0 +1,9 @@
+<resources>
+    <string name="alarm">Alarm</string>
+    <string name="alarm_channel">Ringing alarms</string>
+    <string name="timer_done">Timer done</string>
+    <string name="snooze">Snooze</string>
+    <string name="snooze_minutes">Snooze for %1$d min</string>
+    <string name="snooze_failed">Could not snooze the alarm</string>
+    <string name="stop">Stop</string>
+</resources>

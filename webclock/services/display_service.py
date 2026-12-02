@@ -1,7 +1,7 @@
 """Shared browser alarm projection; recurrence stays in schedule_service."""
 from datetime import datetime, timedelta
 
-from webclock.services.schedule_service import LEGACY_DEVICE_SOUNDS, TAIPEI, next_occurrence, prefetch_calendar_sources
+from webclock.services.schedule_service import DEFAULT_RING_DURATION_MINUTES, LEGACY_DEVICE_SOUNDS, TAIPEI, next_occurrence, prefetch_calendar_sources
 
 
 def parse_display_window(values):
@@ -46,7 +46,8 @@ def browser_alarm_payload(schedules, holidays, now, calendar_events=None, not_be
             if int(stamp.timestamp() * 1000) > not_before:
                 sound = event['browser_sound']
                 alarm = dict(occurrence_id=event['occurrence_id'], id=event['id'], name=event['name'],
-                             sound=sound, volume=event['browser_volume'], starts_at=int(stamp.timestamp() * 1000))
+                             sound=sound, volume=event['browser_volume'], starts_at=int(stamp.timestamp() * 1000),
+                             ring_duration_minutes=event.get('ring_duration_minutes', DEFAULT_RING_DURATION_MINUTES))
                 if sound not in LEGACY_DEVICE_SOUNDS:
                     # Already-open older pages reject the whole queue on an unknown sound.
                     alarm.update(sound='beep', browser_sound=sound)

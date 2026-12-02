@@ -170,6 +170,7 @@ webclock_state/              私人執行資料，不進 Git
 - `browser_sound`：`bell`、`beep`、`digital`、`chime`、`melody`、`pulse`、`sonar`、`synthwave`、`jazz`、`metal`、`birds`、`rooster`、`school_bell`、`wake_zh`、`wake_en`、`wake_ja` 或 `silent`。這是網頁專用音色，和舊硬體 `sound` 欄位分開；`silent` 保留視覺提示。`digital` 播放晨光鋼琴，`pulse` 播放林間木琴，`sonar` 播放海港晨霧，`synthwave` 播放霓虹節拍，`jazz` 播放咖啡館爵士，`metal` 播放鋼鐵浪潮。其餘新增音色依序為清晨鳥鳴、公雞啼叫、開學鐘聲，以及中、英、日語起床語音。舊排程的 `clap` 會使用 `bell`。
 - 管理端可用選填的 `custom_sound` 指定已儲存的自訂片段 ID。瀏覽器依排程授權讀取片段，無法播放時使用 `browser_sound`。
 - `browser_volume`：每個鬧鐘獨立的網頁音量，整數 0–100；新舊排程未提供時均預設 100。0 只顯示提醒，試聽與實際響鈴共用此設定；實際音量仍受裝置音量影響，不沿用舊硬體 `volume`。
+- `ring_duration_minutes` 可省略。支援此欄位的網頁與桌鐘使用 1–60 的整數分鐘數，缺少欄位時預設 10 分鐘。
 - 星期採 ISO：星期一 `1` 至星期日 `7`。與舊手動提醒 API 的 `0–6` 不同。
 - 排程固定採 `Asia/Taipei`，與大字時鐘的顯示時區分開。
 - `skipped_occurrences` 是含時區的完整時間；跳過下一次仍保留排程 `enabled=true`，管理畫面在原定響鈴時間過後恢復啟用顯示。已有尚未到期的略過時間時，不可再跳過另一日期；略過預覽、修改及跳過 API 回 400 `Occurrence already skipped; wait for resume`。
@@ -299,6 +300,7 @@ POST／PUT 的本文使用 `Content-Type: application/json`，布林值與整數
 | `alarms[].sound` | 相容音色，新音色回傳 `beep` |
 | `alarms[].browser_sound` | 選填的新音色代號。網頁能辨識時優先播放，否則播放 `sound` |
 | `alarms[].volume` | 0–100 的網頁音量，來自 `browser_volume`；回應省略此欄位時，網頁使用 100 |
+| `alarms[].ring_duration_minutes` | 本次響鈴的自動停鈴時間，預設 10 分鐘 |
 | `holiday_coverage`、`holiday_known` | 假日資料涵蓋範圍與是否已知 |
 
 查詢從當分鐘起算，避免剛到時刻的鬧鐘因 API 延遲就直接跳至下一次；同一分鐘內不同秒的聯動行程會保留。這份回應不是完整離線排程快照。時鐘頁約每 15 秒更新一次；已載入的下次時間可在暫時斷線時觸發，重新開頁與取得後續週期仍需連線。超過 60 秒才恢復處理的過期鬧鐘不補響。

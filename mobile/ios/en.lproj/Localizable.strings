@@ -1,0 +1,7 @@
+"alarm" = "Alarm";
+"snooze" = "Snooze";
+"stop" = "Stop";
+"timer_done" = "Timer done";
+"countdown" = "Countdown";
+"restore_weekly" = "Restore weekly alarm";
+"alarm_id" = "Alarm identifier";

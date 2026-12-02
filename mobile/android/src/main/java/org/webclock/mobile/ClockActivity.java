@@ -47,6 +47,7 @@ public final class ClockActivity extends Activity {
         web = new WebView(this);
         web.setBackgroundColor(background);
         web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setTextZoom(100);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
         web.getSettings().setBlockNetworkLoads(true);
@@ -118,6 +119,7 @@ public final class ClockActivity extends Activity {
                         try {
                             Object result = switch (args.getString("op")) {
                                 case "load" -> Journal.load(ClockActivity.this);
+                                case "appearance" -> MobileLanguage.appearance(ClockActivity.this);
                                 case "save" -> {
                                     Journal.save(ClockActivity.this, args.getJSONObject("state"));
                                     if (!args.optBoolean("arm")) yield null;

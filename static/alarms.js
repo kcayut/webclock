@@ -9,7 +9,7 @@
     var cachedRingtone = null;
     var enabled = 0, confirmed = false, vibrating = false;
     var baseTime = null, baseElapsedTime = 0, requestNumber = 0, lastTouch = -1000, lastTone = -Infinity;
-    var RING_LIMIT = 60 * 60 * 1000;
+    var DEFAULT_RING_MINUTES = 10;
     var browserSounds = ['synthwave', 'jazz', 'metal', 'birds', 'rooster', 'school_bell', 'wake_zh', 'wake_en', 'wake_ja'];
 
     function text(node, value) {
@@ -108,7 +108,7 @@
         var ringing = ringingAlarm();
         var expired = [], remaining = [];
         for (var i = 0; i < active.length; i++) {
-            if (instant - active[i].starts_at >= RING_LIMIT) {
+            if (instant - active[i].starts_at >= (active[i].ring_duration_minutes || DEFAULT_RING_MINUTES) * 60000) {
                 expired.push(active[i]);
                 handled[active[i].occurrence_id] = instant;
             } else {
@@ -139,6 +139,9 @@
             if (!item || typeof item.id !== 'string' || typeof item.occurrence_id !== 'string' || typeof item.name !== 'string' ||
                     typeof item.starts_at !== 'number' || !isFinite(item.starts_at) ||
                     ['bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'silent'].indexOf(item.sound) < 0 ||
+                    (item.ring_duration_minutes !== undefined && (typeof item.ring_duration_minutes !== 'number' ||
+                     item.ring_duration_minutes < 1 || item.ring_duration_minutes > 60 ||
+                     Math.floor(item.ring_duration_minutes) !== item.ring_duration_minutes)) ||
                     (item.volume !== undefined && (typeof item.volume !== 'number' || !isFinite(item.volume) ||
                      item.volume < 0 || item.volume > 100 || Math.floor(item.volume) !== item.volume))) {
                 throw new Error('Invalid alarm occurrence');

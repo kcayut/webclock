@@ -43,6 +43,49 @@ class RingtoneTest(unittest.TestCase):
         self.assertEqual(self.client.post(self.url, data=valid, content_type='audio/wav').status_code, 403)
         self.assertFalse((self.root / 'ringtones.json').exists())
 
+    def test_default_sound_applies_at_creation_and_preserves_explicit_choices(self):
+        with patch.object(clock, 'display_settings', dict(clock.DEFAULT_SETTINGS)):
+            headers = {'X-CSRF-Token': self.csrf}
+            schedule_url = '/api/v1/schedules'
+
+            def set_default(sound):
+                return self.client.post('/api/control', json={'default_alarm_sound': sound}, headers=headers)
+
+            def create(name, **sounds):
+                response = self.client.post(schedule_url, json=dict(name=name, time='08:00', **sounds), headers=headers)
+                self.assertEqual(response.status_code, 201)
+                return response.json
+
+            self.assertEqual(create('舊鬧鐘')['browser_sound'], 'bell')
+            self.assertEqual(set_default('sonar').status_code, 200)
+            self.assertEqual(clock.load_display_settings()['default_alarm_sound'], 'sonar')
+            self.assertEqual(create('新的鬧鐘')['browser_sound'], 'sonar')
+            self.assertEqual(create('單獨指定', browser_sound='silent')['browser_sound'], 'silent')
+            self.assertEqual(set_default('0' * 32).status_code, 400)
+            self.assertEqual(set_default(['sonar']).status_code, 400)
+
+            key = self.post(wave()).json['id']
+            self.assertEqual(set_default(key).status_code, 200)
+            self.assertIn('午休', self.client.get('/admin').get_data(as_text=True))
+            archive = portable_backup.capture(self.root, self.root / 'notes.json')
+            with tempfile.TemporaryDirectory() as restored:
+                restored = Path(restored)
+                portable_backup.restore(archive, restored, restored / 'notes.json')
+                self.assertEqual(clock.load_display_settings(restored / 'settings.json')['default_alarm_sound'], key)
+                self.assertEqual(ringtones.audio(restored, key), wave())
+            listing = self.client.get(schedule_url).json
+            self.assertEqual(listing['default_alarm_sound'], key)
+            self.assertEqual([row['browser_sound'] for row in listing['schedules']], ['bell', 'sonar', 'silent'])
+            blocked = self.client.delete(self.url + '/' + key, headers=headers)
+            self.assertEqual((blocked.status_code, blocked.json['code']), (409, 'ringtone_is_default'))
+            alarm = create('用自訂預設')
+            self.assertEqual(alarm['custom_sound'], key)
+            edit = self.client.put(schedule_url + '/' + alarm['id'], json={'browser_sound': 'beep', 'custom_sound': None}, headers=headers)
+            self.assertEqual(edit.json['browser_sound'], 'beep')
+            self.assertNotIn('custom_sound', edit.json)
+            self.assertEqual(set_default('bell').status_code, 200)
+            self.assertEqual(self.client.delete(self.url + '/' + key, headers=headers).status_code, 204)
+
     def test_commit_playback_delete_and_backup(self):
         raw = wave(4800000)
         created = self.post(raw)

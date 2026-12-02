@@ -994,6 +994,7 @@
                         if (control.type === 'checkbox') control.checked = value;
                         else control.value = value;
                     });
+                    document.dispatchEvent(new CustomEvent('webclock:settings-reloaded', {detail: settings}));
                     savedCommonSettings = {
                         show_seconds: settings.show_seconds, show_date: settings.show_date,
                         date_format: settings.date_format, show_weekday: settings.show_weekday,

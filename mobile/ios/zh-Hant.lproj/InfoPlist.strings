@@ -1,0 +1,2 @@
+"NSAlarmKitUsageDescription" = "讓你設定的 WebClock 鬧鐘在指定時間響鈴。";
+"NSLocalNetworkUsageDescription" = "連結你指定的 WebClock Server，以同步鬧鐘和管理桌鐘。";

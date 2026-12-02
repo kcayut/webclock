@@ -97,6 +97,11 @@ class ScheduleTests(unittest.TestCase):
     def test_browser_sound_and_holiday_exclusion(self):
         self.assertEqual(self.schedule()['browser_sound'], 'bell')
         self.assertEqual(self.schedule()['browser_volume'], 100)
+        self.assertNotIn('ring_duration_minutes', self.schedule())
+        self.assertEqual(self.schedule(ring_duration_minutes=60)['ring_duration_minutes'], 60)
+        for duration in (0, 61, True, '10', 1.5, None):
+            with self.assertRaises(ValueError):
+                self.schedule(ring_duration_minutes=duration)
         for volume in (0, 25, 100):
             self.assertEqual(self.schedule(browser_volume=volume)['browser_volume'], volume)
         self.assertFalse(self.schedule()['skip_holidays'])

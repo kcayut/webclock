@@ -1,0 +1,9 @@
+<resources>
+    <string name="alarm">アラーム</string>
+    <string name="alarm_channel">アラームの着信</string>
+    <string name="timer_done">タイマー終了</string>
+    <string name="snooze">スヌーズ</string>
+    <string name="snooze_minutes">%1$d 分後に再通知</string>
+    <string name="snooze_failed">スヌーズを設定できません</string>
+    <string name="stop">停止</string>
+</resources>

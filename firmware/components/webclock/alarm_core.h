@@ -10,6 +10,7 @@ namespace esphome {
 namespace webclock {
 
 enum class Rule { DAILY, WEEKDAYS, DATES, WORKDAY, HOLIDAY };
+inline constexpr uint8_t DEFAULT_RING_MINUTES = 10;
 
 struct Schedule {
   std::string id;
@@ -20,6 +21,7 @@ struct Schedule {
   bool skip_holidays{false};
   bool silent{false};
   uint8_t volume{100};
+  uint8_t ring_minutes{DEFAULT_RING_MINUTES};
   std::vector<int32_t> dates;   // Taipei civil dates as days since 1970-01-01.
   std::vector<int64_t> skipped;  // Exact UTC seconds; see NON_MINUTE_SKIP below.
 };
@@ -182,6 +184,53 @@ inline Ring due(const Snapshot &snapshot, int64_t now, int64_t last_fired) {
   }
   return result;
 }
+
+class ActiveAlarms {
+  struct Entry {
+    std::string id;
+    int64_t occurrence;
+    uint32_t started;
+    uint8_t minutes, volume;
+  };
+  std::vector<Entry> entries_;
+
+ public:
+  bool ringing() const { return !entries_.empty(); }
+  void clear() { entries_.clear(); }
+
+  void start(const Snapshot &snapshot, int64_t occurrence, uint32_t tick, bool audible_only) {
+    for (const auto &row : snapshot.schedules) {
+      const auto volume = row.silent ? uint8_t(0) : row.volume;
+      if ((!audible_only || volume) && matches(snapshot, row, occurrence))
+        entries_.push_back({row.id, occurrence, tick, row.ring_minutes, volume});
+    }
+  }
+
+  void reconcile(const Snapshot *snapshot, bool audible_only) {
+    if (!snapshot) { clear(); return; }
+    const auto &rows = snapshot->schedules;
+    for (auto entry = entries_.begin(); entry != entries_.end();) {
+      const auto row = std::find_if(rows.begin(), rows.end(), [&](const Schedule &item) { return item.id == entry->id; });
+      if (row == rows.end() || !matches(*snapshot, *row, entry->occurrence) ||
+          (audible_only && (row->silent || !row->volume))) {
+        entry = entries_.erase(entry);
+      } else {
+        entry->volume = row->silent ? 0 : row->volume;
+        entry->minutes = row->ring_minutes;
+        ++entry;
+      }
+    }
+  }
+
+  uint8_t expire(uint32_t tick) {
+    entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [tick](const Entry &entry) {
+      return tick - entry.started >= uint32_t(entry.minutes) * 60000;
+    }), entries_.end());
+    uint8_t volume = 0;
+    for (const auto &entry : entries_) volume = std::max(volume, entry.volume);
+    return volume;
+  }
+};
 
 inline int64_t next_alarm(const Snapshot &snapshot, int64_t now) {
   const auto first_day = alarm_detail::floor_div(now + 28800, 86400);

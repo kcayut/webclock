@@ -7,7 +7,8 @@ const vm = require("node:vm");
 
 const template = fs.readFileSync(path.join(__dirname, "../templates/schedules.html"), "utf8");
 const source = fs.readFileSync(path.join(__dirname, "../static/schedules.js"), "utf8");
-assert.doesNotMatch(template, /id="(?:schedule-(?:snooze|rule|special-rule|advanced|event-time)|sound-form|enable-audio|ringing)"/);
+assert.doesNotMatch(template, /id="(?:schedule-(?:snooze|rule|special-rule|event-time)|sound-form|enable-audio|ringing)"/);
+assert.match(template, /<details id="schedule-advanced"[\s\S]*id="schedule-ring-duration"[^>]*value="10"/);
 assert.match(template, /id="schedule-repeat-mode"/);
 assert.match(template, /id="repeat-summary"/);
 assert.match(template, /id="calendar-source-error"/);
@@ -60,6 +61,7 @@ const $ = id => {
     return elements.get(id);
 };
 $("csrf-token").content = "schedules-csrf-token";
+$("schedule-ring-duration").value = $("schedule-ring-duration").defaultValue = "10";
 const soundField = $("schedule-sound");
 soundField.querySelectorAll = selector => soundField.children.filter(option => option.getAttribute(selector.slice(1, -1)) !== undefined);
 soundField.querySelector = selector => soundField.querySelectorAll(selector)[0];

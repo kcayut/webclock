@@ -6,18 +6,63 @@
     var flash = document.getElementById('alarm_flash');
     var vibration = document.getElementById('alarm_vibration');
     var volume = document.getElementById('preview-volume');
-    var voiceTone = document.getElementById('voice-tone');
-    var voicePreview = document.getElementById('preview-voice');
+    var defaultForm = document.getElementById('default-alarm-tone');
+    var defaultTone = document.getElementById('default-tone');
+    var defaultButton = defaultForm.querySelector('[type="submit"]');
+    var defaultPreview = defaultForm.querySelector('[data-preview-select]');
+    var defaultResult = document.getElementById('default-tone-result');
+    var defaultName = document.getElementById('default-tone-name');
+    var savedTone = defaultTone.value, savingTone = false;
     var toneResult = document.getElementById('tone-result');
     var stopButton = document.getElementById('stop-tone');
-    var activeTone = null, customPreview = null, repeatTimer;
+    var activeTone = null, toneFeedback = toneResult, customPreview = null, repeatTimer;
     var effectResult = document.getElementById('effects-result');
     var timer, vibrating = false;
 
     function status(node, key) {
-        node.setAttribute('data-i18n', key);
-        node.textContent = t(key);
+        if (key) node.setAttribute('data-i18n', key);
+        else node.removeAttribute('data-i18n');
+        node.textContent = key ? t(key) : '';
     }
+
+    function updateDefaultActions() {
+        defaultButton.setAttribute('aria-disabled', String(savingTone || defaultTone.value === savedTone));
+        defaultPreview.disabled = defaultTone.value === 'silent';
+    }
+
+    function showSavedTone(sound) {
+        defaultTone.value = sound;
+        if (!defaultTone.value) defaultTone.value = 'bell';
+        savedTone = defaultTone.value;
+        var option = defaultTone.options[defaultTone.selectedIndex];
+        var key = option.getAttribute('data-i18n');
+        if (key) status(defaultName, key);
+        else {
+            defaultName.removeAttribute('data-i18n');
+            defaultName.textContent = option.textContent;
+        }
+        updateDefaultActions();
+    }
+
+    defaultForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        if (savingTone || defaultTone.value === savedTone) return;
+        savingTone = true;
+        defaultTone.disabled = true;
+        updateDefaultActions();
+        postSettings({default_alarm_sound: defaultTone.value}).then(function (result) {
+            savingTone = false;
+            defaultTone.disabled = false;
+            if (result) showSavedTone(result.settings.default_alarm_sound);
+            status(defaultResult, result ? 'sounds_default_saved' : (settingsConflict ? 'settings_conflict' : 'sounds_default_error'));
+            updateDefaultActions();
+        });
+    });
+    document.addEventListener('webclock:settings-reloaded', function (event) {
+        if (activeTone && toneFeedback === defaultResult) stopTone();
+        showSavedTone(event.detail.default_alarm_sound || 'bell');
+        status(defaultResult);
+    });
 
     function endPreview() {
         clearTimeout(timer);
@@ -38,7 +83,7 @@
             activeTone = null;
         }
         stopButton.disabled = true;
-        if (message) status(toneResult, message);
+        if (message) status(toneFeedback, message);
     }
 
     volume.addEventListener('input', function () {
@@ -50,34 +95,43 @@
         if (activeTone) activeTone.focus();
         stopTone('sounds_stopped');
     });
-    voiceTone.addEventListener('change', function () {
-        if (activeTone === voicePreview) stopTone('sounds_stopped');
+    document.querySelectorAll('[data-preview-select]').forEach(function (button) {
+        var select = document.getElementById(button.getAttribute('data-preview-select'));
+        select.addEventListener('change', function () {
+            if (activeTone === button) stopTone('sounds_stopped');
+            if (select === defaultTone) {
+                status(defaultResult);
+                updateDefaultActions();
+            }
+        });
     });
     document.addEventListener('click', function (event) {
-        var button = event.target.closest('[data-preview-tone], #preview-voice');
-        if (!button) return;
-        var sound = button === voicePreview ? voiceTone.value : button.getAttribute('data-preview-tone');
+        var button = event.target.closest('[data-preview-tone], [data-preview-select]');
+        if (!button || button.disabled) return;
+        var source = button.getAttribute('data-preview-select');
+        var sound = source ? document.getElementById(source).value : button.getAttribute('data-preview-tone');
         if (activeTone === button) {
             stopTone('sounds_stopped');
             return;
         }
         stopTone();
+        toneFeedback = source === 'default-tone' ? defaultResult : toneResult;
         document.dispatchEvent(new Event('webclock:stop-trim-preview'));
-        if (sound === 'silent' || Number(volume.value) === 0) {
-            status(toneResult, 'sound_silent');
+        if (Number(volume.value) === 0) {
+            status(toneFeedback, 'sound_silent');
             return;
         }
         var audio = window.AlarmAudio;
         var custom = audio.isRingtoneId(sound);
         if (!audio.unlock(custom ? 'silent' : sound, Number(volume.value), function () { stopTone('audio_unavailable'); })) {
-            status(toneResult, custom ? 'ringtone_preview_unavailable' : 'audio_unavailable');
+            status(toneFeedback, custom ? 'ringtone_preview_unavailable' : 'audio_unavailable');
             return;
         }
         activeTone = button;
         button.setAttribute('aria-pressed', 'true');
         button.querySelector('.tone-icon').textContent = '■';
         stopButton.disabled = false;
-        status(toneResult, custom ? 'loading' : 'sounds_playing');
+        status(toneFeedback, custom ? 'loading' : 'sounds_playing');
         if (custom) {
             var preview = {};
             customPreview = preview;
@@ -88,7 +142,7 @@
                         repeatTimer = setTimeout(repeat, 350);
                     });
                     if (!played) stopTone('ringtone_preview_unavailable');
-                    else status(toneResult, 'sounds_playing');
+                    else status(toneFeedback, 'sounds_playing');
                 }
                 repeat();
             }, function () { return customPreview === preview; });

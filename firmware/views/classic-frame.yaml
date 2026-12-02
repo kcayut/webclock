@@ -43,9 +43,20 @@
     hint(Text::AdjustKeys);
     return;
   }
+  const auto &duration_editor = deskclock::ring_duration_editor;
+  if (!sounding && duration_editor.field != deskclock::RingDurationEditor::Closed) {
+    const auto &override = id(desk_ring_override);
+    const bool from_server = override.applies(id(daily_alarm));
+    it.print(x(400), y(60), id(label), ink, TextAlign::CENTER, tr(Text::AlarmDuration));
+    it.printf(x(400), y(212), id(digits), ink, TextAlign::CENTER, "%02d", from_server ? override.minutes : duration_editor.value);
+    const auto digit = duration_editor.field == deskclock::RingDurationEditor::Tens ? Text::MinuteTens : Text::MinuteOnes;
+    it.print(x(400), y(372), id(label), ink, TextAlign::CENTER, tr(from_server ? Text::SetOnServer : digit));
+    hint(from_server ? Text::BackMenu : Text::AdjustKeys);
+    return;
+  }
   if (!sounding && !edit && deskclock::menu.active()) {
     const auto &menu = deskclock::menu;
-    constexpr int rows_per_page = 4;
+    const int rows_per_page = menu.preferences() ? 4 : 5;
     const int page = menu.selected() / rows_per_page;
     const int count = menu.row_count();
     if (menu.preferences())
@@ -54,7 +65,7 @@
     else it.print(x(400), y(60), id(label), ink, TextAlign::CENTER, tr(Text::Menu));
     it.line(x(130), y(100), x(670), y(100), ink);
     for (int slot = 0, i = page * rows_per_page; slot < rows_per_page && i < count; ++slot, ++i) {
-      const int row = 146 + slot * 65;
+      const int row = 146 + slot * (menu.preferences() ? 65 : 55);
       if (i == menu.selected())
         it.print(x(205), y(row), id(label), ink, TextAlign::CENTER_LEFT, ">");
       it.print(x(245), y(row), id(label), ink, TextAlign::CENTER_LEFT, menu.row_label(i, prefs, lang).c_str());

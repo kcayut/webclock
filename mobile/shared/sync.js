@@ -6,11 +6,13 @@
         return Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]]));
     });
     const equal = (a, b) => canonical(a) === canonical(b);
-    const fields = ['name', 'time', 'rule', 'enabled', 'targets', 'skipped_occurrences'];
+    const defaultRingMinutes = 10;
+    const fields = ['name', 'time', 'rule', 'enabled', 'targets', 'skipped_occurrences', 'ring_duration_minutes'];
     const shape = schedule => ({ name: schedule.name, time: schedule.time, rule: schedule.rule || {},
         enabled: schedule.enabled !== false, targets: { device_ids: [...(schedule.targets?.device_ids || [])].sort(),
             group_ids: [...(schedule.targets?.group_ids || [])].sort() },
-        skipped_occurrences: [...(schedule.skipped_occurrences || [])] });
+        skipped_occurrences: [...(schedule.skipped_occurrences || [])],
+        ring_duration_minutes: schedule.ring_duration_minutes ?? defaultRingMinutes });
     const path = id => '/alarms/' + encodeURIComponent(id);
 
     function dateAt(time, zone, now = new Date()) {
@@ -59,7 +61,7 @@
 
     function diff(before, after) {
         return Object.fromEntries(fields.flatMap(key => {
-            const fallback = key === 'skipped_occurrences' ? [] : undefined;
+            const fallback = key === 'skipped_occurrences' ? [] : key === 'ring_duration_minutes' ? defaultRingMinutes : undefined;
             const value = after[key] ?? fallback;
             return equal(before[key] ?? fallback, value) ? [] : [[key, value]];
         }));
@@ -76,13 +78,24 @@
     function plan(remote, client) {
         if (remote.issue) return null;
         if (remote.flight) return remote.flight;
-        if (!remote.id) return remote.desired ? {
-            method: 'POST', route: '/alarms', client,
-            body: { request_id: uuid(), schedule: clone(remote.desired) }
-        } : null;
+        if (!remote.id) {
+            if (!remote.desired) return null;
+            const schedule = clone(remote.desired);
+            if (schedule.ring_duration_minutes === defaultRingMinutes) delete schedule.ring_duration_minutes;
+            return { method: 'POST', route: '/alarms', client, body: { request_id: uuid(), schedule } };
+        }
         if (!remote.desired) return { method: 'DELETE', route: path(remote.id), match: remote.revision };
         const body = diff(remote.base, remote.desired);
         return Object.keys(body).length ? { method: 'PATCH', route: path(remote.id), match: remote.revision, body } : null;
+    }
+
+    function requiresServerDuration(remote) {
+        if (remote.flight) {
+            const body = remote.flight.body;
+            return 'ring_duration_minutes' in (body?.schedule ?? body ?? {});
+        }
+        return !!remote.desired && (remote.desired.ring_duration_minutes ?? defaultRingMinutes) !==
+            (remote.base?.ring_duration_minutes ?? defaultRingMinutes);
     }
 
     function acknowledge(remote, flight, result) {
@@ -113,7 +126,8 @@
         return { ...current, desired: { ...current.base, ...changed }, issue: collision ? 'conflict' : null };
     }
 
-    const sync = { clone, uuid, dateAt, localDay, nextLocal, nextTaipei, shape, adopt, diff, plan, acknowledge, reconcile, equal };
+    const sync = { clone, uuid, dateAt, localDay, nextLocal, nextTaipei, shape, adopt, diff, plan, acknowledge, reconcile,
+        equal, defaultRingMinutes, requiresServerDuration };
     if (typeof module !== 'undefined') module.exports = sync;
     else globalThis.ClockSync = sync;
 })();

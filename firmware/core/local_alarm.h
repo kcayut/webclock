@@ -66,6 +66,22 @@ struct Editor {
 
 inline Editor editor;
 
+struct RingDurationEditor {
+  enum Field { Closed, Tens, Units } field = Closed;
+  int value = 10;
+
+  void select() {
+    if (field == Tens) value = std::clamp((value / 10 + 1) % 7 * 10 + value % 10, 1, 60);
+    else if (field == Units && value < 60) value = value / 10 * 10 + (value % 10 + 1) % 10;
+    if (!value) value = 1;
+  }
+  void confirm(uint8_t &saved) {
+    if (field == Tens) field = Units;
+    else { saved = value; field = Closed; }
+  }
+};
+inline RingDurationEditor ring_duration_editor;
+
 // Ringing uses a deliberate two-step stop: open the prompt, move from Cancel
 // to Confirm, then press OK. Cancel closes the prompt and keeps ringing.
 struct RingCancel {

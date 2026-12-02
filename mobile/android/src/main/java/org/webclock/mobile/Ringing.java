@@ -38,7 +38,7 @@ public final class Ringing extends Service {
         super.onCreate();
         current = this;
         vibrator = getSystemService(VibratorManager.class).getDefaultVibrator();
-        var channel = new NotificationChannel(CHANNEL, "鬧鐘響鈴", NotificationManager.IMPORTANCE_HIGH);
+        var channel = new NotificationChannel(CHANNEL, MobileLanguage.localized(this).getString(R.string.alarm_channel), NotificationManager.IMPORTANCE_HIGH);
         channel.setSound(null, null);
         channel.enableVibration(false);
         channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
@@ -75,9 +75,10 @@ public final class Ringing extends Service {
     }
 
     private Notification notification(String id, JSONObject alarm) {
+        var strings = MobileLanguage.localized(this);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setCategory(Notification.CATEGORY_ALARM)
-            .setContentTitle(alarm == null ? "WebClock 鬧鐘" : alarm.optString("name"))
+            .setContentTitle(MobileLanguage.alarmTitle(strings, alarm))
             .setOngoing(true);
         if (alarm == null) return builder.build();
         var show = PendingIntent.getActivity(this, 0, new Intent(this, RingActivity.class)
@@ -85,8 +86,8 @@ public final class Ringing extends Service {
                 .setData(Uri.parse("webclock://ring/show/" + id)), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         builder.setContentText(alarm.optString("time")).setContentIntent(show).setFullScreenIntent(show, true);
         if (alarm.optInt("snooze") > 0) builder.addAction(new Notification.Action.Builder(null,
-            "稍後提醒", action("snooze", id)).build());
-        return builder.addAction(new Notification.Action.Builder(null, "停止", action("stop", id)).build()).build();
+            strings.getString(R.string.snooze), action("snooze", id)).build());
+        return builder.addAction(new Notification.Action.Builder(null, strings.getString(R.string.stop), action("stop", id)).build()).build();
     }
 
     private void update() {
@@ -111,7 +112,8 @@ public final class Ringing extends Service {
                 vibrator.vibrate(VibrationEffect.createWaveform(new long[]{0, 400, 650, 400, 1250}, 0),
                     new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
             }
-            handler.postDelayed(limit, 5 * 60_000);
+            int minutes = alarm.optBoolean("timer") ? 5 : alarm.optInt("ring_duration_minutes", 10);
+            handler.postDelayed(limit, minutes * 60_000L);
         }
     }
 

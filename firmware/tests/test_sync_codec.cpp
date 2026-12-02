@@ -13,6 +13,11 @@ int main(int argc, char **argv) {
   Snapshot snapshot;
   assert(decode(source.as<JsonObjectConst>(), snapshot));
   assert(snapshot.schedules.size() == 1 && snapshot.days.size() == 1826);
+  assert(snapshot.schedules[0].ring_minutes == 10);
+  JsonDocument custom_ring(source);
+  custom_ring["schedules"]["schedules"][0]["ring_duration_minutes"] = 3;
+  Snapshot custom_snapshot;
+  assert(decode(custom_ring.as<JsonObjectConst>(), custom_snapshot) && custom_snapshot.schedules[0].ring_minutes == 3);
   int64_t monday;
   assert(parse_skip("2026-10-05T07:30:00+08:00", monday));
   assert(due(snapshot, monday, 0).due);
@@ -31,6 +36,7 @@ int main(int argc, char **argv) {
   check_bad([](JsonDocument &d) { d["schedules"]["schedules"][0]["time"] = "7:30"; });
   check_bad([](JsonDocument &d) { d["schedules"]["schedules"][0]["browser_volume"] = "50"; });
   check_bad([](JsonDocument &d) { d["schedules"]["schedules"][0]["browser_volume"] = true; });
+  check_bad([](JsonDocument &d) { d["schedules"]["schedules"][0]["ring_duration_minutes"] = 61; });
   check_bad([](JsonDocument &d) { d["schedules"]["schedules"][0]["enabled"] = 1; });
   check_bad([](JsonDocument &d) { d["schedules"]["schedules"][0]["rule"]["unexpected"] = true; });
   check_bad([](JsonDocument &d) { d["schedules"]["schedules"][0]["calendar_link"]["mode"] = "day"; });

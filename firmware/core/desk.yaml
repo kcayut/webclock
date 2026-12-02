@@ -82,11 +82,14 @@ globals:
   - {id: ui_language, type: deskclock::Language, restore_value: yes, initial_value: 'deskclock::Language::English'}
   - {id: display_options, type: deskclock::DisplayPrefs, restore_value: yes}
   - {id: alarm_value, type: int, restore_value: yes, initial_value: '420'}
+  - {id: daily_ring_minutes, type: uint8_t, restore_value: yes, initial_value: 'webclock::DEFAULT_RING_MINUTES'}
+  - {id: desk_ring_override, type: webclock::DeskRingOverride, restore_value: yes}
   - {id: daily, type: webclock::LegacyDeskAlarm, restore_value: yes}
   - {id: daily_alarm, type: webclock::DeskAlarm, restore_value: yes}
   - {id: last_minute, type: int, restore_value: yes, initial_value: '0'}
   - {id: remote_level, type: float, initial_value: '0'}
   - {id: ring_start, type: uint32_t}
+  - {id: ring_limit_ms, type: uint32_t}
   - {id: ringing, type: bool}
   - {id: dirty, type: bool, initial_value: 'true'}
 
@@ -142,7 +145,9 @@ binary_sensor:
           }
           if (deskusb::active()) return;
           auto &clock = deskclock::manual;
-          if (deskclock::editor.field != deskclock::Editor::Clock) {
+          if (deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed) {
+            if (!id(desk_ring_override).applies(id(daily_alarm))) deskclock::ring_duration_editor.select();
+          } else if (deskclock::editor.field != deskclock::Editor::Clock) {
             id(service_clock).clear_desk_save_error();
             deskclock::editor.select();
           } else if (clock.field != deskclock::ManualClock::Idle) {
@@ -188,6 +193,9 @@ binary_sensor:
             } else {
               clock.field = static_cast<deskclock::ManualClock::Field>(clock.field + 1);
             }
+          } else if (deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed) {
+            if (id(desk_ring_override).applies(id(daily_alarm))) deskclock::ring_duration_editor.field = deskclock::RingDurationEditor::Closed;
+            else deskclock::ring_duration_editor.confirm(id(daily_ring_minutes));
           } else if (deskclock::editor.field != deskclock::Editor::Clock) {
             int value = id(daily_alarm).value;
             int skip = id(daily_alarm).skip;
@@ -230,6 +238,10 @@ binary_sensor:
               case deskclock::Menu::Display:
                 deskclock::menu.open_preferences();
                 break;
+              case deskclock::Menu::AlarmDuration:
+                deskclock::ring_duration_editor = {deskclock::RingDurationEditor::Tens,
+                  std::clamp<int>(id(daily_ring_minutes), 1, 60)};
+                break;
               default:
                 break;
             }
@@ -258,6 +270,9 @@ binary_sensor:
           } else if (deskclock::manual.field != deskclock::ManualClock::Idle) {
             deskclock::manual.field = deskclock::ManualClock::Idle;
             id(dirty) = true;
+          } else if (deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed) {
+            deskclock::ring_duration_editor.field = deskclock::RingDurationEditor::Closed;
+            id(dirty) = true;
           } else if (deskclock::editor.field != deskclock::Editor::Clock) {
             id(service_clock).clear_desk_save_error();
             deskclock::editor.cancel();
@@ -277,7 +292,7 @@ interval:
     then:
       - lambda: |-
           if (id(daily_alarm).value < 0) static_cast<webclock::LegacyDeskAlarm &>(id(daily_alarm)) = id(daily);
-          if (id(service_clock).desk_tick(id(daily_alarm), id(alarm_value), id(last_minute))) id(dirty) = true;
+          if (id(service_clock).desk_tick(id(daily_alarm), id(alarm_value), id(last_minute), id(desk_ring_override))) id(dirty) = true;
           auto now = id(wall).now();
           const bool valid = now.is_valid();
           const int stamp = valid ? now.timestamp / 60 : 0;
@@ -285,12 +300,15 @@ interval:
           if (valid && deskclock::due(id(daily_alarm).value, now.hour, now.minute, now.second, stamp, id(last_minute), id(daily_alarm).skip)) {
             id(last_minute) = stamp;
             id(ring_start) = millis();
+            const auto &override = id(desk_ring_override);
+            id(ring_limit_ms) = (override.applies(id(daily_alarm)) ? override.minutes :
+              std::clamp<int>(id(daily_ring_minutes), 1, 60)) * 60000u;
             id(ringing) = true;
             deskclock::ring_cancel.reset();
             id(dirty) = true;
           }
           if (id(ringing)) {
-            if (millis() - id(ring_start) >= 60000) {
+            if (millis() - id(ring_start) >= id(ring_limit_ms)) {
               id(ringing) = false;
               deskclock::ring_cancel.reset();
               id(dirty) = true;

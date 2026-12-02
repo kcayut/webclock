@@ -402,7 +402,9 @@ class ServerApiTest(unittest.TestCase):
             self.assertEqual(data['holiday_coverage'], clock.holiday_service.coverage)
             self.assertEqual([row['id'] for row in data['alarms']], ['second', 'wake'])
             for row in data['alarms']:
-                self.assertEqual(set(row), {'occurrence_id', 'id', 'name', 'starts_at', 'sound', 'volume'})
+                self.assertEqual(set(row), {'occurrence_id', 'id', 'name', 'starts_at', 'sound', 'volume',
+                                            'ring_duration_minutes'})
+                self.assertEqual(row['ring_duration_minutes'], 10)
                 self.assertEqual(row['starts_at'], int(now.replace(second=0).timestamp() * 1000))
                 self.assertEqual(row['occurrence_id'], row['id'] + '@2026-09-23T07:30:00+08:00')
             self.assertEqual([row['sound'] for row in data['alarms']], ['melody', 'bell'])
