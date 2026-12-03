@@ -82,15 +82,16 @@ struct RingDurationEditor {
 };
 inline RingDurationEditor ring_duration_editor;
 
-// Ringing uses a deliberate two-step stop: open the prompt, move from Cancel
-// to Confirm, then press OK. Cancel closes the prompt and keeps ringing.
+// The first OK opens the prompt. The next OK stops the current ring.
 struct RingCancel {
-  enum Choice { Cancel = 0, Confirm };
   bool open = false;
-  Choice choice = Cancel;
 
-  void reset() { open = false; choice = Cancel; }
-  void toggle() { choice = choice == Cancel ? Confirm : Cancel; }
+  void reset() { open = false; }
+  bool confirm() {
+    const bool stop = open;
+    open = !open;
+    return stop;
+  }
 };
 inline RingCancel ring_cancel;
 

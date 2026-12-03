@@ -49,8 +49,8 @@ inline const char *translate(Language language, Text text) {
     case Text::Menu: return pick("Menu", "選單", "メニュー");
     case Text::AlarmRinging: return pick("Alarm ringing", "鬧鐘響鈴", "アラーム鳴動中");
     case Text::StopQuestion: return pick("Stop this alarm?", "停止這次響鈴？", "今回のアラームを止めますか？");
-    case Text::KeepRinging: return pick("Keep ringing", "繼續響鈴", "鳴らし続ける");
-    case Text::ConfirmStop: return pick("Stop alarm", "確認停止", "停止する");
+    case Text::KeepRinging: return pick("× Keep ringing", "× 繼續響鈴", "× 鳴らし続ける");
+    case Text::ConfirmStop: return pick("● Confirm stop", "● 確認停止", "● 停止する");
     case Text::StopRing: return pick("● Stop alarm", "● 停止響鈴", "● アラーム停止");
     case Text::ChooseKeys: return pick("＋ Select   ● OK   × Back", "＋ 選擇   ● 確定   × 返回", "＋ 選択   ● 決定   × 戻る");
     case Text::ChangeKeys: return pick("＋ Select   ● Change   × Back", "＋ 選擇   ● 切換   × 返回", "＋ 選択   ● 切替   × 戻る");

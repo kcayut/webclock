@@ -48,7 +48,9 @@ script:
       - while:
           condition:
             lambda: |-
-              const float level = std::max(id(ringing) ? 0.25f : 0.0f, id(service_clock).ring_volume());
-              return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
+              const bool preview = !id(ringing) && !id(service_clock).is_ringing() &&
+                                   rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview;
+              const float level = std::max((id(ringing) || preview) ? 0.25f : 0.0f, id(service_clock).ring_volume());
+              return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview);
           then:
             - delay: 20ms

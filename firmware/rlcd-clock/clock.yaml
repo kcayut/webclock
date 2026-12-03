@@ -25,7 +25,13 @@ esphome:
             deskclock::menu.environment = &id(show_environment);
             deskclock::menu.pages_enabled = true;
             deskclock::menu.tool_key = [](deskclock::Menu::Key key) {
-              return rlcd_tools::tools.key(deskclock::menu, key, esp_timer_get_time() / 1000, id(tool_prefs));
+              auto &tools = rlcd_tools::tools;
+              const bool was_preview = tools.screen == rlcd_tools::Tools::AlarmPreview;
+              const bool handled = tools.key(deskclock::menu, key, esp_timer_get_time() / 1000, id(tool_prefs));
+              // The shared Back action already refreshes the mixer.
+              if (key != deskclock::Menu::Back && was_preview != (tools.screen == rlcd_tools::Tools::AlarmPreview))
+                id(mix_audio).execute();
+              return handled;
             };
             id(service_clock).enable_calendar_week();
             id(service_clock).enable_phone_alarm_sync();
@@ -62,6 +68,9 @@ interval:
             id(ring_limit_ms) = 60000;
             id(ringing) = true;
             deskclock::ring_cancel.reset();
+          }
+          const bool preview_finished = tools.finish_preview(now, id(ringing) || id(service_clock).is_ringing());
+          if (alert != Menu::Clock || preview_finished) {
             id(mix_audio).execute();
             id(dirty) = true;
           }

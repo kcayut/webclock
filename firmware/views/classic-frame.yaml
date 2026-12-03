@@ -117,8 +117,8 @@
     if (!deskclock::ring_cancel.open) {
       button(270, 355, 260, tr(Text::StopRing), true);
     } else {
-      button(90, 355, 300, tr(Text::KeepRinging), deskclock::ring_cancel.choice == deskclock::RingCancel::Cancel);
-      button(410, 355, 300, tr(Text::ConfirmStop), deskclock::ring_cancel.choice == deskclock::RingCancel::Confirm);
+      button(90, 355, 300, tr(Text::KeepRinging), false);
+      button(410, 355, 300, tr(Text::ConfirmStop), true);
     }
   } else if (edit || prefs.alarms) {
     if (!edit && id(daily_alarm).base == -2) {

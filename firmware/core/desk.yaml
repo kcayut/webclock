@@ -136,13 +136,7 @@ binary_sensor:
     filters: [{delayed_on_off: 25ms}]
     on_press:
       - lambda: |-
-          if (id(ringing) || id(service_clock).is_ringing()) {
-            if (deskclock::ring_cancel.open) {
-              deskclock::ring_cancel.toggle();
-              id(dirty) = true;
-            }
-            return;
-          }
+          if (id(ringing) || id(service_clock).is_ringing()) return;
           if (deskusb::active()) return;
           auto &clock = deskclock::manual;
           if (deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed) {
@@ -167,17 +161,11 @@ binary_sensor:
     on_press:
       - lambda: |-
           if (id(ringing) || id(service_clock).is_ringing()) {
-            if (!deskclock::ring_cancel.open) {
-              deskclock::ring_cancel.open = true;
-              deskclock::ring_cancel.choice = deskclock::RingCancel::Cancel;
-            } else if (deskclock::ring_cancel.choice == deskclock::RingCancel::Confirm) {
+            if (deskclock::ring_cancel.confirm()) {
               id(service_clock).stop();
               id(ringing) = false;
               id(remote_level) = 0;
-              deskclock::ring_cancel.reset();
               id(mix_audio).execute();
-            } else {
-              deskclock::ring_cancel.reset();
             }
             id(dirty) = true;
             return;

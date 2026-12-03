@@ -144,14 +144,19 @@ inline const char *server_download_title(Language lang) {
   return localized(lang, "Download WebClock Server", "下載 WebClock Server", "WebClock Server 入手");
 }
 
+inline const char *test_alarm_label(Language lang) {
+  return localized(lang, "Test alarm", "試響", "アラームテスト");
+}
+
 struct Tools {
-  enum Screen { Closed, Actions, PickCity, EditDuration, GetServer };
+  enum Screen { Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview };
   Screen screen = Closed;
   Menu::Page page = Menu::World;
   uint8_t row = 0, field = 0, selected_city = 0;
   int duration_draft = 0;
   Menu::Page alert_page = Menu::Clock;
   uint32_t alert_started = 0;
+  uint64_t preview_started = 0;
   Stopwatch stopwatch;
   Countdown timer;
   Pomodoro pomodoro;
@@ -169,6 +174,12 @@ struct Tools {
     pending_alerts[0] = pending_alerts[1];
     pending_alerts[1] = Menu::Clock;
     return next;
+  }
+
+  bool finish_preview(uint64_t now, bool sounding) {
+    if (screen != AlarmPreview || (!sounding && now - preview_started < 5000)) return false;
+    screen = AlarmActions;
+    return true;
   }
 
   unsigned row_count() const {
@@ -191,8 +202,29 @@ struct Tools {
   }
 
   bool key(const Menu &menu, Menu::Key key, uint64_t now, Prefs &prefs) {
+    if (screen == AlarmPreview) {
+      if (key == Menu::Confirm || key == Menu::Back) screen = AlarmActions;
+      return true;
+    }
+    if (screen == AlarmActions) {
+      if (key == Menu::Back) screen = Closed;
+      else if (key == Menu::Select) row = 1 - row;
+      else if (row == 0) {
+        screen = Closed;
+        return false;  // The desk clock opens its existing daily alarm editor.
+      } else {
+        preview_started = now;
+        screen = AlarmPreview;
+      }
+      return true;
+    }
     if (screen == Closed) {
       if (key != Menu::Confirm) return false;
+      if (!menu.active() && menu.page == Menu::NextAlarms) {
+        screen = AlarmActions;
+        row = 0;
+        return true;
+      }
       if (menu.screen == Menu::List && menu.item == Menu::ServerDownload) {
         screen = GetServer;
         return true;

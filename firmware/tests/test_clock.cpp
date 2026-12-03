@@ -180,12 +180,12 @@ int main() {
   duration.confirm(saved_minutes); assert(saved_minutes == 2 && duration.field == RingDurationEditor::Closed);
 
   RingCancel ring;
-  assert(!ring.open && ring.choice == RingCancel::Cancel);
-  ring.open = true;
-  ring.toggle(); assert(ring.choice == RingCancel::Confirm);
-  ring.toggle(); assert(ring.choice == RingCancel::Cancel);
+  assert(!ring.confirm() && ring.open);
+  assert(ring.confirm() && !ring.open);
+  assert(!ring.confirm() && ring.open);
   ring.reset();
-  assert(!ring.open && ring.choice == RingCancel::Cancel);
+  assert(!ring.confirm() && ring.open);
+  assert(ring.confirm() && !ring.open);
 
   assert(line_width("跳過下一次 11/23 07:30") < 560);
   assert(line_width("恢復響鈴 11/23 07:30") < 560);

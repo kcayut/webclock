@@ -20,7 +20,16 @@ namespace rlcd_audio {
 
 class AlarmAudio {
  public:
-  bool update(float level, uint32_t now, esphome::speaker::Speaker &speaker, esphome::switch_::Switch &amp) {
+  bool update(float level, uint32_t now, esphome::speaker::Speaker &speaker, esphome::switch_::Switch &amp,
+              bool preview) {
+    if (active_ && preview_ && !preview && level > 0.0f) {
+      // Discard queued preview audio so the real alarm starts with its own gain and the first sample.
+      amp.turn_off();
+      speaker.stop();
+      wait_for_stop_ = true;
+      offset_ = 0;
+    }
+    preview_ = preview;
     if (level <= 0.0f) {
       if (active_) {
         if (loading_) cancel_read_.store(true);
@@ -163,6 +172,7 @@ class AlarmAudio {
   size_t offset_{0};
   uint32_t started_{0};
   bool active_{false};
+  bool preview_{false};
   bool loading_{false};
   bool locked_{false};
   bool wait_for_stop_{false};

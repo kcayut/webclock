@@ -148,4 +148,24 @@ int main() {
   assert(staggered.take_alert(false) == Menu::Pomodoro);
   assert(staggered.take_alert(true) == Menu::Clock);
   assert(staggered.take_alert(false) == Menu::Timer);
+
+  menu.close();
+  menu.page = Menu::NextAlarms;
+  assert(press(Menu::Confirm) && tools.screen == Tools::AlarmActions && tools.row == 0);
+  assert(!press(Menu::Confirm) && tools.screen == Tools::Closed);  // Open the daily alarm editor.
+  assert(press(Menu::Confirm) && press(Menu::Select) && press(Menu::Confirm));
+  assert(tools.screen == Tools::AlarmPreview && press(Menu::Select));
+  assert(!tools.finish_preview(tick + 4999, false));
+  assert(tools.finish_preview(tick + 5000, false) && tools.screen == Tools::AlarmActions);
+  assert(press(Menu::Confirm) && press(Menu::Confirm) && tools.screen == Tools::AlarmActions);
+  assert(press(Menu::Confirm) && press(Menu::Back) && tools.screen == Tools::AlarmActions);
+  assert(press(Menu::Confirm) && tools.finish_preview(tick, true) && tools.screen == Tools::AlarmActions);
+
+  assert(press(Menu::Confirm));
+  tools.timer = {};
+  tools.timer.toggle(tick, 1);
+  assert(tools.finish_timers(tick + 1000));
+  assert(tools.take_alert(false) == Menu::Timer);
+  assert(tools.finish_preview(tick + 1000, true));
+  assert(press(Menu::Back) && tools.screen == Tools::Closed && menu.page == Menu::NextAlarms);
 }

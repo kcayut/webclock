@@ -66,7 +66,10 @@
     }
     if (selected) it.filled_rectangle(12, top, 376, 48, ink);
     else it.rectangle(12, top, 376, 48, ink);
-    deskclock::draw_line(it, *id(ticker_atlas), label, 0, top + 16, selected ? paper : ink, 28, 1);
+    const int scale = tools.screen == rlcd_tools::Tools::AlarmActions ||
+                      tools.screen == rlcd_tools::Tools::AlarmPreview ? 2 : 1;
+    deskclock::draw_line(it, *id(ticker_atlas), label, 0, top + 24 - 8 * scale,
+                         selected ? paper : ink, 28, scale);
   };
   auto page_keys = [&](int y = 270) {
     it.line(12, 258, 387, 258, ink);
@@ -88,9 +91,8 @@
     else header(tr(Text::AlarmRinging));
     if (stop.open) {
       text(16, 53, tr(Text::StopQuestion));
-      option(105, tr(Text::KeepRinging), stop.choice == deskclock::RingCancel::Cancel);
-      option(167, tr(Text::ConfirmStop), stop.choice == deskclock::RingCancel::Confirm);
-      keys(Text::ChooseKeys);
+      option(132, tr(Text::ConfirmStop), true);
+      keys(Text::KeepRinging);
     } else {
       if (timer_alarm) time_face(0, 0);
       else time_face(now.is_valid() ? now.hour : -1, now.minute);
@@ -148,6 +150,20 @@
       text(16, 184, tr(editor.draft >= 1440 ? Text::AlarmOn : Text::AlarmOff));
       it.printf(16, 218, id(label), ink, TextAlign::TOP_LEFT, "%s  %s", tr(Text::Adjust), tr(fields[editor.field - 1]));
       keys(id(service_clock).desk_save_error() ? Text::AlarmNotSaved : Text::AdjustKeys);
+    }
+    return;
+  }
+
+  if (tools.screen == rlcd_tools::Tools::AlarmActions || tools.screen == rlcd_tools::Tools::AlarmPreview) {
+    header(tr(Text::Alarm));
+    if (tools.screen == rlcd_tools::Tools::AlarmPreview) {
+      tool_option(70, language("Testing alarm", "試響中", "テスト中"), false);
+      tool_option(140, language("● Stop test", "● 停止試響", "● 停止"), true);
+      keys(Text::BackMenu);
+    } else {
+      option(70, tr(Text::DailyAlarm), tools.row == 0);
+      tool_option(140, rlcd_tools::test_alarm_label(lang), tools.row == 1);
+      keys(Text::ChooseKeys);
     }
     return;
   }
