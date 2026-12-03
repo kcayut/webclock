@@ -282,8 +282,8 @@ migrate_notes(str(ROOT / 'manual_notes.json'))
 display_settings = load_display_settings(Path(SETTINGS_FILE))
 
 
-def get_local_now():
-    offset = active_settings().get('timezone_offset', 8)
+def get_local_now(settings=None):
+    offset = (active_settings() if settings is None else settings).get('timezone_offset', 8)
     tz = timezone(timedelta(hours=offset))
     return datetime.now(tz)
 
@@ -311,16 +311,20 @@ def load_notes():
 
 
 def save_note(text, due_date, display_start='', display_end='', display_mode='range', weekdays=None,
-              targets=None):
+              targets=None, *, deduplicate=False):
     with settings_lock:
         notes = load_notes()
-        new_id = 1 if not notes else max(n['id'] for n in notes) + 1
-        notes.append({'id': new_id, 'text': text, 'due_date': due_date,
-                      'display_start': display_start, 'display_end': display_end,
-                      'display_mode': display_mode, 'weekdays': weekdays or [], 'enabled': True})
+        note = dict(text=text, due_date=due_date, display_start=display_start, display_end=display_end,
+                    display_mode=display_mode, weekdays=weekdays or [], enabled=True)
         if targets is not None:
-            notes[-1].update(targets=targets)
-        save_json(notes_path(), notes)
+            note['targets'] = targets
+        if deduplicate:
+            for existing in notes:
+                if all(existing.get(key) == value for key, value in note.items()):
+                    return existing, False
+        note['id'] = max((row['id'] for row in notes), default=0) + 1
+        save_json(notes_path(), notes + [note])
+        return note, True
 
 
 def delete_note(note_id):
@@ -1630,7 +1634,7 @@ def managed_response(identity, group, notes, schedules, source_revision, payload
 def managed_display(identity):
     group, notes, schedules, source_revision = managed_content(identity)
     settings = group['effective_settings']
-    now = datetime.now(timezone(timedelta(hours=settings['timezone_offset'])))
+    now = get_local_now(settings)
     calendar_settings = load_calendar_settings()
     calendar = calendar_display_events(now, calendar_settings,
                                        group['content']['calendar_source_ids'],
@@ -1644,6 +1648,12 @@ def managed_display(identity):
     response = managed_response(identity, group, notes, schedules, source_revision, payload)
     response.vary.add('X-WebClock-Event-Kinds')
     return response
+
+
+def save_device_reminder(device_id, text, display_date):
+    note = validate_note(dict(text=text, due_date=display_date,
+                              targets=dict(group_ids=[], device_ids=[device_id])))
+    return save_note(note['text'], note['due_date'], targets=note['targets'], deduplicate=True)
 
 
 def managed_alarms(identity):
@@ -1714,7 +1724,7 @@ register_control(app, content_directory, auth_service, group_service, group_owne
                  credential_directory=lambda: Path(SETTINGS_FILE).parent)
 
 from webclock.api.mobile import register_mobile
-register_mobile(app, group_service, device_service, managed_alarm_snapshot)
+register_mobile(app, group_service, device_service, managed_alarm_snapshot, save_device_reminder, get_local_now)
 
 
 def validate_backup_content(files):

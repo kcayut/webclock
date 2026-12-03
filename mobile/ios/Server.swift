@@ -27,7 +27,7 @@ enum ClockServer {
     private static let key: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "org.webclock.mobile", kSecAttrAccount as String: "server"
     ]
-    private static let routePattern = #"^(?:/targets|/(alarms|devices|groups)(/[A-Za-z0-9_-]{1,128})?(/(alarm-sync|authorization|sync|deliveries))?(\?device_id=[A-Za-z0-9_-]{1,128}(&device_id=[A-Za-z0-9_-]{1,128}){0,9})?)$"#
+    private static let routePattern = #"^(?:/targets|/devices/[A-Za-z0-9_-]{1,128}/reminders|/(alarms|devices|groups)(/[A-Za-z0-9_-]{1,128})?(/(alarm-sync|authorization|sync|deliveries))?(\?device_id=[A-Za-z0-9_-]{1,128}(&device_id=[A-Za-z0-9_-]{1,128}){0,9})?)$"#
 
     private static func credential() throws -> Link? {
         var query = key

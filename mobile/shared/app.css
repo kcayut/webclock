@@ -21,9 +21,9 @@ body { margin: 0; background: var(--paper); overflow-wrap: anywhere; -webkit-tex
 body.ios { --paper: light-dark(#f3f5f2, #1b2321); --card: light-dark(#fff, #26302c); }
 main { min-height: 100dvh; display: flex; flex-direction: column; }
 h1, h2, h3, p { margin: 0; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button { border: 0; background: transparent; min-height: 44px; cursor: pointer; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 header { padding: 12px 18px; display: flex; align-items: end; justify-content: space-between; gap: 8px; }
 .brand { display: flex; gap: 7px; align-items: center; font-size: 0.8125rem; color: var(--muted); font-weight: 650; }
 .brand img { width: 20px; height: 20px; border-radius: 5px; }
@@ -89,7 +89,9 @@ body:not(.ios) nav [aria-current] span { background: var(--soft); }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .panel label, .field { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 9px; min-height: 46px; font-size: 0.875rem; }
 .panel label + label, .field + .field { border-top: 1px solid var(--rule); }
-input:not([type=checkbox]), select { min-width: 0; border: 1px solid var(--rule); background: var(--paper); border-radius: 8px; padding: 8px; font-size: 1rem; }
+input:not([type=checkbox]), select, textarea { min-width: 0; border: 1px solid var(--rule); background: var(--paper); border-radius: 8px; padding: 8px; font-size: 1rem; }
+.desk-reminder textarea { display: block; width: 100%; resize: vertical; }
+.desk-reminder .meta { margin-block: 8px; }
 input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; }
 .panel label input:not([type=checkbox]), .panel label select { max-width: 62%; }
 .panel label input[type=checkbox] { flex: none; }

@@ -1,6 +1,6 @@
 """Mobile credentials, optimistic edits and ordered device snapshot acknowledgements."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import tempfile
 import unittest
@@ -50,12 +50,13 @@ class MobileApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.json)
         return response.json
 
-    def join(self, group_id, collision=None):
-        invitation = self.call(f'{self.mobile}/groups/{group_id}/invite', 'POST', {}).json
+    def join(self, group_id, collision=None, *, invite_code=None):
+        if invite_code is None:
+            invite_code = self.call(f'{self.mobile}/groups/{group_id}/invite', 'POST', {}).json['code']
         headers = {'X-WebClock-Client': 'native-v1'}
         prepared = clock.app.test_client().post('/api/v2/device/token/prepare', base_url=self.base,
                                                  json={}, headers=headers).json
-        body = dict(attempt_id=prepared['attempt_id'], code=invitation['code'])
+        body = dict(attempt_id=prepared['attempt_id'], code=invite_code)
         if collision:
             with patch('webclock.services.device_access_service.uuid4',
                        side_effect=[UUID(collision), UUID('a' * 32)]) as allocator:
@@ -114,10 +115,69 @@ class MobileApiTest(unittest.TestCase):
         sign_in('owner')
         group = self.group()
         alarm, _ = self.create_alarm(group['id'])
+        own_device, _ = self.join(group['id'])
         sign_in('member')
         self.assertEqual(self.call(self.mobile + '/me').json['client']['owner_id'], member)
         self.assertEqual(self.call(f"{self.mobile}/groups/{group['id']}").status_code, 404)
         self.assertEqual(self.call(f"{self.mobile}/alarms/{alarm['schedule']['id']}").status_code, 404)
+        self.assertEqual(self.call(f'{self.mobile}/devices/{own_device}/reminders', 'POST',
+                                   {'text': 'Another owner'}).status_code, 404)
+        self.assertFalse(Path(clock.NOTES_FILE).exists())
+
+    def test_mobile_reminder_is_private_to_the_device_and_expires_at_its_midnight(self):
+        group = self.group()
+        invitation = self.call(f"{self.mobile}/groups/{group['id']}/invite", 'POST', {'capacity': 2}).json['code']
+        device_id, device_token = self.join(group['id'], invite_code=invitation)
+        _, other_token = self.join(group['id'], invite_code=invitation)
+        self.assertIs(self.call(self.mobile + '/targets').json['desk_reminders'], True)
+        device_path = f'{self.mobile}/devices/{device_id}'
+        display_path = device_path + '/display-settings'
+        version = self.call(display_path).json['revision']
+        saved = self.call(display_path, 'PATCH', dict(display_overrides={'timezone_offset': -5}, revision=version))
+        self.assertEqual(saved.status_code, 200, saved.json)
+        reminder_path = device_path + '/reminders'
+        body = {'text': '  出門記得帶雨傘  ', 'display_date': '2026-12-04'}
+        self.assertEqual(self.admin.post(reminder_path, base_url=self.base, json=body).status_code, 401)
+        self.assertEqual(self.call(reminder_path, 'POST', body, token=device_token).status_code, 401)
+
+        instant = datetime.fromisoformat('2026-12-05T04:50:00+00:00')
+
+        class ReminderClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return instant.astimezone(tz)
+
+        with patch.object(clock, 'datetime', ReminderClock):
+            self.assertEqual(self.call(reminder_path).json, {'display_date': '2026-12-04'})
+            self.assertEqual(self.call(reminder_path, 'POST', dict(body, group_id=group['id'])).status_code, 400)
+            self.assertEqual(self.call(reminder_path, 'POST', dict(body, text='  ')).status_code, 400)
+            self.assertEqual(self.call(reminder_path, 'POST', dict(body, text='a' * 1001)).status_code, 400)
+            self.assertFalse(Path(clock.NOTES_FILE).exists())
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(lambda _: self.call(reminder_path, 'POST', body), range(2)))
+            self.assertEqual(sorted(result.status_code for result in results), [200, 201])
+            note = results[0].json['reminder']
+            self.assertEqual(results[1].json['reminder'], note)
+            self.assertEqual(clock.load_notes(), [note])
+            self.assertEqual(note['due_date'], '2026-12-04')
+            self.assertEqual(note['targets'], dict(group_ids=[], device_ids=[device_id]))
+
+            target_display = '/api/v2/device/display'
+            events = self.call(target_display, token=device_token, headers={'X-WebClock-Event-Kinds': '1'}).json['events']
+            self.assertEqual(events, [dict(text='出門記得帶雨傘', time='', kind='reminder')])
+            self.assertEqual(self.call(target_display, token=other_token).json['events'], [])
+            instant += timedelta(minutes=10)
+            self.assertEqual(self.call(target_display, token=device_token).json['events'], [])
+            repeated = self.call(reminder_path, 'POST', body)
+            self.assertEqual((repeated.status_code, repeated.json['code']), (409, 'reminder_day_changed'))
+            self.assertEqual(self.call(reminder_path).json, {'display_date': '2026-12-05'})
+            self.assertEqual(clock.load_notes(), [note])
+
+        version = self.call(device_path).json['device']['revision']
+        disabled = self.call(device_path + '/authorization', 'PATCH', {'enabled': False}, match=version)
+        self.assertEqual(disabled.status_code, 200, disabled.json)
+        self.assertEqual(self.call(reminder_path, 'POST', body).status_code, 403)
+        self.assertEqual(clock.load_notes(), [note])
 
     def test_concurrent_edits_create_replay_and_stale_skip(self):
         group = self.group()

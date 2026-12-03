@@ -16,8 +16,9 @@
 <body class="management" data-management-page="admin" data-time-format="{{ time_format }}" data-initial-panel="{{ 'calendar' if error else 'display' }}">
     {% include 'management_nav.html' %}
     {% macro window_fields(values, suffix) %}
-    <fieldset>
-        <legend data-i18n="display_window">{{ translations[language].display_window }}</legend>
+    <fieldset aria-describedby="note-display-help-{{ suffix }}">
+        <legend data-i18n="note_display_window">{{ translations[language].note_display_window }}</legend>
+        <p id="note-display-help-{{ suffix }}" class="help" data-i18n="note_display_window_hint">{{ translations[language].note_display_window_hint }}</p>
         {% set mode = values.get('display_mode', 'range') %}
         <label for="display-mode-{{ suffix }}" data-i18n="display_mode">{{ translations[language].display_mode }}</label>
         <select id="display-mode-{{ suffix }}" name="display_mode" onchange="setWindowMode(this)">
@@ -54,7 +55,7 @@
                     </div>
                 </div>
                 <div class="range-picker-toolbar">
-                    <div class="range-picker-views" role="tablist" aria-label="{{ translations[language].display_window }}">
+                    <div class="range-picker-views" role="tablist" aria-label="{{ translations[language].note_display_window }}" data-i18n-aria-label="note_display_window">
                         <button type="button" role="tab" id="range-tab-year-{{ suffix }}" aria-controls="range-view-year-{{ suffix }}" data-range-view="year" aria-selected="false" data-i18n="range_year">{{ translations[language].range_year }}</button>
                         <button type="button" role="tab" id="range-tab-month-{{ suffix }}" aria-controls="range-view-month-{{ suffix }}" data-range-view="month" aria-selected="true" data-i18n="range_month">{{ translations[language].range_month }}</button>
                         <button type="button" role="tab" id="range-tab-week-{{ suffix }}" aria-controls="range-view-week-{{ suffix }}" data-range-view="week" aria-selected="false" data-i18n="range_week">{{ translations[language].range_week }}</button>
@@ -147,14 +148,14 @@
         <div class="fields">
         <div class="field">
         <label for="note-date-{{ suffix }}" data-i18n="date_optional">{{ translations[language].date_optional }}</label>
-        <input id="note-date-{{ suffix }}" type="date" name="note_date" value="{{ values.get('note_date', values.get('due_date', '')[:10]) }}">
+        <input id="note-date-{{ suffix }}" type="date" name="note_date" aria-describedby="note-event-help-{{ suffix }}" value="{{ values.get('note_date', values.get('due_date', '')[:10]) }}">
         </div>
         <div class="field">
         <label for="note-time-{{ suffix }}" data-i18n="time_optional">{{ translations[language].time_optional }}</label>
-        <input id="note-time-{{ suffix }}" type="time" name="note_time" value="{{ values.get('note_time', values.get('due_date', '')[11:]) }}">
+        <input id="note-time-{{ suffix }}" type="time" name="note_time" aria-describedby="note-event-help-{{ suffix }}" value="{{ values.get('note_time', values.get('due_date', '')[11:]) }}">
         </div>
         </div>
-        <p class="help" data-i18n="note_datetime_hint">{{ translations[language].note_datetime_hint }}</p>
+        <p id="note-event-help-{{ suffix }}" class="help" data-i18n="note_datetime_hint">{{ translations[language].note_datetime_hint }}</p>
     {% endmacro %}
     <main id="management-main" class="management-content" tabindex="-1">
     <section class="management-panel{{ ' is-current' if not error else '' }}" data-management-panel="display" aria-labelledby="display-title">

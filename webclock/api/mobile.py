@@ -8,7 +8,7 @@ from webclock.services.device_access_service import AccessError
 from webclock.services.storage import revision, storage_lock
 
 
-def register_mobile(app, access_provider, device_provider, alarm_snapshot):
+def register_mobile(app, access_provider, device_provider, alarm_snapshot, save_device_reminder, display_now):
     api = Blueprint('mobile', __name__, url_prefix='/api/v1/mobile')
 
     @api.after_request
@@ -87,7 +87,7 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot):
 
     @api.get('/targets')
     def targets():
-        return jsonify(alarm_ring_duration=True,
+        return jsonify(alarm_ring_duration=True, desk_reminders=True,
                        groups=[row for row in access_provider().list_groups(g.owner_id) if row['enabled']],
                        devices=[row for row in devices() if row.get('group_enabled') and row.get('enabled')
                                 and not row.get('rejoin_required')])
@@ -124,6 +124,26 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot):
             if not device(device_id)['reported']:
                 raise AccessError('Wait for the device to report once', 409, 'device_not_reported')
             return management_view('device_command')(device_id)
+
+    @api.route('/devices/<device_id>/reminders', methods=['GET', 'POST'])
+    def device_reminders(device_id):
+        with storage_lock:
+            client = app.extensions['webclock_control_authorize'](mobile=True)
+            owner_id = client['owner_id']
+            access = access_provider()
+            access.management_identity(owner_id, device_id)
+            settings = access.get_device_display(owner_id, device_id)['effective_settings']
+            today = display_now(settings).date().isoformat()
+            if request.method in ('GET', 'HEAD'):
+                return jsonify(display_date=today)
+            body = request.get_json()
+            if (not isinstance(body, dict) or set(body) != {'text', 'display_date'}
+                    or not isinstance(body['display_date'], str)):
+                raise ValueError('Expected reminder text and display date')
+            if body['display_date'] != today:
+                raise AccessError('Confirm the new display date before sending', 409, 'reminder_day_changed')
+            reminder, created = save_device_reminder(device_id, body['text'], today)
+        return jsonify(reminder=reminder), 201 if created else 200
 
     def device_sync(device_id):
         identity = access_provider().management_identity(g.owner_id, device_id)

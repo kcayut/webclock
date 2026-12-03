@@ -132,7 +132,8 @@ class ReminderWindowTest(unittest.TestCase):
             with patch.dict(clock.display_settings, language=language):
                 response = self.client.get('/admin')
                 self.assertEqual(response.status_code, 200)
-                self.assertIn(clock.UI_TRANSLATIONS[language]['display_window'].encode(), response.data)
+                for key in ('date_optional', 'note_datetime_hint', 'note_display_window', 'note_display_window_hint'):
+                    self.assertIn(clock.UI_TRANSLATIONS[language][key].encode(), response.data)
 
     def test_daily_windows_including_overnight(self):
         response = self.client.post('/add', data={

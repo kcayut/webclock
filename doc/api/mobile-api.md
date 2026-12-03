@@ -19,6 +19,7 @@ Server 使用同一份鬧鐘、群組和裝置資料提供 Web 管理與手機�
 | `PATCH /devices/{id}/authorization` | 移組、停用及恢復。須帶 `If-Match`。 |
 | `GET/PATCH /devices/{id}/display-settings`、`GET/PATCH /devices/{id}/content-settings` | 讀取、調整單台裝置設定。PATCH 沿用既有本文的 `revision`。 |
 | `POST /devices/{id}/sync` | 傳 `{"action":"sync"}`，以 202 回覆已排入。待確認的重複請求共用同一指令 ID。 |
+| `GET/POST /devices/{id}/reminders` | `/targets` 回傳 `desk_reminders: true` 時支援。GET 回傳裝置的 `display_date`。POST 傳 `text` 與此次送出所確認的 `display_date`。建立成功回 201，當天同一裝置已有相同的有效提醒時回 200。送出的日期已變更則回 409 `reminder_day_changed`。成功回應含 `reminder`。 |
 | `GET/POST /groups`、`GET/PATCH/DELETE /groups/{id}`、`GET /groups/{id}/members` | 群組管理和成員查詢。單筆修改及刪除須帶 `If-Match`。 |
 | `GET/POST/DELETE /groups/{id}/invite` | 查詢、建立及關閉六碼邀請。已有有效邀請時，另建回 409。關閉需帶 GET 傳回的 ETag。裝置沿用 `/api/v2/device/token/prepare` 和 `/token/join` 加入。 |
 | `GET /devices/{id}/alarm-sync`、`GET /alarms/{id}/deliveries?device_id=…` | 讀取 Server 欲下發版本與裝置回報。每筆鬧鐘可帶 1–10 個 `device_id` 查詢，刪除後仍可查原目標的取消是否套用。 |
@@ -30,6 +31,8 @@ Server 使用同一份鬧鐘、群組和裝置資料提供 Web 管理與手機�
 `If-Match` 須為帶雙引號的 `revision`，例如 `If-Match: "<revision>"`。漏帶回 428，過期回 409。Server 在同一把儲存鎖內比對並寫入。同一版本的兩次相異修改，只會接受第一筆改變內容的請求。舊管理路徑仍接受未帶版本的呼叫，能修改資料的客戶端可改帶 `If-Match` 的路徑。多執行緒共用同一個 Server 程序。部署多個寫入程序前，須先改用跨程序交易儲存。
 
 群組 ID 和已配對裝置 ID 由 Server 產生。名稱可以重複，改名、移組和停用保留 ID。撤銷後重新加入取得新 ID。Schema 2 裝置仍自行提供 ID，現有 ESP 韌體用硬體 MAC 產生。舊入口拒絕使用已配對的裝置 ID。
+
+手機提醒只接受帳號持有且授權有效的配對裝置。Server 將提醒保存到既有文字提醒清單，依目標裝置的有效顯示時區限定在當天。成功回應確認 Server 已儲存，桌鐘會透過既有顯示同步取得內容。
 
 ## 裝置同步
 

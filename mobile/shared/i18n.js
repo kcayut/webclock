@@ -1,5 +1,14 @@
 (() => {
     const messages = {
+        '送提醒': ['Send a reminder', 'リマインダーを送る'],
+        '提醒內容': ['Reminder text', 'リマインダーの内容'],
+        '送出': ['Send', '送信'],
+        '顯示到 {date} 當天結束（依桌鐘時區）。': ['Shows until the end of {date} in the clock’s time zone.', '時計のタイムゾーンで {date} の終わりまで表示します。'],
+        '桌鐘的日期已變更。要在新日期顯示，請重新開啟「送提醒」。': ['The date on the clock has changed. Open Send a reminder again to use the new date.', '時計の日付が変わりました。新しい日付に送るには「リマインダーを送る」を開き直してください。'],
+        '請輸入提醒內容。': ['Enter your reminder.', 'リマインダーの内容を入力してください。'],
+        '連不到伺服器。請連線後再送出。': ['Can’t reach the server. Reconnect and try sending again.', 'サーバーに接続できません。接続を確認して再送信してください。'],
+        '桌鐘目前無法接收提醒。請重新整理裝置清單。': ['This clock can’t receive reminders right now. Refresh the device list.', 'この時計は現在リマインダーを受信できません。デバイス一覧を更新してください。'],
+        '已送出到「{device}」，等待桌鐘同步。': ['Sent to {device}. Waiting for the clock to sync.', '「{device}」に送信しました。時計の同期を待っています。'],
         '{count} 分鐘': ['{count} min', '{count} 分'],
         '{count} 台裝置': ['Devices: {count}', 'デバイス {count} 台'],
         '{time} 響鈴': ['Alarm at {time}', '{time} に鳴ります'],
