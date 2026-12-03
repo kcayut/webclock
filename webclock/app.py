@@ -311,13 +311,15 @@ def load_notes():
 
 
 def save_note(text, due_date, display_start='', display_end='', display_mode='range', weekdays=None,
-              targets=None, *, deduplicate=False):
+              targets=None, *, display_offset_minutes=None, deduplicate=False):
     with settings_lock:
         notes = load_notes()
         note = dict(text=text, due_date=due_date, display_start=display_start, display_end=display_end,
                     display_mode=display_mode, weekdays=weekdays or [], enabled=True)
         if targets is not None:
             note['targets'] = targets
+        if display_offset_minutes is not None:
+            note['display_offset_minutes'] = display_offset_minutes
         if deduplicate:
             for existing in notes:
                 if all(existing.get(key) == value for key, value in note.items()):
@@ -345,12 +347,16 @@ def validate_targets(targets, label):
 def validate_note(note):
     if not isinstance(note, dict) or set(note) - {
         'id', 'text', 'due_date', 'display_start', 'display_end', 'display_mode', 'weekdays', 'enabled',
-        'targets'
+        'targets', 'display_offset_minutes'
     }:
         raise ValueError('Invalid reminder')
     if not isinstance(note.get('text'), str) or not 1 <= len(note['text'].strip()) <= 1000:
         raise ValueError('Invalid text')
     start, end = parse_display_window(note)
+    if 'display_offset_minutes' in note:
+        offset = note['display_offset_minutes']
+        if type(offset) is not int or not -720 <= offset <= 840:
+            raise ValueError('Invalid display timezone')
     due = note.get('due_date', '')
     if not isinstance(due, str):
         raise ValueError('Invalid date')
@@ -391,6 +397,13 @@ def note_from_form(existing=None):
     note.update(display_mode=request.form.get('display_mode', 'range'),
                 display_start=request.form.get('display_start', ''),
                 display_end=request.form.get('display_end', ''))
+    if 'display_offset_minutes' in request.form:
+        if not (note['display_start'] or note['display_end']):
+            note.pop('display_offset_minutes', None)
+        elif (existing is None or 'display_offset_minutes' in existing
+              or note['display_mode'] != existing.get('display_mode', 'range')
+              or any(note[key] != existing.get(key, '') for key in ('display_start', 'display_end'))):
+            note['display_offset_minutes'] = int(request.form['display_offset_minutes'])
     if 'note_text' in request.form:
         date = request.form.get('note_date', '')
         clock_time = request.form.get('note_time', '')
@@ -417,10 +430,22 @@ def note_from_form(existing=None):
     return note
 
 
+def note_display_zone(note, zone):
+    offset = note.get('display_offset_minutes')
+    return zone if offset is None else timezone(timedelta(minutes=offset))
+
+
+def missing_target_confirmation(note):
+    return ('display_offset_minutes' in request.form and not note.get('targets')
+            and request.form.get('confirm_no_targets') != '1')
+
+
 def note_visible(note, now):
     if not note.get('enabled', True):
         return False
     start, end = parse_display_window(note)
+    if start and 'display_offset_minutes' in note:
+        now = now.astimezone(note_display_zone(note, now.tzinfo))
     if note.get('display_mode') == 'daily':
         clock_time = now.strftime('%H:%M')
         # An overnight window belongs to the day it starts, even after midnight.
@@ -437,6 +462,8 @@ def next_note_time(note, now):
     if not note.get('enabled', True):
         return None
     start, _ = parse_display_window(note)
+    if start and 'display_offset_minutes' in note:
+        now = now.astimezone(note_display_zone(note, now.tzinfo))
     if note.get('display_mode') == 'daily':
         if not start:
             return None
@@ -600,26 +627,27 @@ def local_calendar_events(start, end, zone=None):
         try:
             due = note.get('due_date', '')
             window_start, window_end = parse_display_window(note)
+            note_zone = note_display_zone(note, zone) if window_start else zone
             windows = []
             if note.get('display_mode') == 'daily':
                 if not window_start:
                     continue
-                day = (start.astimezone(zone) - timedelta(days=1)).date()
-                while day <= end.astimezone(zone).date():
-                    begins = datetime.strptime(day.isoformat() + ' ' + window_start, '%Y-%m-%d %H:%M').replace(tzinfo=zone)
-                    finishes = datetime.strptime(day.isoformat() + ' ' + window_end, '%Y-%m-%d %H:%M').replace(tzinfo=zone)
+                day = (start.astimezone(note_zone) - timedelta(days=1)).date()
+                while day <= end.astimezone(note_zone).date():
+                    begins = datetime.strptime(day.isoformat() + ' ' + window_start, '%Y-%m-%d %H:%M').replace(tzinfo=note_zone)
+                    finishes = datetime.strptime(day.isoformat() + ' ' + window_end, '%Y-%m-%d %H:%M').replace(tzinfo=note_zone)
                     if finishes <= begins:
                         finishes += timedelta(days=1)
                     if note_visible(note, begins):
                         windows.append((begins, finishes, False))
                     day += timedelta(days=1)
             elif len(due) > 10:
-                begins = datetime.strptime(due, '%Y-%m-%d %H:%M').replace(tzinfo=zone)
+                begins = datetime.strptime(due, '%Y-%m-%d %H:%M').replace(tzinfo=note_zone)
                 if note_visible(note, begins):
                     windows.append((begins, begins, False))
             elif window_start:
-                begins = datetime.fromisoformat(window_start).replace(tzinfo=zone)
-                finishes = datetime.fromisoformat(window_end).replace(tzinfo=zone)
+                begins = datetime.fromisoformat(window_start).replace(tzinfo=note_zone)
+                finishes = datetime.fromisoformat(window_end).replace(tzinfo=note_zone)
                 windows.append((begins, finishes, False))
             elif due:
                 begins = datetime.strptime(due, '%Y-%m-%d').replace(tzinfo=zone)
@@ -938,6 +966,20 @@ def admin(error=None, editing_id=None):
     notes = load_notes()
     access = group_service(read_only=True)
     owner = getattr(g, 'owner_id', None) or auth_service().owner_id()
+    devices = access.list_devices(owner)
+    now = get_local_now(settings)
+    tomorrow = now.date() + timedelta(days=1)
+    reminder_defaults = dict(
+        note_date=now.date().isoformat(),
+        note_time=now.strftime('%H:%M'),
+        display_offset_minutes=int(now.utcoffset().total_seconds() / 60),
+        display_start=now.strftime('%Y-%m-%dT%H:%M'),
+        display_end=f'{tomorrow.isoformat()}T00:00',
+        targets=dict(group_ids=[], device_ids=[
+            row['id'] for row in devices if row.get('online') is True and row['enabled']
+            and row['group_enabled'] and not row['rejoin_required']
+        ]),
+    )
     context = template_context()
     preview_keys = ['sound_' + sound for sound in BROWSER_SOUNDS] + ['audio_unavailable']
     context['translations'] = {
@@ -951,7 +993,8 @@ def admin(error=None, editing_id=None):
         notes=notes,
         target_groups=[{key: row[key] for key in ('id', 'name', 'enabled')} for row in access.list_groups(owner)],
         target_devices=[{key: row[key] for key in ('id', 'name', 'group_id', 'group_name')}
-                        for row in access.list_devices(owner)],
+                        for row in devices],
+        reminder_defaults=reminder_defaults,
         settings=settings,
         settings_revision=settings_revision,
         error=error,
@@ -1066,9 +1109,12 @@ def add():
             note = note_from_form()
         except (ValueError, TypeError):
             return admin(error='window_error'), 400
+        if missing_target_confirmation(note):
+            return admin(error='note_confirm_no_targets'), 400
         save_note(note['text'], note['due_date'], note['display_start'], note['display_end'],
-                  note['display_mode'], note['weekdays'], note.get('targets'))
-    return redirect(url_for('admin', _anchor='calendar-title'))
+                  note['display_mode'], note['weekdays'], note.get('targets'),
+                  display_offset_minutes=note.get('display_offset_minutes'))
+    return redirect(url_for('admin', _anchor='calendar-list'))
 
 
 @app.route('/schedule/<int:id>', methods=['POST'])
@@ -1082,10 +1128,12 @@ def schedule(id):
             updated = note_from_form(note)
         except (ValueError, TypeError):
             return admin(error='window_error', editing_id=id), 400
+        if missing_target_confirmation(updated):
+            return admin(error='note_confirm_no_targets', editing_id=id), 400
         note.clear()
         note.update(updated)
         save_json(notes_path(), notes)
-    return redirect(url_for('admin', _anchor='calendar-title'))
+    return redirect(url_for('admin', _anchor='calendar-list'))
 
 
 @app.route('/toggle/<int:id>', methods=['POST'])
@@ -1097,7 +1145,7 @@ def toggle(id):
             abort(404)
         note['enabled'] = not note.get('enabled', True)
         save_json(notes_path(), notes)
-    return redirect(url_for('admin', _anchor='calendar-title'))
+    return redirect(url_for('admin', _anchor='calendar-list'))
 
 
 @app.route('/api/backup', methods=['GET', 'POST'])
@@ -1169,7 +1217,7 @@ def service_worker():
 def delete(id):
     with settings_lock:
         delete_note(id)
-    return redirect(url_for('admin', _anchor='calendar-title'))
+    return redirect(url_for('admin', _anchor='calendar-list'))
 
 
 def calendar_selected_occurrence(target, settings, zone, strict=False):

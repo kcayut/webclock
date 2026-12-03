@@ -333,6 +333,7 @@ details[open] > summary { margin-bottom: 10px; }
 .target-list { max-height: 240px; overflow-y: auto; }
 .target-summary { overflow-wrap: anywhere; }
 .note-targets { margin-top: 18px; }
+.note-target-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
 .note-target-preview .field-label { display: block; margin-bottom: 6px; font-size: 15px; font-weight: 600; }
 .note-target-preview [data-target-preview] { margin: 0; white-space: pre-line; }
 .group-calendar-node { padding: 4px 0; }

@@ -1,4 +1,4 @@
-/* Teams-like range picker for optional display windows. */
+/* Date and time picker for reminder display windows. */
 (function () {
     'use strict';
     var roots = document.querySelectorAll('[data-range-picker]');
@@ -7,10 +7,6 @@
 
     function pad(value) { return (value < 10 ? '0' : '') + value; }
     function language() { return document.documentElement.lang || 'zh-TW'; }
-    function label(key) {
-        var packs = window.I18N, pack = packs && (packs[window.currentLanguage] || packs['zh-TW']);
-        return pack && pack[key] || key;
-    }
     function dayKey(date) {
         return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
     }
@@ -44,16 +40,6 @@
     }
     function timeOf(date) { return date ? pad(date.getHours()) + ':' + pad(date.getMinutes()) : ''; }
     function formatDate(date, options) { return new Intl.DateTimeFormat(language(), options).format(date); }
-    function formatValue(date) {
-        if (!date) return '';
-        var value = valueOf(date);
-        return window.WebClockTime
-            ? window.WebClockTime.format(value, window.currentTimeFormat || '24h', language())
-            : value.replace('T', ' ');
-    }
-    function rangeText(start, end) {
-        return start && end ? formatValue(start) + ' → ' + formatValue(end) : label('range_none');
-    }
     function sameDay(left, right) { return left && right && dayKey(left) === dayKey(right); }
     var tooltip = null;
     function ensureTooltip(host) {
@@ -100,12 +86,8 @@
     }
 
     function create(root) {
-        var fieldset = root.closest('fieldset');
-        var startInput = fieldset.querySelector('input[name="display_start"]');
-        var endInput = fieldset.querySelector('input[name="display_end"]');
-        var toggle = root.querySelector('[data-range-toggle]');
-        var panel = root.querySelector('[data-range-panel]');
-        var summary = root.querySelector('[data-range-summary]');
+        var startInput = root.querySelector('input[name="display_start"]');
+        var endInput = root.querySelector('input[name="display_end"]');
         var labelNode = root.querySelector('[data-range-label]');
         var monthView = root.querySelector('[data-range-view-panel="month"]');
         var weekView = root.querySelector('[data-range-view-panel="week"]');
@@ -127,9 +109,7 @@
             startDate.value = state.start ? dayKey(state.start) : '';
             endDate.value = state.end ? dayKey(state.end) : '';
         }
-        function paintSummary() {
-            summary.textContent = state.start && state.end ? rangeText(state.start, state.end) : '';
-            summary.hidden = !(state.start && state.end);
+        function updateTooltip() {
             if (state.selecting && tooltip && !tooltip.hidden) {
                 tooltip.textContent = tooltipText(state.start, state.end, state.view);
             }
@@ -144,7 +124,6 @@
             state.start = parseValue(startInput.value);
             state.end = parseValue(endInput.value);
             if (state.start) state.cursor = startOfDay(state.start);
-            paintSummary();
             syncTimes();
             syncDates();
         }
@@ -156,7 +135,6 @@
                     input.dispatchEvent(new Event(name, {bubbles: true}));
                 });
             });
-            paintSummary();
             syncTimes();
             syncDates();
         }
@@ -345,7 +323,6 @@
             state.end = withTime(date, times.end);
             state.selecting = true;
             if (container === monthView) paintMonthSelection(); else paintYearSelection();
-            paintSummary();
             showTooltip(event);
         });
         function updateSelection(event) {
@@ -370,7 +347,7 @@
                     state.end = new Date(state.anchor.getTime() + SLOT * 60000);
                 }
                 paintWeekSelection();
-                paintSummary();
+                updateTooltip();
                 return;
             }
             var day = element && element.closest ? element.closest('[data-range-date]') : null;
@@ -386,7 +363,7 @@
                 state.end = withTime(date, times.end);
             }
             if (state.container === monthView) paintMonthSelection(); else paintYearSelection();
-            paintSummary();
+            updateTooltip();
         }
         document.addEventListener('pointermove', updateSelection);
         document.addEventListener('pointerup', finishSelection);
@@ -405,7 +382,6 @@
             state.selecting = true;
             state.container = weekView;
             paintWeekSelection();
-            paintSummary();
             showTooltip(event);
         });
         monthView.addEventListener('click', function (event) {
@@ -461,21 +437,12 @@
             hideTooltip();
             state.cursor = startOfDay(new Date());
             commit();
-            if (!panel.hidden) render();
+            if (!root.hidden) render();
         }
-        function openPanel() {
-            panel.hidden = false;
-            toggle.setAttribute('aria-expanded', 'true');
+        function refresh() {
             readInputs();
-            render();
+            if (!root.hidden) render();
         }
-        toggle.addEventListener('click', function () {
-            if (panel.hidden) openPanel();
-            else {
-                panel.hidden = true;
-                toggle.setAttribute('aria-expanded', 'false');
-            }
-        });
         function applyTimes() {
             var startMinutes = parseTime(startTime.value), endMinutes = parseTime(endTime.value);
             if (startMinutes === null || endMinutes === null) return;
@@ -516,13 +483,11 @@
         endTime.addEventListener('change', applyTimes);
         startDate.addEventListener('change', function () { applyDates('start'); });
         endDate.addEventListener('change', function () { applyDates('end'); });
-        readInputs();
-        if (!panel.hidden) render();
+        refresh();
         return {
-            refresh: function () { readInputs(); if (!panel.hidden) render(); },
-            open: openPanel,
+            refresh: refresh,
             clear: clearSelection,
-            applyLanguage: function () { paintSummary(); if (!panel.hidden) render(); }
+            applyLanguage: function () { updateTooltip(); if (!root.hidden) render(); }
         };
     }
 
@@ -535,10 +500,6 @@
         refresh: function (element) {
             var root = resolvePicker(element);
             if (root && root._rangePicker) root._rangePicker.refresh();
-        },
-        open: function (element) {
-            var root = resolvePicker(element);
-            if (root && root._rangePicker) root._rangePicker.open();
         },
         clear: function (element) {
             var root = resolvePicker(element);

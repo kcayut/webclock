@@ -1,10 +1,5 @@
-/* Teams-like display-window range picker. */
-.range-picker { margin: 12px 0 18px; }
-.range-picker-toggle { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--control-line); border-radius: 6px; background: var(--surface); color: var(--ink); font-weight: 600; text-align: left; }
-.range-picker-toggle svg { width: 22px; height: 22px; color: var(--accent); }
-.range-picker-summary { margin-left: auto; color: var(--accent); font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
-.range-picker-toggle[aria-expanded="true"] { border-color: var(--accent); background: var(--tint); }
-.range-picker-panel { margin-top: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+/* Reminder display windows. */
+.reminder-window-panel { margin: 12px 0 18px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .range-picker-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .range-picker-views { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 999px; background: var(--canvas); }
 .range-picker-views button { min-height: 34px; padding: 5px 13px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 14px; }
@@ -59,11 +54,9 @@
 .range-picker-times .field { margin-bottom: 0; }
 .range-picker-tooltip { position: fixed; z-index: 100; max-width: 260px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); box-shadow: 0 8px 22px rgba(23, 37, 43, .18); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; pointer-events: none; }
 .range-picker-tooltip[hidden] { display: none; }
-.range-picker-panel .help { margin: 8px 0 0; }
+.reminder-window-panel .help { margin: 8px 0 0; }
 @media (max-width: 760px) {
-    .range-picker-toggle { align-items: flex-start; flex-wrap: wrap; }
-    .range-picker-summary { flex-basis: 100%; margin-left: 32px; }
-    .range-picker-panel { padding: 10px; }
+    .reminder-window-panel { padding: 10px; }
     .range-picker-toolbar { align-items: stretch; }
     .range-picker-views { width: 100%; }
     .range-picker-views button { flex: 1; }

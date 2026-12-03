@@ -11,6 +11,9 @@ assert.ok(admin.indexOf('class="note-list cards"') < admin.indexOf('id="calendar
 assert.match(admin, /<details id="calendar-source-settings" class="panel calendar-source-settings" open>/);
 assert.match(admin, /data-tab-group="display"/);
 assert.match(admin, /data-tab-group="calendar"/);
+assert.deepEqual(Array.from(admin.matchAll(/id="calendar-tab-(notes|list|display|sources)"/g), match => match[1]),
+    ['notes', 'list', 'display', 'sources']);
+assert.match(admin, /id="calendar-panel-list"[\s\S]*id="calendar-current-list"/);
 assert.match(admin, /id="calendar-current-list"/);
 assert.match(admin, /data-note-targets/);
 assert.match(admin, /id="add-note-form"/);
@@ -27,8 +30,10 @@ assert.match(admin, /range-picker\.js/);
 assert.match(admin, /data-range-view="month"/);
 assert.match(admin, /data-range-date-field="start"/);
 assert.match(admin, /data-range-date-field="end"/);
-assert.match(admin, /aria-expanded="\{\{ 'true' if mode == 'range' else 'false' \}\}"/);
-assert.match(admin, /WebClockRangePicker\.open\(picker\)/);
+assert.doesNotMatch(admin, /data-range-toggle|data-range-panel/);
+assert.match(admin, /class="reminder-window-panel" data-range-picker/);
+assert.match(admin, /class="reminder-window-panel" data-daily-window/);
+assert.match(admin, /WebClockRangePicker\.refresh\(picker\)/);
 assert.match(admin, /data-i18n="range_start_date"/);
 assert.match(admin, /data-i18n="range_end_date"/);
 assert.doesNotMatch(admin, /name="announcement"|announcement_targets|data-announcement/);

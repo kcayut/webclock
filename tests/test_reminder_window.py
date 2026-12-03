@@ -29,7 +29,7 @@ class ReminderWindowTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json['events']
 
-    def test_successful_note_actions_return_to_calendar_tab(self):
+    def test_successful_note_actions_open_current_list(self):
         for method, route, data in [
             ('POST', '/add', {'note_text': 'reminder'}),
             ('POST', '/schedule/1', {'note_text': 'edited'}),
@@ -39,8 +39,32 @@ class ReminderWindowTest(unittest.TestCase):
             with self.subTest(route=route):
                 response = self.client.open(route, method=method, data=data)
                 self.assertEqual(response.status_code, 302)
-                self.assertEqual(response.headers['Location'], '/admin#calendar-title')
+                self.assertEqual(response.headers['Location'], '/admin#calendar-list')
         self.assertEqual(clock.load_notes(), [])
+
+    def test_new_form_defaults_to_the_server_time_and_available_online_devices(self):
+        device = dict(id='living-room', name='Living room', group_id='home', group_name='Home',
+                      online=True, enabled=True, group_enabled=True, rejoin_required=False)
+        devices = [device, dict(device, id='offline', online=False), dict(device, id='paused', enabled=False),
+                   dict(device, id='inactive-group', group_enabled=False), dict(device, id='unpaired', rejoin_required=True)]
+        now = datetime.fromisoformat('2026-12-31T23:35:48+08:00')
+        with patch.object(clock, 'get_local_now', return_value=now), \
+             patch.object(clock.DeviceAccessService, 'list_devices', return_value=devices):
+            page = self.client.get('/admin')
+            self.assertEqual(page.status_code, 200)
+            form = page.text.split('id="add-note-form"', 1)[1].split('</form>', 1)[0]
+            for name, value in (('note_date', '2026-12-31'), ('note_time', '23:35'),
+                                ('display_start', '2026-12-31T23:35'), ('display_end', '2027-01-01T00:00')):
+                self.assertRegex(form, rf'name="{name}"[^>]*value="{value}"')
+            self.assertRegex(form, r'name="target_device_ids" value="living-room"\s+checked')
+            self.assertNotRegex(form, r'name="target_device_ids" value="(?:offline|paused|inactive-group|unpaired)"\s+checked')
+
+            error = self.client.post('/add', data={'note_text': 'draft', 'note_date': '2026-07-09',
+                                                 'display_start': 'invalid', 'targets_present': '1'})
+            self.assertEqual(error.status_code, 400)
+            draft = error.text.split('id="add-note-form"', 1)[1].split('</form>', 1)[0]
+            self.assertRegex(draft, r'name="note_date"[^>]*value="2026-07-09"')
+            self.assertNotRegex(draft, r'name="target_device_ids" value="living-room"\s+checked')
 
     def test_retired_announcements_are_ignored(self):
         clock.save_json(self.path, [
@@ -52,6 +76,31 @@ class ReminderWindowTest(unittest.TestCase):
         self.assertNotIn('announcement_targets', self.path.read_text())
         self.assertNotIn('announcements', self.client.get('/api/status').json)
         self.assertNotIn(b'retired notice', self.client.get('/admin').data)
+
+    def test_web_form_requires_confirmation_and_anchors_the_display_window(self):
+        fields = dict(note_text='cross-zone reminder', display_offset_minutes='480', targets_present='1',
+                      display_start='2026-09-10T23:35', display_end='2026-09-11T00:00')
+        response = self.client.post('/add', data=fields)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('role="alert" data-i18n="note_confirm_no_targets"', response.text)
+        self.assertEqual(clock.load_notes(), [])
+
+        response = self.client.post('/add', data=dict(fields, confirm_no_targets='1'))
+        self.assertEqual(response.status_code, 302)
+        note, = clock.load_notes()
+        self.assertEqual(note['display_offset_minutes'], 480)
+        before = datetime.fromisoformat('2026-09-10T10:34-05:00')
+        during = datetime.fromisoformat('2026-09-10T10:35-05:00')
+        after = datetime.fromisoformat('2026-09-10T11:00-05:00')
+        self.assertEqual(clock.next_note_time(note, before), during)
+        self.assertFalse(clock.note_visible(note, before))
+        self.assertTrue(clock.note_visible(note, during))
+        self.assertFalse(clock.note_visible(note, after))
+
+        failure = self.client.post('/schedule/1', data=dict(fields, display_end=''))
+        self.assertEqual(failure.status_code, 400)
+        dialog = failure.text.split('id="edit-note-1"', 1)[1].split('</dialog>', 1)[0]
+        self.assertIn('role="alert" data-i18n="window_error"', dialog)
 
     def test_cross_day_boundaries_and_storage(self):
         response = self.client.post('/add', data={
@@ -88,6 +137,16 @@ class ReminderWindowTest(unittest.TestCase):
         self.assertEqual(len(self.visible('2026-09-10T08:00')), 2)
         self.assertEqual(self.client.post('/schedule/999', data={}).status_code, 404)
         self.assertEqual(len(clock.load_notes()), 3)
+
+    def test_editing_the_text_preserves_the_legacy_window_timezone(self):
+        start, end = '2026-09-10T09:00', '2026-09-10T10:00'
+        clock.save_note('legacy', '', start, end)
+        fields = dict(note_text='edited', display_start=start, display_end=end,
+                      display_offset_minutes='480', confirm_no_targets='1')
+        self.assertEqual(self.client.post('/schedule/1', data=fields).status_code, 302)
+        self.assertNotIn('display_offset_minutes', clock.load_notes()[0])
+        self.assertEqual(self.client.post('/schedule/1', data=dict(fields, display_end='2026-09-10T11:00')).status_code, 302)
+        self.assertEqual(clock.load_notes()[0]['display_offset_minutes'], 480)
 
     def test_invalid_windows_preserve_data_and_draft(self):
         clock.save_note('existing', '')
