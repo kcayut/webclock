@@ -42,14 +42,17 @@
     }
 
     function nextTaipei(schedule, now) {
-        const days = schedule.rule.weekdays ?? [1, 2, 3, 4, 5, 6, 7];
         const skips = new Set((schedule.skipped_occurrences || []).map(Date.parse));
+        const occurrence = day => day + 'T' + schedule.time + ':00+08:00';
+        const upcoming = iso => Date.parse(iso) > now && !skips.has(Date.parse(iso));
+        if (schedule.rule.dates?.length) return [...schedule.rule.dates].sort().map(occurrence).find(upcoming) ?? null;
+        const days = schedule.rule.weekdays ?? [1, 2, 3, 4, 5, 6, 7];
         const first = new Date(now.getTime() + 8 * 3600_000);
         first.setUTCHours(0, 0, 0, 0);
         for (let i = 0; i <= 7 * (skips.size + 1); i++) {
             const day = new Date(first.getTime() + i * 86400_000);
-            const iso = day.toISOString().slice(0, 10) + 'T' + schedule.time + ':00+08:00';
-            if (Date.parse(iso) > now && days.includes(day.getUTCDay() || 7) && !skips.has(Date.parse(iso))) return iso;
+            const iso = occurrence(day.toISOString().slice(0, 10));
+            if (days.includes(day.getUTCDay() || 7) && upcoming(iso)) return iso;
         }
         return null;
     }

@@ -23,6 +23,8 @@ Server 使用同一份鬧鐘、群組和裝置資料提供 Web 管理與手機�
 | `GET/POST/DELETE /groups/{id}/invite` | 查詢、建立及關閉六碼邀請。已有有效邀請時，另建回 409。關閉需帶 GET 傳回的 ETag。裝置沿用 `/api/v2/device/token/prepare` 和 `/token/join` 加入。 |
 | `GET /devices/{id}/alarm-sync`、`GET /alarms/{id}/deliveries?device_id=…` | 讀取 Server 欲下發版本與裝置回報。每筆鬧鐘可帶 1–10 個 `device_id` 查詢，刪除後仍可查原目標的取消是否套用。 |
 
+`GET /devices` 的 `alarm_offers` 依裝置 ID 列出 Server 最近一次提供的鬧鐘快照。`schedules` 將排程 ID 對應到 `/alarms` 的 `revision`，供 App 核對目前這筆排程。`state` 可為 `pending`、`clock_not_ready`、`applied` 或 `expired`。同版快照續期會延長有效期限，無須再寫入套用回報。Server 重啟後等待裝置重新取得快照。此欄位供顯示排程狀態，實際響鈴仍由裝置執行。
+
 `POST /alarms` 接受 `{"request_id":"stable-request-id","schedule":{…}}`。`schedule` 沿用[排程格式](server-api.md#排程寫入與回應)，建立時至少指定一個有效群組或裝置。目標和排程保存在同一筆資料，裝置同時命中群組和單台指派仍只收到一筆。回應含 `schedule.id`、`revision`、`next_occurrence`、`timezone`。同一憑證下重送同一 `request_id` 和內容會回 `replayed: true` 及原始收據。之後用單筆 GET 確認項目是否被更新或刪除。相同 ID 搭不同內容回 409。若回 409 `request_incomplete`，先核對 Server 狀態，避免改用新 ID 重建。
 
 `If-Match` 須為帶雙引號的 `revision`，例如 `If-Match: "<revision>"`。漏帶回 428，過期回 409。Server 在同一把儲存鎖內比對並寫入。同一版本的兩次相異修改，只會接受第一筆改變內容的請求。舊管理路徑仍接受未帶版本的呼叫，能修改資料的客戶端可改帶 `If-Match` 的路徑。多執行緒共用同一個 Server 程序。部署多個寫入程序前，須先改用跨程序交易儲存。

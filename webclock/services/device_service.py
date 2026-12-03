@@ -1,8 +1,10 @@
 """Persist device reports and commands until the device acknowledges them."""
 
+from collections import OrderedDict
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import re
+import time
 from uuid import uuid4
 
 from .storage import load_json, save_json, storage_lock
@@ -10,6 +12,12 @@ from .storage import load_json, save_json, storage_lock
 REPORT_FIELDS = {"firmware", "config_revision", "schedule_revision", "holiday_revision"}
 CAPABILITY_FIELDS = {"display", "audio", "notifications", "background", "calendar"}
 SYNC_ACK_TIMEOUT_SECONDS = 300
+# Managed alarm renewals are frequent. Keep the last offered snapshot in memory.
+_alarm_offers = OrderedDict()
+
+
+def _alarm_offer_key(path, owner_id, device_id, scope):
+    return path, owner_id, device_id, scope['group_id'], scope['assignment_revision']
 
 
 def _text(value, field, maximum=128):
@@ -185,6 +193,30 @@ class DeviceService:
     def alarm_ack(self, device_id):
         with storage_lock:
             return self._load().get(device_id, {}).get('alarm_sync')
+
+    def record_alarm_offer(self, identity, snapshot, schedule_revisions):
+        key = _alarm_offer_key(self.path, identity['owner_id'], identity['device_id'], identity)
+        duration = (snapshot['lease']['expires_at'] - snapshot['lease']['issued_at']) / 1000
+        _alarm_offers[key] = (snapshot['revision'], time.monotonic() + duration,
+                              schedule_revisions, snapshot['unsupported_schedule_ids'])
+        _alarm_offers.move_to_end(key)
+        if len(_alarm_offers) > 1024:
+            _alarm_offers.popitem(last=False)
+
+    def alarm_offer_status(self, owner_id, device):
+        if not (device.get('enabled') and device.get('group_enabled') and not device.get('rejoin_required')):
+            return None
+        offer = _alarm_offers.get(_alarm_offer_key(self.path, owner_id, device['id'], device))
+        if offer is None:
+            return None
+        version, expires_at, schedules, unsupported = offer
+        report = device.get('alarm_sync') or {}
+        state = 'pending'
+        if expires_at <= time.monotonic():
+            state = 'expired'
+        elif report.get('revision') == version:
+            state = 'applied' if report['clock_ready'] else 'clock_not_ready'
+        return dict(state=state, schedules=schedules, unsupported_schedule_ids=unsupported)
 
     def acknowledge_alarms(self, device_id, revision, sequence, clock_ready):
         with storage_lock:

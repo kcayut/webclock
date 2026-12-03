@@ -94,7 +94,12 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot):
 
     @api.get('/devices')
     def list_devices():
-        return jsonify(devices=devices())
+        with storage_lock:
+            rows = devices()
+            service = device_provider()
+            offers = {row['id']: offer for row in rows
+                      if (offer := service.alarm_offer_status(g.owner_id, row)) is not None}
+            return jsonify(devices=rows, alarm_offers=offers)
 
     @api.route('/devices/<device_id>', methods=['GET', 'PATCH', 'DELETE'])
     def device_item(device_id):

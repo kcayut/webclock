@@ -62,6 +62,14 @@ test('Taipei weekly preview shows the next scheduled day after a skipped date', 
     assert.equal(S.nextTaipei({ ...base, skipped_occurrences: [skipped] }, before), '2026-12-08T07:30:00+08:00');
 });
 
+test('Taipei date rules use the specified future dates across the phone day boundary', () => {
+    const rule = { dates: ['2026-12-06', '2026-12-05'] };
+    const schedule = { ...base, rule };
+    assert.equal(S.nextTaipei(schedule, new Date('2026-12-04T23:29:00Z')), '2026-12-05T07:30:00+08:00');
+    assert.equal(S.nextTaipei(schedule, new Date('2026-12-04T23:31:00Z')), '2026-12-06T07:30:00+08:00');
+    assert.equal(S.nextTaipei(schedule, new Date('2026-12-06T00:00:00Z')), null);
+});
+
 test('a queued skip is attached to its original occurrence, even after turning off is acknowledged', () => {
     const prior = S.adopt(base, 'r1');
     prior.desired.enabled = false;

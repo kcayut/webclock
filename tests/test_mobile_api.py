@@ -230,6 +230,50 @@ class MobileApiTest(unittest.TestCase):
                                     lease_token=after['lease_token']), token).status_code, 200)
         self.assertEqual(self.call(deliveries).json['deliveries'][0]['state'], 'applied')
 
+    def test_alarm_card_offers_follow_clock_readiness_renewal_and_scope(self):
+        group = self.group()
+        device, token = self.join(group['id'])
+        alarm, _ = self.create_alarm(group['id'])
+        alarm_id = alarm['schedule']['id']
+
+        def offers():
+            response = self.call(self.mobile + '/devices')
+            self.assertEqual(response.status_code, 200)
+            return response.json['alarm_offers']
+
+        with patch('webclock.services.device_service.time.monotonic', return_value=10) as tick:
+            self.call(self.sync, 'HEAD', token=token)
+            self.assertNotIn(device, offers())
+            snapshot = self.call(self.sync, token=token).json
+            self.assertEqual(offers()[device], dict(state='pending', schedules={alarm_id: alarm['revision']},
+                                                    unsupported_schedule_ids=[]))
+            report = dict(revision=snapshot['revision'], lease_token=snapshot['lease_token'],
+                          sequence=1, clock_ready=False)
+            self.assertEqual(self.call(self.sync, 'POST', report, token).status_code, 200)
+            self.assertEqual(offers()[device]['state'], 'clock_not_ready')
+            self.assertEqual(self.call(self.sync, 'POST', dict(report, sequence=2, clock_ready=True), token).status_code, 200)
+            self.assertEqual(offers()[device]['state'], 'applied')
+
+            tick.return_value = 200
+            renewal = self.call(self.sync, token=token).json
+            self.assertEqual(renewal['revision'], snapshot['revision'])
+            tick.return_value = 311
+            self.assertEqual(offers()[device]['state'], 'applied')
+            tick.return_value = 500
+            self.assertEqual(offers()[device]['state'], 'expired')
+
+            edit = self.call(f'{self.mobile}/alarms/{alarm_id}', 'PATCH', {'time': '08:30'}, match=alarm['revision'])
+            self.assertEqual(offers()[device]['schedules'][alarm_id], alarm['revision'])
+            self.call(self.sync, token=token)
+            self.assertEqual(offers()[device]['schedules'][alarm_id], edit.json['revision'])
+            self.assertEqual(offers()[device]['state'], 'pending')
+
+            row = self.call(f'{self.mobile}/devices/{device}').json['device']
+            moved = self.call(f'{self.mobile}/devices/{device}/authorization', 'PATCH',
+                              {'group_id': self.group('Other')['id']}, match=row['revision'])
+            self.assertEqual(moved.status_code, 200, moved.json)
+            self.assertNotIn(device, offers())
+
     def test_device_snapshot_keeps_supported_alarms_when_over_capacity(self):
         group = self.group()
         _, token = self.join(group['id'])

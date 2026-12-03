@@ -24,6 +24,7 @@
     let syncNotice = '';
     let phone = {};
     let delivery = {};
+    let alarmDevices = null;
     let focus = '';
     let cityQuery = null;
     let timerDraft = null;
@@ -180,11 +181,18 @@
     const outstanding = alarm => alarm.remote && !alarm.remote.issue &&
         (alarm.remote.flight || !M.equal(alarm.remote.base, alarm.remote.desired));
 
-    async function sync(force = false) {
+    async function sync(force = false, checkOffers = false) {
         if (!state || !connected() || refreshWork) return;
-        if (!force && !state.alarms.some(outstanding)) return;
+        const offersOnly = !force && !state.alarms.some(outstanding);
+        if (offersOnly && !checkOffers) return;
+        const previousNotice = syncNotice;
         refreshWork = true;
         try {
+            if (offersOnly) {
+                alarmDevices = await api('GET', '/devices');
+                syncNotice = '';
+                return;
+            }
             const targets = await api('GET', '/targets');
             const supportsDuration = targets.alarm_ring_duration === true;
             for (const id of state.alarms.filter(outstanding).map(alarm => alarm.id)) {
@@ -195,6 +203,7 @@
             const [devices, groups, alarms] = await Promise.all([
                 api('GET', '/devices'), api('GET', '/groups'), api('GET', '/alarms')
             ]);
+            alarmDevices = devices;
             await persist(next => {
                 next.cache = { targets, devices: devices.devices, groups: groups.groups, schedules: alarms.schedules };
                 for (const local of next.alarms) {
@@ -210,10 +219,14 @@
             syncNotice = !supportsDuration && state.alarms.some(alarm => outstanding(alarm) && M.requiresServerDuration(alarm.remote)) ?
                 t('請更新伺服器以同步響鈴時長。') : '';
         } catch (error) {
-            syncNotice = error.code === 'network' && screen === 'alarms' ? '' : message(error.code);
+            alarmDevices = null;
+            if (!offersOnly || error.status === 401 || error.status === 403) {
+                syncNotice = error.code === 'network' && screen === 'alarms' ? '' : message(error.code);
+            }
         } finally {
             refreshWork = false;
-            drawIfIdle();
+            if (offersOnly && previousNotice === syncNotice) updateAlarmOccurrences();
+            else drawIfIdle();
             if (flushAfterRefresh) {
                 flushAfterRefresh = false;
                 void sync();
@@ -271,6 +284,67 @@
         return { localDate, remoteAt, label, pending: !!pending };
     }
 
+    function alarmOccurrences(alarm, server, now) {
+        const time = !server && M.nextLocal(alarm, now);
+        const phoneLine = time ? '<p>' + safe([t('這支手機'), dateLabel(time), phone.items?.[alarm.id] === 'armed' &&
+            phone.permission === 'ok' ? t('已排程') : t('手機鬧鐘尚未確認')].join(' · ')) + '</p>' : '';
+        const remote = server ? alarm : alarm.remote?.desired;
+        if (!remote?.enabled) return phoneLine;
+
+        const saved = server ? alarm : state.cache.schedules.find(item => item.id === alarm.remote.id);
+        const id = server ? alarm.id : alarm.remote.id;
+        const version = server ? alarm.revision : alarm.remote.revision;
+        const waiting = !server && (alarm.remote.issue || outstanding(alarm));
+        const offers = connected() ? alarmDevices?.alarm_offers : null;
+        const advanced = isAdvanced(saved) || (!server && alarm.advanced);
+        const at = advanced ? (!waiting && Date.parse(saved?.next_occurrence) > now ? saved.next_occurrence : null)
+            : M.nextTaipei(remote, now);
+        const when = at ? t('{time}（臺北時間）', { time: dateLabel(at, 'Asia/Taipei') }) : t('目前沒有下一次裝置排程');
+        const target = remote.targets || {};
+        const devices = (alarmDevices?.devices ?? state.cache.devices).filter(device =>
+            target.device_ids?.includes(device.id) || target.group_ids?.includes(device.group_id) ||
+            (!hasTargets(target) && Object.hasOwn(offers?.[device.id]?.schedules ?? {}, id)));
+        const quiet = saved && saved.revision === version && (saved.browser_sound === 'silent' || saved.browser_volume === 0);
+        const statuses = devices.map(device => {
+            const offer = offers?.[device.id];
+            let status = '裝置狀態未確認';
+            if (!connected()) status = '伺服器連結已暫停';
+            else if (waiting) status = alarm.remote.issue ? '裝置狀態未確認' : '等待伺服器同步';
+            else if (!alarmDevices) status = '裝置狀態未確認';
+            else if (!device.enabled || !device.group_enabled || device.rejoin_required) status = '裝置目前無法接收排程';
+            else if (offer?.schedules[id] === version && version) {
+                status = offer.unsupported_schedule_ids.includes(id) ? '裝置不支援此排程' : ({
+                    pending: '等待裝置同步', clock_not_ready: '裝置時間尚未校準',
+                    applied: quiet ? '已套用 · 靜音' : '裝置已回報套用', expired: '排程已失效，等待重連'
+                })[offer.state] || status;
+            } else if (offers && (offer || !device.alarm_sync)) status = '等待裝置同步';
+            return (device.name || device.id) + ' · ' + t(status);
+        });
+        for (const id of target.device_ids ?? []) {
+            if (!devices.some(device => device.id === id)) statuses.push(nameFor('devices', id) + ' · ' + t('裝置狀態未確認'));
+        }
+        for (const id of target.group_ids ?? []) {
+            if (!devices.some(device => device.group_id === id)) statuses.push(nameFor('groups', id) + ' · ' + t('群組裝置未確認'));
+        }
+        if (!statuses.length) statuses.push(t('依群組與網頁設定'));
+        return phoneLine + '<p>' + safe(t('下次裝置排程') + ' · ' + when) + '</p><ul>' +
+            statuses.map(status => '<li>' + safe(status) + '</li>').join('') + '</ul>';
+    }
+
+    function updateAlarmOccurrences() {
+        if (busy || editor || screen !== 'alarms') return;
+        const now = new Date();
+        const remoteRows = serverRows();
+        for (const node of app.querySelectorAll('[data-alarm-occurrences]')) {
+            const ref = node.dataset.alarmOccurrences;
+            const server = ref.startsWith('server:');
+            const alarm = server ? remoteRows.find(item => item.id === ref.slice(7)) : row(ref);
+            if (!alarm) continue;
+            const html = alarmOccurrences(alarm, server, now);
+            if (html !== node.innerHTML) node.innerHTML = html;
+        }
+    }
+
     function alarmCard(alarm, server = false) {
         const ref = (server ? 'server:' : '') + alarm.id;
         const now = new Date();
@@ -278,7 +352,8 @@
         const skips = server ? alarm.skipped_occurrences : alarm.remote?.desired?.skipped_occurrences;
         const plan = !active || alarm.skipDate || skips?.length ? skipPlan(alarm, server, now) : null;
         const skipped = active && plan?.pending;
-        const labels = server ? [t('伺服器'), ...labelTargets(alarm.targets)]
+        const showsDestinations = server ? alarm.enabled : alarm.remote?.desired?.enabled || (active && alarm.phone);
+        const labels = showsDestinations ? [] : server ? [t('伺服器'), ...labelTargets(alarm.targets)]
             : [alarm.phone ? t('這支手機') : '', ...labelTargets(alarm.remote?.desired?.targets)].filter(Boolean);
         const when = server ? dayLabel(alarm.rule || {}) : alarm.days.length
             ? dayLabel({ weekdays: alarm.days }) : active ? t('一次') : (alarm.enabled ? t('已結束') : t('一次'));
@@ -287,7 +362,7 @@
         const phoneIssue = !server && alarm.phone && (phoneStatus === 'cancel_failed' ||
             (active && (phoneStatus === 'failed' || phone.permission === 'failed')));
         if (phoneIssue) states.push(t('手機鬧鐘尚未更新'));
-        if (!server && alarm.remote) {
+        if (!server && alarm.remote && (alarm.remote.issue || !alarm.remote.desired?.enabled)) {
             const remoteTime = alarm.remote.desired?.time;
             states.push((remoteTime && alarm.time !== remoteTime ? t('裝置') + ' ' + remoteTime + ' · ' : '') + remoteStatus(alarm.remote));
         }
@@ -301,7 +376,10 @@
             '</time><span class="meta"><strong>' + safe(alarmName(alarm)) + '</strong> · ' + safe([when, ...labels].join(' · ')) +
             '</span></button><label class="switch"><input type="checkbox" role="switch" data-toggle="' + safe(ref) +
             '" aria-label="' + safe(alarmName(alarm)) + '"' + checked(active && !skipped) + '><span aria-hidden="true"></span></label>' +
-            skip + (states.length ? '<p class="sync">' + safe(states.join(' · ')) + '</p>' : '') + '</article>';
+            skip + '<div class="alarm-occurrences" data-alarm-occurrences="' + safe(ref) + '"' +
+            ((server ? alarm.enabled : alarm.remote?.desired?.enabled) ? ' data-remote-occurrence' : '') + '>' +
+            alarmOccurrences(alarm, server, now) + '</div>' +
+            (states.length ? '<p class="sync">' + safe(states.join(' · ')) + '</p>' : '') + '</article>';
     }
 
     function alarmsView() {
@@ -946,6 +1024,7 @@
                 next.alarms = next.alarms.filter(item => item.phone).map(item => ({ ...item, remote: null }));
             });
             delivery = {};
+            alarmDevices = null;
             tool = null;
         }
         else if (task === 'show-link' || task === 'rename' || task === 'new-group') tool = task;
@@ -1014,6 +1093,7 @@
             editDraft(form);
             await keepAlarm(editor.alarm, editor.original);
             editor = null;
+            if (refreshWork) flushAfterRefresh = true;
             void sync();
         } else if (kind === 'link') {
             if (refreshWork) throw new Error(t('正在同步，請稍後重新連結。'));
@@ -1208,7 +1288,8 @@
     // shortcut: retry while open and when foregrounded, adopt native background transfers if closed-app uploads are required.
     setInterval(() => {
         if (busy || document.hidden) return;
-        void sync();
+        void sync(false, screen === 'alarms' && !editor && !!app.querySelector('[data-remote-occurrence]'));
+        updateAlarmOccurrences();
         if (screen === 'alarms' && app.querySelector('.alarm-skip') && !app.contains(document.activeElement)) drawIfIdle();
     }, 15000);
     document.addEventListener('visibilitychange', () => {

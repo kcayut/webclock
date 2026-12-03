@@ -1653,12 +1653,14 @@ def managed_alarms(identity):
     return managed_response(identity, group, notes, schedules, source_revision, payload)
 
 
-def managed_alarm_snapshot(identity):
+def managed_alarm_snapshot(identity, *, schedule_revisions=None):
     _, _, rows, _ = managed_content(identity)
     schedules, unsupported = [], []
     bytes_left = 128 * 1024  # Device HTTP buffer also carries revisions, receipts and unsupported IDs.
     fields = ('id', 'name', 'time', 'rule', 'enabled', 'skipped_occurrences', 'browser_sound', 'browser_volume')
     for row in sorted(rows, key=lambda item: (not item['enabled'], item['id'])):
+        if schedule_revisions is not None:
+            schedule_revisions[row['id']] = revision(row)
         if (row.get('calendar_link') or row['skip_holidays'] or row.get('custom_sound')
                 or set(row['rule']) - {'weekdays', 'dates'}):
             unsupported.append(row['id'])

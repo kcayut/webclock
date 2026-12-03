@@ -1,10 +1,10 @@
 services:
   webclock:
-    image: ghcr.io/kcayut/webclock:${WEBCLOCK_VERSION:-1.8.4}
+    image: ghcr.io/kcayut/webclock:${WEBCLOCK_VERSION:-1.8.5}
     build:
       context: .
       args:
-        BUILD_VERSION: ${WEBCLOCK_VERSION:-1.8.4}
+        BUILD_VERSION: ${WEBCLOCK_VERSION:-1.8.5}
     container_name: webclock
     restart: always
     ports:

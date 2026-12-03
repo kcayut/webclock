@@ -232,11 +232,14 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             identity = access_provider().authenticate(g.device_token, owner())
             device_id = identity['device_id']
             devices = device_provider()
-            snapshot = alarm_snapshot_provider(identity)
+            schedule_revisions = {} if request.method == 'GET' else None
+            snapshot = alarm_snapshot_provider(identity, schedule_revisions=schedule_revisions)
             if request.method in ('GET', 'HEAD'):
                 lease = alarm_lease_token(snapshot['revision'], snapshot['lease']['expires_at'])
-                return jsonify(dict(snapshot, lease_token=lease, report=devices.alarm_ack(device_id))), \
-                    200, {'Cache-Control': 'no-store'}
+                response = jsonify(dict(snapshot, lease_token=lease, report=devices.alarm_ack(device_id)))
+                if schedule_revisions is not None:
+                    devices.record_alarm_offer(identity, snapshot, schedule_revisions)
+                return response, 200, {'Cache-Control': 'no-store'}
             fields = ('revision', 'sequence', 'clock_ready', 'lease_token')
             value = body(fields, fields)
             if (type(value['sequence']) is not int or not 1 <= value['sequence'] <= 2**53 - 1
