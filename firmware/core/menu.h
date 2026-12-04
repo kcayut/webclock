@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui_language.h"
+#include <bit>
 #include <cstdint>
 #include <string>
 
@@ -8,21 +9,41 @@ namespace deskclock {
 // Stored in ESPHome preferences on each desk clock.
 struct DisplayPrefs {
   enum TimeStyle : uint8_t { H24, H12, HideTime };
-  enum DateStyle : uint8_t { Full, Short, HideDate };
+  enum DateStyle : uint8_t { Full, Short, HideDate, FullWithWeekday, YearDate, DateOnly, WeekdayOnly };
   TimeStyle time_style = H24;
   DateStyle date_style = Full;
   bool alarms = true, reminders = true, calendar = true, battery = true;
 
   int hour(int h) const { return time_style == H12 ? (h + 11) % 12 + 1 : h; }
   const char *date_pattern() const { return date_style == Short ? "%m / %d" : "%Y / %m / %d"; }
+
+  bool rlcd_show_date() const { return date_style != HideDate && date_style != WeekdayOnly; }
+  bool rlcd_show_year() const { return date_style == FullWithWeekday || date_style == YearDate; }
+  bool rlcd_show_weekday() const { return date_style != HideDate && date_style != YearDate && date_style != DateOnly; }
+  void cycle_rlcd_date() {
+    switch (date_style) {
+      case Full:
+      case Short: date_style = DateOnly; break;
+      case DateOnly: date_style = FullWithWeekday; break;
+      case FullWithWeekday: date_style = YearDate; break;
+      case YearDate: date_style = WeekdayOnly; break;
+      case WeekdayOnly: date_style = HideDate; break;
+      default: date_style = Short; break;
+    }
+  }
 };
 
 struct Menu {
-  enum Item { Time, Alarm, Usb, Display, AlarmDuration, WorldTool, StopwatchTool, TimerTool, ServerDownload, Count };
+  enum Item {
+    Time, Alarm, Usb, Display, AlarmDuration, PhonePair, StatusBar, Connection, PageVisibility, LanguageSelection, Count
+  };
   enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
+  // Page values are also the bit positions in the saved visibility mask.
   enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings, PageCount };
+  static_assert(PageCount <= 8);
+  static constexpr uint8_t all_pages = (1u << PageCount) - 1;
   enum Key { Select, Confirm, Back };
-  enum Option { UiLanguage, TimeFormat, DateFormat, AlarmStatus, Reminders, Calendar, Battery, Environment, OptionCount };
+  enum Option { UiLanguage, TimeFormat, DateFormat, AlarmStatus, Reminders, Calendar, Battery };
 
   Screen screen = Home;
   Item item = Time;
@@ -31,64 +52,103 @@ struct Menu {
   bool pages_enabled = false;
   bool (*tool_key)(Key) = nullptr;
   Screen preferences_parent = List;
-  // The RLCD owns the existing persisted sensor preference.
-  bool *environment = nullptr;
+  static constexpr Item rlcd_items[] = {StatusBar, PageVisibility, LanguageSelection, Connection};
+  static constexpr Option rlcd_options[] = {TimeFormat, DateFormat};
 
   bool active() const { return screen != Home; }
   bool handle_tool(Key key) const { return tool_key && tool_key(key); }
-  bool page_by(int step) {
-    if (!pages_enabled) return false;
-    page = static_cast<Page>((page + step + PageCount) % PageCount);
+  uint8_t visible_pages() const { return visible_pages_; }
+  int visible_page_count() const { return std::popcount(visible_pages_); }
+  bool page_visible(Page target) const { return (visible_pages_ & (1u << target)) != 0; }
+  void restore_visible_pages(uint8_t mask) {
+    visible_pages_ = (mask | (1u << Settings)) & all_pages;
+    if (!page_visible(page)) page_by(1);
+  }
+  void set_page_visible(Page target, bool visible) {
+    const auto bit = 1u << target;
+    restore_visible_pages(visible ? visible_pages_ | bit : visible_pages_ & ~bit);
+  }
+  bool page_by(int direction) {
+    if (!pages_enabled || direction == 0) return false;
+    auto next = page;
+    do {
+      next = static_cast<Page>((next + (direction > 0 ? 1 : -1) + PageCount) % PageCount);
+      if (next == page) return false;
+    } while (!page_visible(next));
+    page = next;
     return true;
   }
   bool preferences() const { return screen == Preferences || screen == CalendarPreferences; }
   int row_count() const {
     if (screen == ClockList || screen == CalendarPreferences) return 2;
-    if (preferences()) return environment ? int(OptionCount) : int(Battery);
-    return pages_enabled ? int(Count) : int(WorldTool);
+    if (preferences()) return pages_enabled ? int(sizeof(rlcd_options) / sizeof(*rlcd_options)) : int(Battery);
+    return pages_enabled ? int(sizeof(rlcd_items) / sizeof(*rlcd_items)) : int(PhonePair) + 1;
+  }
+  Item list_item(int row) const {
+    if (screen == ClockList) return row ? Display : Time;
+    return pages_enabled ? rlcd_items[row] : static_cast<Item>(row);
+  }
+  Option preference(int row) const {
+    if (screen == CalendarPreferences) return static_cast<Option>(Reminders + row);
+    return pages_enabled ? rlcd_options[row] : static_cast<Option>(row);
   }
   int selected() const {
     if (screen == ClockList) return item == Display;
     if (screen == CalendarPreferences) return option - Reminders;
-    return preferences() ? int(option) : int(item);
+    for (int row = 0; row < row_count(); ++row) {
+      if (preferences() ? preference(row) == option : list_item(row) == item) return row;
+    }
+    return 0;
   }
-  void open() { screen = List; item = Time; }
+  void open() { screen = List; item = list_item(0); }
   void open_page() {
     if (pages_enabled && page == Clock) { screen = ClockList; item = Time; }
     else if (pages_enabled && page == Week) { screen = CalendarPreferences; option = Calendar; }
     else open();
   }
-  void open_preferences() { preferences_parent = screen; screen = Preferences; option = UiLanguage; }
+  void open_preferences() { preferences_parent = screen; screen = Preferences; option = preference(0); }
   void next() {
     int row = (selected() + 1) % row_count();
-    if (screen == ClockList) item = row ? Display : Time;
-    else if (screen == CalendarPreferences) option = static_cast<Option>(Reminders + row);
-    else if (preferences()) option = static_cast<Option>(row);
-    else item = static_cast<Item>(row);
+    if (preferences()) option = preference(row);
+    else item = list_item(row);
   }
   void back() { screen = screen == Preferences ? preferences_parent : Home; }
   void close() { screen = Home; }
 
   std::string row_label(int row, const DisplayPrefs &p, Language language) const {
-    static constexpr Text items[] = {Text::SetTime, Text::DailyAlarm, Text::UsbPair, Text::Display, Text::AlarmDuration};
+    static constexpr Text items[] = {Text::SetTime, Text::DailyAlarm, Text::UsbPair, Text::Display, Text::AlarmDuration, Text::PhonePair};
     if (!preferences()) {
-      if (screen == ClockList && row == 1) row = Display;
-      return row < WorldTool ? translate(language, items[row]) : "";
+      const auto entry = list_item(row);
+      return entry <= PhonePair ? translate(language, items[entry]) : "";
     }
-    if (screen == CalendarPreferences) row += Reminders;
+    row = preference(row);
     static constexpr Text options[] = {Text::Language, Text::Time, Text::Date, Text::AlarmStatus,
-                                       Text::Reminders, Text::Calendar, Text::Battery, Text::Environment};
+                                       Text::Reminders, Text::Calendar, Text::Battery};
     std::string label = std::string(translate(language, options[row])) + "  ";
     if (row == UiLanguage) return label + language_name(language);
     Text value = Text::Hidden;
     switch (row) {
       case TimeFormat: value = p.time_style == DisplayPrefs::H24 ? Text::Hours24 : p.time_style == DisplayPrefs::H12 ? Text::Hours12 : Text::Hidden; break;
-      case DateFormat: value = p.date_style == DisplayPrefs::Full ? Text::FullDate : p.date_style == DisplayPrefs::Short ? Text::ShortDate : Text::Hidden; break;
+      case DateFormat:
+        if (pages_enabled) {
+          if (!p.rlcd_show_date() && p.rlcd_show_weekday()) return label + translate(language, Text::Weekday);
+          if (p.rlcd_show_date())
+            label += p.rlcd_show_year() ? (language == Language::English ? "Y/M/D" : "年/月/日") :
+                                         (language == Language::English ? "M/D" : "月/日");
+          else label += translate(language, Text::Hidden);
+          if (p.rlcd_show_date() && p.rlcd_show_weekday()) {
+            label += " + ";
+            label += translate(language, Text::Weekday);
+          }
+          return label;
+        }
+        value = p.date_style == DisplayPrefs::HideDate ? Text::Hidden :
+            p.date_style == DisplayPrefs::Short ? Text::ShortDate : Text::FullDate;
+        break;
       case AlarmStatus: value = p.alarms ? Text::Shown : Text::Hidden; break;
       case Reminders: value = p.reminders ? Text::Shown : Text::Hidden; break;
       case Calendar: value = p.calendar ? Text::Shown : Text::Hidden; break;
       case Battery: value = p.battery ? Text::Shown : Text::Hidden; break;
-      case Environment: value = *environment ? Text::Shown : Text::Hidden; break;
     }
     return label + translate(language, value);
   }
@@ -97,15 +157,19 @@ struct Menu {
     switch (option) {
       case UiLanguage: language = next_language(language); break;
       case TimeFormat: p.time_style = static_cast<DisplayPrefs::TimeStyle>((p.time_style + 1) % 3); break;
-      case DateFormat: p.date_style = static_cast<DisplayPrefs::DateStyle>((p.date_style + 1) % 3); break;
+      case DateFormat:
+        if (pages_enabled) p.cycle_rlcd_date();
+        else p.date_style = static_cast<DisplayPrefs::DateStyle>((p.date_style + 1) % 3);
+        break;
       case AlarmStatus: p.alarms = !p.alarms; break;
       case Reminders: p.reminders = !p.reminders; break;
       case Calendar: p.calendar = !p.calendar; break;
       case Battery: p.battery = !p.battery; break;
-      case Environment: *environment = !*environment; break;
-      case OptionCount: break;
     }
   }
+
+ private:
+  uint8_t visible_pages_ = all_pages;
 };
 
 inline Menu menu;

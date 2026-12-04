@@ -4,6 +4,8 @@
 #include "alarm_core.h"
 #ifdef USE_WEBCLOCK_DESK
 #include "desk_sync.h"
+#include "phone_pairing.h"
+#include <atomic>
 #endif
 #include "esphome/core/component.h"
 #include "esphome/components/time/real_time_clock.h"
@@ -42,7 +44,10 @@ class WebClock : public Component {
     api_token_.clear();
     set_desk_tokens(control, display);
     usb_desk_only_ = true;
+    if (control.empty() && !display.empty()) phone_alarm_sync_ = true;
   }
+  void start_phone_pairing(PhonePairing pairing);
+  PhonePairState phone_pair_state() const { return phone_pair_state_.load(); }
   bool desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, DeskRingOverride &ring_override);
   bool save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit kind);
   bool desk_save_error() const { return desk_save_error_; }
@@ -50,20 +55,30 @@ class WebClock : public Component {
   const std::string &ticker() const { return ticker_.all; }
   const std::string &ticker(bool reminders, bool calendar) const { return ticker_.line(reminders, calendar); }
   const DeskTicker &desk_content() const { return ticker_; }
-  void enable_calendar_week() { calendar_week_ = true; }
+  uint32_t reminder_revision() const { return reminder_revision_; }
+  void enable_rlcd_display() { rlcd_display_ = true; }
+  void set_desk_time_handler(void (*handler)(int64_t, uint32_t)) { desk_time_handler_ = handler; }
   void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
   bool has_phone_alarms() const {
     return phone_alarm_sync_ && !display_token_.empty() && server_url_.starts_with("https://");
   }
   bool phone_alarms_ready() const { return phone_alarms_ready_; }
-  int64_t next_phone_alarm(int64_t now) const {
-    return phone_alarms_ready_ && snapshot_ ? next_alarm(*snapshot_, now) : 0;
+  int64_t next_phone_alarm(int64_t now, bool audible_only = true) const {
+    return phone_alarms_ready_ && snapshot_ ? next_alarm(*snapshot_, now, audible_only) : 0;
   }
 #endif
  protected:
 #ifdef USE_WEBCLOCK_DESK
   bool usb_desk_only_{false};
-  struct TickerUpdate { DeskTicker *content; uint32_t deadline; };
+  static void phone_pair_entry_(void *arg);
+  PhonePairState pair_phone_(const PhonePairing &pairing);
+  std::atomic<PhonePairState> phone_pair_state_{PhonePairState::Idle};
+  PhonePairing phone_pairing_;
+  struct TickerUpdate {
+    DeskTicker *content;
+    uint32_t deadline, received_at;
+    int64_t server_time;
+  };
   void sync_desk_();
   bool sync_phone_alarms_(bool &reported);
   void report_phone_status_(std::string &pending_sync, bool synced, bool &named);
@@ -75,7 +90,9 @@ class WebClock : public Component {
   DeskTicker ticker_;
   uint64_t binding_{0};
   uint32_t mirror_generation_{0}, ticker_deadline_{0};
-  bool phone_alarm_sync_{false}, phone_alarms_ready_{false}, alarm_page_dirty_{false}, calendar_week_{false};
+  bool phone_alarm_sync_{false}, phone_alarms_ready_{false}, alarm_page_dirty_{false}, rlcd_display_{false};
+  uint32_t reminder_revision_{0};
+  void (*desk_time_handler_)(int64_t, uint32_t) = nullptr;
   QueueHandle_t desk_out_{nullptr}, desk_in_{nullptr}, ticker_in_{nullptr};
 #endif
   // Network/JSON work stays on a worker; only the ESPHome loop touches output/display.

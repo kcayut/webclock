@@ -206,6 +206,56 @@ class MobileApiTest(unittest.TestCase):
         self.assertEqual(self.call(self.mobile + '/alarms', 'POST', body).status_code, 200)
         self.assertEqual(self.call(path).status_code, 404)
 
+    def test_phone_pairing_checks_the_selected_group_before_using_a_seat(self):
+        room, other = self.group(), self.group('Other')
+        self.assertIs(self.call(self.mobile + '/targets').json['desk_pairing'], True)
+        invite_path = f"{self.mobile}/groups/{room['id']}/invite"
+        created = self.call(invite_path, 'POST', {'capacity': 1})
+        self.assertEqual(created.status_code, 201)
+        invitation = created.json
+        before = self.call(invite_path)
+        self.assertEqual(before.headers['ETag'], f'"{before.json["revision"]}"')
+        self.assertNotIn('code', before.json['invite'])
+        headers = {'X-WebClock-Client': 'native-v1'}
+        prepared = clock.app.test_client().post('/api/v2/device/token/prepare', base_url=self.base,
+                                                 json={}, headers=headers).json
+        path = '/api/v2/device/token/join'
+        data = dict(attempt_id=prepared['attempt_id'], code=invitation['code'], group_id=room['id'])
+        token = prepared['token']
+        identity_path = '/api/v2/device/identity'
+        pending = self.call(identity_path, token=token)
+        self.assertEqual((pending.status_code, pending.json['code']), (401, 'device_authentication_required'))
+        self.assertEqual(self.call('/api/v2/device/display', token=token).status_code, 401)
+        rejected = self.call(path, 'POST', dict(data, group_id=other['id']), token, headers=headers)
+        self.assertEqual(rejected.json['code'], 'invalid_invitation')
+        self.assertEqual(self.call(invite_path).json['invite']['remaining'], 1)
+        self.assertEqual(self.call(self.mobile + '/devices').json['devices'], [])
+
+        joined = self.call(path, 'POST', data, token, headers=headers)
+        self.assertEqual(joined.status_code, 201, joined.json)
+        device_id = joined.json['identity']['device_id']
+        again = self.call(path, 'POST', data, token, headers=headers)
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json['identity']['device_id'], device_id)
+        self.assertEqual(self.call(invite_path).json['invite']['used'], 1)
+
+        device_path = f'{self.mobile}/devices/{device_id}'
+        device = self.call(device_path).json['device']
+        moved = self.call(device_path + '/authorization', 'PATCH', {'group_id': other['id']}, match=device['revision'])
+        self.assertEqual(moved.status_code, 200, moved.json)
+        replay = self.call(path, 'POST', data, token, headers=headers)
+        self.assertEqual(replay.json['code'], 'pairing_group_changed')
+        group_path = f"{self.mobile}/groups/{room['id']}"
+        revision = self.call(group_path).json['revision']
+        self.assertEqual(self.call(group_path, 'DELETE', match=revision).status_code, 200)
+        recovered = self.call(identity_path, token=token).json['identity']
+        self.assertEqual((recovered['device_id'], recovered['group_id']), (device_id, other['id']))
+        self.assertEqual(self.call('/api/v2/device/token/leave', 'POST', {}, token, headers=headers).status_code, 200)
+        gone = self.call(identity_path, token=token)
+        self.assertEqual((gone.status_code, gone.json['code']), (401, 'device_authentication_required'))
+        retried = self.call(path, 'POST', data, token, headers=headers)
+        self.assertEqual((retried.status_code, retried.json['code']), (409, 'join_attempt_conflict'))
+
     def test_server_default_sound_applies_to_mobile_creation_and_replay(self):
         group_id = self.group()['id']
         headers = {'X-CSRF-Token': self.csrf}

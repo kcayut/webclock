@@ -29,7 +29,7 @@ enum class Text {
   Pm, ClimateFormat, Enabled, Disabled, RemoteChanged, Skipped, OpenMenu,
   Alarm, Cancel, Confirm, Time, Date, AlarmStatus, Reminders,
   Calendar, Battery, Environment, Hours24, Hours12, FullDate, ShortDate,
-  Shown, Hidden, AlarmNotSaved, AlarmDuration, SetOnServer,
+  Shown, Hidden, AlarmNotSaved, AlarmDuration, SetOnServer, PhonePair, Weekday,
 };
 
 inline const char *translate(Language language, Text text) {
@@ -44,6 +44,7 @@ inline const char *translate(Language language, Text text) {
     case Text::SetTime: return pick("Set time", "設定時間", "時刻設定");
     case Text::DailyAlarm: return pick("Daily alarm", "每日鬧鐘", "毎日のアラーム");
     case Text::UsbPair: return pick("USB pairing", "USB 配對", "USB ペアリング");
+    case Text::PhonePair: return pick("Phone pairing", "手機配對", "スマホでペアリング");
     case Text::Display: return pick("Display settings", "顯示設定", "表示設定");
     case Text::Language: return pick("Language", "語言", "言語");
     case Text::Menu: return pick("Menu", "選單", "メニュー");
@@ -94,12 +95,13 @@ inline const char *translate(Language language, Text text) {
     case Text::AlarmStatus: return pick("Alarm status", "鬧鐘狀態", "アラーム状態");
     case Text::Reminders: return pick("Reminders", "文字提醒", "リマインダー");
     case Text::Calendar: return pick("Calendar", "行事曆", "カレンダー");
-    case Text::Battery: return pick("Battery voltage", "電池電壓", "電池電圧");
+    case Text::Battery: return pick("Battery", "電池", "電池");
     case Text::Environment: return pick("Temp / humidity", "溫濕度", "温湿度");
     case Text::Hours24: return pick("24-hour", "24 小時", "24時間");
     case Text::Hours12: return pick("12-hour", "12 小時", "12時間");
     case Text::FullDate: return pick("Y/M/D", "年月日", "年月日");
     case Text::ShortDate: return pick("M/D", "月日", "月日");
+    case Text::Weekday: return pick("Weekday", "星期", "曜日");
     case Text::Shown: return pick("Shown", "顯示", "表示");
     case Text::Hidden: return pick("Hidden", "隱藏", "非表示");
   }

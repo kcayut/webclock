@@ -1,0 +1,121 @@
+#pragma once
+
+#include "menu.h"
+#include "ticker.h"
+#include "ticker_metrics.h"
+#include <algorithm>
+#include <vector>
+
+namespace rlcd_home {
+
+inline const char *weekday(unsigned day, deskclock::Language language) {
+  static constexpr const char *names[][7] = {
+    {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
+    {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"},
+    {"日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"},
+  };
+  return day >= 1 && day <= 7 ? names[static_cast<unsigned>(language)][day - 1] : "";
+}
+
+inline int battery_bars(float volts) {
+  if (!(volts >= 2.5f && volts <= 4.35f)) return -1;
+  // Coarse single-cell estimate from voltage, including while USB is connected.
+  return (volts >= 3.5f) + (volts >= 3.7f) + (volts >= 3.9f) + (volts >= 4.1f);
+}
+
+inline std::string reminder_time(const std::string &value, const deskclock::DisplayPrefs &prefs,
+                                 deskclock::Language language) {
+  if (prefs.time_style != deskclock::DisplayPrefs::H12 || value.size() != 5 || value[2] != ':') return value;
+  for (int i : {0, 1, 3, 4}) if (value[i] < '0' || value[i] > '9') return value;
+  const int hour = (value[0] - '0') * 10 + value[1] - '0';
+  if (hour > 23 || value[3] > '5') return value;
+  const int display_hour = prefs.hour(hour);
+  std::string time = value;
+  time[0] = '0' + display_hour / 10;
+  time[1] = '0' + display_hour % 10;
+  using deskclock::Text;
+  const std::string period = deskclock::translate(language, hour < 12 ? Text::Am : Text::Pm);
+  return language == deskclock::Language::English ? time + " " + period : period + " " + time;
+}
+
+inline int advance_width(uint32_t code) {
+  return code >= 0x20 && code <= 0x7e ? ascii_widths[code - 0x20] : tile_size;
+}
+
+inline int message_width(const std::string &text) {
+  size_t pos = 0;
+  int width = 0;
+  while (pos < text.size()) width += advance_width(deskclock::next_char(text, pos));
+  return width;
+}
+
+struct Carousel {
+  static constexpr int width = 376;
+  std::vector<size_t> visible;
+  size_t current{0};
+  uint32_t revision{0}, started{0};
+  unsigned preferences{0};
+  std::string time;
+  int x{0}, y{0};
+  int text_width{0};
+
+  template<class Data>
+  bool update(const Data &data, uint32_t next_revision, const deskclock::DisplayPrefs &prefs,
+              deskclock::Language language, uint32_t now) {
+    const unsigned selection = unsigned(prefs.reminders) | (unsigned(prefs.calendar) << 1) |
+                               (unsigned(prefs.time_style) << 2) | (unsigned(language) << 4);
+    const bool reset = next_revision != revision || selection != preferences;
+    if (reset) {
+      revision = next_revision;
+      preferences = selection;
+      visible.clear();
+      for (size_t i = 0; i < data.messages.size(); ++i)
+        if (data.messages[i].visible(prefs.reminders, prefs.calendar)) visible.push_back(i);
+      current = 0;
+      started = now;
+    }
+    if (visible.empty()) return reset;
+    const uint32_t duration = data.message_seconds * 1000u;
+    const uint32_t advance = visible.size() == 1 ? 0 : (now - started) / duration;
+    if (advance) {
+      current = (current + advance) % visible.size();
+      started += advance * duration;
+    }
+    if (reset || advance) {
+      const auto &event = data.messages[visible[current]];
+      time = reminder_time(event.time, prefs, language);
+      text_width = message_width(event.text) + (time.empty() ? 0 : message_width(time) + 24);
+    }
+    const uint32_t elapsed = now - started;
+    // The browser scrolls overflow from right to left over ten seconds.
+    const int remaining = 500 - std::min<uint32_t>(500, elapsed);
+    const int next_x = text_width > width ? width - (width + text_width) * int(elapsed % 10000) / 10000
+                       : (width - text_width) / 2 + (data.transition == Data::Left ? width * remaining / 500 : 0);
+    const int next_y = data.transition == Data::Up ? 45 * remaining / 500 : 0;
+    const bool changed = reset || advance || next_x != x || next_y != y;
+    x = next_x;
+    y = next_y;
+    return changed;
+  }
+};
+inline Carousel carousel;
+
+template<class Display, class Atlas, class Color>
+void draw_clipped(Display &display, const Atlas &atlas, const std::string &text, int x, int y,
+                  Color ink, size_t pos = 0) {
+  while (pos < text.size() && x < 388) {
+    const auto code = deskclock::next_char(text, pos);
+    const int width = advance_width(code);
+    if (x + width > 12) {
+      const int tile = deskclock::tile_index(code);
+      const int tile_x = tile % tile_columns * tile_size;
+      const int tile_y = tile / tile_columns * tile_size;
+      for (int row = 0; row < tile_size; ++row)
+        for (int col = 0; col < width; ++col)
+          if (atlas.get_pixel(tile_x + col, tile_y + row).is_on()) display.draw_pixel_at(x + col, y + row, ink);
+    }
+    x += width;
+  }
+}
+
+}  // namespace rlcd_home

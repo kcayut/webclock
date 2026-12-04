@@ -24,14 +24,15 @@ inline bool text_field(JsonVariantConst field, size_t limit) {
 }
 inline bool valid(JsonDocument &doc) {
   if (!text_field(doc["url"], 320) || !text_field(doc["control"], 512) ||
-      !text_field(doc["display"], 512) || doc["control"].as<JsonString>().size() == 0) return false;
+      !text_field(doc["display"], 512)) return false;
+  if (doc["control"].as<JsonString>().size() == 0 && doc["display"].as<JsonString>().size() == 0) return false;
   std::string url = doc["url"].as<std::string>();
   const auto start = url.find("://");
   if (start == std::string::npos || url.size() <= start+3 || url[start+3] == '/' ||
       url.find_first_of("@?# \\") != std::string::npos) return false;
   if (url.starts_with("https://")) return true;
   if (!url.starts_with("http://") || !doc["local_http"].is<bool>() || !doc["local_http"].as<bool>() ||
-      doc["display"].as<JsonString>().size() != 0) return false;
+      doc["display"].as<JsonString>().size() != 0 || doc["control"].as<JsonString>().size() == 0) return false;
   const auto host = url.substr(7, url.find_first_of(":/",7)-7);
   in_addr ip{};
   if (inet_pton(AF_INET, host.c_str(), &ip) != 1) return false;
@@ -74,7 +75,10 @@ inline bool poll() {
     if (message == "WCD1 HELLO") { reply("READY " + esphome::get_mac_address()); continue; }
     if (!message.starts_with("WCD1 SET ")) continue;
     JsonDocument doc;
-    if (deserializeJson(doc,message.c_str()+9) || !valid(doc)) { reply("INVALID"); continue; }
+    if (deserializeJson(doc,message.c_str()+9) || !valid(doc) || doc["control"].as<JsonString>().size() == 0) {
+      reply("INVALID");
+      continue;
+    }
     nvs_handle_t h;
     bool ok = false;
     if (nvs_open("desk_usb",NVS_READWRITE,&h) == ESP_OK) {

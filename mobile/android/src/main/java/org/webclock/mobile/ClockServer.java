@@ -38,7 +38,7 @@ final class ClockServer {
     private static final String MOBILE = "/api/v1/mobile";
     private static final String KEY = "webclock-server-v1";
     private static final Pattern ROUTE = Pattern.compile(
-        "^(?:/targets|/devices/[A-Za-z0-9_-]{1,128}/reminders|/(alarms|devices|groups)(/[A-Za-z0-9_-]{1,128})?(/(alarm-sync|authorization|sync|deliveries))?"
+        "^(?:/targets|/groups/[A-Za-z0-9_-]{1,128}/invite|/devices/[A-Za-z0-9_-]{1,128}/reminders|/(alarms|devices|groups)(/[A-Za-z0-9_-]{1,128})?(/(alarm-sync|authorization|sync|deliveries))?"
         + "(\\?device_id=[A-Za-z0-9_-]{1,128}(&device_id=[A-Za-z0-9_-]{1,128}){0,9})?)$");
     private final Context context;
 

@@ -38,7 +38,8 @@ struct ClockView: UIViewRepresentable {
         var entry: URL?
         private let serverPages: Set<String> = [
             "https://github.com/kcayut/webclock/releases/latest",
-            "https://github.com/kcayut/webclock/blob/main/doc/development/source-installation.md#source-install"
+            "https://github.com/kcayut/webclock/blob/main/doc/development/source-installation.md#source-install",
+            "http://192.168.4.1/webclock-pair"
         ]
 
         override init() {
@@ -104,6 +105,15 @@ struct ClockView: UIViewRepresentable {
                 return try await PhoneWake.status(ask: true)
             case "clock":
                 return ClockStamp.now().reply
+            case "copyDeskPairing":
+                guard let value = input["value"] as? String, !value.isEmpty, value.utf8.count <= 600,
+                      let expires = input["expires"] as? Double else { throw ClockFailure(code: "invalid") }
+                let deadline = min(Date(timeIntervalSince1970: expires / 1000), Date().addingTimeInterval(600))
+                guard deadline > Date() else { throw ClockFailure(code: "invalid") }
+                UIPasteboard.general.setItems([["public.utf8-plain-text": value]], options: [
+                    .localOnly: true, .expirationDate: deadline
+                ])
+                return NSNull()
             case "link":
                 return try await ClockServer.connect(input)
             case "unlink":

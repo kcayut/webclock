@@ -26,6 +26,8 @@ Server 使用同一份鬧鐘、群組和裝置資料提供 Web 管理與手機�
 
 `GET /devices` 的 `alarm_offers` 依裝置 ID 列出 Server 最近一次提供的鬧鐘快照。`schedules` 將排程 ID 對應到 `/alarms` 的 `revision`，供 App 核對目前這筆排程。`state` 可為 `pending`、`clock_not_ready`、`applied` 或 `expired`。同版快照續期會延長有效期限，無須再寫入套用回報。Server 重啟後等待裝置重新取得快照。此欄位供顯示排程狀態，實際響鈴仍由裝置執行。
 
+`/targets` 回傳 `desk_pairing: true` 時，手機可為指定群組建立限一台裝置的邀請。讀取目前邀請時，回應本文的 `revision` 與 ETag 相同，關閉邀請時須帶入 `If-Match`。桌鐘透過 HTTPS 呼叫 `/api/v2/device/token/join` 時附上 `group_id`。Server 在同一次寫入中核對邀請所屬群組、建立裝置與消耗名額。重送相同嘗試可取得原裝置身份。若裝置已被移組，原群組的重送會回傳 `pairing_group_changed`，並保留管理員設定的群組。已生效的憑證可從 `GET /api/v2/device/identity` 取得目前的群組。待確認的桌鐘會在收到 `device_authentication_required` 時重送加入請求，由 Server 驗證同一筆嘗試。
+
 `POST /alarms` 接受 `{"request_id":"stable-request-id","schedule":{…}}`。`schedule` 沿用[排程格式](server-api.md#排程寫入與回應)，建立時至少指定一個有效群組或裝置。目標和排程保存在同一筆資料，裝置同時命中群組和單台指派仍只收到一筆。回應含 `schedule.id`、`revision`、`next_occurrence`、`timezone`。同一憑證下重送同一 `request_id` 和內容會回 `replayed: true` 及原始收據。之後用單筆 GET 確認項目是否被更新或刪除。相同 ID 搭不同內容回 409。若回 409 `request_incomplete`，先核對 Server 狀態，避免改用新 ID 重建。
 
 `If-Match` 須為帶雙引號的 `revision`，例如 `If-Match: "<revision>"`。漏帶回 428，過期回 409。Server 在同一把儲存鎖內比對並寫入。同一版本的兩次相異修改，只會接受第一筆改變內容的請求。舊管理路徑仍接受未帶版本的呼叫，能修改資料的客戶端可改帶 `If-Match` 的路徑。多執行緒共用同一個 Server 程序。部署多個寫入程序前，須先改用跨程序交易儲存。

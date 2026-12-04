@@ -3,6 +3,7 @@
 #include "../core/rtc.h"
 #include "../views/ticker.h"
 #include <cassert>
+#include "phone_pairing.h"
 
 int main() {
   using namespace deskclock;
@@ -117,60 +118,85 @@ int main() {
   assert(nav.page_by(1) && nav.page == Menu::Week);
   nav.open_page();
   assert(nav.preferences() && nav.option == Menu::Calendar && nav.row_count() == 2);
+  DisplayPrefs calendar_prefs;
+  Language calendar_language{};
+  nav.change(calendar_prefs, calendar_language);
+  assert(!calendar_prefs.calendar && calendar_prefs.reminders);
   nav.next();
   assert(nav.option == Menu::Reminders);
+  nav.change(calendar_prefs, calendar_language);
+  assert(!calendar_prefs.reminders);
   nav.back();
   assert(!nav.active() && nav.page == Menu::Week);
   assert(nav.page_by(-1) && nav.page == Menu::NextAlarms);
-  nav.open();
-  assert(nav.active() && nav.item == Menu::Time && nav.row_count() == 9);
-  nav.next(); assert(nav.item == Menu::Alarm);
-  nav.next(); assert(nav.item == Menu::Usb);
+  nav.page = Menu::Settings;
+  nav.open_page();
+  assert(nav.active() && nav.item == Menu::StatusBar && nav.row_count() == 4);
+  nav.next(); assert(nav.item == Menu::PageVisibility);
+  nav.next(); assert(nav.item == Menu::LanguageSelection);
+  nav.next(); assert(nav.item == Menu::Connection);
+  nav.next(); assert(nav.item == Menu::StatusBar);
+  nav.back();
+  nav.page = Menu::Clock;
+  nav.open_page();
   nav.next(); assert(nav.item == Menu::Display);
-  assert(nav.page == Menu::NextAlarms);
   DisplayPrefs prefs;
   assert(prefs.hour(0) == 0 && prefs.alarms && prefs.reminders && prefs.calendar);
   static_assert(sizeof(DisplayPrefs) == 6, "Preserve existing display preferences on firmware updates");
   Language lang{};
   assert(lang == Language::English && nav.row_label(nav.selected(), prefs, lang) == "Display settings");
   nav.open_preferences();
-  assert(nav.row_count() == 6 && nav.selected() == 0);
-  assert(nav.row_label(0, prefs, lang) == "Language  English");
-  nav.change(prefs, lang); assert(nav.row_label(0, prefs, lang) == "語言  繁體中文");
-  nav.change(prefs, lang); assert(nav.row_label(0, prefs, lang) == "言語  日本語");
-  nav.change(prefs, lang); assert(lang == Language::English);
-  nav.next();
+  assert(nav.row_count() == 2 && nav.selected() == 0 && nav.option == Menu::TimeFormat);
+  assert(nav.row_label(0, prefs, lang) == "Time  24-hour");
   nav.change(prefs, lang);
   assert(prefs.hour(0) == 12 && prefs.hour(12) == 12 && prefs.hour(13) == 1);
   nav.change(prefs, lang); assert(prefs.time_style == DisplayPrefs::HideTime);
   nav.change(prefs, lang); assert(prefs.time_style == DisplayPrefs::H24);
-  nav.next(); nav.change(prefs, lang); assert(prefs.date_style == DisplayPrefs::Short);
+  nav.next(); assert(nav.row_label(nav.selected(), prefs, lang) == "Date  M/D + Weekday");
+  nav.change(prefs, lang); assert(prefs.date_style == DisplayPrefs::DateOnly && !prefs.rlcd_show_weekday());
+  nav.change(prefs, lang); assert(prefs.date_style == DisplayPrefs::FullWithWeekday &&
+                                 prefs.rlcd_show_year() && prefs.rlcd_show_weekday());
+  nav.change(prefs, lang); assert(prefs.date_style == DisplayPrefs::YearDate &&
+                                 prefs.rlcd_show_year() && !prefs.rlcd_show_weekday());
+  nav.change(prefs, lang); assert(prefs.date_style == DisplayPrefs::WeekdayOnly &&
+                                 !prefs.rlcd_show_date() && prefs.rlcd_show_weekday());
   nav.change(prefs, lang); assert(prefs.date_style == DisplayPrefs::HideDate);
-  nav.next(); nav.change(prefs, lang); assert(!prefs.alarms);
-  nav.next(); nav.change(prefs, lang); assert(!prefs.reminders && prefs.calendar);
-  nav.next(); nav.change(prefs, lang); assert(!prefs.calendar);
+  nav.change(prefs, lang); assert(prefs.date_style == DisplayPrefs::Short);
   nav.next(); assert(nav.selected() == 0);
-  bool environment = false;
-  nav.environment = &environment;
-  assert(nav.row_count() == 8);
-  for (int i = 0; i < 6; ++i) nav.next();
-  nav.change(prefs, lang); assert(!prefs.battery);
-  nav.next(); assert(nav.row_label(nav.selected(), prefs, Language::TraditionalChinese) == "溫濕度  隱藏");
-  nav.change(prefs, lang); assert(environment);
-  nav.back(); assert(!nav.preferences() && nav.item == Menu::Display);
-  nav.next(); assert(nav.item == Menu::AlarmDuration);
-  nav.next(); assert(nav.item == Menu::WorldTool);
-  nav.next(); assert(nav.item == Menu::StopwatchTool);
-  nav.next(); assert(nav.item == Menu::TimerTool);
-  nav.next(); assert(nav.item == Menu::ServerDownload);
-  nav.next(); assert(nav.item == Menu::Time);
+  nav.back(); assert(nav.screen == Menu::ClockList && nav.item == Menu::Display);
   nav.back(); assert(!nav.active());
+  Menu visible;
+  visible.pages_enabled = true;
+  assert(visible.visible_page_count() == Menu::PageCount);
+  visible.set_page_visible(Menu::NextAlarms, false);
+  assert(visible.page_by(1) && visible.page == Menu::Week);
+  assert(visible.page_by(-1) && visible.page == Menu::Clock);
+  visible.set_page_visible(Menu::Clock, false);
+  assert(visible.page == Menu::Week && visible.visible_page_count() == 6);
+  Menu restored;
+  restored.pages_enabled = true;
+  restored.restore_visible_pages(visible.visible_pages());
+  assert(restored.page == Menu::Week && !restored.page_visible(Menu::NextAlarms));
+  restored.restore_visible_pages(0);
+  assert(restored.page == Menu::Settings && restored.visible_page_count() == 1);
+  assert(!restored.page_by(1) && !restored.page_by(-1));
+  restored.set_page_visible(Menu::Settings, false);
+  assert(restored.page_visible(Menu::Settings) && restored.visible_page_count() == 1);
+  restored.set_page_visible(Menu::Clock, true);
+  assert(restored.page_by(1) && restored.page == Menu::Clock);
+  assert(restored.page_by(-1) && restored.page == Menu::Settings);
   Menu legacy;
   legacy.open_page();
-  assert(legacy.screen == Menu::List && legacy.row_count() == 5);
+  assert(legacy.screen == Menu::List && legacy.row_count() == 6);
   legacy.item = Menu::Display;
   legacy.next(); assert(legacy.item == Menu::AlarmDuration);
+  legacy.next(); assert(legacy.item == Menu::PhonePair);
   legacy.next(); assert(legacy.item == Menu::Time);
+  legacy.open_preferences();
+  assert(legacy.option == Menu::UiLanguage && legacy.row_label(0, prefs, lang) == "Language  English");
+  legacy.change(prefs, lang); assert(legacy.row_label(0, prefs, lang) == "語言  繁體中文");
+  legacy.change(prefs, lang); assert(legacy.row_label(0, prefs, lang) == "言語  日本語");
+  legacy.change(prefs, lang); assert(lang == Language::English);
 
   uint8_t saved_minutes = 10;
   RingDurationEditor duration{RingDurationEditor::Tens, 60};
@@ -182,6 +208,15 @@ int main() {
   RingCancel ring;
   assert(!ring.confirm() && ring.open);
   assert(ring.confirm() && !ring.open);
+
+  using esphome::webclock::valid_phone_pairing;
+  const std::string group(32, 'a');
+  assert(valid_phone_pairing({"https://clock.example.test:8443/desk", group, "ABC234"}));
+  assert(!valid_phone_pairing({"http://clock.example.test", group, "ABC234"}));
+  assert(!valid_phone_pairing({"https://clock.example.test@other.example", group, "ABC234"}));
+  assert(!valid_phone_pairing({"https://clock.example.test/?redirect=y", group, "ABC234"}));
+  assert(!valid_phone_pairing({"https://clock.example.test", "other-owner", "ABC234"}));
+  assert(!valid_phone_pairing({"https://clock.example.test", group, "OOO000"}));
   assert(!ring.confirm() && ring.open);
   ring.reset();
   assert(!ring.confirm() && ring.open);

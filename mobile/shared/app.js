@@ -4,6 +4,7 @@
     const T = ClockTools;
     const serverDownloads = 'https://github.com/kcayut/webclock/releases/latest';
     const serverSource = 'https://github.com/kcayut/webclock/blob/main/doc/development/source-installation.md#source-install';
+    const deskSetup = 'http://192.168.4.1/webclock-pair';
     const I = ClockI18n;
     const app = document.getElementById('app');
     const ios = !!window.webkit?.messageHandlers?.WC;
@@ -25,6 +26,10 @@
     let phone = {};
     let delivery = {};
     let alarmDevices = null;
+    let deskPairing = null;
+    let existingDeskInvite = false;
+    let deskPairingGroup = '';
+    let deskInviteToReplace = null;
     let reminderDraft = '';
     let reminderDate = '';
     let focus = '';
@@ -534,6 +539,7 @@
     function devicesView() {
         if (!connected()) return '<div class="panel"><h2>' + t('連結 WebClock Server') + '</h2><p class="meta">' + t('連結後可管理桌鐘與群組。') + '</p>' +
             button(t('前往設定'), 'screen', 'settings') + '</div>';
+        if (tool === 'pair-desk') return deskPairingView();
         const cards = type => state.cache[type].map(item => {
             const selected = deviceDetail?.type === type && deviceDetail.id === item.id;
             const paired = type === 'devices';
@@ -562,11 +568,50 @@
                         safe(item.name) + '"></label><button class="link" type="submit">' + t('儲存名稱') + '</button></form>' : '') :
                     button(t('查看'), 'device', type + ':' + item.id)) + '</article>';
         }).join('');
-        return '<div class="actions">' + button(t('重新整理'), 'refresh') + button(t('新增群組'), 'new-group') + '</div>' +
+        return '<div class="actions">' + button(t('配對桌鐘'), 'pair-desk') + button(t('重新整理'), 'refresh') +
+            button(t('新增群組'), 'new-group') + '</div>' +
             (tool === 'new-group' ? '<form class="panel" data-form="group"><label>' + t('群組名稱') + '<input name="name" required maxlength="60"></label>' +
                 '<button class="primary" type="submit">' + t('建立群組') + '</button></form>' : '') +
             '<h2 class="section-title">' + t('裝置') + '</h2>' + (cards('devices') || '<p class="empty">' + t('目前沒有裝置') + '</p>') +
             '<h2 class="section-title">' + t('群組') + '</h2>' + (cards('groups') || '<p class="empty">' + t('目前沒有群組') + '</p>');
+    }
+
+    function deskPairingView() {
+        const groups = state.cache.targets.groups;
+        const available = deskPairing?.client === state.profile.client && deskPairing.expires > Date.now();
+        const back = button(t('返回裝置'), 'close-desk-pair');
+        if (state.cache.targets.desk_pairing !== true) {
+            const status = refreshWork ? t('正在讀取裝置…') : t('請更新 WebClock Server 以使用手機配對。');
+            return '<div data-pairing-support>' + (!refreshWork && syncNotice ? button(t('重新整理'), 'refresh') :
+                '<p>' + status + '</p>') + back + '</div>';
+        }
+        if (!groups.length) return '<p>' + t('請先建立一個群組，再配對桌鐘。') + '</p>' + back;
+        if (available) return '<section class="panel"><h2>' + t('配對桌鐘') + '</h2><ol class="desk-pair-steps"><li>' +
+            button(t('複製配對資料'), 'copy-desk-pair', '', 'primary') + '</li><li>' +
+            t('桌鐘連上家中 Wi-Fi 後，選「手機配對」。用手機加入桌鐘顯示的網路。若手機詢問是否保持連線，請選擇保持連線。') + '</li><li>' +
+            t('貼上並送出資料，再到桌鐘核對伺服器網址。RLCD 短按 BOOT，EE04 按中鍵確認。') + ' <a class="link" href="' + deskSetup + '">' +
+            t('開啟配對頁') + '</a><p class="meta">' + t('若桌鐘顯示不同網址，請在手機瀏覽器輸入桌鐘上的網址。') +
+            '</p></li></ol>' + back + '</section>';
+        if (deskInviteToReplace) return '<section class="panel"><p>' +
+            safe(t('關閉「{group}」目前的邀請，再建立新邀請？', { group: nameFor('groups', deskInviteToReplace.group) })) +
+            '</p>' + button(t('關閉並建立新邀請'), 'replace-desk-invite') + button(t('取消'), 'keep-desk-invite') + '</section>';
+        return '<form class="panel" data-form="pair-desk"><h2>' + t('配對桌鐘') + '</h2>' +
+            '<label>' + t('群組') + '<select name="group_id">' + groups.map(group =>
+                '<option value="' + safe(group.id) + '"' + (deskPairingGroup === group.id ? ' selected' : '') + '>' +
+                safe(group.name) + '</option>').join('') + '</select></label>' +
+            (existingDeskInvite ? '<label>' + t('邀請碼') + '<input name="invite" required maxlength="6" autocomplete="off" ' +
+                'autocapitalize="characters" pattern="[A-HJ-KM-NP-Z2-9a-hj-km-np-z]{6}"></label>' : '') +
+            '<button type="submit" class="primary">' + t(existingDeskInvite ? '準備配對資料' : '建立一次性邀請') + '</button>' +
+            (existingDeskInvite ? button(t('忘了邀請碼'), 'check-desk-invite') : button(t('使用現有邀請碼'), 'use-desk-invite')) +
+            back + '</form>';
+    }
+
+    const deskInvitePath = group => '/groups/' + encode(group) + '/invite';
+    function keepDeskInvite(group, code, expiresAt) {
+        const expires = Date.parse(expiresAt);
+        if (!/^[A-HJKM-NP-Z2-9]{6}$/.test(code) || !Number.isFinite(expires) || expires <= Date.now())
+            throw new Error(t('邀請已過期，請重新準備配對資料。'));
+        deskPairing = { client: state.profile.client, expires, value: JSON.stringify({ url: state.profile.url, group, code }) };
     }
     function settingsView() {
         return '<div class="panel"><h2>WebClock Server</h2><p class="meta">' +
@@ -764,7 +809,9 @@
         tickTools();
     }
     function drawIfIdle() {
-        if (!busy && !editor && !tool && !presetEditor && !presetDrag && cityQuery === null && !app.contains(document.activeElement?.form)) draw();
+        const waitingForPairingSupport = tool === 'pair-desk' && app.querySelector('[data-pairing-support]');
+        if (!busy && !editor && (!tool || waitingForPairingSupport) && !presetEditor && !presetDrag &&
+            cityQuery === null && !app.contains(document.activeElement?.form)) draw();
     }
 
     function editDraft(form) {
@@ -1022,6 +1069,35 @@
             await toggle(ref, true, { localDate, remoteAt });
         } else if (task === 'permission') await status(true);
         else if (task === 'refresh') void sync(true);
+        else if (task === 'pair-desk') {
+            tool = 'pair-desk';
+            deskPairing = null;
+            existingDeskInvite = false;
+            deskInviteToReplace = null;
+        } else if (task === 'close-desk-pair') { tool = null; void sync(true); }
+        else if (task === 'use-desk-invite') {
+            deskPairingGroup = buttonElement.form.elements.group_id.value;
+            existingDeskInvite = true;
+        } else if (task === 'check-desk-invite') {
+            deskPairingGroup = buttonElement.form.elements.group_id.value;
+            const found = await api('GET', deskInvitePath(deskPairingGroup));
+            deskInviteToReplace = { group: deskPairingGroup, revision: found.invite?.status === 'active' ? found.revision : null };
+        } else if (task === 'keep-desk-invite') deskInviteToReplace = null;
+        else if (task === 'replace-desk-invite') {
+            const { group, revision } = deskInviteToReplace;
+            deskInviteToReplace = null;
+            const path = deskInvitePath(group);
+            if (revision) await api('DELETE', path, null, revision);
+            const invite = await api('POST', path, { capacity: 1 });
+            keepDeskInvite(group, invite.code, invite.expires_at);
+        }
+        else if (task === 'copy-desk-pair') {
+            if (!connected() || deskPairing?.client !== state.profile.client || deskPairing.expires <= Date.now()) {
+                throw new Error(t('邀請已過期，請重新準備配對資料。'));
+            }
+            await call('copyDeskPairing', { value: deskPairing.value, expires: deskPairing.expires });
+            notice = t('已複製配對資料。');
+        }
         else if (task === 'pause') await persist(next => { next.profile.paused = true; });
         else if (task === 'confirm-unlink') tool = task;
         else if (task === 'cancel-unlink') tool = null;
@@ -1038,6 +1114,7 @@
             });
             delivery = {};
             alarmDevices = null;
+            deskPairing = null;
             tool = null;
         }
         else if (task === 'show-link' || task === 'rename' || task === 'new-group') tool = task;
@@ -1149,6 +1226,25 @@
             reminderDraft = '';
             notice = t('已送出到「{device}」，等待桌鐘同步。', { device: nameFor('devices', id) });
             focus = '[data-task="send-reminder"]';
+        } else if (kind === 'pair-desk') {
+            const group = String(data.get('group_id'));
+            deskPairingGroup = group;
+            const path = deskInvitePath(group);
+            try {
+                if (existingDeskInvite) {
+                    const { invite } = await api('GET', path);
+                    if (invite?.status !== 'active') throw new Error(t('邀請已過期，請重新準備配對資料。'));
+                    keepDeskInvite(group, data.get('invite').toUpperCase(), invite.expires_at);
+                } else {
+                    const invite = await api('POST', path, { capacity: 1 });
+                    keepDeskInvite(group, invite.code, invite.expires_at);
+                }
+            } catch (error) {
+                if (error.code !== 'invite_is_active') throw error;
+                notice = t('這個群組已有有效邀請。可使用原邀請碼，或等它到期再建立。');
+                existingDeskInvite = true;
+                return;
+            }
         } else if (kind === 'group') {
             const name = data.get('name').trim();
             if (!name) throw new Error(t('請輸入群組名稱。'));
@@ -1324,6 +1420,7 @@
         if (presetDrag) { finishPresetDrag(false); return true; }
         if (editor) void run(() => activate('close', ''));
         else if (tool === 'send-reminder') void run(() => activate('close-reminder', ''));
+        else if (tool === 'pair-desk') void run(() => activate('close-desk-pair', ''));
         else if (cityQuery !== null) void run(() => activate('city-close', ''));
         else if (presetEditor) void run(() => activate('timer-preset-close', ''));
         else if (screen !== 'alarms') void run(() => activate('screen', 'alarms'));

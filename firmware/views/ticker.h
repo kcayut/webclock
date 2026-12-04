@@ -32,11 +32,11 @@ struct Ticker {
   size_t start{0};
   uint32_t last{0};
   void reset(uint32_t now) { start = 0; last = now; }
-  bool advance(const std::string &s, uint32_t now) {
+  bool advance(const std::string &s, uint32_t now, int visible_columns = columns) {
     if (s.empty() || now - last < 8000) return false;
     last = now;
     size_t end = start, step = start;
-    for (int n = 0; n < columns && end < s.size(); ++n) {
+    for (int n = 0; n < visible_columns && end < s.size(); ++n) {
       next_char(s, end);
       if (n == 7) step = end;
     }

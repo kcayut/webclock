@@ -87,7 +87,7 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot, save_
 
     @api.get('/targets')
     def targets():
-        return jsonify(alarm_ring_duration=True, desk_reminders=True,
+        return jsonify(alarm_ring_duration=True, desk_pairing=True, desk_reminders=True,
                        groups=[row for row in access_provider().list_groups(g.owner_id) if row['enabled']],
                        devices=[row for row in devices() if row.get('group_enabled') and row.get('enabled')
                                 and not row.get('rejoin_required')])
@@ -192,9 +192,11 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot, save_
                 raise AccessError('Close the active invitation before issuing a new one', 409, 'invite_is_active')
             if request.method == 'DELETE':
                 check_revision(revision(invite))
-            response = app.make_response(group_view('invite')(group_id))
             if request.method in ('GET', 'HEAD'):
-                response.set_etag(revision(invite))
-            return response
+                version = revision(invite)
+                response = jsonify(invite=invite, revision=version)
+                response.set_etag(version)
+                return response
+            return group_view('invite')(group_id)
 
     app.register_blueprint(api)

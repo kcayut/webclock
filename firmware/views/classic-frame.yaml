@@ -26,6 +26,27 @@
     else it.rectangle(x(left), y(top), x(w), y(48), ink);
     it.print(x(left + w / 2), y(top + 24), id(label_small), selected ? paper : ink, TextAlign::CENTER, text);
   };
+  if (!sounding && deskphone::portal.active()) {
+    const auto &portal = deskphone::portal;
+    auto line = [&](int top, const std::string &value) {
+      deskclock::draw_line(it, *id(ticker_atlas), value, 0, y(top), ink, x(36), cell_scale, 26);
+    };
+    line(30, deskphone::title(lang));
+    line(105, portal.status(lang));
+    if (portal.stage == deskphone::Portal::Waiting) {
+      line(169, deskphone::Portal::ssid);
+      line(230, std::string(deskphone::text(lang, "Password ", "密碼 ", "パスワード ")) + portal.password);
+      line(291, std::string("http://") + portal.address());
+      line(352, deskphone::text(lang, "Open the page in the app", "回到 App 開啟配對頁", "アプリで設定ページを開く"));
+    } else if (portal.stage == deskphone::Portal::Review) {
+      const auto url = portal.review_url();
+      for (size_t i = 0; i < url.size(); i += 26) line(159 + 52 * (i / 26), url.substr(i, 26));
+      line(427, portal.review_hint(lang));
+      return;
+    }
+    if (portal.stage == deskphone::Portal::Waiting || portal.stage == deskphone::Portal::Result) hint(Text::BackMenu);
+    return;
+  }
   if (deskusb::active() && !sounding) {
     it.print(x(400), y(95), id(label), ink, TextAlign::CENTER, tr(Text::UsbPair));
     it.print(x(400), y(190), id(label_small), ink, TextAlign::CENTER, tr(Text::UsbConnect));
@@ -68,7 +89,9 @@
       const int row = 146 + slot * (menu.preferences() ? 65 : 55);
       if (i == menu.selected())
         it.print(x(205), y(row), id(label), ink, TextAlign::CENTER_LEFT, ">");
-      it.print(x(245), y(row), id(label), ink, TextAlign::CENTER_LEFT, menu.row_label(i, prefs, lang).c_str());
+      if (menu.screen == deskclock::Menu::List && i == deskclock::Menu::PhonePair)
+        deskclock::draw_line(it, *id(ticker_atlas), deskphone::title(lang), 0, y(row - 16), ink, x(245), cell_scale);
+      else it.print(x(245), y(row), id(label), ink, TextAlign::CENTER_LEFT, menu.row_label(i, prefs, lang).c_str());
     }
     hint(menu.preferences() ? Text::ChangeKeys : Text::ChooseKeys);
     return;

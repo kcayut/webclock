@@ -1,5 +1,6 @@
 #pragma once
 
+#include "local_alarm.h"
 #include "menu.h"
 #include <array>
 #include <chrono>
@@ -8,6 +9,11 @@ namespace rlcd_tools {
 
 using deskclock::Language;
 using deskclock::Menu;
+
+inline int daily_alarm_value(int saved, int legacy) {
+  if (deskclock::Editor::valid(saved)) return saved;
+  return deskclock::Editor::valid(legacy) ? legacy : 420;
+}
 
 inline const char *localized(Language lang, const char *english, const char *chinese, const char *japanese) {
   return lang == Language::TraditionalChinese ? chinese : lang == Language::Japanese ? japanese : english;
@@ -132,11 +138,14 @@ struct Pomodoro {
 
 inline const char *title(Menu::Page page, Language lang) {
   switch (page) {
+    case Menu::Clock: return localized(lang, "Clock", "時鐘", "時計");
+    case Menu::NextAlarms: return deskclock::translate(lang, deskclock::Text::Alarm);
+    case Menu::Week: return deskclock::translate(lang, deskclock::Text::Calendar);
     case Menu::World: return localized(lang, "World clock", "世界時鐘", "世界時計");
     case Menu::Stopwatch: return localized(lang, "Stopwatch", "碼表", "ストップウォッチ");
     case Menu::Timer: return localized(lang, "Timer", "倒數計時", "タイマー");
     case Menu::Pomodoro: return localized(lang, "Pomodoro", "番茄鐘", "ポモドーロ");
-    default: return localized(lang, "All settings", "全部設定", "すべての設定");
+    default: return localized(lang, "Device settings", "裝置設定", "端末設定");
   }
 }
 
@@ -148,10 +157,31 @@ inline const char *test_alarm_label(Language lang) {
   return localized(lang, "Test alarm", "試響", "アラームテスト");
 }
 
+struct ServerClock {
+  bool applied = false;
+  uint32_t updated = 0;
+
+  bool active(bool connected, uint32_t now) const {
+    return applied && connected && now - updated < 90000;
+  }
+};
+
+inline ServerClock server_clock;
+
 struct Tools {
-  enum Screen { Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview };
+  enum Screen {
+    Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview,
+    StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility
+  };
+  enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, AlarmRowCount };
+  enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
+  enum ConnectionRow { WifiEntry, PairingEntry, DownloadEntry, ConnectionRowCount };
+  enum WifiRow { DisconnectEntry, ReconnectEntry, WifiRowCount };
+  enum PairingRow { UsbEntry, PhoneEntry, PairingRowCount };
+  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, PairUsb, PairPhone };
   Screen screen = Closed;
   Menu::Page page = Menu::World;
+  Menu::Page visibility_page = Menu::Clock;
   uint8_t row = 0, field = 0, selected_city = 0;
   int duration_draft = 0;
   Menu::Page alert_page = Menu::Clock;
@@ -160,6 +190,34 @@ struct Tools {
   Stopwatch stopwatch;
   Countdown timer;
   Pomodoro pomodoro;
+
+  bool link_screen() const {
+    return screen == Connection || screen == Wifi || screen == Pairing || screen == GetServer;
+  }
+  LinkAction link_key(Menu::Key key) {
+    if (key == Menu::Back) {
+      if (screen == Connection) screen = Closed;
+      else {
+        row = screen == Wifi ? WifiEntry : screen == Pairing ? PairingEntry : DownloadEntry;
+        screen = Connection;
+      }
+    } else if (screen != GetServer) {
+      if (key == Menu::Select) {
+        const int rows = screen == Connection ? int(ConnectionRowCount) :
+                         screen == Wifi ? int(WifiRowCount) : int(PairingRowCount);
+        row = (row + 1) % rows;
+      } else if (screen == Connection) {
+        static constexpr Screen entries[] = {Wifi, Pairing, GetServer};
+        screen = entries[row];
+        row = 0;
+      } else if (screen == Wifi) {
+        return row == DisconnectEntry ? LinkAction::DisconnectWifi : LinkAction::ReconnectWifi;
+      } else {
+        return row == UsbEntry ? LinkAction::PairUsb : LinkAction::PairPhone;
+      }
+    }
+    return LinkAction::None;
+  }
 
   bool finish_timers(uint64_t now) {
     const bool timer_done = timer.finish(now);
@@ -201,18 +259,20 @@ struct Tools {
     return localized(lang, "Start", "開始", "開始");
   }
 
-  bool key(const Menu &menu, Menu::Key key, uint64_t now, Prefs &prefs) {
+  bool key(const Menu &menu, Menu::Key key, uint64_t now, Prefs &prefs, bool (*toggle_alarm)() = nullptr) {
     if (screen == AlarmPreview) {
       if (key == Menu::Confirm || key == Menu::Back) screen = AlarmActions;
       return true;
     }
     if (screen == AlarmActions) {
       if (key == Menu::Back) screen = Closed;
-      else if (key == Menu::Select) row = 1 - row;
-      else if (row == 0) {
+      else if (key == Menu::Select) row = (row + 1) % AlarmRowCount;
+      else if (row == ToggleAlarm) {
+        if (toggle_alarm && toggle_alarm()) screen = Closed;
+      } else if (row == EditAlarm) {
         screen = Closed;
         return false;  // The desk clock opens its existing daily alarm editor.
-      } else {
+      } else if (row == TestAlarm) {
         preview_started = now;
         screen = AlarmPreview;
       }
@@ -222,26 +282,16 @@ struct Tools {
       if (key != Menu::Confirm) return false;
       if (!menu.active() && menu.page == Menu::NextAlarms) {
         screen = AlarmActions;
-        row = 0;
+        row = ToggleAlarm;
         return true;
       }
-      if (menu.screen == Menu::List && menu.item == Menu::ServerDownload) {
-        screen = GetServer;
-        return true;
-      }
-      if (!menu.active() && menu.page >= Menu::World && menu.page <= Menu::Pomodoro) page = menu.page;
-      else if (menu.screen == Menu::List && menu.item >= Menu::WorldTool && menu.item <= Menu::TimerTool)
-        page = static_cast<Menu::Page>(Menu::World + (menu.item - Menu::WorldTool));
-      else return false;
+      if (menu.active() || menu.page < Menu::World || menu.page > Menu::Pomodoro) return false;
+      page = menu.page;
       screen = Actions;
       row = 0;
       return true;
     }
 
-    if (screen == GetServer) {
-      if (key == Menu::Back) screen = Closed;
-      return true;
-    }
     if (key == Menu::Back) {
       screen = screen == Actions ? Closed : Actions;
       return true;

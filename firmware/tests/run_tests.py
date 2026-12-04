@@ -45,6 +45,6 @@ with tempfile.TemporaryDirectory(prefix="webclock-firmware-test-") as folder:
         binary = temp / source.stem
         subprocess.run([compiler, f"-std={standard}", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                         "-I", str(ROOT / "components" / "webclock"), "-I", str(include),
-                        "-I", str(ROOT / "core"), str(source), "-o", str(binary)], check=True)
+                        "-I", str(ROOT / "core"), "-I", str(ROOT / "views"), str(source), "-o", str(binary)], check=True)
         subprocess.run([str(binary), str(fixture)] if source.stem == "test_sync_codec" else [str(binary)], check=True)
 print("PASS: alarm engine, schema-2 codec, desk controls and RLCD clock tools; physical hardware not tested")

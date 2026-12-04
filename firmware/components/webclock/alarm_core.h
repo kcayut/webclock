@@ -232,13 +232,14 @@ class ActiveAlarms {
   }
 };
 
-inline int64_t next_alarm(const Snapshot &snapshot, int64_t now) {
+inline int64_t next_alarm(const Snapshot &snapshot, int64_t now, bool audible_only = true) {
   const auto first_day = alarm_detail::floor_div(now + 28800, 86400);
   for (int offset = 0; offset <= 7; ++offset) {
     int64_t next = 0;
     for (const auto &schedule : snapshot.schedules) {
       const auto stamp = (first_day + offset) * 86400 - 28800 + schedule.minute_of_day * 60;
-      if (stamp >= now && stamp <= now + 7 * 86400 && (!next || stamp < next) && !schedule.silent && schedule.volume &&
+      if (stamp >= now && stamp <= now + 7 * 86400 && (!next || stamp < next) &&
+          (!audible_only || (!schedule.silent && schedule.volume)) &&
           matches(snapshot, schedule, stamp)) next = stamp;
     }
     if (next) return next;

@@ -5,12 +5,15 @@ import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PersistableBundle;
 import android.provider.Settings;
 import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
@@ -27,6 +30,8 @@ public final class ClockActivity extends Activity {
     private static final String ENTRY = "file:///android_asset/index.html";
     private static final String SERVER_DOWNLOADS = "https://github.com/kcayut/webclock/releases/latest";
     private static final String SERVER_SOURCE = "https://github.com/kcayut/webclock/blob/main/doc/development/source-installation.md#source-install";
+    private static final String DESK_SETUP = "http://192.168.4.1/webclock-pair";
+    private static final String DESK_PAIRING_EXPIRY = "org.webclock.mobile.desk_pairing_expiry";
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private WebView web;
     private ClockServer server;
@@ -56,7 +61,8 @@ public final class ClockActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
                 if (request.isForMainFrame() && request.hasGesture() &&
-                        (SERVER_DOWNLOADS.equals(url.toString()) || SERVER_SOURCE.equals(url.toString()))) {
+                        (SERVER_DOWNLOADS.equals(url.toString()) || SERVER_SOURCE.equals(url.toString()) ||
+                                DESK_SETUP.equals(url.toString()))) {
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE));
                     } catch (ActivityNotFoundException ignored) {
@@ -76,6 +82,19 @@ public final class ClockActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (web != null) web.evaluateJavascript("window.clockResume?.()", null);
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) clearExpiredPairingClipboard();
+    }
+
+    private void clearExpiredPairingClipboard() {
+        var clipboard = getSystemService(ClipboardManager.class);
+        var description = clipboard.getPrimaryClipDescription();
+        var extras = description == null ? null : description.getExtras();
+        long expires = extras == null ? 0 : extras.getLong(DESK_PAIRING_EXPIRY);
+        if (expires > 0 && expires <= System.currentTimeMillis()) clipboard.clearPrimaryClip();
     }
 
     @Override public void onBackPressed() {
@@ -129,6 +148,23 @@ public final class ClockActivity extends Activity {
                                 case "alarms" -> Wake.reconcile(ClockActivity.this);
                                 case "authorize" -> { ask(); yield Wake.reconcile(ClockActivity.this); }
                                 case "clock" -> Countdown.clock(ClockActivity.this);
+                                case "copyDeskPairing" -> {
+                                    String value = args.getString("value");
+                                    long now = System.currentTimeMillis();
+                                    long expires = Math.min(args.getLong("expires"), now + 600_000L);
+                                    if (value.isEmpty() || value.length() > 600 || expires <= now)
+                                        throw new ClockServer.Failure("invalid");
+                                    ClipData clip = ClipData.newPlainText("WebClock", value);
+                                    PersistableBundle flags = new PersistableBundle();
+                                    flags.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                                    flags.putLong(DESK_PAIRING_EXPIRY, expires);
+                                    clip.getDescription().setExtras(flags);
+                                    getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+                                    if (web != null) web.postDelayed(() -> {
+                                        if (hasWindowFocus()) clearExpiredPairingClipboard();
+                                    }, expires - now);
+                                    yield null;
+                                }
                                 default -> throw new ClockServer.Failure("invalid");
                             };
                             reply(id, result);

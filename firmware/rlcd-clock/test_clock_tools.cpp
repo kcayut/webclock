@@ -1,9 +1,97 @@
+#include "buttons.h"
 #include "clock_tools.h"
+#include "desk_sync.h"
+#include "home.h"
 #include <cassert>
+#include <limits>
 
 int main() {
   using namespace rlcd_tools;
   using namespace std::chrono;
+  using esphome::webclock::DeskTicker;
+  using rlcd_buttons::action;
+  using rlcd_buttons::Action;
+  using rlcd_buttons::Context;
+  using rlcd_buttons::Gesture;
+  static_assert(action(Context::Page, Gesture::KeyTap) == Action::Confirm);
+  static_assert(action(Context::Page, Gesture::BootTap) == Action::Select);
+  static_assert(action(Context::Page, Gesture::KeyHold) == Action::None);
+  static_assert(action(Context::SinglePage, Gesture::KeyTap) == Action::Confirm);
+  static_assert(action(Context::SinglePage, Gesture::BootTap) == Action::None);
+  static_assert(action(Context::SinglePage, Gesture::KeyHold) == Action::None);
+  for (const auto context : {Context::Settings, Context::Menu, Context::Adjust}) {
+    assert(action(context, Gesture::KeyTap) == Action::Select);
+    assert(action(context, Gesture::BootTap) == Action::Confirm);
+    assert(action(context, Gesture::KeyHold) == Action::Back);
+  }
+  for (const auto context : {Context::BackOnly, Context::ConfirmBack, Context::Ringing, Context::StopPrompt,
+                             Context::Unavailable}) {
+    assert(action(context, Gesture::KeyTap) == Action::None);
+  }
+  assert(action(Context::BackOnly, Gesture::BootTap) == Action::None);
+  assert(action(Context::BackOnly, Gesture::KeyHold) == Action::Back);
+  assert(action(Context::Ringing, Gesture::BootTap) == Action::Confirm);
+  assert(action(Context::Ringing, Gesture::KeyHold) == Action::None);
+  assert(action(Context::StopPrompt, Gesture::KeyHold) == Action::Back);
+  rlcd_buttons::Press press_state;
+  press_state.begin(false, 100);
+  assert(press_state.release(200, false) == Gesture::None);
+  press_state.begin(true, 300);
+  assert(press_state.release(300 + 650, false) == Gesture::KeyHold);
+  press_state.begin(true, 1000);
+  assert(press_state.release(1100, true) == Gesture::BootTap);
+  press_state.begin(false, 1200);
+  assert(press_state.release(1300, true) == Gesture::None);
+  press_state.begin(true, UINT32_MAX - 400);
+  assert(press_state.release(400, false) == Gesture::KeyHold);
+  const ServerClock clock{true, UINT32_MAX - 500};
+  assert(clock.active(true, 500) && !clock.active(false, 500));
+  assert(!clock.active(true, 90000));
+  JsonDocument time_sample;
+  time_sample["server_timestamp"] = 1796392080000LL;
+  assert(esphome::webclock::desk_server_time(time_sample) == 1796392080000LL);
+  time_sample["server_timestamp"] = 1796392080;
+  assert(!esphome::webclock::desk_server_time(time_sample));
+  time_sample["server_timestamp"] = "1796392080000";
+  assert(!esphome::webclock::desk_server_time(time_sample));
+  assert(rlcd_home::battery_bars(std::numeric_limits<float>::quiet_NaN()) == -1);
+  assert(rlcd_home::battery_bars(0.f) == -1 && rlcd_home::battery_bars(5.f) == -1);
+  assert(rlcd_home::battery_bars(3.49f) == 0 && rlcd_home::battery_bars(3.50f) == 1);
+  assert(rlcd_home::battery_bars(3.70f) == 2 && rlcd_home::battery_bars(3.90f) == 3);
+  assert(rlcd_home::battery_bars(4.10f) == 4 && rlcd_home::battery_bars(4.20f) == 4);
+  JsonDocument fixture;
+  assert(!deserializeJson(fixture, R"({
+    "events":[{"text":"喝水","time":"14:30","kind":"reminder"},
+              {"text":"A calendar entry wide enough to scroll","kind":"calendar"},
+              {"text":"Legacy notice"}],
+    "settings":{"message_duration":3,"message_transition":"up"},
+    "is_holiday":true
+  })"));
+  DeskTicker home;
+  assert(esphome::webclock::ticker_lines(fixture, false, home, true) == 60000);
+  assert(home.holiday && home.transition == DeskTicker::Up && home.messages.size() == 3);
+  rlcd_home::Carousel carousel;
+  deskclock::DisplayPrefs display;
+  display.time_style = deskclock::DisplayPrefs::H12;
+  const uint32_t display_start = UINT32_MAX - 100;
+  assert(carousel.update(home, 1, display, Language::TraditionalChinese, display_start));
+  assert(carousel.current == 0 && carousel.time == "下午 02:30" && carousel.y == 45);
+  assert(carousel.update(home, 1, display, Language::TraditionalChinese, display_start + 500));
+  assert(!carousel.update(home, 1, display, Language::TraditionalChinese, display_start + 700));
+  assert(carousel.update(home, 1, display, Language::TraditionalChinese, display_start + 3000));
+  assert(carousel.current == 1 && carousel.x == rlcd_home::Carousel::width);
+  assert(carousel.update(home, 1, display, Language::TraditionalChinese, display_start + 3500));
+  assert(carousel.x < rlcd_home::Carousel::width);
+  display.calendar = false;
+  assert(carousel.update(home, 1, display, Language::TraditionalChinese, display_start + 4000));
+  assert(carousel.visible.size() == 1 && carousel.current == 0);
+  assert(carousel.update(DeskTicker{}, 2, display, Language::TraditionalChinese, display_start + 5000));
+  assert(carousel.visible.empty());
+  assert(rlcd_home::message_width("21:00") + 24 +
+         rlcd_home::message_width("Drink water") < rlcd_home::Carousel::width);
+  assert(rlcd_home::message_width("鬧鐘設定") == 4 * rlcd_home::tile_size);
+  assert(std::string(rlcd_home::weekday(4, Language::Japanese)) == "水曜日");
+
   const auto utc = [](sys_seconds time) { return time.time_since_epoch().count(); };
   const auto ny_spring = sys_days{2026y / March / 8} + 7h;
   const auto ny_fall = sys_days{2026y / November / 1} + 6h;
@@ -47,16 +135,14 @@ int main() {
   assert(press(Menu::Confirm) && press(Menu::Select) && press(Menu::Confirm));
   assert(!tools.stopwatch.running && tools.stopwatch.elapsed(tick) == 0);
 
-  menu.page = Menu::Settings;
-  menu.open_page();
-  menu.item = Menu::TimerTool;
+  menu.page = Menu::Timer;
   prefs.duration_seconds = 10;
   assert(press(Menu::Confirm) && tools.page == Menu::Timer);
   assert(press(Menu::Select) && press(Menu::Select) && press(Menu::Confirm) && tools.screen == Tools::EditDuration);
   assert(press(Menu::Confirm) && press(Menu::Confirm) && press(Menu::Confirm));
   assert(press(Menu::Select) && press(Menu::Confirm) && prefs.duration() == 11);
   assert(press(Menu::Confirm) && tools.timer.phase == Countdown::Running);
-  assert(menu.active() && menu.item == Menu::TimerTool);
+  assert(!menu.active() && menu.page == Menu::Timer);
   tick += 1550;
   assert(tools.timer.seconds(tick, prefs.duration()) == 10);
   assert(press(Menu::Confirm) && tools.row_count() == 2 && press(Menu::Confirm));
@@ -80,12 +166,29 @@ int main() {
   assert(tools.duration_draft == 0 && press(Menu::Confirm) && tools.screen == Tools::EditDuration);
   assert(prefs.duration() == 1 && press(Menu::Back) && press(Menu::Back));
 
-  menu.page = Menu::Settings;
-  menu.open_page();
-  menu.item = Menu::ServerDownload;
-  assert(press(Menu::Confirm) && tools.screen == Tools::GetServer);
-  assert(press(Menu::Select) && tools.screen == Tools::GetServer);
-  assert(press(Menu::Back) && tools.screen == Tools::Closed && menu.item == Menu::ServerDownload);
+  using LinkAction = Tools::LinkAction;
+  tools.screen = Tools::Connection;
+  tools.row = Tools::WifiEntry;
+  assert(tools.link_key(Menu::Confirm) == LinkAction::None && tools.screen == Tools::Wifi);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::DisconnectWifi);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::ReconnectWifi);
+  tools.link_key(Menu::Back);
+  assert(tools.screen == Tools::Connection && tools.row == Tools::WifiEntry);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::None && tools.screen == Tools::Pairing);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::PairUsb);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::PairPhone);
+  tools.link_key(Menu::Back);
+  assert(tools.screen == Tools::Connection && tools.row == Tools::PairingEntry);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::None && tools.screen == Tools::GetServer);
+  assert(tools.link_key(Menu::Select) == LinkAction::None && tools.screen == Tools::GetServer);
+  tools.link_key(Menu::Back);
+  assert(tools.screen == Tools::Connection && tools.row == Tools::DownloadEntry);
+  tools.link_key(Menu::Back);
+  assert(tools.screen == Tools::Closed && !tools.link_screen());
 
   menu.close();
   menu.page = Menu::Pomodoro;
@@ -151,9 +254,24 @@ int main() {
 
   menu.close();
   menu.page = Menu::NextAlarms;
-  assert(press(Menu::Confirm) && tools.screen == Tools::AlarmActions && tools.row == 0);
+  static int alarm = 375;
+  static bool can_save_alarm = false;
+  const auto alarm_key = [&](Menu::Key key) {
+    return tools.key(menu, key, tick, prefs, [] {
+      if (!can_save_alarm) return false;
+      alarm = (alarm + 1440) % 2880;
+      return true;
+    });
+  };
+  assert(daily_alarm_value(-1, 375) == 375 && daily_alarm_value(-1, -1) == 420);
+  assert(alarm_key(Menu::Confirm) && tools.screen == Tools::AlarmActions && tools.row == Tools::ToggleAlarm);
+  assert(alarm_key(Menu::Confirm) && tools.screen == Tools::AlarmActions && alarm == 375);
+  can_save_alarm = true;
+  assert(alarm_key(Menu::Confirm) && tools.screen == Tools::Closed && alarm == 1815);
+  assert(alarm_key(Menu::Confirm) && alarm_key(Menu::Confirm) && tools.screen == Tools::Closed && alarm == 375);
+  assert(press(Menu::Confirm) && press(Menu::Select) && tools.row == Tools::EditAlarm);
   assert(!press(Menu::Confirm) && tools.screen == Tools::Closed);  // Open the daily alarm editor.
-  assert(press(Menu::Confirm) && press(Menu::Select) && press(Menu::Confirm));
+  assert(press(Menu::Confirm) && press(Menu::Select) && press(Menu::Select) && press(Menu::Confirm));
   assert(tools.screen == Tools::AlarmPreview && press(Menu::Select));
   assert(!tools.finish_preview(tick + 4999, false));
   assert(tools.finish_preview(tick + 5000, false) && tools.screen == Tools::AlarmActions);

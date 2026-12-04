@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.7
+
+- 手機 App 可用群組邀請配對 RLCD 或 EE04 桌鐘，Server 會核對邀請群組及裝置憑證。
+- Server、Home Assistant App、HACS 整合與卡片版號同步至 1.8.7。
+
 ## 1.8.6
 
 - Server 支援手機 App 將文字提醒送到指定的已授權桌鐘，並提供手機鬧鐘卡片所需的桌鐘排程與同步狀態。

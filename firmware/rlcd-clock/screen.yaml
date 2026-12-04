@@ -11,93 +11,324 @@
   const auto &tools = rlcd_tools::tools;
   const auto &tools_config = id(tool_prefs);
   const auto lang = id(ui_language);
+  const auto &alarm = id(daily_alarm);
+  const int saved_alarm = rlcd_tools::daily_alarm_value(alarm.value, id(alarm_value));
+  const bool alarm_enabled = saved_alarm >= 1440;
+  const auto &service = *id(service_clock);
+  using deskclock::Menu;
+  using Tools = rlcd_tools::Tools;
   using deskclock::Text;
   const auto tr = [&](Text key) { return deskclock::translate(lang, key); };
-  const auto &ticker = id(service_clock).ticker(prefs.reminders, prefs.calendar);
-
-  auto text = [&](int x, int y, const char *s) {
-    it.print(x, y, id(label), ink, TextAlign::TOP_LEFT, s);
+  const auto &ticker = service.ticker(prefs.reminders, prefs.calendar);
+  const auto language = [&](const char *en, const char *zh, const char *ja) {
+    return rlcd_tools::localized(lang, en, zh, ja);
   };
-  auto header = [&](const char *title, const char *period = "") {
-    if (*title) text(12, 5, title);
-    if (*period) text(180, 5, period);
-    const float volts = id(cell_voltage).state;
-    const bool voltage_visible = prefs.battery && std::isfinite(volts) && volts > 0.5f;
-    if (voltage_visible) {
-      it.printf(388, 5, id(label), ink, TextAlign::TOP_RIGHT, "%.2f V", volts);
+  using rlcd_buttons::Action;
+  using rlcd_buttons::Context;
+  using rlcd_buttons::Gesture;
+  const auto controls = rlcd_buttons::context();
+  const bool tap_key = rlcd_buttons::action(controls, Gesture::KeyTap) != Action::None;
+  const bool hold_key = rlcd_buttons::action(controls, Gesture::KeyHold) != Action::None;
+  const bool tap_boot = rlcd_buttons::action(controls, Gesture::BootTap) != Action::None;
+  const int hint_height = !rlcd_buttons::hints_visible || controls == Context::Unavailable
+      ? 0 : tap_key && hold_key ? 38 : 24;
+  const bool home_clock = rlcd_buttons::in_page(controls) && menu.page == Menu::Clock;
+  constexpr int status_height = 29;
+  const int header_y = hint_height + status_height;
+  const int body_inset = home_clock ? hint_height : header_y;
+  auto status_bar_title = [&] { return language("Status bar", "狀態列設定", "状態表示設定"); };
+  auto connection_title = [&] { return language("Connection", "連線", "接続"); };
+  auto page_visibility_title = [&] { return language("Page visibility", "頁面顯示", "ページ表示"); };
+  auto pairing_title = [&] { return language("Pairing", "配對", "ペアリング"); };
+  auto settings_label = [&](Menu::Item item) -> const char * {
+    switch (item) {
+      case Menu::StatusBar: return status_bar_title();
+      case Menu::PageVisibility: return page_visibility_title();
+      case Menu::Connection: return connection_title();
+      case Menu::LanguageSelection: return tr(Text::Language);
+      default: return nullptr;
     }
-    if (*title || *period || voltage_visible) it.line(12, 37, 387, 37, ink);
   };
-  auto keys = [&](Text hint) {
-    it.line(12, 258, 387, 258, ink);
-    it.print(200, 278, id(label), ink, TextAlign::CENTER, tr(hint));
+  if (hint_height) {
+    it.filled_rectangle(0, 0, 400, hint_height, ink);
+    const char *tap = language("Tap", "短按", "短押し");
+    auto hint = [&](int x, int y, const char *press, const char *label) {
+      it.printf(x, y, id(button_label), paper, TextAlign::CENTER, "%s  %s", press, label);
+    };
+    // The two guides meet the buttons above x=156 and x=244.
+    if (tap_key || hold_key) {
+      it.line(156, 0, 156, 4, paper);
+      it.line(100, 4, 156, 4, paper);
+    }
+    if (tap_boot) {
+      it.line(244, 0, 244, 4, paper);
+      it.line(244, 4, 300, 4, paper);
+    }
+    if (tap_key) {
+      const char *label = rlcd_buttons::in_page(controls) ? language("Setup", "設定", "設定") :
+          controls == Context::Adjust ? language("Adjust", "調整", "調整") :
+          language("Next item", "下一項", "次へ");
+      hint(100, 14, tap, label);
+    }
+    if (hold_key) {
+      const char *label = controls == Context::Settings ? language("Exit setup", "退出設定", "設定終了") :
+          controls == Context::StopPrompt ? language("Keep ringing", "繼續響鈴", "鳴り続ける") :
+          language("Back", "返回", "戻る");
+      hint(100, tap_key ? 28 : 14, language("Hold", "長按", "長押し"), label);
+    }
+    if (tap_boot) {
+      const auto &portal = deskphone::portal;
+      const char *label = controls == Context::Page ? language("Next page", "下一頁", "次へ") :
+          controls == Context::Ringing || controls == Context::StopPrompt
+              ? language("Stop alarm", "停止響鈴", "停止") :
+          portal.stage == deskphone::Portal::Review
+              ? (portal.review_has_more() ? language("Next page", "下一頁", "次へ") :
+                 language("Pair", "確認配對", "ペアリング")) :
+          tr(Text::Confirm);
+      hint(300, 14, tap, label);
+    }
+  }
+  // Fit the existing content between the displaced header and the fixed footer.
+  auto body_y = [body_inset](int y) { return y + body_inset * std::clamp(276 - y, 0, 235) / 235; };
+
+  auto fit = [&](const char *s, int max_width) {
+    int x, y, w, h;
+    it.get_text_bounds(0, 0, s, id(label), TextAlign::TOP_LEFT, &x, &y, &w, &h);
+    return w + 1 <= max_width ? id(label) : id(compact_label);
   };
-  auto option = [&](int top, const char *s, bool selected) {
-    if (selected) it.filled_rectangle(12, top, 376, 48, ink);
-    else it.rectangle(12, top, 376, 48, ink);
-    it.print(28, top + 24, id(label), selected ? paper : ink, TextAlign::CENTER_LEFT, s);
+  auto ui_text = [&](int x, int y, const char *s, int max_width, TextAlign align, auto color) {
+    it.print(x, y, fit(s, max_width), color, align, s);
+  };
+  auto text = [&](int x, int y, const char *s) {
+    ui_text(x, body_y(y), s, 388 - x, TextAlign::TOP_LEFT, ink);
+  };
+  auto page_icon = [&](Menu::Page page, int x, int y) {
+    switch (page) {
+      case Menu::Clock:
+      case Menu::NextAlarms:
+      case Menu::Stopwatch:
+        it.circle(x, y, 9, ink);
+        it.circle(x, y, 8, ink);
+        it.line(x, y - 5, x, y + 1, ink);
+        it.line(x, y + 1, x + 4, y + 3, ink);
+        if (page == Menu::NextAlarms) {
+          it.filled_circle(x - 7, y - 8, 3, ink);
+          it.filled_circle(x + 7, y - 8, 3, ink);
+          it.line(x - 5, y + 7, x - 8, y + 11, ink);
+          it.line(x + 5, y + 7, x + 8, y + 11, ink);
+        } else if (page == Menu::Stopwatch) {
+          it.filled_rectangle(x - 3, y - 12, 7, 3, ink);
+        }
+        break;
+      case Menu::Week:
+        it.rectangle(x - 10, y - 8, 21, 18, ink);
+        it.filled_rectangle(x - 10, y - 8, 21, 5, ink);
+        it.filled_rectangle(x - 6, y - 11, 2, 4, ink);
+        it.filled_rectangle(x + 5, y - 11, 2, 4, ink);
+        it.filled_rectangle(x - 5, y, 3, 3, ink);
+        it.filled_rectangle(x + 2, y, 3, 3, ink);
+        break;
+      case Menu::World:
+        it.circle(x, y, 10, ink);
+        it.line(x - 9, y, x + 9, y, ink);
+        it.circle(x, y, 6, ink);
+        it.line(x, y - 9, x, y + 9, ink);
+        break;
+      case Menu::Timer:
+        it.filled_rectangle(x - 8, y - 10, 17, 2, ink);
+        it.filled_rectangle(x - 8, y + 9, 17, 2, ink);
+        it.line(x - 7, y - 8, x + 7, y + 8, ink);
+        it.line(x + 7, y - 8, x - 7, y + 8, ink);
+        break;
+      case Menu::Pomodoro:
+        it.filled_circle(x - 4, y + 2, 7, ink);
+        it.filled_circle(x + 4, y + 2, 7, ink);
+        it.filled_rectangle(x - 1, y - 11, 3, 8, ink);
+        it.line(x, y - 5, x + 6, y - 9, ink);
+        it.draw_pixel_at(x - 6, y, paper);
+        break;
+      case Menu::Settings:
+        it.filled_circle(x, y, 8, ink);
+        it.filled_rectangle(x - 2, y - 11, 5, 23, ink);
+        it.filled_rectangle(x - 11, y - 2, 23, 5, ink);
+        it.line(x - 7, y - 7, x + 7, y + 7, ink);
+        it.line(x - 7, y + 7, x + 7, y - 7, ink);
+        it.filled_circle(x, y, 3, paper);
+        break;
+      default: break;
+    }
+  };
+  const int battery = prefs.battery ? rlcd_home::battery_bars(id(cell_voltage).state) : -1;
+  const bool wifi_connected = id(wifi_enabled) && id(desk_wifi).is_connected();
+  const bool audible = prefs.alarms && (alarm_enabled || id(ringing) || service.ring_volume() > 0 ||
+                       (now.is_valid() && service.next_phone_alarm(now.timestamp)));
+  const bool armed = prefs.alarms && (audible || service.is_ringing() ||
+                     (now.is_valid() && service.next_phone_alarm(now.timestamp, false)));
+  constexpr int battery_slot = 29;
+  constexpr int icon_slot = 23;
+  auto draw_status = [&](int x) {
+    const int y = 20 + hint_height;
+    auto stroke = [&](int x1, int y1, int x2, int y2) {
+      it.line(x1, y1, x2, y2, ink);
+      const bool horizontal = std::abs(x2 - x1) >= std::abs(y2 - y1);
+      it.line(x1 + !horizontal, y1 + horizontal, x2 + !horizontal, y2 + horizontal, ink);
+    };
+    if (battery >= 0) {
+      it.rectangle(x, y - 7, 22, 15, ink);
+      it.rectangle(x + 1, y - 6, 20, 13, ink);
+      it.filled_rectangle(x + 22, y - 3, 3, 7, ink);
+      for (int bar = 0; bar < battery; ++bar) it.filled_rectangle(x + 3 + bar * 4, y - 4, 3, 9, ink);
+      x += battery_slot;
+    }
+    if (wifi_connected && id(show_wifi)) {
+      stroke(x + 1, y - 3, x + 5, y - 6);
+      it.filled_rectangle(x + 5, y - 7, 10, 2, ink);
+      stroke(x + 14, y - 6, x + 18, y - 3);
+      stroke(x + 4, y + 1, x + 7, y - 2);
+      it.filled_rectangle(x + 7, y - 3, 6, 2, ink);
+      stroke(x + 12, y - 2, x + 15, y + 1);
+      it.filled_circle(x + 9, y + 4, 2, ink);
+      x += icon_slot;
+    }
+    if (armed) {
+      page_icon(Menu::NextAlarms, x + 10, y);
+      x += icon_slot;
+    }
+    if (audible) {
+      it.filled_rectangle(x, y - 3, 5, 7, ink);
+      it.filled_triangle(x + 4, y, x + 10, y - 7, x + 10, y + 7, ink);
+      stroke(x + 13, y - 4, x + 15, y - 2);
+      stroke(x + 15, y - 2, x + 15, y + 2);
+      stroke(x + 15, y + 2, x + 13, y + 4);
+      stroke(x + 17, y - 7, x + 19, y - 4);
+      stroke(x + 19, y - 4, x + 19, y + 4);
+      stroke(x + 19, y + 4, x + 17, y + 7);
+    }
+  };
+  draw_status(12);
+  if (id(show_environment)) {
+    char temperature[16] = "-- °C", humidity[16] = "-- %";
+    if (std::isfinite(id(air_temperature).state))
+      snprintf(temperature, sizeof(temperature), "%.1f °C", id(air_temperature).state);
+    if (std::isfinite(id(air_humidity).state))
+      snprintf(humidity, sizeof(humidity), "%.0f %%", id(air_humidity).state);
+    auto reading_width = [&](const char *s) {
+      int x, y, width, height;
+      it.get_text_bounds(0, 0, s, id(reading), TextAlign::TOP_LEFT, &x, &y, &width, &height);
+      return width;
+    };
+    const int humidity_x = 388 - reading_width(humidity);
+    const int temperature_x = humidity_x - 32 - reading_width(temperature);
+    const int bulb = temperature_x - 15, drop = humidity_x - 15;
+    it.filled_circle(bulb, 22 + hint_height, 7, ink);
+    it.filled_circle(bulb, 9 + hint_height, 4, ink);
+    it.filled_rectangle(bulb - 4, 9 + hint_height, 9, 13, ink);
+    it.filled_rectangle(bulb - 1, 9 + hint_height, 3, 11, paper);
+    it.draw_pixel_at(bulb + 3, 24 + hint_height, paper);
+    it.filled_triangle(drop, 5 + hint_height, drop - 8, 19 + hint_height, drop + 8, 19 + hint_height, ink);
+    it.filled_circle(drop, 21 + hint_height, 8, ink);
+    it.filled_circle(drop - 3, 21 + hint_height, 2, paper);
+    it.print(temperature_x, 20 + hint_height, id(reading), ink, TextAlign::CENTER_LEFT, temperature);
+    it.print(humidity_x, 20 + hint_height, id(reading), ink, TextAlign::CENTER_LEFT, humidity);
+  }
+  auto header = [&](const char *title, Menu::Page page = Menu::PageCount) {
+    const bool has_icon = page != Menu::PageCount;
+    const int x = has_icon ? 43 : 12;
+    if (has_icon) page_icon(page, 23, 21 + header_y);
+    if (*title) {
+      constexpr int title_right = 388;
+      const auto &face = fit(title, title_right - x);
+      int tx, ty, width, height;
+      it.get_text_bounds(0, 0, title, face, TextAlign::TOP_LEFT, &tx, &ty, &width, &height);
+      const auto &title_font = width <= title_right - x ? face : id(compact_title);
+      it.start_clipping(x, header_y, title_right, 41 + header_y);
+      it.print(x, 21 + header_y, title_font, ink, TextAlign::CENTER_LEFT, title);
+      it.end_clipping();
+    }
+    if (*title || has_icon) it.line(12, 41 + header_y, 387, 41 + header_y, ink);
+  };
+  auto draw_save_error = [&] {
+    if (service.desk_save_error())
+      ui_text(200, 279, tr(Text::AlarmNotSaved), 376, TextAlign::CENTER, ink);
+  };
+  auto option = [&](int top, const char *s, bool selected, const char *state = nullptr) {
+    const int y = body_y(top), height = body_y(top + 48) - y;
+    if (selected) it.filled_rectangle(12, y, 376, height, ink);
+    else it.rectangle(12, y, 376, height, ink);
+    const auto color = selected ? paper : ink;
+    int title_width = 344;
+    if (state) {
+      int x, state_y, width, state_height;
+      it.get_text_bounds(0, 0, state, id(compact_title), TextAlign::TOP_LEFT, &x, &state_y, &width, &state_height);
+      title_width -= width + 12;
+      it.print(372, y + height / 2, id(compact_title), color, TextAlign::CENTER_RIGHT, state);
+    }
+    ui_text(28, y + height / 2, s, title_width, TextAlign::CENTER_LEFT, color);
   };
   auto time_face = [&](int hour, int minute, int center_y = 117) {
-    if (hour < 0) it.print(200, center_y, id(digits), ink, TextAlign::CENTER, "--:--");
-    else it.printf(200, center_y, id(digits), ink, TextAlign::CENTER, "%02d:%02d", hour, minute);
+    center_y = body_y(center_y);
+    const auto &face = !home_clock && hint_height ? id(tool_digits) : id(digits);
+    if (hour < 0) it.print(200, center_y, face, ink, TextAlign::CENTER, "--:--");
+    else it.printf(200, center_y, face, ink, TextAlign::CENTER, "%02d:%02d", hour, minute);
   };
   auto ticker_row = [&](int y = 273) {
-    deskclock::draw_line(it, *id(ticker_atlas), ticker, deskclock::ticker.start, y, ink, 11, 1);
+    rlcd_home::draw_clipped(it, *id(ticker_atlas), ticker, 12, y, ink, deskclock::ticker.start);
   };
-  const auto language = [&](const char *en, const char *zh, const char *ja) {
-    return lang == deskclock::Language::TraditionalChinese ? zh : lang == deskclock::Language::Japanese ? ja : en;
-  };
-  auto small = [&](int x, int y, const std::string &s, int columns = 26) {
-    deskclock::draw_line(it, *id(ticker_atlas), s, 0, y, ink, x, 1, columns);
+  auto body_text = [&](int x, int y, const std::string &s, int max_width = 376, bool centered = false) {
+    ui_text(x, body_y(y), s.c_str(), max_width, centered ? TextAlign::CENTER : TextAlign::CENTER_LEFT, ink);
   };
   auto tool_header = [&](deskclock::Menu::Page page) {
-    if (lang == deskclock::Language::English) {
-      header(rlcd_tools::title(page, lang));
-      return;
-    }
-    header("");
-    small(12, 11, rlcd_tools::title(page, lang));
-    it.line(12, 37, 387, 37, ink);
+    header(rlcd_tools::title(page, lang), page);
   };
-  auto tool_option = [&](int top, const char *label, bool selected, bool city = false) {
-    if (lang == deskclock::Language::English && !city) {
-      option(top, label, selected);
-      return;
+  auto page_dots = [&] {
+    int dot = 0;
+    for (int i = 0; i < Menu::PageCount; ++i) {
+      if (!menu.page_visible(static_cast<Menu::Page>(i))) continue;
+      const int x = 200 + 6 * (2 * dot++ + 1 - menu.visible_page_count());
+      it.filled_circle(x, 285, i == menu.page ? 2 : 1, ink);
     }
-    if (selected) it.filled_rectangle(12, top, 376, 48, ink);
-    else it.rectangle(12, top, 376, 48, ink);
-    const int scale = tools.screen == rlcd_tools::Tools::AlarmActions ||
-                      tools.screen == rlcd_tools::Tools::AlarmPreview ? 2 : 1;
-    deskclock::draw_line(it, *id(ticker_atlas), label, 0, top + 24 - 8 * scale,
-                         selected ? paper : ink, 28, scale);
-  };
-  auto page_keys = [&](int y = 270) {
-    it.line(12, 258, 387, 258, ink);
-    const std::string actions = language("● Menu", "● 選單", "● メニュー");
-    small(12, y, language("< Prev", "< 翻頁", "< 前へ"));
-    for (int page = 0; page < deskclock::Menu::PageCount; ++page) {
-      const int x = 200 + 13 * (2 * page + 1 - deskclock::Menu::PageCount) / 2;
-      if (page == menu.page) it.filled_circle(x, y + 8, 3, ink);
-      else it.circle(x, y + 8, 2, ink);
-    }
-    small(356 - deskclock::line_width(actions) / 2, y, actions);
-    small(374, y, ">");
   };
 
-  if (id(ringing) || id(service_clock).is_ringing()) {
+  if (id(ringing) || service.is_ringing()) {
     const bool timer_alarm = tools.alert_page != deskclock::Menu::Clock && id(ringing) &&
                              id(ring_start) == tools.alert_started;
     if (timer_alarm) tool_header(tools.alert_page);
     else header(tr(Text::AlarmRinging));
     if (stop.open) {
       text(16, 53, tr(Text::StopQuestion));
-      option(132, tr(Text::ConfirmStop), true);
-      keys(Text::KeepRinging);
+      option(132, language("Confirm stop", "確認停止", "停止する"), true);
     } else {
       if (timer_alarm) time_face(0, 0);
       else time_face(now.is_valid() ? now.hour : -1, now.minute);
-      option(193, tr(Text::StopRing), true);
+      option(193, language("Stop alarm", "停止響鈴", "アラーム停止"), true);
       if (!ticker.empty()) { it.line(12, 258, 387, 258, ink); ticker_row(); }
+    }
+    return;
+  }
+  if (deskphone::portal.active()) {
+    const auto &portal = deskphone::portal;
+    header(deskphone::title(lang));
+    body_text(12, 59, portal.status(lang));
+    if (portal.stage == deskphone::Portal::Waiting) {
+      body_text(12, 90, deskphone::Portal::ssid);
+      body_text(12, 120, language("Password", "密碼", "パスワード"));
+      body_text(12, 153, portal.password);
+      body_text(12, 189, language("Open the page in the app", "回到 App 開啟配對頁", "アプリで設定ページを開く"));
+      body_text(12, 222, std::string("http://") + portal.address());
+    } else if (portal.stage == deskphone::Portal::Review) {
+      const auto url = portal.review_url();
+      for (size_t i = 0; i < url.size(); i += 26) {
+        const auto segment = url.substr(i, 26);
+        int x, y, w, h;
+        it.get_text_bounds(0, 0, segment.c_str(), id(compact_label), TextAlign::TOP_LEFT, &x, &y, &w, &h);
+        it.print(12, body_y(92 + 30 * (i / 26)), w <= 376 ? id(compact_label) : id(portal_url), ink,
+                 TextAlign::CENTER_LEFT, segment.c_str());
+      }
+      it.line(12, 258, 387, 258, ink);
+      body_text(12, 279, portal.review_has_more()
+          ? language("BOOT: Next page", "BOOT 下一頁", "BOOT 次へ")
+          : language("BOOT: Confirm pairing", "BOOT 確認配對", "BOOT ペアリング"));
+      return;
     }
     return;
   }
@@ -105,16 +336,15 @@
     header(tr(Text::UsbPair));
     text(18, 81, tr(Text::UsbConnect));
     text(18, 132, tr(Text::UsbRun));
-    keys(Text::BackMenu);
     return;
   }
   if (manual.field != deskclock::ManualClock::Idle) {
     const Text fields[] = {Text::Year, Text::Month, Text::Day, Text::Hour, Text::MinuteTens, Text::MinuteOnes};
     header(tr(Text::SetTime));
     time_face(manual.hour, manual.minute);
-    it.printf(16, 185, id(label), ink, TextAlign::TOP_LEFT, "%04d / %02d / %02d", manual.year, manual.month, manual.day);
-    it.printf(16, 218, id(label), ink, TextAlign::TOP_LEFT, "%s  %s", tr(Text::Adjust), tr(fields[manual.field - 1]));
-    keys(Text::AdjustKeys);
+    const int date_y = body_y(185);
+    it.printf(16, date_y, id(label), ink, TextAlign::TOP_LEFT, "%04d / %02d / %02d", manual.year, manual.month, manual.day);
+    it.printf(16, date_y + 33, id(label), ink, TextAlign::TOP_LEFT, "%s  %s", tr(Text::Adjust), tr(fields[manual.field - 1]));
     return;
   }
   const auto &duration_editor = deskclock::ring_duration_editor;
@@ -122,17 +352,17 @@
     const auto &override = id(desk_ring_override);
     const bool from_server = override.applies(id(daily_alarm));
     header(tr(Text::AlarmDuration));
-    it.printf(200, 121, id(digits), ink, TextAlign::CENTER, "%02d", from_server ? override.minutes : duration_editor.value);
+    it.printf(200, body_y(121), hint_height ? id(tool_digits) : id(digits), ink, TextAlign::CENTER,
+              "%02d", from_server ? override.minutes : duration_editor.value);
     const auto field = duration_editor.field == deskclock::RingDurationEditor::Tens ? Text::MinuteTens : Text::MinuteOnes;
-    it.print(200, 204, id(label), ink, TextAlign::CENTER, tr(from_server ? Text::SetOnServer : field));
-    keys(from_server ? Text::BackMenu : Text::AdjustKeys);
+    it.print(200, body_y(204), id(label), ink, TextAlign::CENTER, tr(from_server ? Text::SetOnServer : field));
     return;
   }
   if (editor.field != deskclock::Editor::Clock) {
     header(tr(Text::DailyAlarm));
     const int hour = editor.draft % 1440 / 60, minute = editor.draft % 60;
     if (editor.field == deskclock::Editor::Enabled && editor.original >= 1440) {
-      it.printf(16, 43, id(label), ink, TextAlign::TOP_LEFT, "%s  %02d:%02d", tr(Text::AlarmTime), hour, minute);
+      it.printf(16, body_y(43), id(label), ink, TextAlign::TOP_LEFT, "%s  %02d:%02d", tr(Text::AlarmTime), hour, minute);
       option(77, tr(Text::SetAlarmTime), editor.action == deskclock::Editor::EditTime);
       if (editor.target) {
         auto when = ESPTime::from_epoch_local(int64_t(editor.target) * 60);
@@ -143,64 +373,127 @@
         text(28, 143, tr(now.is_valid() ? Text::SkippedThis : Text::Waiting));
       }
       option(191, tr(Text::DisableAlarm), editor.action == deskclock::Editor::Disable);
-      keys(id(service_clock).desk_save_error() ? Text::AlarmNotSaved : Text::ChooseKeys);
     } else {
       const Text fields[] = {Text::AlarmSwitch, Text::Hour, Text::MinuteTens, Text::MinuteOnes};
       time_face(hour, minute);
       text(16, 184, tr(editor.draft >= 1440 ? Text::AlarmOn : Text::AlarmOff));
-      it.printf(16, 218, id(label), ink, TextAlign::TOP_LEFT, "%s  %s", tr(Text::Adjust), tr(fields[editor.field - 1]));
-      keys(id(service_clock).desk_save_error() ? Text::AlarmNotSaved : Text::AdjustKeys);
+      it.printf(16, body_y(184) + 34, id(label), ink, TextAlign::TOP_LEFT, "%s  %s",
+                tr(Text::Adjust), tr(fields[editor.field - 1]));
     }
+    draw_save_error();
     return;
   }
 
   if (tools.screen == rlcd_tools::Tools::AlarmActions || tools.screen == rlcd_tools::Tools::AlarmPreview) {
-    header(tr(Text::Alarm));
+    header(tr(Text::Alarm), Menu::NextAlarms);
     if (tools.screen == rlcd_tools::Tools::AlarmPreview) {
-      tool_option(70, language("Testing alarm", "試響中", "テスト中"), false);
-      tool_option(140, language("● Stop test", "● 停止試響", "● 停止"), true);
-      keys(Text::BackMenu);
+      option(70, language("Testing alarm", "試響中", "テスト中"), false);
+      option(140, language("Stop test", "停止試響", "停止"), true);
     } else {
-      option(70, tr(Text::DailyAlarm), tools.row == 0);
-      tool_option(140, rlcd_tools::test_alarm_label(lang), tools.row == 1);
-      keys(Text::ChooseKeys);
+      const auto toggle = alarm_enabled ? tr(Text::DisableAlarm) : language("Enable alarm", "啟用鬧鐘", "アラームを有効にする");
+      option(44, toggle, tools.row == Tools::ToggleAlarm);
+      option(97, tr(Text::SetAlarmTime), tools.row == Tools::EditAlarm);
+      option(150, rlcd_tools::test_alarm_label(lang), tools.row == Tools::TestAlarm);
+      option(203, tr(Text::AlarmDuration), tools.row == Tools::RingDuration);
+      draw_save_error();
     }
     return;
   }
 
   if (tools.screen == rlcd_tools::Tools::GetServer) {
-    header("");
-    small(12, 11, rlcd_tools::server_download_title(lang));
-    it.line(12, 37, 387, 37, ink);
-    it.image(200 - id(server_download_qr).get_width() / 2, 39, id(server_download_qr), paper, ink);
-    it.print(200, 208, id(label), ink, TextAlign::CENTER, "github.com/kcayut/webclock");
-    it.print(200, 235, id(label), ink, TextAlign::CENTER, "/releases/latest");
-    keys(Text::BackMenu);
+    header(rlcd_tools::server_download_title(lang));
+    it.image(200 - id(server_download_qr).get_width() / 2, 44 + header_y, id(server_download_qr), paper, ink);
+    it.print(200, 278, id(portal_url), ink, TextAlign::CENTER, "github.com/kcayut/webclock/releases/latest");
+    return;
+  }
+  if (tools.screen == Tools::ServerTime) {
+    header(tr(Text::SetTime), Menu::Clock);
+    body_text(200, 155, language("Time set by the server", "時間已由server設定", "時刻はサーバーで設定済み"), 376, true);
+    return;
+  }
+  if (tools.screen == Tools::PageList) {
+    constexpr int rows = 4;
+    constexpr int configurable_pages = Menu::Settings;
+    const int first = (tools.row / rows) * rows;
+    const auto title = std::string(page_visibility_title()) + " " + std::to_string(first / rows + 1) + "/" +
+                       std::to_string((configurable_pages + rows - 1) / rows);
+    header(title.c_str(), Menu::Settings);
+    for (int i = first; i < std::min(first + rows, configurable_pages); ++i) {
+      const auto page = static_cast<Menu::Page>(i);
+      const char *state = tr(menu.page_visible(page) ? Text::Shown : Text::Hidden);
+      option(44 + (i - first) * 53, rlcd_tools::title(page, lang), tools.row == i, state);
+    }
+    return;
+  }
+  if (tools.screen == Tools::PageVisibility) {
+    tool_header(tools.visibility_page);
+    option(77, language("Show page", "顯示頁面", "ページを表示"), tools.row == 0);
+    option(135, language("Hide page", "隱藏頁面", "ページを非表示"), tools.row == 1);
+    return;
+  }
+  if (tools.screen == Tools::LanguageSettings) {
+    header(tr(Text::Language), Menu::Settings);
+    constexpr deskclock::Language choices[] = {deskclock::Language::English, deskclock::Language::TraditionalChinese,
+                                               deskclock::Language::Japanese};
+    for (int row = 0; row < 3; ++row)
+      option(44 + row * 53, deskclock::language_name(choices[row]), tools.row == row);
+    return;
+  }
+  if (tools.screen == Tools::StatusBar) {
+    header(status_bar_title(), Menu::Settings);
+    const char *labels[]{tr(Text::Battery), "Wi-Fi", tr(Text::Environment), tr(Text::AlarmStatus)};
+    const bool enabled[]{prefs.battery, id(show_wifi), id(show_environment), prefs.alarms};
+    for (int row = 0; row < Tools::StatusRowCount; ++row) {
+      const auto line = std::string(labels[row]) + "  " + tr(enabled[row] ? Text::Shown : Text::Hidden);
+      option(44 + row * 53, line.c_str(), tools.row == row);
+    }
+    return;
+  }
+  if (tools.screen == Tools::Connection) {
+    header(connection_title(), Menu::Settings);
+    option(44, "Wi-Fi", tools.row == Tools::WifiEntry);
+    option(97, pairing_title(), tools.row == Tools::PairingEntry);
+    option(150, rlcd_tools::server_download_title(lang), tools.row == Tools::DownloadEntry);
+    return;
+  }
+  if (tools.screen == Tools::Pairing) {
+    header(pairing_title(), Menu::Settings);
+    option(44, tr(Text::UsbPair), tools.row == Tools::UsbEntry);
+    option(97, deskphone::title(lang), tools.row == Tools::PhoneEntry);
+    return;
+  }
+  if (tools.screen == Tools::Wifi) {
+    header("Wi-Fi", Menu::Settings);
+    const auto status = wifi_connected ? language("Wi-Fi connected", "Wi-Fi 已連線", "Wi-Fi 接続済み") :
+        !id(wifi_enabled) ? language("Wi-Fi disconnected", "Wi-Fi 已斷線", "Wi-Fi 切断中") :
+        id(desk_wifi).has_sta() ? language("Wi-Fi connecting", "Wi-Fi 連線中", "Wi-Fi 接続中") :
+        language("No saved Wi-Fi", "尚未儲存 Wi-Fi", "保存済み Wi-Fi なし");
+    body_text(200, 66, status, 376, true);
+    option(101, language("Disconnect Wi-Fi", "中斷連線", "Wi-Fi を切断"), tools.row == Tools::DisconnectEntry);
+    option(160, language("Reconnect to saved Wi-Fi", "重新連接上次的 Wi-Fi", "前回の Wi-Fi に再接続"), tools.row == Tools::ReconnectEntry);
     return;
   }
   if (tools.screen != rlcd_tools::Tools::Closed) {
     tool_header(tools.page);
     if (tools.screen == rlcd_tools::Tools::PickCity) {
       text(16, 60, tr(Text::Adjust));
-      tool_option(110, rlcd_tools::cities[tools.selected_city].name(lang), true, true);
-      keys(Text::AdjustKeys);
+      option(110, rlcd_tools::cities[tools.selected_city].name(lang), true);
     } else if (tools.screen == rlcd_tools::Tools::EditDuration) {
       const int value = tools.duration_draft;
       const int numbers[] = {value / 600, value / 60 % 10, value % 60 / 10, value % 10};
       constexpr int boxes[] = {52, 122, 218, 288};
       for (int i = 0; i < 4; ++i) {
         const int x = boxes[i];
-        if (i == tools.field) it.filled_rectangle(x, 96, 60, 68, ink);
-        else it.rectangle(x, 96, 60, 68, ink);
-        it.printf(x + 30, 130, id(world_digits), i == tools.field ? paper : ink, TextAlign::CENTER, "%d", numbers[i]);
+        const int top = body_y(96);
+        if (i == tools.field) it.filled_rectangle(x, top, 60, 68, ink);
+        else it.rectangle(x, top, 60, 68, ink);
+        it.printf(x + 30, top + 34, id(world_digits), i == tools.field ? paper : ink, TextAlign::CENTER, "%d", numbers[i]);
       }
-      it.print(200, 130, id(world_digits), ink, TextAlign::CENTER, ":");
-      if (!value) small(16, 190, language("Minimum 00:01", "最短 00:01", "最短 00:01"));
-      keys(Text::AdjustKeys);
+      it.print(200, body_y(96) + 34, id(world_digits), ink, TextAlign::CENTER, ":");
+      if (!value) body_text(16, 202, language("Minimum 00:01", "最短 00:01", "最短 00:01"));
     } else {
       for (unsigned i = 0; i < tools.row_count(); ++i)
-        tool_option(53 + i * 59, tools.action_label(i, tools_config, lang), tools.row == i, tools.page == deskclock::Menu::World);
-      keys(Text::ChooseKeys);
+        option(53 + i * 59, tools.action_label(i, tools_config, lang), tools.row == i);
     }
     return;
   }
@@ -209,23 +502,19 @@
     constexpr int rows_per_page = 4;
     const int page = menu.selected() / rows_per_page;
     const int count = menu.row_count();
-    if (menu.screen == deskclock::Menu::CalendarPreferences) header(tr(Text::Calendar));
+    if (menu.screen == deskclock::Menu::CalendarPreferences) header(tr(Text::Calendar), Menu::Week);
     else if (menu.preferences()) {
       const auto title = std::string(tr(Text::Display)) + " " + std::to_string(page + 1) + "/" +
                          std::to_string((count + rows_per_page - 1) / rows_per_page);
-      header(title.c_str());
-    } else if (menu.screen == deskclock::Menu::ClockList) header(tr(Text::Time));
+      header(title.c_str(), Menu::Settings);
+    } else if (menu.screen == deskclock::Menu::ClockList) header(tr(Text::Time), Menu::Clock);
     else tool_header(deskclock::Menu::Settings);
     for (int slot = 0, i = page * rows_per_page; slot < rows_per_page && i < count; ++slot, ++i) {
       const int top = 44 + slot * 53;
-      if (menu.screen == deskclock::Menu::List && i == deskclock::Menu::ServerDownload) {
-        tool_option(top, rlcd_tools::server_download_title(lang), i == menu.selected(), true);
-      } else if (menu.screen == deskclock::Menu::List && i >= deskclock::Menu::WorldTool) {
-        const auto tool = static_cast<deskclock::Menu::Page>(deskclock::Menu::World + i - deskclock::Menu::WorldTool);
-        tool_option(top, rlcd_tools::title(tool, lang), i == menu.selected());
-      } else option(top, menu.row_label(i, prefs, lang).c_str(), i == menu.selected());
+      const auto item = menu.preferences() ? Menu::Count : menu.list_item(i);
+      if (const auto *label = settings_label(item)) option(top, label, i == menu.selected());
+      else option(top, menu.row_label(i, prefs, lang).c_str(), i == menu.selected());
     }
-    keys(menu.preferences() ? Text::ChangeKeys : Text::ChooseKeys);
     return;
   }
 
@@ -234,17 +523,17 @@
     for (size_t slot = 0; slot < tools_config.city_indices.size(); ++slot) {
       const auto &city = rlcd_tools::cities[tools_config.city_index(slot)];
       const int y = 48 + slot * 68;
-      small(14, y + 7, city.name(lang));
+      body_text(14, y + 16, city.name(lang), 180);
       if (now.is_valid()) {
         auto local = ESPTime::from_epoch_utc(now.timestamp + city.utc_offset(now.timestamp) * 3600);
-        text(14, y + 33, local.strftime("%m/%d").c_str());
-        it.printf(384, y + 24, id(world_digits), ink, TextAlign::CENTER_RIGHT, "%02d:%02d", local.hour, local.minute);
+        it.printf(14, body_y(y + 44), id(reading), ink, TextAlign::CENTER_LEFT, "%02d/%02d", local.month, local.day_of_month);
+        it.printf(384, body_y(y + 24), id(world_digits), ink, TextAlign::CENTER_RIGHT, "%02d:%02d", local.hour, local.minute);
       } else {
-        it.print(384, y + 24, id(world_digits), ink, TextAlign::CENTER_RIGHT, "--:--");
+        it.print(384, body_y(y + 24), id(world_digits), ink, TextAlign::CENTER_RIGHT, "--:--");
       }
-      if (slot + 1 < tools_config.city_indices.size()) it.line(12, y + 60, 387, y + 60, ink);
+      if (slot + 1 < tools_config.city_indices.size()) it.line(12, body_y(y + 60), 387, body_y(y + 60), ink);
     }
-    page_keys();
+    page_dots();
     return;
   }
 
@@ -265,37 +554,35 @@
     if (pomodoro) {
       const std::string stage = std::string(tools.pomodoro.stage_name(lang)) + "  " +
           std::to_string(tools.pomodoro.round) + "/" + std::to_string(rlcd_tools::Pomodoro::Rounds);
-      small(200 - deskclock::line_width(stage) / 4, 190, stage);
+      body_text(200, 198, stage, 376, true);
     } else if (stopwatch && seconds >= 3600)
-      it.printf(200, 198, id(label), ink, TextAlign::CENTER, "%llu h", static_cast<unsigned long long>(seconds / 3600));
+      it.printf(200, body_y(198), id(label), ink, TextAlign::CENTER, "%llu h", static_cast<unsigned long long>(seconds / 3600));
     else if (stopwatch && !running && elapsed)
-      it.printf(200, 198, id(label), ink, TextAlign::CENTER, ".%02d", int(elapsed / 10 % 100));
+      it.printf(200, body_y(198), id(label), ink, TextAlign::CENTER, ".%02d", int(elapsed / 10 % 100));
     const std::string status = running ? language("Running", "計時中", "計測中")
         : finished ? language("Time is up", "時間到", "時間です")
         : paused ? language("Paused", "已暫停", "一時停止")
         : language("Ready", "待開始", "準備完了");
-    small(200 - deskclock::line_width(status) / 4, 222, status);
-    page_keys();
+    body_text(200, 234, status, 376, true);
+    page_dots();
     return;
   }
 
   if (menu.page == deskclock::Menu::Settings) {
     tool_header(menu.page);
-    option(44, tr(Text::SetTime), false);
-    option(97, tr(Text::DailyAlarm), false);
-    option(150, tr(Text::UsbPair), false);
-    option(203, tr(Text::Display), false);
-    page_keys();
+    for (int i = 0; i < 4; ++i)
+      option(44 + i * 53, settings_label(Menu::rlcd_items[i]), false);
+    page_dots();
     return;
   }
 
   if (menu.page == deskclock::Menu::Week) {
-    header(tr(Text::Calendar));
+    header(tr(Text::Calendar), Menu::Week);
     if (!now.is_valid()) {
       text(16, 58, tr(Text::Waiting));
     } else {
       const auto midnight = (int64_t(now.timestamp) + 28800) / 86400 * 86400 - 28800;
-      const auto &week = id(service_clock).desk_content().week;
+      const auto &week = service.desk_content().week;
       const char *weekdays[][7] = {
           {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
           {"日", "一", "二", "三", "四", "五", "六"},
@@ -303,81 +590,127 @@
       for (int i = 0; i < 7; ++i) {
         const auto stamp = midnight + i * 86400;
         const auto date = ESPTime::from_epoch_local(stamp);
-        const int y = 45 + i * 29;
-        it.printf(12, y, id(label), ink, TextAlign::TOP_LEFT, "%02d/%02d", date.month, date.day_of_month);
-        small(77, y + 4, weekdays[static_cast<int>(lang)][date.day_of_week - 1]);
+        const int y = 57 + i * 31;
+      const int date_y = body_y(y);
+      it.printf(12, date_y, id(reading), ink, TextAlign::CENTER_LEFT, "%02d/%02d", date.month, date.day_of_month);
+      it.print(88, date_y, id(compact_label), ink, TextAlign::CENTER_LEFT, weekdays[static_cast<int>(lang)][date.day_of_week - 1]);
         const auto day = (stamp + 28800) / 86400;
         const auto entry = std::find_if(week.begin(), week.end(), [&](const auto &item) { return item.day == day; });
         if (prefs.calendar && entry != week.end() && entry->count) {
           const std::string extra = entry->count > 1 ? "+" + std::to_string(entry->count - 1) : "";
-          const int count_x = 388 - 14 * static_cast<int>(extra.size());
-          small(126, y + 4, entry->text, (count_x - 126) / 14);
-          if (!extra.empty()) small(count_x, y + 4, extra);
+          const int count_x = 388 - rlcd_home::message_width(extra);
+        it.start_clipping(164, date_y - 15, count_x - 5, date_y + 15);
+        rlcd_home::draw_clipped(it, *id(ticker_atlas), entry->text, 164, date_y - rlcd_home::tile_size / 2, ink);
+          it.end_clipping();
+        if (!extra.empty()) it.print(388, date_y, id(compact_label), ink, TextAlign::CENTER_RIGHT, extra.c_str());
         } else {
-          small(126, y + 4, "-");
+          body_text(164, y, "–");
         }
-        if (i < 6) it.line(12, y + 24, 387, y + 24, ink);
       }
-      if (!prefs.calendar) small(12, 241, tr(Text::Hidden));
-      else if (!week.front().day) small(12, 241, language("Calendar not synced", "行事曆尚未同步", "カレンダー同期待ち"));
+      if (!prefs.calendar) body_text(12, 271, tr(Text::Hidden));
+      else if (!week.front().day) body_text(12, 271, language("Calendar not synced", "行事曆尚未同步", "カレンダー同期待ち"));
     }
-    page_keys();
+    page_dots();
     return;
   }
 
   if (menu.page == deskclock::Menu::NextAlarms) {
-    header(tr(Text::Alarm));
-    const auto &alarm = id(daily_alarm);
-    auto entry = [&](int y, int64_t stamp, const char *status) {
-      if (stamp) {
-        auto when = ESPTime::from_epoch_local(stamp);
-        text(14, y + 22, when.strftime("%m/%d %H:%M").c_str());
-      } else {
-        small(14, y + 26, status);
-      }
-    };
-    const auto next_local = deskclock::next_daily_alarm(alarm.value, alarm.skip, now.is_valid() ? now.timestamp : 0);
-    text(14, 55, tr(Text::DailyAlarm));
-    entry(57, next_local, tr(now.is_valid() ? Text::AlarmOff : Text::Waiting));
-    it.line(12, 127, 387, 127, ink);
-    const auto &service = *id(service_clock);
-    const auto remote = service.next_phone_alarm(now.timestamp);
-    const char *remote_status = !service.has_phone_alarms() ? language("Pair to a group", "尚未加入群組", "USB ペアリング")
-        : !service.phone_alarms_ready() ? language("Waiting for sync", "等待同步", "同期待ち")
-        : language("None in 7 days", "七天內沒有鬧鐘", "7日以内の予定なし");
-    small(14, 150, language("Phone / Server", "手機／伺服器", "スマホ／サーバー"));
-    entry(150, remote, remote_status);
-    page_keys();
+    header(tr(Text::Alarm), Menu::NextAlarms);
+    time_face(saved_alarm % 1440 / 60, saved_alarm % 60, 111);
+    std::string status = tr(alarm_enabled ? Text::AlarmOn : Text::AlarmOff);
+    const auto next_local = deskclock::next_daily_alarm(saved_alarm, alarm.skip, now.is_valid() ? now.timestamp : 0);
+    if (next_local) status += "  " + ESPTime::from_epoch_local(next_local).strftime("%m/%d");
+    ui_text(200, body_y(215), status.c_str(), 376, TextAlign::CENTER, ink);
+    if (const auto remote = service.next_phone_alarm(now.timestamp)) {
+      auto when = ESPTime::from_epoch_local(remote);
+      const std::string line = std::string(language("App alarm", "App 鬧鐘", "アプリのアラーム")) +
+                              "  " + when.strftime("%m/%d %H:%M");
+      it.print(200, body_y(258), id(compact_label), ink, TextAlign::CENTER, line.c_str());
+    }
+    page_dots();
     return;
   }
 
-  std::string date;
-  if (prefs.date_style != deskclock::DisplayPrefs::HideDate)
-    date = now.is_valid() ? now.strftime(prefs.date_pattern()) : tr(Text::Waiting);
-  const bool show_period = now.is_valid() && prefs.time_style == deskclock::DisplayPrefs::H12;
-  header(date.c_str(), show_period ? tr(now.hour < 12 ? Text::Am : Text::Pm) : "");
-  if (prefs.time_style != deskclock::DisplayPrefs::HideTime)
-    time_face(now.is_valid() ? prefs.hour(now.hour) : -1, now.minute, id(show_environment) ? 96 : 117);
-  if (id(show_environment)) {
-    char temperature[16] = "--", humidity[16] = "--";
-    if (std::isfinite(id(air_temperature).state))
-      snprintf(temperature, sizeof(temperature), "%.1f", id(air_temperature).state);
-    if (std::isfinite(id(air_humidity).state))
-      snprintf(humidity, sizeof(humidity), "%.0f", id(air_humidity).state);
-    it.printf(200, 171, id(label), ink, TextAlign::CENTER, tr(Text::ClimateFormat), temperature, humidity);
+  const auto &content = service.desk_content();
+  auto &carousel = rlcd_home::carousel;
+  carousel.update(content, service.reminder_revision(), prefs, lang, millis());
+  const bool save_error = service.desk_save_error();
+  const bool show_message = !save_error && !carousel.visible.empty();
+  const bool show_time = prefs.time_style != deskclock::DisplayPrefs::HideTime;
+  const bool show_date = prefs.rlcd_show_date() || prefs.rlcd_show_weekday();
+  const bool valid = now.is_valid();
+  const bool show_alarm = prefs.alarms && alarm_enabled;
+  const bool skipped = show_alarm && valid && alarm.skip >= now.timestamp / 60;
+  const bool show_alarm_row = show_alarm || (prefs.alarms && !save_error && alarm.base == -2);
+  if (valid && prefs.time_style == deskclock::DisplayPrefs::H12)
+    it.print(143, 20 + hint_height, id(compact_label), ink, TextAlign::CENTER, tr(now.hour < 12 ? Text::Am : Text::Pm));
+  if (show_time) {
+    const int time_y = (show_message ? 87 : 115) + (show_date ? 0 : 21);
+    time_face(valid ? prefs.hour(now.hour) : -1, now.minute, time_y);
   }
-  if (prefs.alarms) {
-    it.line(12, 188, 387, 188, ink);
-    const auto &alarm = id(daily_alarm);
-    text(12, 197, tr(Text::DailyAlarm));
-    it.printf(388, 197, id(label), ink, TextAlign::TOP_RIGHT, "%s  %02d:%02d",
-              tr(alarm.value >= 1440 ? Text::Enabled : Text::Disabled), alarm.value % 1440 / 60, alarm.value % 60);
-    if (alarm.base == -2) text(12, 228, tr(Text::RemoteChanged));
-    else if (alarm.value >= 1440 && now.is_valid() && alarm.skip >= now.timestamp / 60) {
-      auto next = ESPTime::from_epoch_local(int64_t(alarm.skip) * 60);
-      it.printf(12, 228, id(label), ink, TextAlign::TOP_LEFT, "%s  %s", tr(Text::Skipped), next.strftime("%m/%d %H:%M").c_str());
+  if (show_date) {
+    const int date_y = show_time && show_message ? 180 : body_y(show_time ? 212 : 137);
+    if (!valid) {
+      it.print(200, date_y, id(label), ink, TextAlign::CENTER, tr(Text::Waiting));
+    } else {
+      std::string date, day;
+      if (prefs.rlcd_show_date()) {
+        if (prefs.rlcd_show_year()) date = std::to_string(now.year) + "/";
+        date += std::to_string(now.month) + "/" + std::to_string(now.day_of_month);
+      }
+      if (prefs.rlcd_show_weekday()) day = rlcd_home::weekday(now.day_of_week, lang);
+      const auto &day_font = lang == deskclock::Language::English ? id(home_date) : id(weekday_face);
+      auto width = [&](const std::string &value, const auto &face) {
+        if (value.empty()) return 0;
+        int x, y, w, h;
+        it.get_text_bounds(0, 0, value.c_str(), face, TextAlign::TOP_LEFT, &x, &y, &w, &h);
+        return w;
+      };
+      const int gap = !date.empty() && !day.empty() ? 18 : 0;
+      const bool compact = width(date, id(home_date)) + gap + width(day, day_font) > 360;
+      const auto &date_face = compact ? id(compact_label) : id(home_date);
+      const auto &day_face = compact ? id(compact_label) : day_font;
+      const int date_width = width(date, date_face), day_width = width(day, day_face);
+      const int date_x = (400 - date_width - gap - day_width) / 2;
+      if (!date.empty()) it.print(date_x, date_y, date_face, ink, TextAlign::CENTER_LEFT, date.c_str());
+      if (!day.empty()) {
+        const int day_x = date_x + date_width + gap;
+        if (content.holiday) it.filled_rectangle(day_x - 7, date_y - 21, day_width + 14, 42, ink);
+        it.print(day_x, date_y, day_face, content.holiday ? paper : ink, TextAlign::CENTER_LEFT, day.c_str());
+      }
     }
   }
-  if (id(service_clock).desk_save_error()) keys(Text::AlarmNotSaved);
-  else if (ticker.empty()) page_keys();
-  else { ticker_row(259); page_keys(281); }
+  if (show_alarm_row) {
+    const int y = show_message ? 214 : 252;
+    if (show_alarm) {
+      const int x = 305;
+      page_icon(Menu::NextAlarms, x, y);
+      it.printf(x + 16, y, id(reading), ink, TextAlign::CENTER_LEFT, "%02d:%02d", saved_alarm % 1440 / 60, saved_alarm % 60);
+    }
+    if (!save_error && alarm.base == -2) {
+      const char *notice = language("Alarm changed remotely", "遠端鬧鐘規則已變更", "サーバーでアラーム変更");
+      body_text(12, y, notice, 270);
+    } else if (!save_error && skipped) {
+      auto next = ESPTime::from_epoch_local(int64_t(alarm.skip) * 60);
+      body_text(12, y, std::string(tr(Text::Skipped)) + " " + next.strftime("%m/%d %H:%M"), 270);
+    }
+  }
+  if (save_error) {
+    it.print(200, 267, id(label), ink, TextAlign::CENTER, tr(Text::AlarmNotSaved));
+  } else if (show_message) {
+    const auto &message = content.messages[carousel.visible[carousel.current]];
+    int x = 12 + carousel.x;
+    const int y = 234 + carousel.y;
+    it.start_clipping(12, 225, 388, 272);
+    if (!carousel.time.empty()) {
+      const int w = rlcd_home::message_width(carousel.time);
+      it.filled_rectangle(x, y - 3, w + 12, 30, ink);
+      rlcd_home::draw_clipped(it, *id(ticker_atlas), carousel.time, x + 6, y, paper);
+      x += w + 24;
+    }
+    rlcd_home::draw_clipped(it, *id(ticker_atlas), message.text, x, y, ink);
+    it.end_clipping();
+    it.printf(388, 277, id(reading), ink, TextAlign::CENTER_RIGHT, "%u / %u",
+              unsigned(carousel.current + 1), unsigned(carousel.visible.size()));
+  }
+  page_dots();

@@ -9,6 +9,7 @@ esphome:
     - <menu.h>
     - ${core_src}/rtc.h
     - ${core_src}/usb_profile.h
+    - ${core_src}/phone_portal.h
     - <esp_pm.h>
     - <sys/time.h>
   on_boot:
@@ -102,6 +103,17 @@ output:
       - script.execute: mix_audio
 
 script:
+  - id: begin_usb_pairing
+    then:
+      - lambda: |-
+          id(wifi_setup).disable_loop();
+          deskusb::deadline = millis() + 300000;
+      - script.execute: poll_pairing_usb
+
+  - id: begin_phone_pairing
+    then:
+      - lambda: deskphone::portal.open(id(desk_wifi).is_connected(), id(ui_language), millis());
+
   - id: poll_pairing_usb
     mode: restart
     then:
@@ -130,14 +142,11 @@ script:
                          uint8_t(t.day_of_week - 1), bcd(t.month), bcd(t.year - 2000)};
           if (!id(rtc).write_bytes(0x04, data, sizeof(data))) ESP_LOGW("clock", "RTC write failed");
 
-binary_sensor:
-  - platform: gpio
-    id: select_key
-    filters: [{delayed_on_off: 25ms}]
-    on_press:
+  - id: desk_select
+    then:
       - lambda: |-
           if (id(ringing) || id(service_clock).is_ringing()) return;
-          if (deskusb::active()) return;
+          if (deskusb::active() || deskphone::portal.active()) return;
           auto &clock = deskclock::manual;
           if (deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed) {
             if (!id(desk_ring_override).applies(id(daily_alarm))) deskclock::ring_duration_editor.select();
@@ -155,10 +164,9 @@ binary_sensor:
             return;
           }
           id(dirty) = true;
-  - platform: gpio
-    id: ok_key
-    filters: [{delayed_on_off: 25ms}]
-    on_press:
+
+  - id: desk_confirm
+    then:
       - lambda: |-
           if (id(ringing) || id(service_clock).is_ringing()) {
             if (deskclock::ring_cancel.confirm()) {
@@ -171,6 +179,10 @@ binary_sensor:
             return;
           }
           if (deskusb::active()) return;
+          if (deskphone::portal.active()) {
+            if (deskphone::portal.confirm(*id(service_clock))) id(dirty) = true;
+            return;
+          }
           auto &clock = deskclock::manual;
           if (clock.field != deskclock::ManualClock::Idle) {
             if (clock.field == deskclock::ManualClock::Units) {
@@ -219,9 +231,10 @@ binary_sensor:
                 break;
               }
               case deskclock::Menu::Usb:
-                id(wifi_setup).disable_loop();
-                deskusb::deadline = millis() + 300000;
-                id(poll_pairing_usb).execute();
+                id(begin_usb_pairing).execute();
+                break;
+              case deskclock::Menu::PhonePair:
+                id(begin_phone_pairing).execute();
                 break;
               case deskclock::Menu::Display:
                 deskclock::menu.open_preferences();
@@ -237,10 +250,9 @@ binary_sensor:
             deskclock::menu.open_page();
           }
           id(dirty) = true;
-  - platform: gpio
-    id: cancel_key
-    filters: [{delayed_on_off: 25ms}]
-    on_press:
+
+  - id: desk_back
+    then:
       - lambda: |-
           if (id(ringing) || id(service_clock).is_ringing()) {
             if (deskclock::ring_cancel.open) {
@@ -251,7 +263,10 @@ binary_sensor:
           }
           id(service_clock).stop();
           id(ringing) = false;
-          if (deskusb::active()) {
+          if (deskphone::portal.active()) {
+            deskphone::portal.close();
+            id(dirty) = true;
+          } else if (deskusb::active()) {
             deskusb::clear();
             id(wifi_setup).enable_loop();
             id(dirty) = true;
@@ -275,10 +290,28 @@ binary_sensor:
           }
       - script.execute: mix_audio
 
+binary_sensor:
+  - platform: gpio
+    id: select_key
+    filters: [{delayed_on_off: 25ms}]
+    on_press:
+      - script.execute: desk_select
+  - platform: gpio
+    id: ok_key
+    filters: [{delayed_on_off: 25ms}]
+    on_press:
+      - script.execute: desk_confirm
+  - platform: gpio
+    id: cancel_key
+    filters: [{delayed_on_off: 25ms}]
+    on_press:
+      - script.execute: desk_back
+
 interval:
   - interval: 250ms
     then:
       - lambda: |-
+          if (deskphone::portal.tick(*id(service_clock), millis())) id(dirty) = true;
           if (id(daily_alarm).value < 0) static_cast<webclock::LegacyDeskAlarm &>(id(daily_alarm)) = id(daily);
           if (id(service_clock).desk_tick(id(daily_alarm), id(alarm_value), id(last_minute), id(desk_ring_override))) id(dirty) = true;
           auto now = id(wall).now();
@@ -310,3 +343,5 @@ interval:
             deskclock::ring_cancel.reset();
             id(dirty) = true;
           }
+          if (!id(ringing) && !id(service_clock).is_ringing() && deskphone::portal.restart_due(millis()))
+            App.safe_reboot();

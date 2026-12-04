@@ -49,7 +49,8 @@ esp_err_t receive(esp_http_client_event_t *event) {
 }
 Response request(const std::string &url, const std::string &token,
                  const std::string &body = "", const std::string &etag = "",
-                 esp_http_client_method_t method = HTTP_METHOD_POST, bool event_kinds = false) {
+                 esp_http_client_method_t method = HTTP_METHOD_POST, bool event_kinds = false,
+                 bool native_pairing = false) {
   Response response;
   if (!response.body) return response;
   esp_http_client_config_t config{};
@@ -65,6 +66,7 @@ Response request(const std::string &url, const std::string &token,
   if (!token.empty()) esp_http_client_set_header(client, "Authorization", authorization.c_str());
   esp_http_client_set_header(client, "Accept", "application/json");
   if (event_kinds) esp_http_client_set_header(client, "X-WebClock-Event-Kinds", "1");
+  if (native_pairing) esp_http_client_set_header(client, "X-WebClock-Client", "native-v1");
   if (!etag.empty()) esp_http_client_set_header(client, "If-None-Match", etag.c_str());
   if (!body.empty()) {
     esp_http_client_set_method(client, method);
@@ -252,6 +254,132 @@ void WebClock::loop() {
 }
 
 #ifdef USE_WEBCLOCK_DESK
+void WebClock::start_phone_pairing(PhonePairing pairing) {
+  if (phone_pair_state() == PhonePairState::Connecting || phone_pair_state() == PhonePairState::Saved) return;
+  phone_pairing_ = std::move(pairing);
+  phone_pair_state_ = PhonePairState::Connecting;
+  if (xTaskCreate(phone_pair_entry_, "webclock_pair", 12288, this, 1, nullptr) != pdPASS) {
+    phone_pairing_ = {};
+    phone_pair_state_ = PhonePairState::Storage;
+  }
+}
+
+void WebClock::phone_pair_entry_(void *arg) {
+  auto &clock = *static_cast<WebClock *>(arg);
+  const auto result = clock.pair_phone_(clock.phone_pairing_);
+  clock.phone_pairing_ = {};
+  clock.phone_pair_state_ = result;
+  vTaskDelete(nullptr);
+}
+
+PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
+  if (!valid_phone_pairing(pairing)) return PhonePairState::Invitation;
+  if (!clock_->utcnow().is_valid()) return PhonePairState::Clock;
+  const auto base = pairing.url + "/api/v2/device";
+  const auto post = [&](const char *path, const std::string &token, const std::string &body) {
+    return request(base + path, token, body, "", HTTP_METHOD_POST, false, true);
+  };
+  if (!display_token_.empty()) {
+    if (pairing.url != server_url_) return PhonePairState::Existing;
+    const auto response = request(base + "/identity", display_token_);
+    if (response.status == 200)
+      return has_phone_alarms() && pairing.group == (parse(response)["identity"]["group_id"] | "")
+          ? PhonePairState::Saved : PhonePairState::Existing;
+    if (response.status == 403) return PhonePairState::Existing;
+    if (response.status != 401) return PhonePairState::Network;
+  }
+  if (!control_token_.empty() || !api_token_.empty()) return PhonePairState::Existing;
+  nvs_handle_t store;
+  if (nvs_open("desk_usb", NVS_READWRITE, &store) != ESP_OK) return PhonePairState::Storage;
+  const auto save = [&](const char *key, const JsonDocument &doc) {
+    std::string value;
+    return serializeJson(doc, value) && nvs_set_str(store, key, value.c_str()) == ESP_OK && nvs_commit(store) == ESP_OK;
+  };
+  const auto forget_attempt = [&]() {
+    const auto error = nvs_erase_key(store, "phone_attempt");
+    return error == ESP_ERR_NVS_NOT_FOUND || (error == ESP_OK && nvs_commit(store) == ESP_OK);
+  };
+  const auto enroll = [&]() -> PhonePairState {
+    PhonePairAttempt attempt;
+    const auto valid_attempt = [&]() {
+      return pairing_id(attempt.id) && attempt.token.size() >= 32 && attempt.token.size() <= 512 &&
+             attempt.token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") ==
+                 std::string::npos;
+    };
+    const auto save_identity = [&](JsonVariantConst identity) {
+      if (!pairing_id(identity["device_id"] | "")) return PhonePairState::Network;
+      if (pairing.group != (identity["group_id"] | "")) return PhonePairState::Existing;
+      JsonDocument profile;
+      profile["url"] = pairing.url;
+      profile["control"] = "";
+      profile["display"] = attempt.token;
+      profile["local_http"] = false;
+      if (!save("profile", profile)) return PhonePairState::Storage;
+      forget_attempt();
+      return PhonePairState::Saved;
+    };
+    char saved[1000];
+    size_t size = sizeof(saved);
+    const auto stored = nvs_get_str(store, "phone_attempt", saved, &size);
+    if (stored == ESP_OK) {
+      JsonDocument doc;
+      if (deserializeJson(doc, saved)) return PhonePairState::Storage;
+      if (pairing.url != (doc["url"] | "")) return PhonePairState::Pending;
+      attempt = {doc["attempt"].as<std::string>(), doc["token"].as<std::string>()};
+      if (!valid_attempt()) return PhonePairState::Storage;
+      const auto response = request(base + "/identity", attempt.token);
+      const auto identity = parse(response);
+      if (response.status == 403) return PhonePairState::Existing;
+      if (response.status == 200 && identity["status"] == "active") return save_identity(identity["identity"]);
+      // A pending Bearer also gets 401 from identity. Let join decide whether to reuse it.
+      if (response.status != 401 || identity["code"] != "device_authentication_required")
+        return PhonePairState::Network;
+    } else if (stored != ESP_ERR_NVS_NOT_FOUND) {
+      return PhonePairState::Storage;
+    }
+    for (int retry = 0; retry < 2; ++retry) {
+      if (attempt.id.empty()) {
+        auto response = post("/token/prepare", "", "{}");
+        if (response.status != 201) return PhonePairState::Network;
+        auto doc = parse(response);
+        attempt = {doc["attempt_id"].as<std::string>(), doc["token"].as<std::string>()};
+        if (!valid_attempt()) return PhonePairState::Network;
+        doc.clear();
+        doc["url"] = pairing.url;
+        doc["attempt"] = attempt.id;
+        doc["token"] = attempt.token;
+        if (!save("phone_attempt", doc)) return PhonePairState::Storage;
+      }
+      auto body = json::build_json([&](JsonObject root) {
+        root["attempt_id"] = attempt.id;
+        root["code"] = pairing.code;
+        root["group_id"] = pairing.group;
+      });
+      auto response = post("/token/join", attempt.token, body);
+      const auto doc = parse(response);
+      const auto error = doc["code"].as<std::string>();
+      if (response.status == 409 && error == "join_attempt_conflict") {
+        if (!forget_attempt()) return PhonePairState::Storage;
+        attempt = {};
+        continue;
+      }
+      if (response.status == 400 && error == "invalid_invitation")
+        return forget_attempt() ? PhonePairState::Invitation : PhonePairState::Storage;
+      if (response.status == 400 && error == "invalid_request") return PhonePairState::Server;
+      if ((response.status == 409 && error == "pairing_group_changed") || response.status == 403)
+        return PhonePairState::Existing;
+      if (response.status == 400 || response.status == 401 || response.status == 429)
+        return PhonePairState::Invitation;
+      if (response.status != 200 && response.status != 201) return PhonePairState::Network;
+      return save_identity(doc["identity"]);
+    }
+    return PhonePairState::Invitation;
+  };
+  const auto result = enroll();
+  nvs_close(store);
+  return result;
+}
+
 bool WebClock::persist_desk_(const DeskJournal &journal, const char *key) {
   nvs_handle_t handle;
   if (!desk_storage_ready_ || !open_store(handle)) return false;
@@ -359,10 +487,17 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, D
   if (ticker_in_ && xQueueReceive(ticker_in_, &incoming, 0)) {
     std::unique_ptr<DeskTicker> content(incoming.content);
     ticker_deadline_ = incoming.deadline;
+    if (desk_time_handler_ && incoming.server_time && millis() - incoming.received_at < 5000)
+      desk_time_handler_(incoming.server_time, incoming.received_at);
     if (int32_t(millis() - ticker_deadline_) >= 0) *content = {};
-    if (!(ticker_ == *content)) { ticker_ = std::move(*content); return true; }
+    if (!(ticker_ == *content)) {
+      if (!ticker_.same_messages(*content)) ++reminder_revision_;
+      ticker_ = std::move(*content);
+      return true;
+    }
   }
   if (ticker_.has_content() && int32_t(millis() - ticker_deadline_) >= 0) {
+    if (!ticker_.messages.empty()) ++reminder_revision_;
     ticker_ = {};
     return true;
   }
@@ -423,7 +558,7 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
 void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool &named) {
   const auto body = json::build_json([&](JsonObject root) {
     if (!named) root["name"] = device_name_;
-    root["device_type"] = "rlcd";
+    root["device_type"] = rlcd_display_ ? "rlcd" : "ee04";
     if (synced && !pending_sync.empty()) root["acknowledged_commands"].to<JsonArray>().add(pending_sync);
   });
   auto response = request(server_url_ + "/api/v2/device/status", display_token_, body);
@@ -477,13 +612,15 @@ void WebClock::sync_desk_() {
   const bool managed = !display_token_.empty();
   const uint32_t started = millis();
   const auto url = server_url_ + (managed ? "/api/v2/device/display" : "/api/status");
-  auto response = request(url + (calendar_week_ ? "?week=1" : ""),
+  auto response = request(url + (rlcd_display_ ? "?week=1" : ""),
                           display_token_, "", "", HTTP_METHOD_GET, /*event_kinds=*/true);
+  const uint32_t received_at = millis();
   auto doc = parse(response);
   auto content = std::make_unique<DeskTicker>();
   uint32_t lifetime = 0;
-  if (response.status == 200) lifetime = ticker_lines(doc, managed, *content);
-  TickerUpdate update{content.get(), started + lifetime};
+  if (response.status == 200) lifetime = ticker_lines(doc, managed, *content, rlcd_display_);
+  const auto server_time = lifetime && (managed || !control_token_.empty()) ? desk_server_time(doc) : 0;
+  TickerUpdate update{content.get(), started + lifetime, received_at, server_time};
   if (xQueueSend(ticker_in_, &update, pdMS_TO_TICKS(100))) content.release();
 }
 #endif

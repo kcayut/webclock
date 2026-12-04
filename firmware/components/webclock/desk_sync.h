@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <ctime>
 #include <string>
+#include <vector>
 
 namespace esphome::webclock {
 
@@ -269,11 +270,31 @@ struct CalendarDay {
   }
 };
 
+struct DeskMessage {
+  enum Kind { Untyped, Reminder, Calendar } kind;
+  std::string time, text;
+
+  bool visible(bool reminders, bool calendar) const {
+    return kind == Reminder ? reminders : kind == Calendar ? calendar : reminders && calendar;
+  }
+  bool operator==(const DeskMessage &other) const {
+    return kind == other.kind && time == other.time && text == other.text;
+  }
+};
+
 struct DeskTicker {
   std::string all, reminders, calendar;
   std::array<CalendarDay, 7> week{};
+  std::vector<DeskMessage> messages;
+  enum Transition { Fade, Left, Up } transition{Fade};
+  unsigned message_seconds{5};
+  bool holiday{false};
 
-  bool has_content() const { return !all.empty() || week.front().day; }
+  bool has_content() const { return !all.empty() || week.front().day || holiday; }
+
+  bool same_messages(const DeskTicker &other) const {
+    return message_seconds == other.message_seconds && transition == other.transition && messages == other.messages;
+  }
 
   const std::string &line(bool show_reminders, bool show_calendar) const {
     if (show_reminders && show_calendar) return all;
@@ -284,12 +305,20 @@ struct DeskTicker {
   }
 
   bool operator==(const DeskTicker &other) const {
-    return all == other.all && reminders == other.reminders && calendar == other.calendar && week == other.week;
+    return all == other.all && reminders == other.reminders && calendar == other.calendar &&
+           week == other.week && holiday == other.holiday && same_messages(other);
   }
 };
 
+inline int64_t desk_server_time(const JsonDocument &doc) {
+  const auto stamp = doc["server_timestamp"];
+  if (!stamp.is<int64_t>()) return 0;
+  const int64_t milliseconds = stamp.as<int64_t>();
+  return milliseconds >= 1577836800000LL && milliseconds < 4102444800000LL ? milliseconds : 0;
+}
+
 // Milliseconds from the start of the request, including transport and queue latency.
-inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &ticker) {
+inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &ticker, bool carousel = false) {
   uint32_t duration = 60000;
   ticker = {};
   if (doc.overflowed() || !doc["events"].is<JsonArrayConst>()) return 0;
@@ -300,31 +329,46 @@ inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &t
         !expires.is<int64_t>() || issued.as<int64_t>() != stamp || expires.as<int64_t>() <= stamp) return 0;
     duration = std::min<int64_t>(duration, expires.as<int64_t>() - stamp);
   }
+  if (carousel) {
+    const auto settings = doc["settings"];
+    const int seconds = settings["message_duration"] | 5;
+    ticker.message_seconds = seconds >= 1 && seconds <= 300 ? seconds : 5;
+    if (settings["message_transition"] == "left") ticker.transition = DeskTicker::Left;
+    if (settings["message_transition"] == "up") ticker.transition = DeskTicker::Up;
+    ticker.holiday = doc["is_holiday"] == true;
+  }
   bool all_truncated = false, reminders_truncated = false, calendar_truncated = false;
   auto append = [](std::string &line, const std::string &entry, bool &truncated) {
-    if (truncated) return;
+    if (truncated) return false;
     if (line.size() + entry.size() + 3 > 8192) {
       truncated = true;
-      return;
+      return false;
     }
     if (!line.empty()) line += " / ";
     line += entry;
+    return true;
   };
   for (JsonObjectConst event : doc["events"].as<JsonArrayConst>()) {
     if (!event["text"].is<const char *>()) continue;
     std::string entry = event["text"].as<std::string>();
     if (entry.empty()) continue;
-    if (event["time"].is<const char *>() && event["time"] != "")
-      entry = event["time"].as<std::string>() + " " + entry;
+    const std::string time = event["time"].is<const char *>() ? event["time"].as<std::string>() : "";
+    if (!time.empty()) entry = time + " " + entry;
     if (entry.size() > 2048) {
       size_t end = 2048;
       while ((uint8_t(entry[end]) & 0xc0) == 0x80) --end;
       entry.resize(end);
     }
-    append(ticker.all, entry, all_truncated);
+    bool retained = append(ticker.all, entry, all_truncated);
     // Older servers omit the kind. Keep those entries in the combined view.
-    if (event["kind"] == "reminder") append(ticker.reminders, entry, reminders_truncated);
-    else if (event["kind"] == "calendar") append(ticker.calendar, entry, calendar_truncated);
+    const auto kind = event["kind"] == "reminder" ? DeskMessage::Reminder :
+                      event["kind"] == "calendar" ? DeskMessage::Calendar : DeskMessage::Untyped;
+    if (kind == DeskMessage::Reminder) retained = append(ticker.reminders, entry, reminders_truncated) || retained;
+    if (kind == DeskMessage::Calendar) retained = append(ticker.calendar, entry, calendar_truncated) || retained;
+    if (carousel && retained) {
+      const size_t prefix = time.empty() ? 0 : time.size() + 1;
+      if (prefix < entry.size()) ticker.messages.push_back({kind, time, entry.substr(prefix)});
+    }
     if (all_truncated && reminders_truncated && calendar_truncated) break;
   }
   auto days = doc["calendar_week"].as<JsonArrayConst>();

@@ -87,6 +87,8 @@ body:not(.ios) nav [aria-current] span { background: var(--soft); }
 .alarm-advanced summary { min-height: 44px; padding-block: 10px; cursor: pointer; font-weight: 650; }
 .alarm-advanced input[type=number] { width: 5rem; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.desk-pair-steps { padding-inline-start: 1.5rem; }
+.desk-pair-steps li { margin-block: 0.75rem; }
 .panel label, .field { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 9px; min-height: 46px; font-size: 0.875rem; }
 .panel label + label, .field + .field { border-top: 1px solid var(--rule); }
 input:not([type=checkbox]), select, textarea { min-width: 0; border: 1px solid var(--rule); background: var(--paper); border-radius: 8px; padding: 8px; font-size: 1rem; }

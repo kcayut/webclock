@@ -1,8 +1,8 @@
 # 微雪 4.2 吋 RLCD 桌鐘韌體
 
-適用於 Waveshare ESP32-S3-RLCD-4.2。主畫面橫向顯示 400 × 300 像素的時鐘，右上角顯示 ADC 量到的電池端電壓。讀值會隨充電或響鈴負載改變。[原廠板型說明](https://docs.waveshare.com/ESP32-S3-RLCD-4.2)
+適用於 Waveshare ESP32-S3-RLCD-4.2。主畫面橫向顯示 400 × 300 像素的時鐘，左上角用圖示顯示估算電量、Wi-Fi 與鬧鐘狀態。電池格數會隨端電壓、充電或負載改變。[原廠板型說明](https://docs.waveshare.com/ESP32-S3-RLCD-4.2)
 
-板載 SHTC3 與 RTC 共用 I²C，溫濕度每分鐘取樣，可在三鍵選單切換顯示。[顯示或隱藏溫濕度](使用手冊.md#顯示或隱藏溫濕度) · [原廠硬體配置](https://docs.waveshare.com/ESP32-ESPHome-Tutorials/Example-RLCD-Voice)
+板載 SHTC3 與 RTC 共用 I²C，溫濕度每分鐘取樣。各頁共用上方狀態列，可在「裝置設定 → 狀態列設定」調整。[狀態列設定](使用手冊.md#狀態列設定) · [原廠硬體配置](https://docs.waveshare.com/ESP32-ESPHome-Tutorials/Example-RLCD-Voice)
 
 ![400 × 300 橫向主畫面，依韌體字模繪製](home.png)
 
@@ -20,13 +20,15 @@ export WEBCLOCK_DESK_OTA_PASSWORD WEBCLOCK_DESK_AP_PASSWORD
 firmware/.venv/bin/esphome run firmware/rlcd-clock/clock.yaml --device /dev/cu.REPLACE_WITH_USB_PORT
 ```
 
-首次開機使用英文。時鐘頁按 ● 可選 **Set time** 校時，或進入 **Display settings → Language** 更換語言。按 ＋ 翻到鬧鐘頁，再按 ● 設定每日鬧鐘。[各頁面的操作](使用手冊.md#切換頁面)
+首次開機使用英文。用 **BOOT** 翻到 **Device settings**，按 **KEY** 開選單後選 **Language** 更換語言。時鐘頁短按 **KEY** 可選 **Set time**，鬧鐘頁短按 **KEY** 可開啟鬧鐘設定。[各頁面的操作](使用手冊.md#切換頁面)
 
 連線時透過 `WebClock-Setup` 或 USB 配網，依[RLCD 使用手冊](使用手冊.md#配網與-usb-配對)進行 USB 配對。後續 OTA 使用相同密碼與 YAML，將 USB 埠換成桌鐘的區網 IP。
 
 ## 操作與音樂
 
-三個操作鍵分別是 **＋ 選擇、● 確定、× 取消**。已啟用的每日鬧鐘可選「跳過下一次」、「恢復響鈴」或「取消鬧鈴」。響鈴時按 ●、用 ＋ 移到「確認停止」、再按 ● 停止。原廠側鍵保留供電源和維修操作。
+提示收起時，按 **KEY** 或 **BOOT** 會叫出提示。提示顯示期間，**KEY** 短按會開啟該頁設定或移到下一項，長按約 0.7 秒後放開可返回。**BOOT** 短按會翻頁或確認，停手 3 秒後提示收起。**PWR** 負責開關機，按住 **BOOT** 上電可進入下載模式。外接 ＋／●／× 三鍵可照原操作使用。
+
+已啟用的每日鬧鐘可選「跳過下一次」、「恢復響鈴」或「取消鬧鈴」。響鈴時短按 **BOOT** 進入確認，再短按一次停止響鈴。
 
 將自訂音樂存為 FAT32 microSD 根目錄的 `alarm.wav`，插卡並開機後即可作為鬧鈴。音檔格式、轉檔指令和內建提示音的啟用條件見[自訂鬧鈴說明](AUDIO.md)。
 
@@ -38,6 +40,8 @@ firmware/.venv/bin/esphome run firmware/rlcd-clock/clock.yaml --device /dev/cu.R
 
 ## 驗證
 
-[畫面圖集](screens.png)使用編譯後的字模和本板繪圖程式產生，涵蓋主畫面、選單、顯示設定的兩頁選項、校時、跳過一次、停鈴確認及 USB 配對。三語介面字型採用 [Noto Sans CJK TC／OFL](../views/fonts/NotoSansTC-OFL.txt) 的子集。
+[八頁畫面預覽](screens.png)使用編譯後的字模、RLCD 繪圖程式和合成資料產生。固定介面使用 Noto Sans CJK TC Medium，行事曆和提醒使用依單色面板產生的 24 像素字模。[字型來源](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans/OTF/TraditionalChinese) · [OFL 授權](../views/fonts/NotoSansTC-OFL.txt)
+
+更新字型時，可用已安裝 Pillow 和 fontTools 的 Python 執行 `python3 firmware/rlcd-clock/make_fonts.py /path/to/NotoSansCJKtc-Medium.otf`，重新產生介面字型子集、提醒字模與字距表。
 
 本板的 ST7305 驅動固定於已驗證的 Git 提交，首次編譯需要網路。實板驗收時，請核對螢幕方向、文字對比、SHTC3 讀值、溫濕度切換與重開機記憶、三個外接按鍵、配對後雙向同步、拔掉 USB 的電池電壓與離線響鈴，再測喇叭音量及停止操作。[微雪板級文件](https://docs.waveshare.com/ESP32-S3-RLCD-4.2) · [顯示驅動](https://github.com/kylehase/ESPHome-ST7305-RLCD/tree/5a3e9456c94e2eb85280c24e6c2e18b1f7e03406)

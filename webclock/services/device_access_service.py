@@ -979,7 +979,7 @@ class DeviceAccessService:
             return {'attempt_id': attempt_id, 'expires_at': int((now + ATTEMPT_SECONDS) * 1000),
                     'token': new_token, 'created': True}
 
-    def join(self, owner_id, token, attempt_id, code, source, owner_allowed=None):
+    def join(self, owner_id, token, attempt_id, code, source, owner_allowed=None, expected_group_id=None):
         """Activate the same prepared credential and consume one seat in one write."""
         with storage_lock:
             self._owner(owner_id)
@@ -993,12 +993,18 @@ class DeviceAccessService:
                 raise AccessError('Join attempt no longer matches this browser', 409, 'join_attempt_conflict')
             if attempt['device_id'] is not None:
                 row = state['devices'][attempt['device_id']]
+                if expected_group_id is not None and (row['status'] == 'revoked' or row['rejoin_required']):
+                    raise AccessError('Join attempt no longer has a credential', 409, 'join_attempt_conflict')
+                if expected_group_id is not None and row['group_id'] != expected_group_id:
+                    raise AccessError('The paired device has moved groups', 409, 'pairing_group_changed')
                 return {'identity': self._active_identity(state, row, owner_id), 'created': False}
             if (self._predates_scope(attempt) or _epoch(attempt['expires_at']) <= self.clock()
                     or self._device_for_digest(state, digest) is not None):
                 raise AccessError('Join attempt has expired or was replaced', 409, 'join_attempt_conflict')
             self._limit(source)
             invitation = self._matching_invite(state, code)
+            if expected_group_id is not None and invitation['group_id'] != expected_group_id:
+                raise AccessError('Invalid or unavailable invitation', 400, 'invalid_invitation')
             if owner_allowed and owner_allowed(invitation['owner_id']):
                 owner_id = invitation['owner_id']
             if invitation['owner_id'] != owner_id:
