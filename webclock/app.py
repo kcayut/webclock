@@ -20,7 +20,8 @@ from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 from webclock import __version__
 from webclock.api.ringtones import assigned_audio, register_ringtones
-from webclock.services import portable_backup, ringtones
+from webclock.api.voice import register_voice
+from webclock.services import portable_backup, ringtones, voice
 from webclock.services.storage import load_json, save_json, revision, storage_lock
 from webclock.services.holiday_service import HolidayService
 from webclock.services.schedule_service import BROWSER_SOUNDS, DEFAULT_RING_DURATION_MINUTES, TAIPEI, available_alarm_sound, next_event, read_schedules, read_legacy_schedules, calendar_target_matches
@@ -61,10 +62,11 @@ SETTINGS_FILE = str(STATE_DIR / 'settings.json')
 CACHE_DURATION = 300
 
 _notes_path = Path(NOTES_FILE).resolve()
-_ringtones_path = STATE_DIR.resolve() / 'ringtones.json'
-if any(_notes_path == path or _notes_path in path.parents or path in _notes_path.parents
-       for path in (_ringtones_path, _ringtones_path.resolve())):
-    raise RuntimeError('NOTES_FILE overlaps the reserved ringtones.json path. Configure a separate notes file, such as manual_notes.json.')
+for _reserved_name in ('ringtones.json', voice.SETTINGS_FILENAME):
+    _reserved_path = STATE_DIR.resolve() / _reserved_name
+    if any(_notes_path == path or _notes_path in path.parents or path in _notes_path.parents
+           for path in (_reserved_path, _reserved_path.resolve())):
+        raise RuntimeError(f'NOTES_FILE overlaps the reserved {_reserved_name} path. Configure a separate notes file, such as manual_notes.json.')
 
 # Finish an interrupted portable restore before reading authorization or data.
 portable_backup.recover(STATE_DIR, Path(NOTES_FILE))
@@ -1833,6 +1835,7 @@ from webclock.api.backup import register_backup
 register_backup(app, auth_service, lambda: NOTES_FILE, lambda: {'url': ICAL_URL},
                 validate_backup_content, refresh_restored_state, lambda: DEFAULT_SETTINGS)
 register_diagnostics(app, diagnostics, auth_service, template_context)
+register_voice(app, auth_service, template_context, upload_window)
 
 
 def collect_api_history():

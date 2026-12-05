@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.8
+
+- Server 新增語音設定，可在本機或透過區網 Wyoming 服務將 WAV 轉為文字。
+
 ## 1.8.7
 
 - 手機 App 可用群組邀請配對 RLCD 或 EE04 桌鐘，Server 會核對邀請群組及裝置憑證。

@@ -307,15 +307,17 @@
   }
   if (deskphone::portal.active()) {
     const auto &portal = deskphone::portal;
-    header(deskphone::title(lang));
-    body_text(12, 59, portal.status(lang));
+    header(portal.setting_wifi() ? language("Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定") : deskphone::title(lang));
     if (portal.stage == deskphone::Portal::Waiting) {
-      body_text(12, 90, deskphone::Portal::ssid);
-      body_text(12, 120, language("Password", "密碼", "パスワード"));
-      body_text(12, 153, portal.password);
-      body_text(12, 189, language("Open the page in the app", "回到 App 開啟配對頁", "アプリで設定ページを開く"));
-      body_text(12, 222, std::string("http://") + portal.address());
+      it.print(200, 87 + hint_height, id(compact_label), ink, TextAlign::CENTER,
+               language("Scan to join Wi-Fi", "用手機掃 QR Code", "QR コードで接続"));
+      if (!rlcd_wifi::draw_qr(it, ink, paper, portal.network_name(), portal.password, 104 + hint_height)) {
+        body_text(200, 124, portal.network_name(), 376, true);
+        body_text(200, 166, portal.password, 376, true);
+      }
+      it.printf(200, 283, id(portal_url), ink, TextAlign::CENTER, "http://%s", portal.address());
     } else if (portal.stage == deskphone::Portal::Review) {
+      body_text(12, 59, portal.status(lang));
       const auto url = portal.review_url();
       for (size_t i = 0; i < url.size(); i += 26) {
         const auto segment = url.substr(i, 26);
@@ -329,6 +331,8 @@
           ? language("BOOT: Next page", "BOOT 下一頁", "BOOT 次へ")
           : language("BOOT: Confirm pairing", "BOOT 確認配對", "BOOT ペアリング"));
       return;
+    } else {
+      body_text(12, 59, portal.status(lang));
     }
     return;
   }
@@ -469,8 +473,9 @@
         id(desk_wifi).has_sta() ? language("Wi-Fi connecting", "Wi-Fi 連線中", "Wi-Fi 接続中") :
         language("No saved Wi-Fi", "尚未儲存 Wi-Fi", "保存済み Wi-Fi なし");
     body_text(200, 66, status, 376, true);
-    option(101, language("Disconnect Wi-Fi", "中斷連線", "Wi-Fi を切断"), tools.row == Tools::DisconnectEntry);
-    option(160, language("Reconnect to saved Wi-Fi", "重新連接上次的 Wi-Fi", "前回の Wi-Fi に再接続"), tools.row == Tools::ReconnectEntry);
+    option(99, language("Disconnect Wi-Fi", "中斷連線", "Wi-Fi を切断"), tools.row == Tools::DisconnectEntry);
+    option(151, language("Reconnect to saved Wi-Fi", "重新連接上次的 Wi-Fi", "前回の Wi-Fi に再接続"), tools.row == Tools::ReconnectEntry);
+    option(203, language("Set up Wi-Fi with phone", "用手機設定 Wi-Fi", "スマホで Wi-Fi を設定"), tools.row == Tools::SetupWifiEntry);
     return;
   }
   if (tools.screen != rlcd_tools::Tools::Closed) {

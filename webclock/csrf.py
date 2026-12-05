@@ -66,7 +66,9 @@ def register_csrf(app):
                 and getattr(g, 'device_native_request', False)):
             return None
         expected = session.get('csrf_token')
-        supplied = request.headers.get('X-CSRF-Token') or request.form.get('csrf_token', '')
+        supplied = request.headers.get('X-CSRF-Token', '')
+        if not supplied and request.blueprint != 'voice':
+            supplied = request.form.get('csrf_token', '')
         if (not same_origin() or not isinstance(expected, str) or not expected
                 or (getattr(g, 'auth_generation', None) is not None
                     and session.get('auth_generation') != g.auth_generation)

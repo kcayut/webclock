@@ -15,7 +15,7 @@ import tempfile
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import ringtones
+from . import ringtones, voice
 from .auth_service import AuthService
 from .control_access_service import ControlAccessService
 from .control_service import read_control_requests
@@ -97,6 +97,8 @@ def _paths(state_dir, notes_file):
     if (notes == state or notes in state.parents or notes == state / 'owners'
             or state / 'owners' in notes.parents or any(notes == state / name
                 for name in (ROOT_FILES - {'manual_notes.json'}) | {PENDING_DIR, PREVIOUS_DIR})
+            or any(notes == path or path in notes.parents or notes in path.parents
+                   for path in (state / voice.SETTINGS_FILENAME, (state / voice.SETTINGS_FILENAME).resolve()))
             or any(state / name in notes.parents for name in (PENDING_DIR, PREVIOUS_DIR))):
         # Custom notes paths are portable, but may never alias another managed file.
         raise BackupError('unsafe_data_path')

@@ -173,6 +173,10 @@ int main() {
   assert(tools.link_key(Menu::Confirm) == LinkAction::DisconnectWifi);
   tools.link_key(Menu::Select);
   assert(tools.link_key(Menu::Confirm) == LinkAction::ReconnectWifi);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::SetupWifi);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::DisconnectWifi);
   tools.link_key(Menu::Back);
   assert(tools.screen == Tools::Connection && tools.row == Tools::WifiEntry);
   tools.link_key(Menu::Select);

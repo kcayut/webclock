@@ -10,19 +10,18 @@
 
 ## USB 刷入
 
-依[韌體環境說明](../README.md)準備 Python 環境。在專案根目錄執行以下命令，兩次密碼提示分別輸入本機專用的 OTA 與首次配網熱點密碼。以實際 USB 埠取代範例埠。
+依[韌體環境說明](../README.md)準備 Python 環境。在專案根目錄執行以下命令，並輸入本機專用的 OTA 密碼。以實際 USB 埠取代範例埠。
 
 ```sh
 cp -n firmware/rlcd-clock/secrets.example.yaml firmware/rlcd-clock/secrets.yaml
 read -rs 'WEBCLOCK_DESK_OTA_PASSWORD?輸入本機 OTA 密碼：'
-read -rs 'WEBCLOCK_DESK_AP_PASSWORD?輸入本機熱點密碼（至少 8 字元）：'
-export WEBCLOCK_DESK_OTA_PASSWORD WEBCLOCK_DESK_AP_PASSWORD
+export WEBCLOCK_DESK_OTA_PASSWORD
 firmware/.venv/bin/esphome run firmware/rlcd-clock/clock.yaml --device /dev/cu.REPLACE_WITH_USB_PORT
 ```
 
 首次開機使用英文。用 **BOOT** 翻到 **Device settings**，按 **KEY** 開選單後選 **Language** 更換語言。時鐘頁短按 **KEY** 可選 **Set time**，鬧鐘頁短按 **KEY** 可開啟鬧鐘設定。[各頁面的操作](使用手冊.md#切換頁面)
 
-連線時透過 `WebClock-Setup` 或 USB 配網，依[RLCD 使用手冊](使用手冊.md#配網與-usb-配對)進行 USB 配對。後續 OTA 使用相同密碼與 YAML，將 USB 埠換成桌鐘的區網 IP。
+首次配網時，在桌鐘選「裝置設定 → 連線 → Wi-Fi → 用手機設定 Wi-Fi」並掃描畫面上的 QR Code。也可透過 USB 配網。後續 OTA 使用相同密碼與 YAML，將 USB 埠換成桌鐘的區網 IP。[RLCD 使用手冊](使用手冊.md#配網與-usb-配對)
 
 ## 操作與音樂
 

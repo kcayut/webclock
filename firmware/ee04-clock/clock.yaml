@@ -12,6 +12,14 @@ packages:
 
 esphome:
   name: ee04-clock
+wifi:
+  on_connect:
+    # After joining once, a router outage should not power a setup AP until reboot.
+    - lambda: id(desk_wifi).set_ap_timeout(0);
+  ap:
+    ssid: WebClock-Setup
+    password: !env_var WEBCLOCK_DESK_AP_PASSWORD
+    ap_timeout: 60s
 i2c:
   sda: GPIO41
   scl: GPIO42

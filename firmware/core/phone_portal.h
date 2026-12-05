@@ -1,6 +1,8 @@
 #pragma once
 
 #include "esphome/components/webclock/webclock.h"
+#include "esphome/components/captive_portal/dns_server_esp32_idf.h"
+#include "esphome/components/wifi/wifi_component.h"
 #include "ui_language.h"
 #include <ArduinoJson.h>
 #include <esp_http_server.h>
@@ -10,6 +12,7 @@
 #include <esp_wifi.h>
 #include <esp_wifi_ap_get_sta_list.h>
 #include <lwip/sockets.h>
+#include <cctype>
 
 namespace deskphone {
 using esphome::webclock::PhonePairing;
@@ -26,7 +29,7 @@ inline const char *title(deskclock::Language lang) {
 
 class Portal {
  public:
-  enum Stage { Closed, Waiting, Closing, Review, Connecting, Result };
+  enum Stage { Closed, Waiting, Closing, Review, Connecting, Result, WifiApply, WifiConnecting, WifiResult };
   static constexpr char ssid[] = "WebClock-Pair";
   static constexpr char host[] = "192.168.4.1";
   Stage stage = Closed;
@@ -34,6 +37,15 @@ class Portal {
   std::string password;
 
   bool active() const { return stage != Closed; }
+  bool setting_wifi() const { return wifi_ != nullptr; }
+  const char *network_name() const { return setting_wifi() ? "WebClock-Setup" : ssid; }
+  void enable_captive() { captive_ = true; }
+  static void enable_saved_wifi(esphome::wifi::WiFiComponent &wifi) {
+    if (!wifi.is_disabled()) return;
+    // Starting with no in-memory STA selects ESPHome's persistent provisioning key.
+    wifi.clear_sta();
+    wifi.enable();
+  }
   const char *address() const { return address_; }
   std::string review_url() const { return pairing_.url.substr(review_offset_, 104); }
   bool review_has_more() const { return review_offset_ + 104 < pairing_.url.size(); }
@@ -43,13 +55,33 @@ class Portal {
   }
 
   void open(bool wifi_connected, deskclock::Language language, uint32_t now) {
+    if (active()) return;
+    if (wifi_) clear_wifi_();
     result = PhonePairState::Network;
     stage = Result;
     if (!wifi_connected) return;
-    wifi_mode_t mode;
-    if (esp_wifi_get_mode(&mode) != ESP_OK || mode != WIFI_MODE_STA) return;
+    start_network_(language, now);
+  }
+
+  void open_wifi(esphome::wifi::WiFiComponent &wifi, bool &enabled, deskclock::Language language, uint32_t now) {
+    if (active()) return;
+    if (wifi_) clear_wifi_();
+    wifi_ = &wifi;
+    wifi_enabled_ = &enabled;
+    enable_saved_wifi(wifi);
+    result = PhonePairState::Network;
+    stage = WifiResult;
+    start_network_(language, now);
+  }
+
+ private:
+  void start_network_(deskclock::Language language, uint32_t now) {
+    const Stage error = setting_wifi() ? WifiResult : Result;
+    if (esp_wifi_get_mode(&original_mode_) != ESP_OK ||
+        (original_mode_ != WIFI_MODE_STA && (!setting_wifi() || original_mode_ != WIFI_MODE_NULL))) return;
     auto *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     ap_ = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (!ap_ && captive_) ap_ = esp_netif_create_default_wifi_ap();
     esp_netif_ip_info_t station{}, access{};
     if (!sta || !ap_ || esp_netif_get_ip_info(sta, &station) != ESP_OK ||
         esp_netif_get_ip_info(ap_, &access) != ESP_OK || access.ip.addr != inet_addr(host)) return;
@@ -58,7 +90,7 @@ class Portal {
     xQueueReset(inbox_);
     address_ = host;
     const auto overlaps = [&](uint32_t ip) {
-      return (station.ip.addr & station.netmask.addr) == (ip & station.netmask.addr);
+      return station.ip.addr != 0 && ((station.ip.addr ^ ip) & station.netmask.addr & access.netmask.addr) == 0;
     };
     if (overlaps(access.ip.addr)) {
       const char *alternate = "172.31.255.1";
@@ -72,8 +104,9 @@ class Portal {
     }
     language_ = language;
     wifi_config_t config{};
-    memcpy(config.ap.ssid, ssid, sizeof(ssid));
-    config.ap.ssid_len = sizeof(ssid) - 1;
+    const char *network = network_name();
+    config.ap.ssid_len = strlen(network);
+    memcpy(config.ap.ssid, network, config.ap.ssid_len);
     static constexpr char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     password.resize(12);
     for (auto &letter : password) letter = alphabet[esp_random() & 31];
@@ -83,44 +116,58 @@ class Portal {
     config.ap.max_connection = 1;
     config.ap.beacon_interval = 100;
     ap_started_ = true;
-    if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK) { stop_network_(Result); return; }
-    if (esp_wifi_set_config(WIFI_IF_AP, &config) != ESP_OK) { stop_network_(Result); return; }
+    const auto mode = original_mode_ == WIFI_MODE_STA ? WIFI_MODE_APSTA : WIFI_MODE_AP;
+    if (esp_wifi_set_mode(mode) != ESP_OK || esp_wifi_set_config(WIFI_IF_AP, &config) != ESP_OK ||
+        (mode == WIFI_MODE_AP && esp_wifi_start() != ESP_OK)) { stop_network_(error); return; }
+    if (captive_) {
+      esp_netif_dns_info_t info{};
+      info.ip.type = ESP_IPADDR_TYPE_V4;
+      info.ip.u_addr.ip4.addr = access.ip.addr;
+      uint8_t offer_dns = 1;
+      esp_netif_dhcps_stop(ap_);
+      esp_netif_set_dns_info(ap_, ESP_NETIF_DNS_MAIN, &info);
+      esp_netif_dhcps_option(ap_, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer_dns, sizeof(offer_dns));
+    }
     const auto dhcp = esp_netif_dhcps_start(ap_);
-    if (dhcp != ESP_OK && dhcp != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) { stop_network_(Result); return; }
+    if (dhcp != ESP_OK && dhcp != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) { stop_network_(error); return; }
     httpd_config_t settings = HTTPD_DEFAULT_CONFIG();
-    settings.max_open_sockets = 2;
+    settings.max_open_sockets = captive_ ? 3 : 2;
     settings.recv_wait_timeout = 1;
     settings.send_wait_timeout = 1;
     settings.lru_purge_enable = true;
     settings.global_user_ctx = this;
     settings.global_user_ctx_free_fn = [](void *) {};
     settings.open_fn = &Portal::check_peer_;
-    if (httpd_start(&listener_, &settings) != ESP_OK) { stop_network_(Result); return; }
+    if (captive_) settings.uri_match_fn = httpd_uri_match_wildcard;
+    if (httpd_start(&listener_, &settings) != ESP_OK) { stop_network_(error); return; }
     httpd_uri_t get{};
-    get.uri = "/webclock-pair";
+    get.uri = captive_ ? "/*" : "/webclock-pair";
     get.method = HTTP_GET;
     get.handler = &Portal::show_;
     get.user_ctx = this;
     httpd_uri_t post = get;
+    post.uri = setting_wifi() ? "/wifi" : "/webclock-pair";
     post.method = HTTP_POST;
     post.handler = &Portal::receive_;
     httpd_uri_t root = get;
     root.uri = "/";
     if (httpd_register_uri_handler(listener_, &get) != ESP_OK ||
-        httpd_register_uri_handler(listener_, &root) != ESP_OK ||
-        httpd_register_uri_handler(listener_, &post) != ESP_OK) { stop_network_(Result); return; }
+        (!captive_ && httpd_register_uri_handler(listener_, &root) != ESP_OK) ||
+        httpd_register_uri_handler(listener_, &post) != ESP_OK) { stop_network_(error); return; }
     deadline_ = now + 300000;
     stage = Waiting;
+    submitted_ = false;
     accepting_ = true;
   }
 
+ public:
   bool confirm(WebClock &clock) {
     if (stage == Review) {
       if (review_has_more()) { review_offset_ += 104; return true; }
       clock.start_phone_pairing(std::move(pairing_));
       pairing_ = {};
       stage = Connecting;
-    } else if (stage == Result && result != PhonePairState::Saved) close();
+    } else if (stage == WifiResult || (stage == Result && result != PhonePairState::Saved)) close();
     else return false;
     return true;
   }
@@ -128,18 +175,33 @@ class Portal {
   void close() {
     if (stage == Closing) { after_close_ = Closed; pairing_ = {}; return; }
     if (stage == Connecting || (stage == Result && result == PhonePairState::Saved)) return;
+    if (stage == WifiConnecting) restore_wifi_();
     pairing_ = {};
     stop_network_(Closed);
   }
 
   bool tick(WebClock &clock, uint32_t now) {
+    if (stage == Closed && wifi_) {
+      clear_wifi_();
+      return true;
+    }
     if ((stage == Waiting || stage == Review) && int32_t(now - deadline_) >= 0) {
       close();
       return true;
     }
     if (stage == Waiting) {
+      if (captive_) {
+        if (!dns_.listening() && esp_netif_is_netif_up(ap_)) dns_.listen(inet_addr(address_), ap_);
+        dns_.process_next_request();
+      }
       Message message{};
       if (xQueueReceive(inbox_, &message, 0) != pdTRUE) return false;
+      if (setting_wifi()) {
+        next_wifi_.set_ssid(message.ssid);
+        next_wifi_.set_password(message.psk);
+        stop_network_(WifiApply);
+        return true;
+      }
       pairing_ = {message.url, message.group, message.code};
       review_offset_ = 0;
       stop_network_(Review);
@@ -152,13 +214,34 @@ class Portal {
       } else {
         pairing_ = {};
         result = PhonePairState::Network;
-        stage = Result;
+        stage = setting_wifi() ? WifiResult : Result;
         retry_stop_at_ = now + 2000;
       }
       return true;
     }
-    if (stage == Result && stopped_ == StopState::Failed && int32_t(now - retry_stop_at_) >= 0) {
-      stop_network_(Result);
+    if ((stage == Result || stage == WifiResult) && stopped_ == StopState::Failed &&
+        int32_t(now - retry_stop_at_) >= 0) {
+      stop_network_(stage);
+      return true;
+    }
+    if (stage == WifiApply) {
+      wifi_->disable();
+      wifi_->set_sta(next_wifi_);
+      wifi_->start_connecting(next_wifi_);
+      deadline_ = now + 30000;
+      stage = WifiConnecting;
+      return true;
+    }
+    if (stage == WifiConnecting) {
+      if (wifi_->is_connected()) {
+        wifi_->save_wifi_sta(next_wifi_.get_ssid(), next_wifi_.get_password());
+        *wifi_enabled_ = true;
+        result = PhonePairState::Saved;
+      } else if (int32_t(now - deadline_) >= 0) {
+        restore_wifi_();
+      } else return false;
+      next_wifi_ = {};
+      stage = WifiResult;
       return true;
     }
     if (stage == Connecting && clock.phone_pair_state() != PhonePairState::Connecting) {
@@ -175,6 +258,12 @@ class Portal {
   }
 
   const char *status(deskclock::Language lang) const {
+    if (stage == WifiApply || stage == WifiConnecting)
+      return text(lang, "Connecting to Wi-Fi…", "正在連接 Wi-Fi…", "Wi-Fi に接続中…");
+    if (stage == WifiResult)
+      return result == PhonePairState::Saved
+          ? text(lang, "Wi-Fi connected", "Wi-Fi 已連線", "Wi-Fi 接続済み")
+          : text(lang, "Could not connect. Try again.", "無法連線 請重試", "接続できません。再試行してください");
     if (stage == Waiting) return text(lang, "Join this Wi-Fi on your phone", "手機加入此 Wi-Fi", "スマホをこの Wi-Fi に接続");
     if (stage == Review) return text(lang, "Check your WebClock Server", "確認 WebClock 伺服器", "WebClock サーバーを確認");
     if (stage == Closing) return text(lang, "Closing setup Wi-Fi", "正在關閉配對熱點", "設定用 Wi-Fi を終了中");
@@ -190,7 +279,27 @@ class Portal {
   }
 
  private:
-  struct Message { char url[321], group[33], code[7]; };
+  struct Message { char url[321], group[33], code[7], ssid[33], psk[65]; };
+  class CaptiveDns : public esphome::captive_portal::DNSServer {
+   public:
+    bool listening() const { return socket_ != nullptr; }
+    void listen(uint32_t ip, esp_netif_t *netif) {
+      using namespace esphome;
+      const auto value = ntohl(ip);
+      server_ip_ = network::IPAddress(value >> 24, value >> 16, value >> 8, value);
+      socket_ = socket::socket_ip_loop_monitored(SOCK_DGRAM, IPPROTO_UDP).release();
+      if (!socket_) return;
+      sockaddr_in address{};
+      address.sin_family = AF_INET;
+      address.sin_port = htons(53);
+      address.sin_addr.s_addr = ip;
+      ifreq device{};
+      if (esp_netif_get_netif_impl_index(netif) <= 0 ||
+          esp_netif_get_netif_impl_name(netif, device.ifr_name) != ESP_OK || !device.ifr_name[0] ||
+          socket_->setsockopt(SOL_SOCKET, SO_BINDTODEVICE, &device, sizeof(device)) != 0 ||
+          socket_->bind(reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0) stop();
+    }
+  } dns_;
   httpd_handle_t listener_ = nullptr;
   QueueHandle_t inbox_ = nullptr;
   esp_netif_t *ap_ = nullptr;
@@ -198,7 +307,13 @@ class Portal {
   const char *address_ = host;
   bool ap_started_ = false;
   bool ap_address_changed_ = false;
+  bool captive_ = false;
+  wifi_mode_t original_mode_ = WIFI_MODE_NULL;
+  esphome::wifi::WiFiComponent *wifi_ = nullptr;
+  bool *wifi_enabled_ = nullptr;
+  esphome::wifi::WiFiAP next_wifi_;
   std::atomic<bool> accepting_{false};
+  std::atomic<bool> submitted_{false};
   uint32_t deadline_ = 0;
   uint32_t retry_stop_at_ = 0;
   size_t review_offset_ = 0;
@@ -207,6 +322,18 @@ class Portal {
   enum class StopState { Done, Working, Failed };
   std::atomic<StopState> stopped_{StopState::Done};
   Stage after_close_ = Closed;
+
+  void restore_wifi_() {
+    wifi_->disable();
+    if (*wifi_enabled_) enable_saved_wifi(*wifi_);
+  }
+
+  void clear_wifi_() {
+    if (!*wifi_enabled_) wifi_->disable();
+    wifi_ = nullptr;
+    wifi_enabled_ = nullptr;
+    next_wifi_ = {};
+  }
 
   bool set_ap_ip_(const esp_netif_ip_info_t &ip) const {
     const auto stopped = esp_netif_dhcps_stop(ap_);
@@ -217,6 +344,7 @@ class Portal {
   void stop_network_(Stage target) {
     accepting_ = false;
     password.clear();
+    dns_.stop();
     if (!ap_started_ && !listener_ && !ap_address_changed_) { stage = target; return; }
     after_close_ = target;
     stage = Closing;
@@ -226,9 +354,10 @@ class Portal {
 
   static void stop_entry_(void *arg) {
     auto &portal = *static_cast<Portal *>(arg);
-    if (portal.ap_started_ && esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
+    if (portal.ap_started_ && esp_wifi_set_mode(portal.original_mode_) == ESP_OK) {
       wifi_mode_t restored;
-      portal.ap_started_ = esp_wifi_get_mode(&restored) != ESP_OK || restored != WIFI_MODE_STA;
+      portal.ap_started_ = esp_wifi_get_mode(&restored) != ESP_OK || restored != portal.original_mode_;
+      if (!portal.ap_started_ && restored == WIFI_MODE_NULL) esp_wifi_stop();
     }
     if (portal.listener_ && httpd_stop(portal.listener_) == ESP_OK) portal.listener_ = nullptr;
     if (!portal.ap_started_ && portal.ap_address_changed_ && portal.set_ap_ip_(portal.original_ap_))
@@ -282,28 +411,80 @@ class Portal {
 
   static esp_err_t show_(httpd_req_t *req) {
     const auto &portal = *static_cast<Portal *>(req->user_ctx);
-    if (!portal.active_station_(httpd_req_to_sockfd(req)) || !header_(req, "Host", portal.address_))
+    if (!portal.active_station_(httpd_req_to_sockfd(req)))
       return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
+    if (!header_(req, "Host", portal.address_)) {
+      if (!portal.captive_) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
+      const auto location = std::string("http://") + portal.address_ + "/";
+      httpd_resp_set_status(req, "302 Found");
+      httpd_resp_set_hdr(req, "Location", location.c_str());
+      httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+      return httpd_resp_send(req, nullptr, 0);
+    }
     const auto lang = portal.language_;
     const auto label = text(lang, "Paste the pairing details copied from the WebClock app",
                             "貼上從 WebClock App 複製的配對資料", "WebClock アプリでコピーした情報を貼り付けてください");
     std::string html = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\">"
                        "<title>WebClock</title><style>body{font:1rem system-ui;margin:2rem auto;padding:0 1rem;max-width:26rem}"
-                       "textarea{display:block;width:100%;box-sizing:border-box;margin:1rem 0;font:inherit}"
+                       "input,textarea{display:block;width:100%;box-sizing:border-box;margin:1rem 0;font:inherit}"
                        "button{font:inherit;padding:.7rem 1rem}</style><h1>";
-    html += title(lang);
-    html += "</h1><form method=post action=/webclock-pair enctype=text/plain><label>";
-    html += label;
-    html += "<textarea required name=pair maxlength=600 rows=3 spellcheck=false autocapitalize=off autocomplete=off></textarea>"
-            "</label><button>";
-    html += text(lang, "Send to desk clock", "送到桌鐘", "時計に送信");
-    html += "</button></form><p>";
-    html += text(lang, "Then check the server address and press the center button on the clock.",
-                 "送出後，在桌鐘核對伺服器網址並按中鍵。", "送信後、時計のサーバーアドレスを確認して中央ボタンを押してください。");
-    html += "</p>";
+    if (portal.setting_wifi()) {
+      html += text(lang, "Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定");
+      html += "</h1><form method=post action=/wifi enctype=text/plain autocomplete=off><label>";
+      html += text(lang, "Home Wi-Fi name (2.4 GHz)", "家用 Wi-Fi 名稱（2.4 GHz）", "自宅の Wi-Fi 名（2.4 GHz）");
+      html += "<input name=ssid required maxlength=32 autocapitalize=off spellcheck=false></label><label>";
+      html += text(lang, "Home Wi-Fi password", "家用 Wi-Fi 密碼", "自宅の Wi-Fi パスワード");
+      html += "<input type=password name=psk maxlength=64></label><button>";
+      html += text(lang, "Connect", "連線", "接続");
+      html += "</button></form>";
+    } else {
+      html += title(lang);
+      html += "</h1><form method=post action=/webclock-pair enctype=text/plain><label>";
+      html += label;
+      html += "<textarea required name=pair maxlength=600 rows=3 spellcheck=false autocapitalize=off autocomplete=off></textarea>"
+              "</label><button>";
+      html += text(lang, "Send to desk clock", "送到桌鐘", "時計に送信");
+      html += "</button></form><p>";
+      html += text(lang, "Then check the server address and confirm on the clock.",
+                   "送出後，在桌鐘核對伺服器網址並確認。", "送信後、時計のサーバーアドレスを確認してください。");
+      html += "</p>";
+    }
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_hdr(req, "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
     return httpd_resp_send(req, html.c_str(), html.size());
+  }
+
+  static esp_err_t submit_wifi_(httpd_req_t *req, Portal &portal, std::string_view body) {
+    const auto separator = body.rfind("\r\npsk=");
+    if (!body.starts_with("ssid=") || !body.ends_with("\r\n") || separator == body.npos ||
+        separator < 5 || body.size() < separator + 8)
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi settings");
+    const auto ssid = body.substr(5, separator - 5);
+    const auto psk = body.substr(separator + 6, body.size() - separator - 8);
+    if (ssid.empty() || ssid.size() > 32 || ssid.find_first_of("\r\n") != ssid.npos ||
+        ssid.find('\0') != ssid.npos || (!psk.empty() && (psk.size() < 8 || psk.size() > 64)) ||
+        !std::all_of(psk.begin(), psk.end(), [psk](unsigned char c) {
+          return psk.size() == 64 ? std::isxdigit(c) : c >= 32 && c <= 126;
+        }))
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi name or password");
+    Message message{};
+    memcpy(message.ssid, ssid.data(), ssid.size());
+    memcpy(message.psk, psk.data(), psk.size());
+    return acknowledge_(req, portal, message, text(portal.language_, "Check Wi-Fi status on the desk clock.",
+                                                  "請在桌鐘查看 Wi-Fi 連線結果。", "時計で Wi-Fi の接続結果を確認してください。"));
+  }
+
+  static esp_err_t acknowledge_(httpd_req_t *req, Portal &portal, const Message &message, const char *status) {
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_type(req, "text/plain; charset=UTF-8");
+    if (!portal.accepting_ || portal.submitted_.exchange(true)) {
+      httpd_resp_set_status(req, "409 Conflict");
+      return httpd_resp_sendstr(req, "Setup is closed or a request is already being applied.");
+    }
+    const auto sent = httpd_resp_sendstr(req, status);
+    if (sent == ESP_OK && portal.accepting_) xQueueSend(portal.inbox_, &message, 0);
+    if (sent != ESP_OK) portal.submitted_ = false;
+    return sent;
   }
 
   static esp_err_t receive_(httpd_req_t *req) {
@@ -324,6 +505,7 @@ class Portal {
       read += count;
     }
     const std::string_view body(data, read);
+    if (portal.setting_wifi()) return submit_wifi_(req, portal, body);
     if (!body.starts_with("pair=") || !body.ends_with("\r\n"))
       return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing details");
     const auto payload = body.substr(5, body.size() - 7);
@@ -342,12 +524,8 @@ class Portal {
     memcpy(message.url, pairing.url.data(), pairing.url.size());
     memcpy(message.group, pairing.group.data(), pairing.group.size());
     memcpy(message.code, pairing.code.data(), pairing.code.size());
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    httpd_resp_set_type(req, "text/plain; charset=UTF-8");
-    const auto sent = httpd_resp_sendstr(req, text(portal.language_, "Check the Server and press the center button on the desk clock.",
-                                               "請在桌鐘核對伺服器並按中鍵確認。", "時計でサーバーを確認し、中央ボタンを押してください。"));
-    if (sent == ESP_OK && portal.accepting_) xQueueSend(portal.inbox_, &message, 0);
-    return sent;
+    return acknowledge_(req, portal, message, text(portal.language_, "Check the Server and confirm on the desk clock.",
+                                                  "請在桌鐘核對伺服器並確認。", "時計でサーバーアドレスを確認してください。"));
   }
 };
 

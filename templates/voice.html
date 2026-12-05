@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="{{ language }}">
+<head>
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta id="csrf-token" name="csrf-token" content="{{ csrf_token() }}">
+    <title>{{ voice_text.title }} · WebClock</title>
+    {% include 'brand_head.html' %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='management.css') }}">
+    <script id="voice-i18n" type="application/json">{{ voice_languages|tojson }}</script>
+    <script defer src="{{ url_for('static', filename='voice.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='management.js') }}"></script>
+</head>
+<body class="management" data-management-page="voice" data-initial-panel="voice">
+{% include 'management_nav.html' %}
+<main id="management-main" class="management-content" tabindex="-1">
+    <section data-management-panel="voice" class="is-current" aria-labelledby="voice-title">
+        <div class="page-heading"><div>
+            <h1 id="voice-title" data-voice-text="title">{{ voice_text.title }}</h1>
+            <p class="page-description" data-voice-text="hint">{{ voice_text.hint }}</p>
+        </div></div>
+        <form id="voice-config" class="panel" action="{{ url_for('voice.configure') }}" method="post">
+            <div class="field">
+                <label for="voice-provider" data-voice-text="provider">{{ voice_text.provider }}</label>
+                <select id="voice-provider">
+                    <option value="local" data-voice-text="local">{{ voice_text.local }}</option>
+                    <option value="external" data-voice-text="external">{{ voice_text.external }}</option>
+                </select>
+            </div>
+            <p id="voice-local-hint" class="help" data-voice-text="local_hint">{{ voice_text.local_hint }}</p>
+            <div id="voice-external" hidden class="field">
+                <label for="voice-address" data-voice-text="address">{{ voice_text.address }}</label>
+                <input id="voice-address" type="text" maxlength="90" placeholder="tcp://192.168.10.20:10300" autocomplete="off" spellcheck="false" aria-describedby="voice-external-hint">
+                <p id="voice-external-hint" class="help" data-voice-text="external_hint">{{ voice_text.external_hint }}</p>
+            </div>
+            <p id="voice-status" role="status" aria-live="polite">{{ voice_text.loading }}</p>
+            <p id="voice-config-error" class="error" role="alert"></p>
+            <div class="actions">
+                <button id="voice-enable" type="submit" class="primary" disabled>{{ voice_text.enable_local }}</button>
+                <button id="voice-disable" type="button" hidden data-voice-text="disable">{{ voice_text.disable }}</button>
+            </div>
+        </form>
+        <form id="voice-test" class="panel" action="{{ url_for('voice.transcribe') }}" method="post" hidden>
+            <h2 data-voice-text="test_title">{{ voice_text.test_title }}</h2>
+            <div class="field">
+                <label for="voice-language" data-voice-text="test_language">{{ voice_text.test_language }}</label>
+                <select id="voice-language" name="language">
+                    <option value="zh"{% if language == 'zh-TW' %} selected{% endif %}>中文</option>
+                    <option value="ja"{% if language == 'ja' %} selected{% endif %}>日本語</option>
+                    <option value="en"{% if language == 'en' %} selected{% endif %}>English</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="voice-audio" data-voice-text="file">{{ voice_text.file }}</label>
+                <input id="voice-audio" type="file" name="audio" accept=".wav,audio/wav" aria-describedby="voice-file-hint" required>
+                <p id="voice-file-hint" class="help" data-voice-text="file_hint">{{ voice_text.file_hint }}</p>
+            </div>
+            <button id="voice-transcribe" type="submit" class="primary" data-voice-text="test">{{ voice_text.test }}</button>
+            <p id="voice-test-status" role="status" aria-live="polite"></p>
+            <p id="voice-test-error" class="error" role="alert"></p>
+            <div id="voice-result" hidden>
+                <h3 data-voice-text="transcript">{{ voice_text.transcript }}</h3>
+                <p id="voice-transcript" style="overflow-wrap:anywhere" aria-live="polite"></p>
+            </div>
+        </form>
+    </section>
+</main>
+</body>
+</html>

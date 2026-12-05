@@ -176,9 +176,9 @@ struct Tools {
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
   enum ConnectionRow { WifiEntry, PairingEntry, DownloadEntry, ConnectionRowCount };
-  enum WifiRow { DisconnectEntry, ReconnectEntry, WifiRowCount };
+  enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
   enum PairingRow { UsbEntry, PhoneEntry, PairingRowCount };
-  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, PairUsb, PairPhone };
+  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, PairUsb, PairPhone };
   Screen screen = Closed;
   Menu::Page page = Menu::World;
   Menu::Page visibility_page = Menu::Clock;
@@ -211,7 +211,8 @@ struct Tools {
         screen = entries[row];
         row = 0;
       } else if (screen == Wifi) {
-        return row == DisconnectEntry ? LinkAction::DisconnectWifi : LinkAction::ReconnectWifi;
+        constexpr LinkAction actions[] = {LinkAction::DisconnectWifi, LinkAction::ReconnectWifi, LinkAction::SetupWifi};
+        return actions[row];
       } else {
         return row == UsbEntry ? LinkAction::PairUsb : LinkAction::PairPhone;
       }

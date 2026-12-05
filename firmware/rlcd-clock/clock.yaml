@@ -6,7 +6,7 @@ substitutions:
   digit_size: "140"
   label_size: "30"
   label_file: "NotoSansCJKtc-Medium-subset.otf"
-  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝"
+  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃"
 packages:
   platform: !include ../core/esp32s3.yaml
   desk: !include ../core/desk.yaml
@@ -15,6 +15,12 @@ packages:
 
 esp32:
   framework:
+    components:
+      - espressif/qrcode==0.2.0
+    sdkconfig_options:
+      CONFIG_ESP_WIFI_SOFTAP_SUPPORT: "y"
+      CONFIG_LWIP_DHCPS: "y"
+      CONFIG_LWIP_DHCPS_ADD_DNS: "y"
     advanced:
       # Leave room to redraw while the clock handles its first time sync.
       loop_task_stack_size: 12288
@@ -25,6 +31,7 @@ esphome:
     - buttons.h
     - clock_tools.h
     - home.h
+    - wifi_qr.h
     - ticker_metrics.h
     - <clock_tools.h>
     - <esp_sntp.h>
@@ -35,6 +42,7 @@ esphome:
         - lambda: |-
             deskclock::menu.pages_enabled = true;
             deskclock::menu.restore_visible_pages(id(visible_pages));
+            deskphone::portal.enable_captive();
             id(service_clock).set_desk_time_handler([](int64_t sample_ms, uint32_t received_at) {
               if (!id(wifi_enabled) || !id(desk_wifi).is_connected()) return;
               auto &source = rlcd_tools::server_clock;
@@ -65,6 +73,8 @@ esphome:
               if (id(ringing) || id(service_clock).is_ringing())
                 return deskclock::ring_cancel.open ? Context::StopPrompt : Context::Ringing;
               if (portal.active()) {
+                if (portal.stage == deskphone::Portal::WifiConnecting) return Context::BackOnly;
+                if (portal.stage == deskphone::Portal::WifiResult) return Context::ConfirmBack;
                 if (portal.stage == deskphone::Portal::Review) return Context::ConfirmBack;
                 if (portal.stage == deskphone::Portal::Result)
                   return portal.result == deskphone::PhonePairState::Saved ? Context::Unavailable : Context::ConfirmBack;
@@ -167,9 +177,10 @@ esphome:
                     if (!id(wifi_enabled) || !id(desk_wifi).is_connected()) {
                       id(wifi_enabled) = true;
                       id(desk_wifi).disable();
-                      id(desk_wifi).enable();
+                      deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
                     }
                     break;
+                  case Tools::LinkAction::SetupWifi: id(begin_wifi_settings).execute(); break;
                   case Tools::LinkAction::PairUsb: id(begin_usb_pairing).execute(); break;
                   case Tools::LinkAction::PairPhone: id(begin_phone_pairing).execute(); break;
                   case Tools::LinkAction::None: break;
@@ -207,7 +218,7 @@ esphome:
             id(service_clock).enable_phone_alarm_sync();
     - priority: 199
       then:
-        - lambda: if (id(wifi_enabled)) id(desk_wifi).enable();
+        - lambda: if (id(wifi_enabled)) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
 
 wifi:
   enable_on_boot: false
@@ -343,6 +354,11 @@ binary_sensor:
             id(onboard_button).execute(int(rlcd_buttons::boot_press.release(millis(), true)));
 
 script:
+  - id: begin_wifi_settings
+    then:
+      - lambda: |-
+          deskphone::portal.open_wifi(*id(desk_wifi), id(wifi_enabled), id(ui_language), millis());
+          id(dirty) = true;
   - id: onboard_button
     parameters:
       gesture: int
