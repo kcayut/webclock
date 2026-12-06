@@ -17,6 +17,30 @@ inline const char *weekday(unsigned day, deskclock::Language language) {
   return day >= 1 && day <= 7 ? names[static_cast<unsigned>(language)][day - 1] : "";
 }
 
+template<class Display, class Font, class Color>
+void draw_time(Display &display, const Font &face, const char *time, int top, int height, Color ink) {
+  int width = 0;
+  for (auto c = time; *c; ++c) width += face.find_glyph(*c)->advance;
+  int x = (display.get_width() - width) / 2;
+  const auto &zero = *face.find_glyph('0');
+  // Use zero's height to scale the 1-bit rows while retaining the font's horizontal spacing.
+  for (auto c = time; *c; ++c) {
+    const auto &glyph = *face.find_glyph(*c);
+    for (int row = 0; row < glyph.height; ++row) {
+      const int source_y = glyph.offset_y - zero.offset_y + row;
+      const int y = source_y * height / zero.height;
+      const int rows = (source_y + 1) * height / zero.height - y;
+      if (rows == 0) continue;
+      for (int col = 0; col < glyph.width; ++col) {
+        const int bit = row * glyph.width + col;
+        if (glyph.data[bit / 8] & (0x80 >> (bit % 8)))
+          display.vertical_line(x + glyph.offset_x + col, top + y, rows, ink);
+      }
+    }
+    x += glyph.advance;
+  }
+}
+
 inline int battery_bars(float volts) {
   if (!(volts >= 2.5f && volts <= 4.35f)) return -1;
   // Coarse single-cell estimate from voltage, including while USB is connected.

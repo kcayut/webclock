@@ -6,22 +6,89 @@
 
 ![400 × 300 橫向主畫面，依韌體字模繪製](home.png)
 
-[本板使用手冊與八個畫面預覽](使用手冊.md) · [400 × 300 版面原始碼](screen.yaml) · [自訂音樂](AUDIO.md)
+[本板使用手冊與畫面預覽](使用手冊.md) · [400 × 300 版面原始碼](screen.yaml) · [自訂音樂](AUDIO.md)
 
 ## USB 刷入
 
-依[韌體環境說明](../README.md)準備 Python 環境。在專案根目錄執行以下命令，並輸入本機專用的 OTA 密碼。以實際 USB 埠取代範例埠。
+依[韌體環境說明](../README.md)準備 Python 環境。在專案根目錄執行以下命令。以實際 USB 埠取代範例埠，再輸入這台桌鐘的 OTA 密碼。
 
-```sh
+從舊版首次升級到含語音功能的韌體時，須用 USB 更新分割表。僅連接要升級的桌鐘，從備份到寫入保持同一台裝置連線。在同一個 zsh 工作階段先設定 USB 埠和核對指令。
+
+```zsh
+rlcd_port=/dev/cu.REPLACE_WITH_USB_PORT
+rlcd_esptool() {
+  firmware/.venv/bin/python -m esptool --chip esp32s3 --port "$rlcd_port" "$@"
+}
+rlcd_chip_mac() {
+  local output mac pattern='^([0-9a-f]{2}:){5}[0-9a-f]{2}$'
+  output=$(rlcd_esptool read-mac) || return 1
+  mac=$(printf '%s\n' "$output" | awk '$1 == "MAC:" {print tolower($2)}' | sort -u)
+  [[ "$mac" =~ $pattern ]] && printf '%s\n' "$mac"
+}
+rlcd_check_backup() {
+  local mac
+  [[ -n "$rlcd_backup_dir" && -f "$rlcd_backup_dir/flash.bin" ]] &&
+    [[ $(wc -c < "$rlcd_backup_dir/flash.bin") -eq 16777216 ]] &&
+    (cd "$rlcd_backup_dir" && shasum -a 256 -c flash.sha256) &&
+    mac=$(rlcd_chip_mac) &&
+    [[ "$mac" == "$(<"$rlcd_backup_dir/chip.mac")" ]]
+}
+```
+
+確認 Flash 容量為 16 MiB，再從 `0x0` 讀出完整的 16,777,216 位元組。讀取前後須是同一顆 ESP32-S3。看到「備份已核對」才繼續，請記下備份目錄並將整個目錄留在本機，備份包含配網與配對資料。
+
+```zsh
+rlcd_backup_dir=$(mktemp -d "$HOME/rlcd-before-voice.XXXXXXXX") && (
+  umask 077
+  setopt PIPE_FAIL
+  rlcd_esptool flash-id | grep -E '^[[:space:]]*Detected flash size:[[:space:]]*16MB[[:space:]]*$' &&
+  chip_mac=$(rlcd_chip_mac) &&
+  rlcd_esptool read-flash 0x0 0x1000000 "$rlcd_backup_dir/flash.bin" &&
+  [[ $(wc -c < "$rlcd_backup_dir/flash.bin") -eq 16777216 ]] &&
+  [[ "$(rlcd_chip_mac)" == "$chip_mac" ]] &&
+  (cd "$rlcd_backup_dir" &&
+    printf '%s\n' "$chip_mac" > chip.mac &&
+    shasum -a 256 flash.bin chip.mac > flash.sha256 &&
+    shasum -a 256 -c flash.sha256) &&
+  printf '備份已核對：%s\n' "$rlcd_backup_dir"
+)
+```
+
+編譯後，指令會在寫入前重新核對備份大小、SHA-256 和晶片的出廠 MAC。任一項失敗即停止，請排除原因後再重試。分段寫入會避開 `nvs` 和 `webclock` 設定分割區。升級時請避免清除整顆 Flash、刷入合併的 `firmware.factory.bin`，或使用會寫入該映像的 ESPHome USB `run` 指令。
+
+```zsh
 cp -n firmware/rlcd-clock/secrets.example.yaml firmware/rlcd-clock/secrets.yaml
 read -rs 'WEBCLOCK_DESK_OTA_PASSWORD?輸入本機 OTA 密碼：'
 export WEBCLOCK_DESK_OTA_PASSWORD
-firmware/.venv/bin/esphome run firmware/rlcd-clock/clock.yaml --device /dev/cu.REPLACE_WITH_USB_PORT
+firmware/.venv/bin/esphome compile firmware/rlcd-clock/clock.yaml && (
+  rlcd_build=firmware/rlcd-clock/.esphome/build/rlcd-clock/build
+  rlcd_check_backup && rlcd_esptool write-flash --flash-size 16MB \
+    0x0 "$rlcd_build/bootloader/bootloader.bin" \
+    0x8000 "$rlcd_build/partition_table/partition-table.bin" \
+    0xd000 "$rlcd_build/ota_data_initial.bin" \
+    0x10000 "$rlcd_build/rlcd-clock.bin"
+)
 ```
+
+需要回復時，讓原桌鐘按住 **BOOT** 上電進入下載模式。若已開新終端機，先重做本節第一段的 USB 埠與指令設定，再指定遷移前的備份目錄。核對通過後，從 `0x0` 寫回整顆 Flash，將覆寫目前韌體、分割表與設定。寫入成功後重啟桌鐘。
+
+```zsh
+rlcd_backup_dir=/path/to/rlcd-before-voice.BACKUP
+rlcd_check_backup && rlcd_esptool write-flash --flash-mode keep --flash-freq keep --flash-size keep \
+  0x0 "$rlcd_backup_dir/flash.bin"
+```
+
+首次移機實驗已確認保留 NVS。所有 OTA 槽的更新與整顆 Flash 回復仍待驗證。
 
 首次開機使用英文。用 **BOOT** 翻到 **Device settings**，按 **KEY** 開選單後選 **Language** 更換語言。時鐘頁短按 **KEY** 可選 **Set time**，鬧鐘頁短按 **KEY** 可開啟鬧鐘設定。[各頁面的操作](使用手冊.md#切換頁面)
 
-首次配網時，在桌鐘選「裝置設定 → 連線 → Wi-Fi → 用手機設定 Wi-Fi」並掃描畫面上的 QR Code。也可透過 USB 配網。後續 OTA 使用相同密碼與 YAML，將 USB 埠換成桌鐘的區網 IP。[RLCD 使用手冊](使用手冊.md#配網與-usb-配對)
+首次配網時，在桌鐘選「裝置設定 → 連線 → Wi-Fi → 用手機設定 Wi-Fi」並掃描畫面上的 QR Code。也可透過 USB 配網。完成新版分割表的 USB 升級後，可用相同密碼及 YAML，執行 `esphome run firmware/rlcd-clock/clock.yaml --device <桌鐘區網 IP>` 進行 OTA。[RLCD 使用手冊](使用手冊.md#配網與-usb-配對)
+
+## 語音喚醒與測試
+
+- 直接說 **Hey Jarvis**，接著說要轉錄的內容。桌鐘會短暫錄音，在停頓或達到 8 秒上限時送出。
+- 透過逐台配對連上 WebClock，並在「系統 → 語音設定」啟用任一辨識方式。收到的桌鐘錄音可在同一頁查看時間、辨識結果和播放。
+- 翻到桌鐘的「語音測試」頁可看喚醒次數與錄音、傳送狀態。可在「裝置設定 → 頁面顯示」顯示或隱藏該頁。鬧鐘與試響期間暫停喚醒。
 
 ## 操作與音樂
 
@@ -33,13 +100,13 @@ firmware/.venv/bin/esphome run firmware/rlcd-clock/clock.yaml --device /dev/cu.R
 
 ## 維護與移植
 
-兩板共用 `core/desk.yaml` 的排程、按鍵、RTC、配對、離線同步。RLCD 使用自己的 [400 × 300 版面](screen.yaml)，EE04 使用 `views/classic-frame.yaml`。兩者共用按需重繪與跑馬燈。每款板在自己的 `clock.yaml` 指定顯示驅動、字級與三鍵接腳；音訊 package 提供 `mix_audio`，依本機響鈴狀態及服務端音量控制輸出。EE04 使用蜂鳴器，本板使用喇叭。兩款都由 `core/esp32s3.yaml` 載入相同分割表，升級後維持原有 NVS 與 OTA 位址。
+兩板共用 `core/desk.yaml` 的排程、按鍵、RTC、配對、離線同步。RLCD 使用自己的 [400 × 300 版面](screen.yaml)，EE04 使用 `views/classic-frame.yaml`。兩者共用按需重繪與跑馬燈。每款板在自己的 `clock.yaml` 指定顯示驅動、字級與三鍵接腳；音訊 package 提供 `mix_audio`，依本機響鈴狀態及服務端音量控制輸出。EE04 使用蜂鳴器，本板使用喇叭。RLCD 的 [分割表](partitions.csv) 提供兩個 4 MiB OTA 槽，保留原來的 NVS 位址。EE04 繼續使用共用分割表。
 
 若螢幕畫面上下顛倒，可將本板 `clock.yaml` 的 `display.rotation` 由 `0°` 改為 `180°`。
 
 ## 驗證
 
-[八頁畫面預覽](screens.png)使用編譯後的字模、RLCD 繪圖程式和合成資料產生。固定介面使用 Noto Sans CJK TC Medium，行事曆和提醒使用依單色面板產生的 24 像素字模。[字型來源](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans/OTF/TraditionalChinese) · [OFL 授權](../views/fonts/NotoSansTC-OFL.txt)
+[既有畫面預覽](screens.png)使用編譯後的字模、RLCD 繪圖程式和合成資料產生。固定介面使用 Noto Sans CJK TC Medium，行事曆和提醒使用依單色面板產生的 24 像素字模。[字型來源](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans/OTF/TraditionalChinese) · [OFL 授權](../views/fonts/NotoSansTC-OFL.txt)
 
 更新字型時，可用已安裝 Pillow 和 fontTools 的 Python 執行 `python3 firmware/rlcd-clock/make_fonts.py /path/to/NotoSansCJKtc-Medium.otf`，重新產生介面字型子集、提醒字模與字距表。
 

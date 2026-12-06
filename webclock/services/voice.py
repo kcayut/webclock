@@ -164,7 +164,7 @@ def prepare_local(cache):
 
 def transcribe_local(cache, recording, language):
     result = run_worker([str(runtime_python(cache)), '-I', str(Path(__file__).resolve()), 'transcribe',
-                         str(cache / 'model'), language], cache, recording=recording, timeout=40)
+                         str(cache / 'model'), language or 'auto'], cache, recording=recording, timeout=40)
     return json.loads(result).strip()
 
 
@@ -182,5 +182,6 @@ if __name__ == '__main__':
         model = WhisperModel(model_path, device='cpu', compute_type='int8', cpu_threads=2, local_files_only=True)
         pcm = wav_pcm(sys.stdin.buffer.read(MAX_WAV_BYTES + 1))
         samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768
-        segments, _ = model.transcribe(samples, language=arguments[0], beam_size=1)
+        language = None if arguments[0] == 'auto' else arguments[0]
+        segments, _ = model.transcribe(samples, language=language, beam_size=1)
         print(json.dumps(''.join(segment.text for segment in segments)))

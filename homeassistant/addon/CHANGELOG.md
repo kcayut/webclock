@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.9
+
+- Server、Home Assistant 附加元件、HACS 整合與卡片版號同步至 1.8.9。
+- 附加元件內建的 `8100` 裝置入口僅提供 HTTP，未支援實體 RLCD 桌鐘上傳錄音。
+
 ## 1.8.8
 
 - Server 新增語音設定，可在本機或透過區網 Wyoming 服務將 WAV 轉為文字。

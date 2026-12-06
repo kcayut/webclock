@@ -11,7 +11,7 @@ from flask import Request
 import app as clock
 from webclock.services import voice
 from webclock.services.auth_service import AuthService
-from webclock.services.storage import revision
+from webclock.services.storage import revision, save_json
 
 
 def wav(rate=16000):
@@ -131,6 +131,131 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(self.post(self.admin, '/api/voice', json={'provider': 'off'}).json['status'], 'off')
         response = self.post(self.admin, '/api/voice/test')
         self.assertEqual(response.json['code'], 'not_ready')
+
+    def pair(self, owner):
+        access = clock.group_service(read_only=True)
+        group = access.create_group(owner, {'name': 'Bedroom'})
+        invite = access.create_invite(owner, group['id'], 1)
+        prepared = access.prepare(owner, 'test')
+        identity = access.join(owner, prepared['token'], prepared['attempt_id'], invite['code'], 'test')['identity']
+        return identity['device_id'], prepared['token']
+
+    @patch.object(voice, 'wyoming', return_value='測試錄音')
+    def test_only_paired_device_can_submit_and_only_its_admin_can_replay(self, backend):
+        path = '/api/v2/device/voice'
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        owner = clock.auth_service().owner_id()
+        device, token = self.pair(owner)
+        native = clock.app.test_client()
+        headers = {'Authorization': 'Bearer ' + token}
+        self.assertEqual(native.post('/api/v2/device/status', base_url=self.base,
+                                     json={'name': 'RLCD Bedroom'}, headers=headers).status_code, 200)
+        backend.reset_mock()
+        clip = wav()
+        args = {'base_url': self.base, 'data': clip, 'content_type': 'audio/wav'}
+        for client in (self.admin, native):
+            self.assertEqual(client.post(path, **args).status_code, 401)
+        self.assertEqual(native.get(path, base_url=self.base).status_code, 401)
+        self.assertEqual(native.get(path, base_url=self.base, headers=headers).json, {'status': 'ready'})
+        cross = native.post(path, **args, headers=dict(headers, Origin='https://other.invalid'))
+        self.assertEqual(cross.status_code, 403)
+        backend.assert_not_called()
+
+        files = sorted(self.root.iterdir())
+        result = native.post(path, **args, headers=headers)
+        self.assertEqual(result.json['text'], '測試錄音')
+        backend.assert_called_once_with(self.url, voice.wav_pcm(clip), None)
+        history = self.admin.get('/api/voice/recordings', base_url=self.base)
+        item, = history.json['recordings']
+        self.assertEqual((item['device_id'], item['device_name'], item['duration_ms'], item['text']),
+                         (device, 'RLCD Bedroom', 10, '測試錄音'))
+        self.assertTrue(item['received_at'].endswith('+00:00'))
+        replay_url = '/api/voice/recordings/' + item['id']
+        replay = self.admin.get(replay_url, base_url=self.base)
+        self.assertEqual((replay.mimetype, replay.data, replay.headers['Cache-Control']), ('audio/wav', clip, 'no-store'))
+        partial = self.admin.get(replay_url, base_url=self.base, headers={'Range': 'bytes=0-11'})
+        self.assertEqual((partial.status_code, partial.data, partial.headers['Cache-Control']), (206, clip[:12], 'no-store'))
+        self.assertEqual(self.member.get(replay_url, base_url=self.base).status_code, 403)
+        self.assertEqual(sorted(self.root.iterdir()), files)
+
+        second = clock.auth_service().create_account('other-admin', 'other administrator password', role='admin')
+        another = clock.app.test_client()
+        self.assertEqual(self.post(another, '/login', json={'username': second['username'],
+                         'password': 'other administrator password'}).status_code, 200)
+        self.assertEqual(another.get(replay_url, base_url=self.base).status_code, 404)
+        self.assertEqual(another.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+
+        self.assertEqual(self.post(self.admin, '/api/voice', json={'provider': 'off'}).status_code, 200)
+        self.assertEqual(self.admin.get(replay_url, base_url=self.base).status_code, 404)
+        self.assertEqual(native.get(path, base_url=self.base, headers=headers).json['code'], 'not_ready')
+
+    @patch.object(voice, 'wyoming', return_value='不同帳號的錄音')
+    def test_devices_use_only_their_owners_recognizer(self, backend):
+        auth = clock.auth_service()
+        second = auth.create_account('other-admin', 'other administrator password', role='admin')
+        other = clock.app.test_client()
+        self.assertEqual(self.post(other, '/login', json={'username': second['username'],
+                         'password': 'other administrator password'}).status_code, 200)
+        self.assertEqual(other.get('/api/voice', base_url=self.base).json['provider'], 'off')
+        other_url = 'tcp://192.168.10.21:10300'
+        self.assertEqual(self.post(other, '/api/voice', json=self.external(other_url)).status_code, 200)
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        primary_device, primary_token = self.pair(auth.owner_id())
+        other_device, other_token = self.pair(second['owner_id'])
+        member = next(account for account in auth.list_accounts() if account['role'] == 'member')
+        _, member_token = self.pair(member['owner_id'])
+        path = '/api/v2/device/voice'
+        clip = wav()
+        def upload(token):
+            return self.anonymous.post(path, base_url=self.base, data=clip, content_type='audio/wav',
+                                       headers={'Authorization': 'Bearer ' + token})
+
+        backend.reset_mock()
+        self.assertEqual(upload(member_token).status_code, 403)
+        backend.assert_not_called()
+        for token, url in ((primary_token, self.url), (other_token, other_url)):
+            self.assertEqual(upload(token).status_code, 200)
+            self.assertEqual(backend.call_args.args, (url, voice.wav_pcm(clip), None))
+        self.assertEqual(self.post(other, '/api/voice', json={'provider': 'off'}).status_code, 200)
+        self.assertEqual(other.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+        kept, = self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings']
+        self.assertEqual(kept['device_id'], primary_device)
+        self.assertNotEqual(kept['device_id'], other_device)
+
+    @patch.object(voice, 'wyoming')
+    def test_device_revoked_during_upload_never_reaches_recognizer(self, backend):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        owner = clock.auth_service().owner_id()
+        device, token = self.pair(owner)
+        backend.reset_mock()
+
+        class RevokedStream(io.BytesIO):
+            def readinto(self, data):
+                clock.group_service().revoke(owner, device)
+                return super().readinto(data)
+
+        clip = wav()
+        result = self.anonymous.post('/api/v2/device/voice', base_url=self.base, data=clip, content_type='audio/wav',
+                                     headers={'Authorization': 'Bearer ' + token},
+                                     environ_overrides={'wsgi.input': RevokedStream(clip)})
+        self.assertEqual((result.status_code, result.json['code']), (401, 'device_authentication_required'))
+        backend.assert_not_called()
+        self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+
+    @patch.object(voice, 'wyoming')
+    def test_configuration_change_during_recognition_drops_result_and_clip(self, backend):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+
+        def disable(*_args):
+            save_json(self.root / voice.SETTINGS_FILENAME, {'provider': 'off'})
+            return '測試錄音'
+
+        backend.side_effect = disable
+        response = self.anonymous.post('/api/v2/device/voice', base_url=self.base, data=wav(),
+                                       content_type='audio/wav', headers={'Authorization': 'Bearer ' + token})
+        self.assertEqual((response.status_code, response.json['code']), (409, 'settings_changed'))
+        self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
 
     def test_wyoming_reads_packed_streaming_events_and_final_transcript(self):
         client, server = socket.socketpair()

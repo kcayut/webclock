@@ -3,7 +3,7 @@ import hmac
 import re
 import time
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 from webclock import __version__
 
 from webclock.auth import client_transport_allowed
@@ -120,6 +120,11 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             g.device_identity = access_provider().authenticate(token, owner())
             g.device_bearer_authenticated = True
         g.device_token = token
+        if request.endpoint == 'managed_device.voice_upload':
+            if not g.device_bearer_authenticated:
+                raise AccessError('A device Bearer credential is required', 401, 'device_authentication_required')
+            if not request.is_secure:
+                raise AccessError('HTTPS is required for voice upload', 403, 'https_required')
         if request.endpoint == 'managed_device.leave':
             return access_provider().authorize_leave(token, owner())
         if request.endpoint in ('managed_device.prepare', 'managed_device.join'):
@@ -272,6 +277,17 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
         if ringtone_provider is None:
             return jsonify(code='not_found'), 404
         return scoped_response(lambda identity: ringtone_provider(identity, key))
+
+    @api.route('/voice', methods=['GET', 'POST'])
+    def voice_upload():
+        submit = current_app.extensions.get('webclock_device_voice')
+        if submit is None:
+            return jsonify(code='not_found'), 404
+        device_id = g.device_identity['device_id']
+        if request.method == 'GET':
+            return submit(device_id)
+        row = next((row for row in device_provider().list() if row['id'] == device_id), {})
+        return submit(row.get('name') or device_id)
 
     @api.route('/status', methods=['POST'])
     def status():

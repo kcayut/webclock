@@ -417,13 +417,13 @@
   }
   if (tools.screen == Tools::PageList) {
     constexpr int rows = 4;
-    constexpr int configurable_pages = Menu::Settings;
+    constexpr int configurable_pages = Menu::configurable_pages;
     const int first = (tools.row / rows) * rows;
     const auto title = std::string(page_visibility_title()) + " " + std::to_string(first / rows + 1) + "/" +
                        std::to_string((configurable_pages + rows - 1) / rows);
     header(title.c_str(), Menu::Settings);
     for (int i = first; i < std::min(first + rows, configurable_pages); ++i) {
-      const auto page = static_cast<Menu::Page>(i);
+      const auto page = Menu::configurable_page(i);
       const char *state = tr(menu.page_visible(page) ? Text::Shown : Text::Hidden);
       option(44 + (i - first) * 53, rlcd_tools::title(page, lang), tools.row == i, state);
     }
@@ -581,6 +581,36 @@
     return;
   }
 
+  if (menu.page == Menu::VoiceDebug) {
+    tool_header(Menu::VoiceDebug);
+    const auto voice = rlcd_voice::capture.view();
+    using Capture = rlcd_voice::Capture;
+    const char *status = nullptr;
+    switch (voice.state) {
+      case Capture::Recording: status = language("Recording", "正在錄音", "録音中"); break;
+      case Capture::Queued:
+      case Capture::Sending: status = language("Sending to WebClock", "傳送至 WebClock", "WebClock へ送信中"); break;
+      case Capture::Received: status = language("WebClock received audio", "WebClock 已收到錄音", "WebClock が音声を受信"); break;
+      case Capture::Failed: status = language("Upload failed", "上傳失敗", "送信失敗"); break;
+      case Capture::Offline: status = language("Wi-Fi disconnected", "Wi-Fi 未連線", "Wi-Fi 未接続"); break;
+      case Capture::Unpaired: status = language("Pair with WebClock", "請先配對 WebClock", "WebClock とペアリング"); break;
+      case Capture::Interrupted: status = language("Recording stopped", "錄音已停止", "録音停止"); break;
+      case Capture::Unavailable: status = language("Microphone unavailable", "麥克風無法使用", "マイク使用不可"); break;
+      default: status = language("Waiting for wake word", "等待喚醒詞", "呼びかけ待機"); break;
+    }
+    if (id(rlcd_voice_mic).is_failed() || id(rlcd_wake_word).is_failed())
+      status = language("Microphone unavailable", "麥克風無法使用", "マイク使用不可");
+    body_text(200, 73, "Hey Jarvis", 376, true);
+    body_text(200, 115, status, 376, true);
+    const auto count = std::string(language("Wake count", "喚醒次數", "起動回数")) + "  " + std::to_string(voice.wakes);
+    body_text(200, 158, count, 376, true);
+    if (voice.state == Capture::Failed && voice.status > 0) {
+      const auto http = "HTTP " + std::to_string(voice.status);
+      body_text(200, 194, http, 376, true);
+    }
+    return;
+  }
+
   if (menu.page == deskclock::Menu::Week) {
     header(tr(Text::Calendar), Menu::Week);
     if (!now.is_valid()) {
@@ -647,14 +677,18 @@
   const bool show_alarm = prefs.alarms && alarm_enabled;
   const bool skipped = show_alarm && valid && alarm.skip >= now.timestamp / 60;
   const bool show_alarm_row = show_alarm || (prefs.alarms && !save_error && alarm.base == -2);
+  const int date_y = show_time ? (show_message ? (show_alarm_row ? 175 : 193) : 214) : body_y(137);
   if (valid && prefs.time_style == deskclock::DisplayPrefs::H12)
     it.print(143, 20 + hint_height, id(compact_label), ink, TextAlign::CENTER, tr(now.hour < 12 ? Text::Am : Text::Pm));
   if (show_time) {
-    const int time_y = (show_message ? 87 : 115) + (show_date ? 0 : 21);
-    time_face(valid ? prefs.hour(now.hour) : -1, now.minute, time_y);
+    const int top = header_y + 6;
+    const int bottom = show_date ? date_y - 29 : show_message ? (show_alarm_row ? 198 : 219) : 242;
+    const int height = std::min(144, bottom - top);
+    char time[8] = "--:--";
+    if (valid) snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(now.hour), now.minute);
+    rlcd_home::draw_time(it, *id(digits), time, (top + bottom - height) / 2, height, ink);
   }
   if (show_date) {
-    const int date_y = show_time && show_message ? 180 : body_y(show_time ? 212 : 137);
     if (!valid) {
       it.print(200, date_y, id(label), ink, TextAlign::CENTER, tr(Text::Waiting));
     } else {
@@ -664,24 +698,33 @@
         date += std::to_string(now.month) + "/" + std::to_string(now.day_of_month);
       }
       if (prefs.rlcd_show_weekday()) day = rlcd_home::weekday(now.day_of_week, lang);
-      const auto &day_font = lang == deskclock::Language::English ? id(home_date) : id(weekday_face);
+      const bool english = lang == deskclock::Language::English;
+      const auto &day_font = english ? id(home_date) : id(weekday_face);
       auto width = [&](const std::string &value, const auto &face) {
         if (value.empty()) return 0;
         int x, y, w, h;
         it.get_text_bounds(0, 0, value.c_str(), face, TextAlign::TOP_LEFT, &x, &y, &w, &h);
         return w;
       };
-      const int gap = !date.empty() && !day.empty() ? 18 : 0;
-      const bool compact = width(date, id(home_date)) + gap + width(day, day_font) > 360;
-      const auto &date_face = compact ? id(compact_label) : id(home_date);
-      const auto &day_face = compact ? id(compact_label) : day_font;
-      const int date_width = width(date, date_face), day_width = width(day, day_face);
+      const int gap = !date.empty() && !day.empty() ? 14 : 0;
+      constexpr int row_width = 376;
+      const int full_date_width = width(date, id(home_date));
+      int day_width = width(day, day_font);
+      if (english && day.size() > 3 && full_date_width + gap + day_width > row_width) {
+        day.resize(3);
+        day_width = width(day, day_font);
+      }
+      const bool compact = full_date_width + gap + day_width > row_width;
+      const auto &date_face = compact ? id(home_date_compact) : id(home_date);
+      const int date_width = compact ? width(date, date_face) : full_date_width;
       const int date_x = (400 - date_width - gap - day_width) / 2;
       if (!date.empty()) it.print(date_x, date_y, date_face, ink, TextAlign::CENTER_LEFT, date.c_str());
       if (!day.empty()) {
         const int day_x = date_x + date_width + gap;
-        if (content.holiday) it.filled_rectangle(day_x - 7, date_y - 21, day_width + 14, 42, ink);
-        it.print(day_x, date_y, day_face, content.holiday ? paper : ink, TextAlign::CENTER_LEFT, day.c_str());
+        if (content.holiday) it.filled_rectangle(day_x - 7, date_y - 25, day_width + 14, 50, ink);
+        // Center the visible CJK strokes and the descender in full English weekday names.
+        const int day_y = date_y - (english ? (day.back() == 'y' ? 7 : 0) : 4);
+        it.print(day_x, day_y, day_font, content.holiday ? paper : ink, TextAlign::CENTER_LEFT, day.c_str());
       }
     }
   }

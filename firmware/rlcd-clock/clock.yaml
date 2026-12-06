@@ -6,7 +6,7 @@ substitutions:
   digit_size: "140"
   label_size: "30"
   label_file: "NotoSansCJKtc-Medium-subset.otf"
-  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃"
+  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃がび不傳克受可呼喚声失收敗数至詞錄録音風麥"
 packages:
   platform: !include ../core/esp32s3.yaml
   desk: !include ../core/desk.yaml
@@ -14,6 +14,7 @@ packages:
   audio: !include audio.yaml
 
 esp32:
+  partitions: partitions.csv
   framework:
     components:
       - espressif/qrcode==0.2.0
@@ -41,7 +42,8 @@ esphome:
       then:
         - lambda: |-
             deskclock::menu.pages_enabled = true;
-            deskclock::menu.restore_visible_pages(id(visible_pages));
+            deskclock::menu.restore_visible_pages(id(visible_pages) |
+                (id(show_voice_debug) ? 1u << deskclock::Menu::VoiceDebug : 0));
             deskphone::portal.enable_captive();
             id(service_clock).set_desk_time_handler([](int64_t sample_ms, uint32_t received_at) {
               if (!id(wifi_enabled) || !id(desk_wifi).is_connected()) return;
@@ -123,9 +125,9 @@ esphome:
               }
               if (tools.screen == Tools::PageList) {
                 if (key == Menu::Back) tools.screen = Tools::Closed;
-                else if (key == Menu::Select) tools.row = (tools.row + 1) % Menu::Settings;
+                else if (key == Menu::Select) tools.row = (tools.row + 1) % Menu::configurable_pages;
                 else {
-                  tools.visibility_page = static_cast<Menu::Page>(tools.row);
+                  tools.visibility_page = Menu::configurable_page(tools.row);
                   tools.row = menu.page_visible(tools.visibility_page) ? 0 : 1;
                   tools.screen = Tools::PageVisibility;
                 }
@@ -137,9 +139,10 @@ esphome:
                 } else {
                   if (key == Menu::Confirm) {
                     menu.set_page_visible(tools.visibility_page, tools.row == 0);
-                    id(visible_pages) = menu.visible_pages();
+                    id(visible_pages) = static_cast<uint8_t>(menu.visible_pages());
+                    id(show_voice_debug) = menu.page_visible(Menu::VoiceDebug);
                   }
-                  tools.row = tools.visibility_page;
+                  tools.row = tools.visibility_page == Menu::VoiceDebug ? Menu::configurable_pages - 1 : tools.visibility_page;
                   tools.screen = Tools::PageList;
                 }
                 return true;
@@ -233,19 +236,21 @@ globals:
     restore_value: yes
   - {id: show_wifi, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: wifi_enabled, type: bool, restore_value: yes, initial_value: 'true'}
-  - {id: visible_pages, type: uint8_t, restore_value: yes, initial_value: 'deskclock::Menu::all_pages'}
+  - {id: visible_pages, type: uint8_t, restore_value: yes, initial_value: '0xff'}
+  - {id: show_voice_debug, type: bool, restore_value: yes, initial_value: 'true'}
 
 font:
   - {file: "../views/fonts/Barlow-Bold.ttf", id: world_digits, size: 50, glyphs: '0123456789:-'}
   - {file: "../views/fonts/Barlow-Bold.ttf", id: tool_digits, size: 112, glyphs: '0123456789:-'}
-  - {file: "../views/fonts/Barlow-Bold.ttf", id: home_date, size: 39, glyphs: ' /0123456789FMSTWadehinorstuy'}
+  - {file: "../views/fonts/Barlow-Bold.ttf", id: home_date, size: 48, glyphs: ' /0123456789FMSTWadehinorstuy'}
+  - {file: "../views/fonts/Barlow-Bold.ttf", id: home_date_compact, size: 40, glyphs: '/0123456789'}
   - {file: "../views/fonts/Barlow-Bold.ttf", id: reading, size: 25, glyphs: ' %./0123456789:-C°'}
   - {file: "${label_file}", id: compact_title, size: 20, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: compact_label, size: 24, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: portal_url, size: 14, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: button_label, size: 13,
      glyphs: ' ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzけしへりる了ペアリング一下停出回定對按押次止確短終続繼續認設返退配長戻調整響項頁鳴鈴'}
-  - {file: "${label_file}", id: weekday_face, size: 36, glyphs: '星期日一二三四五六曜月火水木金土'}
+  - {file: "${label_file}", id: weekday_face, size: 46, glyphs: '星期日一二三四五六曜月火水木金土'}
 
 image:
   - id: !extend ticker_atlas

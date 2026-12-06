@@ -62,6 +62,15 @@
                 <p id="voice-transcript" style="overflow-wrap:anywhere" aria-live="polite"></p>
             </div>
         </form>
+        <section class="panel" aria-labelledby="voice-history-title">
+            <h2 id="voice-history-title" data-voice-text="history_title">{{ voice_text.history_title }}</h2>
+            <p class="help" data-voice-text="history_hint">{{ voice_text.history_hint }}</p>
+            {% if g.deployment_mode == 'self' %}
+            <p class="help" data-voice-text="self_history_hint">{{ voice_text.self_history_hint }}</p>
+            {% endif %}
+            <p id="voice-history-status" role="status"></p>
+            <ul id="voice-history" data-url="{{ url_for('voice.history') }}"></ul>
+        </section>
     </section>
 </main>
 </body>

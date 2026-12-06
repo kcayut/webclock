@@ -145,6 +145,7 @@ inline const char *title(Menu::Page page, Language lang) {
     case Menu::Stopwatch: return localized(lang, "Stopwatch", "碼表", "ストップウォッチ");
     case Menu::Timer: return localized(lang, "Timer", "倒數計時", "タイマー");
     case Menu::Pomodoro: return localized(lang, "Pomodoro", "番茄鐘", "ポモドーロ");
+    case Menu::VoiceDebug: return localized(lang, "Voice debug", "語音測試", "音声テスト");
     default: return localized(lang, "Device settings", "裝置設定", "端末設定");
   }
 }

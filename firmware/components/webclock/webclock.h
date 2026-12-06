@@ -15,6 +15,7 @@
 #include <freertos/queue.h>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace esphome::webclock {
 
@@ -59,6 +60,8 @@ class WebClock : public Component {
   void enable_rlcd_display() { rlcd_display_ = true; }
   void set_desk_time_handler(void (*handler)(int64_t, uint32_t)) { desk_time_handler_ = handler; }
   void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
+  bool voice_paired() const { return !display_token_.empty() && server_url_.starts_with("https://"); }
+  int upload_voice(std::string_view wav) const;
   bool has_phone_alarms() const {
     return phone_alarm_sync_ && !display_token_.empty() && server_url_.starts_with("https://");
   }

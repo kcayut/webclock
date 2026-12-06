@@ -48,14 +48,14 @@ esp_err_t receive(esp_http_client_event_t *event) {
   return ESP_OK;
 }
 Response request(const std::string &url, const std::string &token,
-                 const std::string &body = "", const std::string &etag = "",
+                 std::string_view body = "", const std::string &etag = "",
                  esp_http_client_method_t method = HTTP_METHOD_POST, bool event_kinds = false,
-                 bool native_pairing = false) {
+                 bool native_pairing = false, const char *content_type = "application/json", int timeout_ms = 5000) {
   Response response;
   if (!response.body) return response;
   esp_http_client_config_t config{};
   config.url = url.c_str();
-  config.timeout_ms = 5000;
+  config.timeout_ms = timeout_ms;
   config.event_handler = receive;
   config.user_data = &response;
   config.disable_auto_redirect = true;  // Never forward the token to a redirect target.
@@ -70,7 +70,7 @@ Response request(const std::string &url, const std::string &token,
   if (!etag.empty()) esp_http_client_set_header(client, "If-None-Match", etag.c_str());
   if (!body.empty()) {
     esp_http_client_set_method(client, method);
-    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "Content-Type", content_type);
     esp_http_client_set_post_field(client, body.data(), body.size());
   }
   const auto error = esp_http_client_perform(client);
@@ -254,6 +254,15 @@ void WebClock::loop() {
 }
 
 #ifdef USE_WEBCLOCK_DESK
+int WebClock::upload_voice(std::string_view wav) const {
+  if (!voice_paired()) return 401;
+  const auto url = server_url_ + "/api/v2/device/voice";
+  const int ready = request(url, display_token_, "", "", HTTP_METHOD_GET).status;
+  if (ready != 200) return ready;
+  return request(url, display_token_, wav, "", HTTP_METHOD_POST,
+                 false, false, "audio/wav", 50'000).status;
+}
+
 void WebClock::start_phone_pairing(PhonePairing pairing) {
   if (phone_pair_state() == PhonePairState::Connecting || phone_pair_state() == PhonePairState::Saved) return;
   phone_pairing_ = std::move(pairing);
@@ -549,7 +558,7 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
     root["sequence"] = sequence;
     root["clock_ready"] = ready;
   });
-  response = request(url, display_token_, body);
+  response = request(url, display_token_, std::string_view(body.data(), body.size()));
   reported = response.status == 200;
   if (response.status == 401 || response.status == 403 || response.status == 409) publish_(nullptr, false);
   return reported && ready;
@@ -561,7 +570,8 @@ void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool
     root["device_type"] = rlcd_display_ ? "rlcd" : "ee04";
     if (synced && !pending_sync.empty()) root["acknowledged_commands"].to<JsonArray>().add(pending_sync);
   });
-  auto response = request(server_url_ + "/api/v2/device/status", display_token_, body);
+  auto response = request(server_url_ + "/api/v2/device/status", display_token_,
+                          std::string_view(body.data(), body.size()));
   if (response.status == 401 || response.status == 403 || response.status == 409) {
     publish_(nullptr, false);
     pending_sync.clear();

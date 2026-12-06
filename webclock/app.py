@@ -1835,7 +1835,7 @@ from webclock.api.backup import register_backup
 register_backup(app, auth_service, lambda: NOTES_FILE, lambda: {'url': ICAL_URL},
                 validate_backup_content, refresh_restored_state, lambda: DEFAULT_SETTINGS)
 register_diagnostics(app, diagnostics, auth_service, template_context)
-register_voice(app, auth_service, template_context, upload_window)
+register_voice(app, auth_service, template_context, upload_window, content_directory)
 
 
 def collect_api_history():

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "ui_language.h"
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <string>
@@ -39,9 +41,13 @@ struct Menu {
   };
   enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
   // Page values are also the bit positions in the saved visibility mask.
-  enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings, PageCount };
-  static_assert(PageCount <= 8);
-  static constexpr uint8_t all_pages = (1u << PageCount) - 1;
+  enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings, VoiceDebug, PageCount };
+  static_assert(PageCount <= 16);
+  static constexpr uint16_t all_pages = (1u << PageCount) - 1;
+  static constexpr std::array page_order{Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, VoiceDebug, Settings};
+  static_assert(page_order.size() == PageCount && page_order.back() == Settings);
+  static constexpr int configurable_pages = page_order.size() - 1;
+  static constexpr Page configurable_page(int row) { return page_order[row]; }
   enum Key { Select, Confirm, Back };
   enum Option { UiLanguage, TimeFormat, DateFormat, AlarmStatus, Reminders, Calendar, Battery };
 
@@ -57,10 +63,10 @@ struct Menu {
 
   bool active() const { return screen != Home; }
   bool handle_tool(Key key) const { return tool_key && tool_key(key); }
-  uint8_t visible_pages() const { return visible_pages_; }
+  uint16_t visible_pages() const { return visible_pages_; }
   int visible_page_count() const { return std::popcount(visible_pages_); }
   bool page_visible(Page target) const { return (visible_pages_ & (1u << target)) != 0; }
-  void restore_visible_pages(uint8_t mask) {
+  void restore_visible_pages(uint16_t mask) {
     visible_pages_ = (mask | (1u << Settings)) & all_pages;
     if (!page_visible(page)) page_by(1);
   }
@@ -70,9 +76,12 @@ struct Menu {
   }
   bool page_by(int direction) {
     if (!pages_enabled || direction == 0) return false;
-    auto next = page;
+    const int step = direction > 0 ? 1 : -1;
+    int index = std::find(page_order.begin(), page_order.end(), page) - page_order.begin();
+    Page next;
     do {
-      next = static_cast<Page>((next + (direction > 0 ? 1 : -1) + PageCount) % PageCount);
+      index = (index + step + PageCount) % PageCount;
+      next = page_order[index];
       if (next == page) return false;
     } while (!page_visible(next));
     page = next;
@@ -169,7 +178,7 @@ struct Menu {
   }
 
  private:
-  uint8_t visible_pages_ = all_pages;
+  uint16_t visible_pages_ = all_pages;
 };
 
 inline Menu menu;

@@ -12,6 +12,10 @@
     const transcribe = byId('voice-transcribe');
     const result = byId('voice-result');
     const transcript = byId('voice-transcript');
+    const history = byId('voice-history');
+    let clips = [];
+    let historyTimer;
+    let readingHistory = false;
     let saved = null;
     let busy = false;
     let timer;
@@ -57,6 +61,60 @@
         testForm.hidden = !matches || !['ready', 'external'].includes(saved.status);
     }
 
+    function renderHistory() {
+        byId('voice-history-status').textContent = clips.length ? '' : labels.history_empty;
+        const existing = new Map(Array.from(history.children, item => [item.dataset.clipId, item]));
+        const visible = new Set(clips.map(clip => clip.id));
+        for (const [id, item] of existing) {
+            if (!visible.has(id)) item.remove();
+        }
+        for (const clip of clips.slice().reverse()) {
+            if (existing.has(clip.id)) continue;
+            const item = document.createElement('li');
+            item.dataset.clipId = clip.id;
+            const heading = document.createElement('p');
+            const device = document.createElement('strong');
+            device.textContent = clip.device_name;
+            const time = document.createElement('time');
+            time.dateTime = clip.received_at;
+            time.textContent = new Date(clip.received_at).toLocaleString(document.documentElement.lang);
+            const seconds = (clip.duration_ms / 1000).toFixed(1);
+            heading.append(device, ' · ', time, ' · ' + seconds + ' s');
+            const text = document.createElement('p');
+            text.textContent = clip.code ? labels[clip.code] || labels.failed : clip.text || labels.no_speech;
+            text.style.overflowWrap = 'anywhere';
+            const audio = document.createElement('audio');
+            audio.controls = true;
+            audio.preload = 'none';
+            audio.src = history.dataset.url + '/' + encodeURIComponent(clip.id);
+            audio.setAttribute('aria-label', labels.history_play);
+            audio.style.maxWidth = '100%';
+            item.append(heading, text, audio);
+            history.prepend(item);
+        }
+    }
+
+    async function refreshHistory() {
+        clearTimeout(historyTimer);
+        if (document.hidden || readingHistory) return;
+        readingHistory = true;
+        try {
+            const data = await request(history.dataset.url);
+            if (data.recordings.map(clip => clip.id).join() !== clips.map(clip => clip.id).join()) {
+                clips = data.recordings;
+                renderHistory();
+            }
+            byId('voice-history-status').textContent = clips.length ? '' : labels.history_empty;
+        } catch (error) {
+            clips = [];
+            history.replaceChildren();
+            byId('voice-history-status').textContent = labels[error.message] || labels.failed;
+        } finally {
+            readingHistory = false;
+            if (!document.hidden) historyTimer = setTimeout(refreshHistory, 3000);
+        }
+    }
+
     async function refresh() {
         const generation = configGeneration;
         try {
@@ -88,6 +146,7 @@
         byId('voice-status').textContent = labels.saving;
         try {
             saved = await request(configForm.action, config);
+            if (saved.provider === 'off') refreshHistory();
         } catch (error) {
             byId('voice-config-error').textContent = labels[error.message] || labels.failed;
         } finally {
@@ -135,6 +194,9 @@
             element.textContent = labels[element.dataset.voiceText];
         });
         render();
+        renderHistory();
     };
+    document.addEventListener('visibilitychange', refreshHistory);
     refresh();
+    refreshHistory();
 })();

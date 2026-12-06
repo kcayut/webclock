@@ -2,9 +2,16 @@ esphome:
   includes:
     - alarm_wav.h
     - alarm_audio.h
+    - voice_capture.h
+  on_boot:
+    - priority: -100
+      then:
+        - lambda: rlcd_voice::capture.setup(*id(service_clock));
 
 esp32:
   framework:
+    components:
+      - espressif/esp-nn==1.1.2
     advanced:
       include_builtin_idf_components: [fatfs, esp_driver_sdmmc]
 
@@ -13,6 +20,40 @@ i2s_audio:
     i2s_bclk_pin: GPIO9
     i2s_mclk_pin: GPIO16
     i2s_lrclk_pin: GPIO45
+
+audio_adc:
+  - platform: es7210
+    id: rlcd_voice_adc
+    bits_per_sample: 16bit
+    sample_rate: 16000
+    mic_gain: 24dB
+
+microphone:
+  - platform: i2s_audio
+    id: rlcd_voice_mic
+    i2s_audio_id: rlcd_alarm_i2s
+    adc_type: external
+    i2s_din_pin: GPIO10
+    pdm: false
+    channel: right
+    bits_per_sample: 16bit
+    sample_rate: 16000
+    on_data:
+      - lambda: rlcd_voice::capture.data(x);
+
+micro_wake_word:
+  id: rlcd_wake_word
+  microphone:
+    microphone: rlcd_voice_mic
+    channels: 0
+    gain_factor: 4
+  models:
+    - model: hey_jarvis
+  stop_after_detection: false
+  on_wake_word_detected:
+    - lambda: |-
+        rlcd_voice::capture.wake(id(wifi_enabled) && id(desk_wifi).is_connected(), millis());
+        if (deskclock::menu.page == deskclock::Menu::VoiceDebug) id(dirty) = true;
 
 audio_dac:
   - platform: es8311
@@ -51,6 +92,32 @@ script:
               const bool preview = !id(ringing) && !id(service_clock).is_ringing() &&
                                    rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview;
               const float level = std::max((id(ringing) || preview) ? 0.25f : 0.0f, id(service_clock).ring_volume());
+              if (level > 0.0f) {
+                rlcd_voice::capture.suspend(true);
+                if (id(rlcd_wake_word).is_running()) id(rlcd_wake_word).stop();
+                if (!id(rlcd_voice_mic).is_stopped() && !id(rlcd_voice_mic).is_failed()) return true;
+              }
               return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview);
           then:
             - delay: 20ms
+
+interval:
+  - interval: 120ms
+    then:
+      - lambda: |-
+          const bool blocked = id(ringing) || id(service_clock).is_ringing() ||
+              rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview ||
+              !id(rlcd_alarm_speaker).is_stopped() || deskusb::active() || deskphone::portal.active();
+          rlcd_voice::capture.suspend(blocked);
+          if (blocked && id(rlcd_wake_word).is_running()) id(rlcd_wake_word).stop();
+          if (!blocked && !id(rlcd_wake_word).is_running() && !id(rlcd_wake_word).is_failed())
+            id(rlcd_wake_word).start();
+          rlcd_voice::capture.send(id(wifi_enabled) && id(desk_wifi).is_connected(), millis());
+          static rlcd_voice::Capture::View previous;
+          static bool previous_listening = false;
+          const auto current = rlcd_voice::capture.view();
+          const bool listening = id(rlcd_voice_mic).is_running();
+          if (deskclock::menu.page == deskclock::Menu::VoiceDebug &&
+              (current != previous || listening != previous_listening)) id(dirty) = true;
+          previous = current;
+          previous_listening = listening;

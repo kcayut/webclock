@@ -1,9 +1,12 @@
-"""Manage the host's speech recognition and test it without saving recordings."""
+"""Manage speech recognition and inspect recent device recordings in memory."""
+from collections import deque
+from datetime import datetime, timezone
 import subprocess
 from threading import Lock, Thread
 import time
+from uuid import uuid4
 
-from flask import Blueprint, abort, g, jsonify, render_template, request
+from flask import Blueprint, Response, abort, g, jsonify, render_template, request
 
 from webclock.csrf import same_origin
 from webclock.services import voice
@@ -11,14 +14,18 @@ from webclock.services.storage import load_json, revision, save_json, storage_lo
 from webclock.translations.voice import VOICE_TEXT
 
 
-def register_voice(app, auth, context, upload_window):
+def register_voice(app, auth, context, upload_window, owner_directory):
     api = Blueprint('voice', __name__)
     test_lock = Lock()
     preparations = {}
+    recordings = deque(maxlen=8)
     backend_errors = (OSError, ValueError, RecursionError, subprocess.SubprocessError)
 
+    def owner():
+        return g.owner_id or auth().owner_id()
+
     def settings_path():
-        return auth().path.parent / voice.SETTINGS_FILENAME
+        return owner_directory(owner()) / voice.SETTINGS_FILENAME
 
     def cache_path():
         return voice.local_cache(settings_path().parent)
@@ -35,10 +42,22 @@ def register_voice(app, auth, context, upload_window):
     def error(code, status):
         return jsonify(code=code), status
 
+    def recording_scope():
+        return (settings_path(), g.diagnostic_scope, owner())
+
+    def recent_recordings():
+        scope = recording_scope()
+        return [clip for clip in reversed(recordings) if clip[0] == scope]
+
+    def authorize_owner():
+        if g.deployment_mode == 'managed' and not auth().is_admin(owner()):
+            abort(403)
+
     @api.before_request
     def authorize():
-        if not same_origin() or (g.deployment_mode == 'managed' and not auth().is_admin(g.owner_id)):
+        if not same_origin():
             abort(403)
+        authorize_owner()
 
     @api.after_request
     def private(response):
@@ -78,13 +97,25 @@ def register_voice(app, auth, context, upload_window):
     def status():
         return jsonify(snapshot())
 
+    @api.get('/api/voice/recordings')
+    def history():
+        return jsonify(recordings=[metadata for _, metadata, _ in recent_recordings()])
+
+    @api.get('/api/voice/recordings/<clip_id>')
+    def playback(clip_id):
+        for _, metadata, wav in recent_recordings():
+            if metadata['id'] == clip_id:
+                response = Response(wav, mimetype='audio/wav', headers={'X-Content-Type-Options': 'nosniff'})
+                return response.make_conditional(request, accept_ranges=True, complete_length=len(wav))
+        abort(404)
+
     @api.post('/api/voice')
     def configure():
         config = request.get_json(silent=True)
         if not isinstance(config, dict):
             return error('invalid_request', 400)
         cache = cache_path()
-        if preparations.get(cache) == 'preparing' or test_lock.locked():
+        if preparations.get(cache) == 'preparing' or (config != {'provider': 'off'} and test_lock.locked()):
             return error('busy', 409)
         if config.get('provider') == 'external' and set(config) == {'provider', 'url'}:
             previous = settings()
@@ -104,6 +135,9 @@ def register_voice(app, auth, context, upload_window):
                 save_json(settings_path(), config)
         elif config in ({'provider': 'off'}, {'provider': 'local'}):
             save_json(settings_path(), config)
+            if config['provider'] == 'off':
+                for clip in recent_recordings():
+                    recordings.remove(clip)
             if config['provider'] == 'local' and not voice.local_ready(cache):
                 preparations[cache] = 'preparing'
                 Thread(target=prepare, args=(cache,), daemon=True).start()
@@ -111,41 +145,75 @@ def register_voice(app, auth, context, upload_window):
             return error('invalid_request', 400)
         return jsonify(snapshot())
 
-    @api.post('/api/voice/test')
-    def transcribe():
+    def receive_recording(device_name=None):
+        device = getattr(g, 'device_identity', None) if device_name is not None else None
+        authorize_owner()
         config = settings()
         provider = config['provider']
         cache = cache_path()
-        if provider == 'off' or (provider == 'local' and not voice.local_ready(cache)):
+        if provider == 'off':
             return error('not_ready', 409)
-        if request.headers.get('X-Voice-Revision') != revision(config):
+        if provider == 'local' and not voice.local_ready(cache):
+            return error('not_ready', 409)
+        if device is not None and request.method == 'GET':
+            return jsonify(status='ready')
+        if device is None and request.headers.get('X-Voice-Revision') != revision(config):
             return error('settings_changed', 409)
         language = request.args.get('language')
-        if request.mimetype != 'audio/wav' or language not in voice.LANGUAGES:
+        if (request.mimetype != 'audio/wav'
+                or (language not in voice.LANGUAGES and (device is None or language is not None))):
             return error('invalid_request', 400)
         if test_lock.locked():
             return error('busy', 409)
+
+        def verify_scope():
+            if device is None:
+                authorize()
+            elif g.device_identity != device:
+                abort(403)
+            else:
+                authorize_owner()
+
+        with upload_window():
+            recording = request.stream.read(voice.MAX_WAV_BYTES + 1)
+        verify_scope()
+        if settings() != config:
+            return error('settings_changed', 409)
+        try:
+            pcm = voice.wav_pcm(recording)
+        except ValueError:
+            return error('invalid_audio', 400)
+        if test_lock.locked():
+            return error('busy', 409)
         with test_lock:
+            received = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            started = time.monotonic()
+            text, failure = '', None
             with upload_window():
-                recording = request.stream.read(voice.MAX_WAV_BYTES + 1)
-            authorize()
-            if settings() != config:
-                return error('settings_changed', 409)
-            try:
-                pcm = voice.wav_pcm(recording)
-            except ValueError:
-                return error('invalid_audio', 400)
-            try:
-                with upload_window():
-                    started = time.monotonic()
+                try:
                     if provider == 'external':
                         text = voice.wyoming(config['url'], pcm, language)
                     else:
                         text = voice.transcribe_local(cache, recording, language)
-                    duration = round((time.monotonic() - started) * 1000)
-            except backend_errors:
-                return error('recognizer_unavailable', 502)
-            authorize()
+                except backend_errors:
+                    failure = 'recognizer_unavailable'
+            verify_scope()
+            if settings() != config:
+                return error('settings_changed', 409)
+            duration = round((time.monotonic() - started) * 1000)
+            if device is not None:
+                text = text[:2000]
+                metadata = dict(id=uuid4().hex, device_id=device['device_id'], device_name=device_name,
+                                received_at=received, duration_ms=len(pcm) // 32,
+                                text=text, code=failure)
+                recordings.append((recording_scope(), metadata, recording))
+            if failure:
+                return error(failure, 502)
             return jsonify(text=text, elapsed_ms=duration, provider=provider)
 
+    @api.post('/api/voice/test')
+    def transcribe():
+        return receive_recording()
+
     app.register_blueprint(api)
+    app.extensions['webclock_device_voice'] = receive_recording
