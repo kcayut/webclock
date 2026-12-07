@@ -1272,7 +1272,7 @@ def calendar_selected_occurrence(target, settings, zone, strict=False):
             source_ids=[target['source_id']], strict=strict) if calendar_target_matches(event, target)]
 
 
-def calendar_display_events(now, settings, whole_sources=None, targets=None, exclusions=None, *, range_days=1):
+def calendar_display_events(now, settings, whole_sources=None, targets=None, exclusions=None, *, range_days=1, preview=False):
     """Apply selection and display windows after fetching raw alarm-compatible events."""
     rules = settings.get('calendar_targets', [])
     native_source = not any(row['id'] == NATIVE_CALENDAR_SOURCE for row in settings['sources'])
@@ -1286,10 +1286,10 @@ def calendar_display_events(now, settings, whole_sources=None, targets=None, exc
         return []
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=range_days)
-    # Paired devices can preview their assigned calendars for the requested week.
-    is_week_preview = range_days > 1 and whole_sources is not None
-    visible_from = int((start if is_week_preview else now).timestamp() * 1000)
-    visible_until = int(end.timestamp() * 1000) if is_week_preview else visible_from + 1
+    # Paired devices can preview their assigned calendars for the requested range.
+    preview = preview or (range_days > 1 and whole_sources is not None)
+    visible_from = int((start if preview else now).timestamp() * 1000)
+    visible_until = int(end.timestamp() * 1000) if preview else visible_from + 1
     events = get_calendar_events(start=start, end=end, source_ids=sources)
     native = {row['id']: row for row in native_event_rows() if row['enabled']} if NATIVE_CALENDAR_SOURCE in sources else {}
     # Native windows can begin long before (or after) the event itself.
@@ -1358,6 +1358,20 @@ def desk_calendar_week(now, settings, content=None):
             entry = prefix + ' '.join(first['text'].split())[:64]
         days.append({'date': day.date().isoformat(), 'text': entry, 'count': len(matches)})
     return days
+
+
+def desk_calendar_month(now, settings, content=None):
+    start = now.astimezone(TAIPEI).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end = (start + timedelta(days=31)).replace(day=1)
+    assignments = () if content is None else (content['calendar_source_ids'],
+        content.get('calendar_targets', []), content.get('calendar_exclusions', []))
+    events = calendar_display_events(start, settings, *assignments, range_days=(end - start).days, preview=True)
+    mask = 0
+    for offset in range((end - start).days):
+        day = start + timedelta(days=offset)
+        if any(calendar_event_overlaps(event, day, day + timedelta(days=1)) for event in events):
+            mask |= 1 << offset
+    return {'date': start.date().isoformat(), 'mask': mask}
 
 
 @app.route('/api/calendar/display-items')
@@ -1515,6 +1529,8 @@ def status():
                                event_kinds=request.headers.get('X-WebClock-Event-Kinds') == '1')
     if request.args.get('week') == '1':
         payload['calendar_week'] = desk_calendar_week(now, calendar_settings)
+    if request.args.get('month') == '1':
+        payload['calendar_month'] = desk_calendar_month(now, calendar_settings)
     settings = dict(active_settings())
     # The 1.6.0 updater compares the whole settings object during health checks.
     for key in ('alarm_flash', 'alarm_vibration'):
@@ -1694,6 +1710,8 @@ def managed_display(identity):
                                event_kinds=request.headers.get('X-WebClock-Event-Kinds') == '1')
     if request.args.get('week') == '1':
         payload['calendar_week'] = desk_calendar_week(now, calendar_settings, group['content'])
+    if request.args.get('month') == '1':
+        payload['calendar_month'] = desk_calendar_month(now, calendar_settings, group['content'])
     payload['settings'] = settings
     response = managed_response(identity, group, notes, schedules, source_revision, payload)
     response.vary.add('X-WebClock-Event-Kinds')
