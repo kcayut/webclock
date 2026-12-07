@@ -6,6 +6,10 @@ substitutions:
   digit_size: "140"
   label_size: "30"
   label_file: "NotoSansCJKtc-Medium-subset.otf"
+  skip_classic_refresh: >-
+    rlcd_tools::tools.drawn_timer_page != deskclock::Menu::Clock &&
+    rlcd_tools::tools.drawn_timer_page == deskclock::menu.page &&
+    rlcd_buttons::in_page(rlcd_buttons::context())
   calendar_glyphs: " !%()*+,-./0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz°·…けしちなへりるカダメモレンー一七三下九二五今停備全八六冬分初前十午同四回土夏大定寒小尚廿待後忘戻押按日明星春暑曆曜月期木未次止正步水清滿火無白短確秋種穀立続繼續聖臘至芒處蟄覧設認誕返部金鈴錄長閏間降雨雪霜露響頁驚鳴"
   label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃がび不傳克受可呼喚声失收敗数至詞錄録音風麥"
 packages:
@@ -225,6 +229,40 @@ esphome:
     - priority: 199
       then:
         - lambda: if (id(wifi_enabled)) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
+  on_loop:
+    then:
+      - lambda: |-
+          using deskclock::Menu;
+          auto &tools = rlcd_tools::tools;
+          const uint64_t now = esp_timer_get_time() / 1000;
+          if (tools.alert_page != Menu::Clock && (!id(ringing) || id(ring_start) != tools.alert_started))
+            tools.alert_page = Menu::Clock;
+          if (tools.finish_timers(now)) id(dirty) = true;
+          const auto alert = tools.take_alert(id(ringing) || id(service_clock).is_ringing());
+          if (alert != Menu::Clock) {
+            tools.alert_page = alert;
+            tools.alert_started = id(ring_start) = millis();
+            id(ring_limit_ms) = 60000;
+            id(ringing) = true;
+            deskclock::ring_cancel.reset();
+          }
+          const bool preview_finished = tools.finish_preview(now, id(ringing) || id(service_clock).is_ringing());
+          if (alert != Menu::Clock || preview_finished) {
+            id(mix_audio).execute();
+            id(dirty) = true;
+          }
+          if (alert == Menu::Clock) {
+            const auto page = deskclock::menu.page;
+            const auto seconds = tools.timer_page_seconds(page, now, id(tool_prefs));
+            if (!seconds || !rlcd_buttons::in_page(rlcd_buttons::context())) return;
+            if (page == tools.drawn_timer_page && *seconds == tools.drawn_timer_seconds) {
+              // Draw background changes with the next second while the timer is running.
+              if (tools.timer_page_running(page) || !id(dirty)) return;
+            }
+          }
+          // Draw in the same loop that sees the second change.
+          id(dirty) = false;
+          id(panel).update();
 
 wifi:
   enable_on_boot: false
@@ -248,7 +286,7 @@ font:
   - {file: "../views/fonts/Barlow-Bold.ttf", id: home_date, size: 48, glyphs: ' /0123456789FMSTWadehinorstuy'}
   - {file: "../views/fonts/Barlow-Bold.ttf", id: home_date_compact, size: 40, glyphs: '/0123456789'}
   - {file: "../views/fonts/Barlow-Bold.ttf", id: reading, size: 25, glyphs: ' %./0123456789:-C°'}
-  - {file: "../views/fonts/Barlow-Bold.ttf", id: status_reading, size: 20, glyphs: '%-.0123456789C°'}
+  - {file: "../views/fonts/Barlow-Bold.ttf", id: status_reading, size: 20, glyphs: '%-./0123456789C°'}
   - {file: "${label_file}", id: compact_title, size: 20, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: compact_label, size: 24, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: portal_url, size: 14, glyphs: "${label_glyphs}"}
@@ -269,8 +307,7 @@ interval:
   - interval: 250ms
     then:
       - lambda: |-
-          auto &tools = rlcd_tools::tools;
-          const uint64_t now = esp_timer_get_time() / 1000;
+          const auto &tools = rlcd_tools::tools;
           using deskclock::Menu;
           static bool previous_wifi = false;
           const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();
@@ -280,22 +317,6 @@ interval:
           if (source.applied && !source.active(connected, millis())) {
             source = {};
             if (!esp_sntp_enabled()) esp_sntp_init();
-            id(dirty) = true;
-          }
-          if (tools.alert_page != Menu::Clock && (!id(ringing) || id(ring_start) != tools.alert_started))
-            tools.alert_page = Menu::Clock;
-          if (tools.finish_timers(now)) id(dirty) = true;
-          const auto alert = tools.take_alert(id(ringing) || id(service_clock).is_ringing());
-          if (alert != Menu::Clock) {
-            tools.alert_page = alert;
-            tools.alert_started = id(ring_start) = millis();
-            id(ring_limit_ms) = 60000;
-            id(ringing) = true;
-            deskclock::ring_cancel.reset();
-          }
-          const bool preview_finished = tools.finish_preview(now, id(ringing) || id(service_clock).is_ringing());
-          if (alert != Menu::Clock || preview_finished) {
-            id(mix_audio).execute();
             id(dirty) = true;
           }
           const auto &menu = deskclock::menu;
@@ -308,16 +329,6 @@ interval:
               !id(ringing) && !service.is_ringing() &&
               rlcd_home::carousel.update(service.desk_content(), service.reminder_revision(),
                                          id(display_options), id(ui_language), millis())) id(dirty) = true;
-          uint64_t shown;
-          switch (menu.page) {
-            case Menu::Stopwatch: shown = tools.stopwatch.elapsed(now) / 1000; break;
-            case Menu::Timer: shown = tools.timer.seconds(now, id(tool_prefs).duration()); break;
-            case Menu::Pomodoro: shown = tools.pomodoro.countdown.seconds(now, tools.pomodoro.duration()); break;
-            default: return;
-          }
-          static uint64_t previous_seconds = 0;
-          if (shown != previous_seconds) id(dirty) = true;
-          previous_seconds = shown;
 
 external_components:
   - source: github://kylehase/ESPHome-ST7305-RLCD@5a3e9456c94e2eb85280c24e6c2e18b1f7e03406

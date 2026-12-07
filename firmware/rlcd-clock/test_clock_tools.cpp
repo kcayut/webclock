@@ -169,9 +169,13 @@ int main() {
 
   menu.page = Menu::Stopwatch;
   assert(press(Menu::Confirm) && press(Menu::Confirm) && tools.stopwatch.running);
+  assert(tools.timer_page_running(menu.page));
+  assert(tools.timer_page_seconds(menu.page, tick + 999, prefs) == 0);
+  assert(tools.timer_page_seconds(menu.page, tick + 1000, prefs) == 1);
   tick += 1100;
   assert(tools.stopwatch.elapsed(tick) == 1100);
   assert(press(Menu::Confirm) && press(Menu::Confirm) && !tools.stopwatch.running);
+  assert(!tools.timer_page_running(menu.page));
   tick += 5000;
   assert(tools.stopwatch.elapsed(tick) == 1100);
   assert(press(Menu::Confirm) && press(Menu::Confirm) && tools.stopwatch.running);
@@ -188,6 +192,8 @@ int main() {
   assert(press(Menu::Select) && press(Menu::Confirm) && prefs.duration() == 11);
   assert(press(Menu::Confirm) && tools.timer.phase == Countdown::Running);
   assert(!menu.active() && menu.page == Menu::Timer);
+  assert(tools.timer_page_seconds(menu.page, tick + 999, prefs) == 11);
+  assert(tools.timer_page_seconds(menu.page, tick + 1000, prefs) == 10);
   tick += 1550;
   assert(tools.timer.seconds(tick, prefs.duration()) == 10);
   assert(press(Menu::Confirm) && tools.row_count() == 2 && press(Menu::Confirm));
@@ -198,6 +204,7 @@ int main() {
   menu.page = Menu::Timer;
   assert(press(Menu::Confirm) && press(Menu::Confirm));
   menu.page = Menu::Week;
+  assert(!tools.timer_page_seconds(menu.page, tick, prefs));
   tick += 9449;
   assert(!tools.timer.finish(tick) && tools.timer.seconds(tick, prefs.duration()) == 1);
   assert(tools.timer.finish(tick + 1) && !tools.timer.finish(tick + 5000));

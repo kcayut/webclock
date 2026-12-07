@@ -4,6 +4,7 @@
 #include "menu.h"
 #include <array>
 #include <chrono>
+#include <optional>
 
 namespace rlcd_tools {
 
@@ -192,6 +193,25 @@ struct Tools {
   Stopwatch stopwatch;
   Countdown timer;
   Pomodoro pomodoro;
+  Menu::Page drawn_timer_page = Menu::Clock;
+  uint64_t drawn_timer_seconds = 0;
+
+  std::optional<uint64_t> timer_page_seconds(Menu::Page page, uint64_t now, const Prefs &prefs) const {
+    switch (page) {
+      case Menu::Stopwatch: return stopwatch.elapsed(now) / 1000;
+      case Menu::Timer: return timer.seconds(now, prefs.duration());
+      case Menu::Pomodoro: return pomodoro.countdown.seconds(now, pomodoro.duration());
+      default: return std::nullopt;
+    }
+  }
+  bool timer_page_running(Menu::Page page) const {
+    switch (page) {
+      case Menu::Stopwatch: return stopwatch.running;
+      case Menu::Timer: return timer.phase == Countdown::Running;
+      case Menu::Pomodoro: return pomodoro.countdown.phase == Countdown::Running;
+      default: return false;
+    }
+  }
 
   bool link_screen() const {
     return screen == Connection || screen == Wifi || screen == Pairing || screen == GetServer;

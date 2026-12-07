@@ -6,6 +6,7 @@ substitutions:
   face_ink: "Color::BLACK"
   face_paper: "Color::WHITE"
   battery_voltage: "NAN"
+  skip_classic_refresh: "false"
 
 esphome:
   includes:
@@ -21,6 +22,7 @@ interval:
   - interval: 250ms
     then:
       - lambda: |-
+          if (${skip_classic_refresh}) return;
           const auto now = id(wall).now();
           const int minute = now.is_valid() ? now.hour * 60 + now.minute : -1;
           const auto &prefs = id(display_options);

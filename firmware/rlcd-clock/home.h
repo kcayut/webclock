@@ -17,13 +17,20 @@ inline const char *weekday(unsigned day, deskclock::Language language) {
   return day >= 1 && day <= 7 ? names[static_cast<unsigned>(language)][day - 1] : "";
 }
 
-template<class Display, class Font, class Color>
-void draw_time(Display &display, const Font &face, const char *time, int top, int height, Color ink) {
+template<class Font>
+int time_width(const Font &face, const char *time) {
   int width = 0;
   for (auto c = time; *c; ++c) width += face.find_glyph(*c)->advance;
-  int x = (display.get_width() - width) / 2;
+  return width;
+}
+
+template<class Display, class Font, class Color>
+void draw_time(Display &display, const Font &face, const char *time, int x, int top, int height, Color ink,
+               int width = 0) {
   const auto &zero = *face.find_glyph('0');
-  // Use zero's height to scale the 1-bit rows while retaining the font's horizontal spacing.
+  constexpr int scale_unit = 256;
+  const int horizontal_scale = width ? width * scale_unit / time_width(face, time) : scale_unit;
+  int pen_x = 0;
   for (auto c = time; *c; ++c) {
     const auto &glyph = *face.find_glyph(*c);
     for (int row = 0; row < glyph.height; ++row) {
@@ -33,11 +40,13 @@ void draw_time(Display &display, const Font &face, const char *time, int top, in
       if (rows == 0) continue;
       for (int col = 0; col < glyph.width; ++col) {
         const int bit = row * glyph.width + col;
-        if (glyph.data[bit / 8] & (0x80 >> (bit % 8)))
-          display.vertical_line(x + glyph.offset_x + col, top + y, rows, ink);
+        if (!(glyph.data[bit / 8] & (0x80 >> (bit % 8)))) continue;
+        const int column = (pen_x + glyph.offset_x + col) * horizontal_scale;
+        for (int pixel = column / scale_unit; pixel < (column + horizontal_scale) / scale_unit; ++pixel)
+          display.vertical_line(x + pixel, top + y, rows, ink);
       }
     }
-    x += glyph.advance;
+    pen_x += glyph.advance;
   }
 }
 

@@ -8,7 +8,8 @@
   const auto &stop = deskclock::ring_cancel;
   const auto &prefs = id(display_options);
   const auto &menu = deskclock::menu;
-  const auto &tools = rlcd_tools::tools;
+  auto &tools = rlcd_tools::tools;
+  tools.drawn_timer_page = deskclock::Menu::Clock;
   const auto &tools_config = id(tool_prefs);
   const auto lang = id(ui_language);
   const auto &alarm = id(daily_alarm);
@@ -292,6 +293,28 @@
     if (hour < 0) it.print(200, center_y, face, ink, TextAlign::CENTER, "--:--");
     else it.printf(200, center_y, face, ink, TextAlign::CENTER, "%02d:%02d", hour, minute);
   };
+  auto timer_face = [&](int minutes, int seconds) {
+    constexpr int baseline = 203;
+    auto *face = id(digits);
+    int digit_width = 0;
+    for (char digit = '0'; digit <= '9'; ++digit)
+      digit_width = std::max(digit_width, int(face->find_glyph(digit)->advance));
+    const int colon_width = face->find_glyph(':')->advance;
+    int x = (it.get_width() - 4 * digit_width - colon_width) / 2;
+    char time[] = "00:00";
+    time[0] += minutes / 10;
+    time[1] += minutes % 10;
+    time[3] += seconds / 10;
+    time[4] += seconds % 10;
+    for (const char *value = time; *value; ++value) {
+      const auto &glyph = *face->find_glyph(*value);
+      const int cell_width = *value == ':' ? colon_width : digit_width;
+      const char character[] = {*value, '\0'};
+      it.print(x + (cell_width - glyph.width) / 2 - glyph.offset_x, baseline,
+               face, ink, TextAlign::BASELINE_LEFT, character);
+      x += cell_width;
+    }
+  };
   auto ticker_row = [&](int y = 273) {
     rlcd_home::draw_clipped(it, *id(ticker_atlas), ticker, 12, y, ink, deskclock::ticker.start);
   };
@@ -319,9 +342,9 @@
       text(16, 53, tr(Text::StopQuestion));
       option(132, language("Confirm stop", "確認停止", "停止する"), true);
     } else {
-      if (timer_alarm) time_face(0, 0);
+      if (timer_alarm) timer_face(0, 0);
       else time_face(now.is_valid() ? now.hour : -1, now.minute);
-      option(193, language("Stop alarm", "停止響鈴", "アラーム停止"), true);
+      option(timer_alarm ? 201 : 193, language("Stop alarm", "停止響鈴", "アラーム停止"), true);
       if (!ticker.empty()) { it.line(12, 258, 387, 258, ink); ticker_row(); }
     }
     return;
@@ -563,33 +586,33 @@
     return;
   }
 
-  if (menu.page == deskclock::Menu::Stopwatch || menu.page == deskclock::Menu::Timer ||
-      menu.page == deskclock::Menu::Pomodoro) {
+  const uint64_t tick = esp_timer_get_time() / 1000;
+  if (const auto shown = tools.timer_page_seconds(menu.page, tick, tools_config)) {
     tool_header(menu.page);
-    const uint64_t tick = esp_timer_get_time() / 1000;
     const bool stopwatch = menu.page == deskclock::Menu::Stopwatch;
     const bool pomodoro = menu.page == deskclock::Menu::Pomodoro;
     const auto &countdown = pomodoro ? tools.pomodoro.countdown : tools.timer;
-    const int duration = pomodoro ? tools.pomodoro.duration() : tools_config.duration();
     const uint64_t elapsed = tools.stopwatch.elapsed(tick);
-    const uint64_t seconds = stopwatch ? elapsed / 1000 : countdown.seconds(tick, duration);
-    const bool running = stopwatch ? tools.stopwatch.running : countdown.phase == rlcd_tools::Countdown::Running;
+    const uint64_t seconds = *shown;
+    tools.drawn_timer_page = menu.page;
+    tools.drawn_timer_seconds = seconds;
+    const bool running = tools.timer_page_running(menu.page);
     const bool paused = stopwatch ? elapsed > 0 : countdown.phase == rlcd_tools::Countdown::Paused;
     const bool finished = !stopwatch && countdown.phase == rlcd_tools::Countdown::Finished;
-    time_face((stopwatch ? seconds % 3600 : seconds) / 60, seconds % 60);
+    timer_face((stopwatch ? seconds % 3600 : seconds) / 60, seconds % 60);
     if (pomodoro) {
       const std::string stage = std::string(tools.pomodoro.stage_name(lang)) + "  " +
           std::to_string(tools.pomodoro.round) + "/" + std::to_string(rlcd_tools::Pomodoro::Rounds);
-      body_text(200, 198, stage, 376, true);
+      ui_text(200, 223, stage.c_str(), 376, TextAlign::CENTER, ink);
     } else if (stopwatch && seconds >= 3600)
-      it.printf(200, body_y(198), id(label), ink, TextAlign::CENTER, "%llu h", static_cast<unsigned long long>(seconds / 3600));
+      it.printf(200, 223, id(label), ink, TextAlign::CENTER, "%llu h", static_cast<unsigned long long>(seconds / 3600));
     else if (stopwatch && !running && elapsed)
-      it.printf(200, body_y(198), id(label), ink, TextAlign::CENTER, ".%02d", int(elapsed / 10 % 100));
+      it.printf(200, 223, id(label), ink, TextAlign::CENTER, ".%02d", int(elapsed / 10 % 100));
     const std::string status = running ? language("Running", "計時中", "計測中")
         : finished ? language("Time is up", "時間到", "時間です")
         : paused ? language("Paused", "已暫停", "一時停止")
         : language("Ready", "待開始", "準備完了");
-    body_text(200, 234, status, 376, true);
+    ui_text(200, 256, status.c_str(), 376, TextAlign::CENTER, ink);
     page_dots();
     return;
   }
@@ -710,14 +733,31 @@
     }
 
     it.filled_rectangle(0, top + 1, sidebar, 299 - top, ink);
-    it.printf(9, top + 18, id(calendar_label), paper, TextAlign::CENTER_LEFT,
-              "%04d/%02d/%02d", now.year, now.month, now.day_of_month);
+    char date[16];
+    const int date_length = snprintf(date, sizeof(date), "%04d/%02d/%02d", now.year, now.month, now.day_of_month);
+    auto *date_font = id(status_reading);
+    constexpr int date_margin = 5;
+    const int date_width = status_width(date, date_font) + date_font->find_glyph(date[0])->offset_x;
+    const int spacing = sidebar - 2 * date_margin - date_width;
+    int date_x = date_margin;
+    for (int i = 0; i < date_length; ++i) {
+      const char character[] = {date[i], '\0'};
+      it.print(date_x + i * spacing / (date_length - 1), top + 18,
+               date_font, paper, TextAlign::CENTER_LEFT, character);
+      date_x += date_font->find_glyph(date[i])->advance;
+    }
     if (prefs.time_style != deskclock::DisplayPrefs::HideTime) {
-      it.printf(9, top + 52, id(calendar_time), paper, TextAlign::CENTER_LEFT, "%02d:%02d",
-                prefs.hour(now.hour), now.minute);
-      if (prefs.time_style == deskclock::DisplayPrefs::H12)
-        it.print(sidebar - 5, top + 18, id(portal_url), paper, TextAlign::CENTER_RIGHT,
-                 tr(now.hour < 12 ? Text::Am : Text::Pm));
+      char time[8];
+      snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(now.hour), now.minute);
+      if (prefs.time_style == deskclock::DisplayPrefs::H12) {
+        const char *period = tr(now.hour < 12 ? Text::Am : Text::Pm);
+        it.print(9, top + 52, id(portal_url), paper, TextAlign::CENTER_LEFT, period);
+        const int time_x = 9 + status_width(period, id(portal_url)) + 6;
+        const int height = id(calendar_time)->find_glyph('0')->height;
+        rlcd_home::draw_time(it, *id(reading), time, time_x, top + 52 - height / 2, height, paper);
+      } else {
+        it.print(9, top + 52, id(calendar_time), paper, TextAlign::CENTER_LEFT, time);
+      }
     }
     std::string today_label = rlcd_home::weekday(now.day_of_week, lang);
     const auto lunar_today = rlcd_calendar::almanac(now.year, now.month, now.day_of_month);
@@ -821,15 +861,30 @@
   const bool skipped = show_alarm && valid && alarm.skip >= now.timestamp / 60;
   const bool show_alarm_row = show_alarm || (prefs.alarms && !save_error && alarm.base == -2);
   const int date_y = show_time ? (show_message ? (show_alarm_row ? 175 : 193) : 214) : body_y(137);
-  if (valid && prefs.time_style == deskclock::DisplayPrefs::H12)
-    it.print(83, status_y, id(compact_label), ink, TextAlign::CENTER, tr(now.hour < 12 ? Text::Am : Text::Pm));
   if (show_time) {
     const int top = header_y + 6;
     const int bottom = show_date ? date_y - 29 : show_message ? (show_alarm_row ? 198 : 219) : 242;
-    const int height = std::min(144, bottom - top);
+    const bool show_period = valid && prefs.time_style == deskclock::DisplayPrefs::H12;
+    const int height = std::min(show_period ? 156 : 144, bottom - top);
     char time[8] = "--:--";
     if (valid) snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(now.hour), now.minute);
-    rlcd_home::draw_time(it, *id(digits), time, (top + bottom - height) / 2, height, ink);
+    const auto &face = *id(digits);
+    int time_x = (it.get_width() - rlcd_home::time_width(face, time)) / 2;
+    int time_width = 0;
+    const int time_top = (top + bottom - height) / 2;
+    if (show_period) {
+      constexpr int period_x = 6;
+      const char *am = tr(Text::Am);
+      const char *pm = tr(Text::Pm);
+      const char *period = now.hour < 12 ? am : pm;
+      const auto &period_font = id(compact_label);
+      time_x = period_x + std::max(status_width(am, period_font), status_width(pm, period_font)) + 8;
+      time_width = it.get_width() - time_x - 7;
+      const int center_y = time_top + height / 2;
+      it.print(period_x, center_y, period_font, ink, TextAlign::CENTER_LEFT, period);
+      it.print(period_x + 1, center_y, period_font, ink, TextAlign::CENTER_LEFT, period);
+    }
+    rlcd_home::draw_time(it, face, time, time_x, time_top, height, ink, time_width);
   }
   if (show_date) {
     if (!valid) {
