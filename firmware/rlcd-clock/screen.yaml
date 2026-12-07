@@ -711,8 +711,14 @@
 
     it.filled_rectangle(0, top + 1, sidebar, 299 - top, ink);
     it.printf(9, top + 18, id(calendar_label), paper, TextAlign::CENTER_LEFT,
-              "%04d / %02d", now.year, now.month);
-    it.printf(8, top + 52, id(world_digits), paper, TextAlign::CENTER_LEFT, "%02d", now.day_of_month);
+              "%04d/%02d/%02d", now.year, now.month, now.day_of_month);
+    if (prefs.time_style != deskclock::DisplayPrefs::HideTime) {
+      it.printf(9, top + 52, id(calendar_time), paper, TextAlign::CENTER_LEFT, "%02d:%02d",
+                prefs.hour(now.hour), now.minute);
+      if (prefs.time_style == deskclock::DisplayPrefs::H12)
+        it.print(sidebar - 5, top + 18, id(portal_url), paper, TextAlign::CENTER_RIGHT,
+                 tr(now.hour < 12 ? Text::Am : Text::Pm));
+    }
     std::string today_label = rlcd_home::weekday(now.day_of_week, lang);
     const auto lunar_today = rlcd_calendar::almanac(now.year, now.month, now.day_of_month);
     if (lang == deskclock::Language::TraditionalChinese && lunar_today.day)

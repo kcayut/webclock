@@ -258,6 +258,7 @@ font:
   - {file: "calendar-font.otf", id: calendar_label, size: 14, glyphs: "${calendar_glyphs}"}
   - {file: "calendar-font.otf", id: calendar_subtitle, size: 12, glyphs: "${calendar_glyphs}"}
   - {file: "calendar-font.otf", id: calendar_today, size: 10, glyphs: 'Today'}
+  - {file: "../views/fonts/Barlow-Bold.ttf", id: calendar_time, size: 38, glyphs: '0123456789:'}
 
 image:
   - id: !extend ticker_atlas
