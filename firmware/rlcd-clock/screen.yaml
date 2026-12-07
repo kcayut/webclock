@@ -626,18 +626,13 @@
     constexpr int sidebar = 120;
     const int top = header_y;
     if (memo_list) {
-      int page_number = 0;
-      for (int i = 0; i <= Menu::Week; ++i)
-        page_number += menu.page_visible(static_cast<Menu::Page>(i));
-      it.filled_rectangle(8, hint_height + 5, 44, 20, ink);
-      it.printf(30, status_y, id(calendar_label), paper, TextAlign::CENTER,
-                "%02d/%02d", page_number, menu.visible_page_count());
       const char *title = language("All memos", "全部備忘", "メモ一覧");
-      const int title_width = calendar_alarm_x - 64;
+      constexpr int title_x = 8;
+      const int title_width = calendar_alarm_x - title_x - 4;
       const auto &title_font = status_width(title, id(calendar_label)) <= title_width ?
           id(calendar_label) : id(calendar_subtitle);
       if (status_width(title, title_font) > title_width) title = language("Memos", "備忘", "メモ");
-      it.print(60, status_y, title_font, ink, TextAlign::CENTER_LEFT, title);
+      it.print(title_x, status_y, title_font, ink, TextAlign::CENTER_LEFT, title);
     }
     it.line(0, top, 399, top, ink);
     if (!now.is_valid()) {
