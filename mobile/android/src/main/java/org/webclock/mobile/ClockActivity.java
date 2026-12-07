@@ -35,10 +35,12 @@ public final class ClockActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private WebView web;
     private ClockServer server;
+    private DeskPairing deskPairing;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         server = new ClockServer(getApplicationContext());
+        deskPairing = new DeskPairing(this, server, executor);
         FrameLayout root = new FrameLayout(this);
         boolean night = (getResources().getConfiguration().uiMode & 0x30) == 0x20;
         int background = Color.parseColor(night ? "#1A2421" : "#F6F7F1");
@@ -81,11 +83,18 @@ public final class ClockActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        deskPairing.setResumed(true);
         if (web != null) web.evaluateJavascript("window.clockResume?.()", null);
+    }
+
+    @Override protected void onPause() {
+        deskPairing.setResumed(false);
+        super.onPause();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        deskPairing.windowFocusChanged(hasFocus);
         if (hasFocus) clearExpiredPairingClipboard();
     }
 
@@ -98,6 +107,7 @@ public final class ClockActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (deskPairing.cancel()) return;
         web.evaluateJavascript("window.clockBack?.() ?? false", result -> {
             if (!"true".equals(result)) super.onBackPressed();
         });
@@ -105,10 +115,17 @@ public final class ClockActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int request, String[] grants, int[] results) {
         super.onRequestPermissionsResult(request, grants, results);
+        if (deskPairing.permissionResult(request, results.length == 0)) return;
         if (web != null) web.evaluateJavascript("window.clockResume?.()", null);
     }
 
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        deskPairing.scanResult(request, result, data);
+    }
+
     @Override protected void onDestroy() {
+        deskPairing.close();
         executor.shutdown();
         web.removeJavascriptInterface("WC");
         web.destroy();
@@ -123,6 +140,14 @@ public final class ClockActivity extends Activity {
                 JSONObject args = new JSONObject(raw);
                 int id = args.getInt("id");
                 switch (args.getString("op")) {
+                    case "scanDeskPairing" -> runOnUiThread(() -> {
+                        if (web != null) deskPairing.start(args, code -> {
+                            try {
+                                if (code != null) throw new ClockServer.Failure(code);
+                                reply(id, new JSONObject());
+                            } catch (Exception error) { failure(id, error); }
+                        });
+                    });
                     case "link", "api", "unlink" -> executor.execute(() -> {
                         try {
                             Object result = switch (args.getString("op")) {

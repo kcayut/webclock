@@ -17,6 +17,7 @@ struct ClockView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "WC")
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
+        web.uiDelegate = context.coordinator
         context.coordinator.web = web
         web.isOpaque = false
         web.backgroundColor = .systemBackground
@@ -29,13 +30,15 @@ struct ClockView: UIViewRepresentable {
 
     func updateUIView(_ web: WKWebView, context: Context) {}
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.cancelDeskPairing()
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "WC")
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         weak var web: WKWebView?
         var entry: URL?
+        private var deskPairing: DeskPairing?
         private let serverPages: Set<String> = [
             "https://github.com/kcayut/webclock/releases/latest",
             "https://github.com/kcayut/webclock/blob/main/doc/development/source-installation.md#source-install",
@@ -46,10 +49,22 @@ struct ClockView: UIViewRepresentable {
             super.init()
             NotificationCenter.default.addObserver(self, selector: #selector(resume),
                 name: UIApplication.didBecomeActiveNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground),
+                name: UIApplication.didEnterBackgroundNotification, object: nil)
         }
 
         @objc private func resume() {
             web?.evaluateJavaScript("window.clockResume?.()")
+        }
+
+        func cancelDeskPairing() { deskPairing?.cancel() }
+
+        @objc private func appDidEnterBackground(_ notification: Notification) { cancelDeskPairing() }
+
+        func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                     initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                     decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+            decisionHandler(.deny)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -71,8 +86,14 @@ struct ClockView: UIViewRepresentable {
                   let id = input["id"] as? Int else { return }
             Task {
                 let response: [String: Any]
-                do { response = ["ok": true, "result": try await perform(input)] }
+                do {
+                    if input["op"] as? String == "scanDeskPairing", data.count > 2048 {
+                        throw DeskPairingFailure.unavailable
+                    }
+                    response = ["ok": true, "result": try await perform(input)]
+                }
                 catch let error as ClockFailure { response = ["ok": false, "status": error.status, "code": error.code] }
+                catch let error as DeskPairingFailure { response = ["ok": false, "code": error.rawValue] }
                 catch { response = ["ok": false, "code": "storage"] }
                 web?.callAsyncJavaScript("window.clockReply(id, response)",
                     arguments: ["id": id, "response": response], in: nil, in: .page, completionHandler: nil)
@@ -105,6 +126,17 @@ struct ClockView: UIViewRepresentable {
                 return try await PhoneWake.status(ask: true)
             case "clock":
                 return ClockStamp.now().reply
+            case "scanDeskPairing":
+                let invite = try DeskPairingInvite(value: input["value"], expires: input["expires"])
+                guard deskPairing == nil, let scope = input["scope"] as? [String: Any],
+                      let presenter = web?.window?.rootViewController else { throw DeskPairingFailure.unavailable }
+                let scopeIsCurrent = { ClockServer.matchesPairingProfile(scope, url: invite.url) }
+                guard scopeIsCurrent() else { throw DeskPairingFailure.unavailable }
+                let pairing = DeskPairing(invite: invite, scopeIsCurrent: scopeIsCurrent)
+                deskPairing = pairing
+                defer { deskPairing = nil }
+                try await pairing.run(from: presenter)
+                return [String: Any]()
             case "copyDeskPairing":
                 guard let value = input["value"] as? String, !value.isEmpty, value.utf8.count <= 600,
                       let expires = input["expires"] as? Double else { throw ClockFailure(code: "invalid") }
@@ -115,8 +147,10 @@ struct ClockView: UIViewRepresentable {
                 ])
                 return NSNull()
             case "link":
+                cancelDeskPairing()
                 return try await ClockServer.connect(input)
             case "unlink":
+                cancelDeskPairing()
                 try ClockServer.unlink()
                 return NSNull()
             case "api":

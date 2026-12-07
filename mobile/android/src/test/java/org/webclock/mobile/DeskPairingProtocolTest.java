@@ -1,0 +1,45 @@
+package org.webclock.mobile;
+
+import org.junit.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+import java.util.Locale;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+public class DeskPairingProtocolTest {
+    @Test public void acceptsOnlyTheDeskWifiQr() {
+        String qr = "WIFI:T:WPA;S:WebClock-Pair;P:ABCDLF234567;;";
+        assertEquals("ABCDLF234567", DeskPairingProtocol.password(qr));
+        assertNull(DeskPairingProtocol.password(qr + "\n"));
+        assertNull(DeskPairingProtocol.password(qr.replace("WPA", "WPA2")));
+        assertNull(DeskPairingProtocol.password(qr.replace("-Pair", "-Setup")));
+        assertNull(DeskPairingProtocol.password(qr.replace('L', 'I')));
+        assertNull(DeskPairingProtocol.password(qr.replace('L', 'O')));
+        assertNull(DeskPairingProtocol.password(qr.replace('L', 'l')));
+        assertNull(DeskPairingProtocol.password(qr.replace("567", "56")));
+    }
+
+    @Test public void matchesTheBinaryPacketAndExactAck() throws Exception {
+        var hex = HexFormat.of();
+        byte[] nonce = hex.parseHex("000102030405060708090a0b");
+        byte[] payload = ("{\"url\":\"https://clock.example\",\"group\":\"0123456789abcdef0123456789abcdef\",\"code\":\"ABC234\"}")
+            .getBytes(StandardCharsets.UTF_8);
+        var packet = DeskPairingProtocol.seal(payload, "ABCDEF234567", nonce);
+        assertArrayEquals(hex.parseHex("000102030405060708090a0b576c1742b6943c1bb4c4aef02bebc40b4c212c461ba65aef9b93d3bc"
+            + "126164c1f29a0f11e39dc9377591991e65810b1eb45bf7590567efb47ab5e58f2392071fdb0dccfdef76bb6ecd37d6c7e7817b"
+            + "39193588f58c68ee22bd78df9cf40a188cf71f64ceca38faa7d45c"), packet.body());
+        String ack = "cc4f76ff8304e46bef5d64bf7e61a3f75d41b9e4acf7fe77f61d19c1068f8402";
+        assertTrue(packet.accepts(ack.getBytes(StandardCharsets.US_ASCII)));
+        assertFalse(packet.accepts(ack.toUpperCase(Locale.ROOT).getBytes(StandardCharsets.US_ASCII)));
+        assertFalse(packet.accepts((ack + "\n").getBytes(StandardCharsets.US_ASCII)));
+        assertFalse(packet.accepts(("0" + ack.substring(1)).getBytes(StandardCharsets.US_ASCII)));
+        nonce[0]++;
+        assertFalse(DeskPairingProtocol.seal(payload, "ABCDEF234567", nonce).accepts(ack.getBytes(StandardCharsets.US_ASCII)));
+    }
+}

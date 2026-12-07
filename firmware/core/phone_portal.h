@@ -13,6 +13,9 @@
 #include <esp_wifi_ap_get_sta_list.h>
 #include <lwip/sockets.h>
 #include <cctype>
+#include <mbedtls/gcm.h>
+#include <mbedtls/md.h>
+#include <mbedtls/sha256.h>
 
 namespace deskphone {
 using esphome::webclock::PhonePairing;
@@ -59,6 +62,7 @@ class Portal {
     if (wifi_) clear_wifi_();
     result = PhonePairState::Network;
     stage = Result;
+    wifi_required_ = !wifi_connected;
     if (!wifi_connected) return;
     start_network_(language, now);
   }
@@ -68,6 +72,7 @@ class Portal {
     if (wifi_) clear_wifi_();
     wifi_ = &wifi;
     wifi_enabled_ = &enabled;
+    wifi_required_ = false;
     enable_saved_wifi(wifi);
     result = PhonePairState::Network;
     stage = WifiResult;
@@ -110,6 +115,13 @@ class Portal {
     static constexpr char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     password.resize(12);
     for (auto &letter : password) letter = alphabet[esp_random() & 31];
+    if (!setting_wifi()) {
+      const auto material = std::string("WebClock QR pairing v1\n") + password;
+      if (mbedtls_sha256(reinterpret_cast<const uint8_t *>(material.data()), material.size(), native_key_.data(), 0) != 0) {
+        stop_network_(error);
+        return;
+      }
+    }
     memcpy(config.ap.password, password.data(), password.size());
     config.ap.authmode = WIFI_AUTH_WPA2_PSK;
     config.ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;
@@ -131,6 +143,7 @@ class Portal {
     const auto dhcp = esp_netif_dhcps_start(ap_);
     if (dhcp != ESP_OK && dhcp != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) { stop_network_(error); return; }
     httpd_config_t settings = HTTPD_DEFAULT_CONFIG();
+    if (!setting_wifi()) settings.stack_size = 6144;
     settings.max_open_sockets = captive_ ? 3 : 2;
     settings.recv_wait_timeout = 1;
     settings.send_wait_timeout = 1;
@@ -149,18 +162,45 @@ class Portal {
     post.uri = setting_wifi() ? "/wifi" : "/webclock-pair";
     post.method = HTTP_POST;
     post.handler = &Portal::receive_;
+    httpd_uri_t native = post;
+    native.uri = "/webclock-pair/native";
+    native.handler = &Portal::receive_native_;
     httpd_uri_t root = get;
     root.uri = "/";
     if (httpd_register_uri_handler(listener_, &get) != ESP_OK ||
         (!captive_ && httpd_register_uri_handler(listener_, &root) != ESP_OK) ||
-        httpd_register_uri_handler(listener_, &post) != ESP_OK) { stop_network_(error); return; }
+        httpd_register_uri_handler(listener_, &post) != ESP_OK ||
+        (!setting_wifi() && httpd_register_uri_handler(listener_, &native) != ESP_OK)) { stop_network_(error); return; }
     deadline_ = now + 300000;
     stage = Waiting;
-    submitted_ = false;
-    accepting_ = true;
+    cancel_waiting_ = false;
+    submission_ = Submission::Open;
   }
 
  public:
+  bool review_usb(std::string_view payload, uint32_t now) {
+    if (active() || !decode_pairing_(payload, pairing_)) return false;
+    deadline_ = now + 300000;
+    review_offset_ = 0;
+    wifi_required_ = false;
+    result = PhonePairState::Idle;
+    stage = Review;
+    return true;
+  }
+
+  const char *usb_result() const {
+    switch (result) {
+      case PhonePairState::Saved: return "PAIRED";
+      case PhonePairState::Clock: return "PAIR_CLOCK";
+      case PhonePairState::Invitation: return "PAIR_INVITATION";
+      case PhonePairState::Storage: return "PAIR_STORAGE";
+      case PhonePairState::Existing: return "PAIR_EXISTING";
+      case PhonePairState::Pending: return "PAIR_PENDING";
+      case PhonePairState::Server: return "PAIR_SERVER";
+      default: return "PAIR_NETWORK";
+    }
+  }
+
   bool confirm(WebClock &clock) {
     if (stage == Review) {
       if (review_has_more()) { review_offset_ += 104; return true; }
@@ -175,6 +215,13 @@ class Portal {
   void close() {
     if (stage == Closing) { after_close_ = Closed; pairing_ = {}; return; }
     if (stage == Connecting || (stage == Result && result == PhonePairState::Saved)) return;
+    if (stage == Waiting) {
+      auto open = Submission::Open;
+      if (!submission_.compare_exchange_strong(open, Submission::Closed) && open == Submission::Sending) {
+        cancel_waiting_ = true;
+        return;
+      }
+    }
     if (stage == WifiConnecting) restore_wifi_();
     pairing_ = {};
     stop_network_(Closed);
@@ -185,15 +232,22 @@ class Portal {
       clear_wifi_();
       return true;
     }
-    if ((stage == Waiting || stage == Review) && int32_t(now - deadline_) >= 0) {
+    if (stage == Review && int32_t(now - deadline_) >= 0) {
       close();
       return true;
     }
     if (stage == Waiting) {
+      const auto submission = submission_.load();
+      if ((cancel_waiting_ && submission != Submission::Sending) ||
+          (submission == Submission::Open && int32_t(now - deadline_) >= 0)) {
+        close();
+        return true;
+      }
       if (captive_) {
         if (!dns_.listening() && esp_netif_is_netif_up(ap_)) dns_.listen(inet_addr(address_), ap_);
         dns_.process_next_request();
       }
+      if (submission != Submission::Ready) return false;
       Message message{};
       if (xQueueReceive(inbox_, &message, 0) != pdTRUE) return false;
       if (setting_wifi()) {
@@ -204,6 +258,7 @@ class Portal {
       }
       pairing_ = {message.url, message.group, message.code};
       review_offset_ = 0;
+      deadline_ = now + 300000;
       stop_network_(Review);
       return true;
     }
@@ -275,6 +330,7 @@ class Portal {
     if (result == PhonePairState::Existing) return text(lang, "Use the existing pairing", "請使用原有配對", "既存のペアリングを使用");
     if (result == PhonePairState::Pending) return text(lang, "Retry with the original server", "請用原伺服器重試", "前のサーバーで再試行");
     if (result == PhonePairState::Server) return text(lang, "Update WebClock Server", "請更新 WebClock Server", "WebClock サーバーを更新");
+    if (wifi_required_) return text(lang, "Set up Wi-Fi first", "請先設定 Wi-Fi", "先に Wi-Fi を設定");
     return text(lang, "Check Wi-Fi and Server", "請確認 Wi-Fi 和伺服器網址", "Wi-Fi とサーバーを確認");
   }
 
@@ -308,12 +364,15 @@ class Portal {
   bool ap_started_ = false;
   bool ap_address_changed_ = false;
   bool captive_ = false;
+  bool wifi_required_ = false;
   wifi_mode_t original_mode_ = WIFI_MODE_NULL;
   esphome::wifi::WiFiComponent *wifi_ = nullptr;
   bool *wifi_enabled_ = nullptr;
   esphome::wifi::WiFiAP next_wifi_;
-  std::atomic<bool> accepting_{false};
-  std::atomic<bool> submitted_{false};
+  enum class Submission { Closed, Open, Sending, Ready };
+  std::atomic<Submission> submission_{Submission::Closed};
+  bool cancel_waiting_ = false;
+  std::array<uint8_t, 32> native_key_{};
   uint32_t deadline_ = 0;
   uint32_t retry_stop_at_ = 0;
   size_t review_offset_ = 0;
@@ -342,7 +401,7 @@ class Portal {
   }
 
   void stop_network_(Stage target) {
-    accepting_ = false;
+    submission_ = Submission::Closed;
     password.clear();
     dns_.stop();
     if (!ap_started_ && !listener_ && !ap_address_changed_) { stage = target; return; }
@@ -360,6 +419,7 @@ class Portal {
       if (!portal.ap_started_ && restored == WIFI_MODE_NULL) esp_wifi_stop();
     }
     if (portal.listener_ && httpd_stop(portal.listener_) == ESP_OK) portal.listener_ = nullptr;
+    if (!portal.listener_) portal.native_key_.fill(0);
     if (!portal.ap_started_ && portal.ap_address_changed_ && portal.set_ap_ip_(portal.original_ap_))
       portal.ap_address_changed_ = false;
     portal.stopped_ = portal.ap_started_ || portal.listener_ || portal.ap_address_changed_ ? StopState::Failed : StopState::Done;
@@ -381,7 +441,7 @@ class Portal {
   }
 
   bool active_station_(int fd) const {
-    if (!accepting_) return false;
+    if (submission_ == Submission::Closed) return false;
     sockaddr_storage address{};
     socklen_t size = sizeof(address);
     if (getpeername(fd, reinterpret_cast<sockaddr *>(&address), &size) != 0) return false;
@@ -477,14 +537,61 @@ class Portal {
   static esp_err_t acknowledge_(httpd_req_t *req, Portal &portal, const Message &message, const char *status) {
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_type(req, "text/plain; charset=UTF-8");
-    if (!portal.accepting_ || portal.submitted_.exchange(true)) {
+    auto open = Submission::Open;
+    if (!portal.submission_.compare_exchange_strong(open, Submission::Sending)) {
       httpd_resp_set_status(req, "409 Conflict");
       return httpd_resp_sendstr(req, "Setup is closed or a request is already being applied.");
     }
+    if (xQueueSend(portal.inbox_, &message, 0) != pdTRUE) {
+      portal.submission_ = Submission::Open;
+      httpd_resp_set_status(req, "503 Service Unavailable");
+      return httpd_resp_sendstr(req, "Could not queue setup request.");
+    }
+    // Keep the hotspot up until the receipt is sent or the socket fails.
     const auto sent = httpd_resp_sendstr(req, status);
-    if (sent == ESP_OK && portal.accepting_) xQueueSend(portal.inbox_, &message, 0);
-    if (sent != ESP_OK) portal.submitted_ = false;
+    if (sent == ESP_OK) portal.submission_ = Submission::Ready;
+    else {
+      xQueueReset(portal.inbox_);
+      portal.submission_ = Submission::Open;
+    }
     return sent;
+  }
+
+  static bool read_body_(httpd_req_t *req, char *data) {
+    size_t read = 0;
+    const int64_t deadline = esp_timer_get_time() + 2000000;
+    while (read < req->content_len) {
+      if (esp_timer_get_time() >= deadline) return false;
+      const int count = httpd_req_recv(req, data + read, req->content_len - read);
+      if (count <= 0) return false;
+      read += count;
+    }
+    return true;
+  }
+
+  static bool decode_pairing_(std::string_view payload, PhonePairing &pairing) {
+    if (payload.empty() || payload.size() > 600) return false;
+    JsonDocument doc;
+    if (deserializeJson(doc, payload.data(), payload.size()) || doc.size() != 3 || !doc["url"].is<std::string>() ||
+        !doc["group"].is<std::string>() || !doc["code"].is<std::string>()) return false;
+    std::string normalized;
+    serializeJson(doc, normalized);
+    if (normalized != payload) return false;
+    PhonePairing draft{doc["url"].as<std::string>(), doc["group"].as<std::string>(), doc["code"].as<std::string>()};
+    if (!esphome::webclock::valid_phone_pairing(draft)) return false;
+    pairing = std::move(draft);
+    return true;
+  }
+
+  static esp_err_t submit_pairing_(httpd_req_t *req, Portal &portal, std::string_view payload, const char *status) {
+    PhonePairing pairing;
+    if (!decode_pairing_(payload, pairing))
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing details");
+    Message message{};
+    memcpy(message.url, pairing.url.data(), pairing.url.size());
+    memcpy(message.group, pairing.group.data(), pairing.group.size());
+    memcpy(message.code, pairing.code.data(), pairing.code.size());
+    return acknowledge_(req, portal, message, status);
   }
 
   static esp_err_t receive_(httpd_req_t *req) {
@@ -496,36 +603,47 @@ class Portal {
     char data[640];
     if (!req->content_len || req->content_len >= sizeof(data))
       return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing details");
-    size_t read = 0;
-    const int64_t deadline = esp_timer_get_time() + 2000000;
-    while (read < req->content_len) {
-      if (esp_timer_get_time() >= deadline) return ESP_FAIL;
-      const int count = httpd_req_recv(req, data + read, req->content_len - read);
-      if (count <= 0) return ESP_FAIL;
-      read += count;
-    }
-    const std::string_view body(data, read);
+    if (!read_body_(req, data)) return ESP_FAIL;
+    const std::string_view body(data, req->content_len);
     if (portal.setting_wifi()) return submit_wifi_(req, portal, body);
-    if (!body.starts_with("pair=") || !body.ends_with("\r\n"))
+    if (!body.starts_with("pair=") || !body.ends_with("\r\n") || body.size() < 7)
       return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing details");
-    const auto payload = body.substr(5, body.size() - 7);
-    JsonDocument doc;
-    if (deserializeJson(doc, payload.data(), payload.size()) || doc.size() != 3 || !doc["url"].is<std::string>() ||
-        !doc["group"].is<std::string>() || !doc["code"].is<std::string>())
-      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing details");
-    std::string normalized;
-    serializeJson(doc, normalized);
-    if (normalized != payload)
-      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing details");
-    const PhonePairing pairing{doc["url"].as<std::string>(), doc["group"].as<std::string>(), doc["code"].as<std::string>()};
-    if (!esphome::webclock::valid_phone_pairing(pairing))
-      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing details");
-    Message message{};
-    memcpy(message.url, pairing.url.data(), pairing.url.size());
-    memcpy(message.group, pairing.group.data(), pairing.group.size());
-    memcpy(message.code, pairing.code.data(), pairing.code.size());
-    return acknowledge_(req, portal, message, text(portal.language_, "Check the Server and confirm on the desk clock.",
-                                                  "請在桌鐘核對伺服器並確認。", "時計でサーバーアドレスを確認してください。"));
+    return submit_pairing_(req, portal, body.substr(5, body.size() - 7),
+                           text(portal.language_, "Check the Server and confirm on the desk clock.",
+                                "請在桌鐘核對伺服器並確認。", "時計でサーバーアドレスを確認してください。"));
+  }
+
+  static esp_err_t receive_native_(httpd_req_t *req) {
+    auto &portal = *static_cast<Portal *>(req->user_ctx);
+    if (!portal.active_station_(httpd_req_to_sockfd(req)) || !header_(req, "Host", portal.address_) ||
+        !header_(req, "Content-Type", "application/octet-stream")) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
+    constexpr size_t nonce_size = 12, tag_size = 16, overhead = nonce_size + tag_size;
+    char data[600 + overhead];
+    if (req->content_len <= overhead || req->content_len > sizeof(data))
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, nullptr);
+    if (!read_body_(req, data)) return ESP_FAIL;
+    const auto *bytes = reinterpret_cast<const uint8_t *>(data);
+    const size_t size = req->content_len - overhead;
+    uint8_t plain[600];
+    mbedtls_gcm_context gcm;
+    mbedtls_gcm_init(&gcm);
+    const bool authenticated = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, portal.native_key_.data(), 256) == 0 &&
+        mbedtls_gcm_auth_decrypt(&gcm, size, bytes, nonce_size, nullptr, 0, bytes + nonce_size + size,
+                                tag_size, bytes + nonce_size, plain) == 0;
+    mbedtls_gcm_free(&gcm);
+    if (!authenticated) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
+    std::string receipt("WebClock QR pairing ACK v1\n");
+    receipt.append(data, nonce_size);
+    uint8_t digest[32];
+    if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), portal.native_key_.data(), portal.native_key_.size(),
+                        reinterpret_cast<const uint8_t *>(receipt.data()), receipt.size(), digest) != 0) return ESP_FAIL;
+    constexpr char hex[] = "0123456789abcdef";
+    char ack[65]{};
+    for (size_t i = 0; i < sizeof(digest); ++i) {
+      ack[2 * i] = hex[digest[i] >> 4];
+      ack[2 * i + 1] = hex[digest[i] & 15];
+    }
+    return submit_pairing_(req, portal, {reinterpret_cast<const char *>(plain), size}, ack);
   }
 };
 

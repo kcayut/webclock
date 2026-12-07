@@ -158,7 +158,7 @@ void WebClock::setup() {
     nvs_close(handle);
   }
 #ifdef USE_WEBCLOCK_DESK
-  binding_ = strtoull(fingerprint(server_url_, control_token_).substr(0, 16).c_str(), nullptr, 16);
+  binding_ = strtoull(fingerprint(control_server_(), control_token_).substr(0, 16).c_str(), nullptr, 16);
   desk_out_ = xQueueCreate(1, sizeof(DeskJournal));
   desk_in_ = xQueueCreate(1, sizeof(DeskSyncAck));
   ticker_in_ = xQueueCreate(1, sizeof(TickerUpdate));
@@ -297,7 +297,7 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
     if (response.status == 403) return PhonePairState::Existing;
     if (response.status != 401) return PhonePairState::Network;
   }
-  if (!control_token_.empty() || !api_token_.empty()) return PhonePairState::Existing;
+  if (!api_token_.empty() || (!control_token_.empty() && !usb_desk_only_)) return PhonePairState::Existing;
   nvs_handle_t store;
   if (nvs_open("desk_usb", NVS_READWRITE, &store) != ESP_OK) return PhonePairState::Storage;
   const auto save = [&](const char *key, const JsonDocument &doc) {
@@ -320,7 +320,8 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
       if (pairing.group != (identity["group_id"] | "")) return PhonePairState::Existing;
       JsonDocument profile;
       profile["url"] = pairing.url;
-      profile["control"] = "";
+      profile["control"] = control_token_;
+      if (!control_token_.empty()) profile["control_url"] = control_server_();
       profile["display"] = attempt.token;
       profile["local_http"] = false;
       if (!save("profile", profile)) return PhonePairState::Storage;
@@ -604,7 +605,7 @@ void WebClock::sync_desk_() {
     auto call = [&](const char *method, const std::string &path, const JsonDocument &data, JsonDocument &doc) {
       std::string body;
       if (strcmp(method, "GET") != 0) serializeJson(data, body);
-      auto response = request(server_url_ + "/api/v1/control" + path, control_token_, body, "",
+      auto response = request(control_server_() + "/api/v1/control" + path, control_token_, body, "",
                               strcmp(method, "PATCH") == 0 ? HTTP_METHOD_PATCH : HTTP_METHOD_POST);
       doc = parse(response);
       return response.status;

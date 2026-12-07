@@ -101,7 +101,7 @@ class DeviceService:
         result["online"] = age is not None and 0 <= age < 120
         return result
 
-    def register(self, data, authorized_ids=None):
+    def register(self, data, authorized_ids=None, *, used_shared_key=None):
         fields = {"id", "name", "device_type", "capabilities"}
         if not isinstance(data, dict) or set(data) - fields:
             raise ValueError("Invalid registration fields")
@@ -126,11 +126,13 @@ class DeviceService:
             if capabilities is not None:
                 device["capabilities"] = capabilities
                 device["capabilities_reported_at"] = _now()
+            if used_shared_key is not None:
+                device["used_shared_key"] = used_shared_key
             devices[device_id] = device
             save_json(self.path, devices)
             return self._public(device)
 
-    def report(self, data):
+    def report(self, data, *, used_shared_key=None):
         fields = {"id", "acknowledged_commands", "device_type", "capabilities"} | REPORT_FIELDS
         if not isinstance(data, dict) or set(data) - fields:
             raise ValueError("Invalid device status fields")
@@ -147,20 +149,23 @@ class DeviceService:
         for command_id in acknowledgements:
             _identifier(command_id)
         report["last_seen"] = _now()
+        if used_shared_key is not None:
+            report["used_shared_key"] = used_shared_key
         with storage_lock:
             devices = self._load()
             if device_id not in devices:
                 raise KeyError(device_id)
             device = devices[device_id]
             device.update(report)
-            acknowledged = [command for command in device["commands"]
+            commands = device.get("commands", [])
+            acknowledged = [command for command in commands
                             if command.get("action") == "sync" and command.get("id") in acknowledgements]
             if acknowledged:
                 command = acknowledged[-1]
                 device["last_sync_ack"] = {"command_id": command.get("id"),
                                            "requested_at": command.get("created_at"),
                                            "acknowledged_at": report["last_seen"]}
-            device["commands"] = [command for command in device["commands"]
+            device["commands"] = [command for command in commands
                                   if command.get("action") != "sync" or command["id"] not in acknowledgements]
             save_json(self.path, devices)
             public = self._public(device)
@@ -184,7 +189,15 @@ class DeviceService:
 
     def list(self):
         with storage_lock:
-            return [self._public(device) for device in self._load().values()]
+            rows = []
+            for device in self._load().values():
+                row = self._public(device)
+                # Keep connection metadata out of the firmware registration and status responses.
+                used_shared_key = device.get("used_shared_key")
+                if type(used_shared_key) is bool:
+                    row["used_shared_key"] = used_shared_key
+                rows.append(row)
+            return rows
 
     def ids(self):
         with storage_lock:

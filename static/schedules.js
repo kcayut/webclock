@@ -1311,19 +1311,20 @@
     function renderDevices() {
         renderDeviceRefreshStatus();
         renderDeviceTargets();
-        const list = $("device-list"), legacyList = $("legacy-device-list");
+        const list = $("device-list"), sharedList = $("shared-key-device-list"), recordsList = $("legacy-device-list");
         const active = document.activeElement;
         const activeDevice = active && active.getAttribute ? active.getAttribute("data-device-name") : null;
         const activeControl = active && active.getAttribute ? active.getAttribute("data-device-control") : null;
+        const activeSection = activeDevice && (sharedList.contains(active) ? "shared-key" : recordsList.contains(active) ? "legacy" : "");
         const selectionStart = active && typeof active.selectionStart === "number" ? active.selectionStart : null;
         const selectionEnd = active && typeof active.selectionEnd === "number" ? active.selectionEnd : null;
-        let refocus = null, legacyCount = 0;
+        let refocus = null, sharedCount = 0, recordsCount = 0, selectedSection = "", focusedSection = "";
         function control(element, key) {
             element.setAttribute("data-device-control", key);
             if (activeControl === key) refocus = element;
             return element;
         }
-        list.replaceChildren(); legacyList.replaceChildren();
+        list.replaceChildren(); sharedList.replaceChildren(); recordsList.replaceChildren();
         const currentDeviceIds = new Set(devices.map(device => device.id));
         openDeviceDetails.forEach(id => { if (!currentDeviceIds.has(id)) openDeviceDetails.delete(id); });
         document.body.classList.toggle("drawer-open", openDeviceDetails.size > 0);
@@ -1337,6 +1338,10 @@
             const summaryLine = node("p", t("last_seen") + ": " + (device.last_seen ? eventTime(device.last_seen) : t("unknown")), "help");
             if (device.group_name) summaryLine.textContent += " · " + t("device_group") + ": " + device.group_name;
             if (device.reported === false) summaryLine.textContent = t("device_not_reported");
+            if (device.can_revoke === false && device.used_shared_key !== true) {
+                const label = device.used_shared_key === false ? "device_key_not_required" : "device_connection_unconfirmed";
+                summaryLine.append(node("span", " · " + t(label), "device-connection-label"));
+            }
             card.append(summaryLine);
             const details = node("details", undefined, "device-details");
             details.setAttribute("data-device-details", device.id);
@@ -1474,14 +1479,25 @@
                 actions.append(revoke);
             }
             drawer.append(actions);
-            if (device.can_revoke === false) { legacyList.append(card); legacyCount++; }
-            else list.append(card);
+            if (device.can_revoke === false) {
+                const section = device.used_shared_key === true ? "shared-key" : "legacy";
+                if (section === "shared-key") { sharedList.append(card); sharedCount++; }
+                else { recordsList.append(card); recordsCount++; }
+                if (deviceTarget === 'device:' + device.id) selectedSection = section;
+                if (activeDevice === device.id && activeSection && activeSection !== section) focusedSection = section;
+            } else list.append(card);
         });
-        const selectedLegacy = devices.some(device => device.can_revoke === false && deviceTarget === 'device:' + device.id);
-        $("legacy-devices").hidden = legacyCount === 0 || !!deviceTarget && !selectedLegacy;
-        if (selectedLegacy) $('legacy-devices').open = true;
-        $("legacy-devices-summary").textContent = format("legacy_devices_title", {count: legacyCount});
-        if (devices.length === legacyCount) list.append(node("li", t(legacyCount ? "no_authorized_devices" : "no_devices"), "empty"));
+        for (const [section, count] of [["shared-key", sharedCount], ["legacy", recordsCount]]) {
+            const details = $(section + "-devices");
+            const selected = selectedSection === section;
+            details.hidden = count === 0 || !!deviceTarget && !selected;
+            if (selected || (!details.hidden && focusedSection === section)) details.open = true;
+            $(section + "-devices-count").textContent = String(selected ? 1 : count);
+            $(section + "-device-list").classList.toggle("device-target-single", selected);
+        }
+        if (devices.length === sharedCount + recordsCount) {
+            list.append(node("li", t(devices.length ? "no_authorized_devices" : "no_devices"), "empty"));
+        }
         if (refocus) {
             refocus.focus({preventScroll: true});
             if (selectionStart !== null && refocus.setSelectionRange) refocus.setSelectionRange(selectionStart, selectionEnd);
@@ -1501,4 +1517,5 @@
         renderEditorTime();
     }, 1000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+    document.addEventListener("desk-usb-paired", () => { void loadDevices().catch(() => {}); });
 }());

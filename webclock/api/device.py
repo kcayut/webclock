@@ -1,7 +1,7 @@
 """Hardware-neutral pull API; device execution belongs to an external client."""
 from pathlib import Path
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 
 from webclock.services.device_access_service import AccessError
 from webclock.services.device_service import DeviceService
@@ -45,7 +45,7 @@ def device_api(state_directory, holidays, device_directory=None, device_access=N
             device_id = data.get('id') if isinstance(data, dict) else None
             if device_access and isinstance(device_id, str) and device_id in device_access().device_ids():
                 raise AccessError('This ID is reserved for a paired device', 409, 'device_id_reserved')
-            return write(data)
+            return write(data, used_shared_key=g.legacy_device_used_shared_key)
 
     @api.route('/config')
     def config():

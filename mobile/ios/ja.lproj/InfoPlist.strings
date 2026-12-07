@@ -1,2 +1,3 @@
 "NSAlarmKitUsageDescription" = "設定した時刻に WebClock のアラームを鳴らします。";
-"NSLocalNetworkUsageDescription" = "WebClock サーバーに接続してアラームを同期し、卓上時計を管理します。";
+"NSCameraUsageDescription" = "卓上時計の Wi-Fi QR コードを読み取り、ペアリング情報を送信します。";
+"NSLocalNetworkUsageDescription" = "WebClock サーバーに接続してアラームを同期するか、卓上時計に接続してペアリング情報を送信します。";

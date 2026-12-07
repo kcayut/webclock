@@ -76,7 +76,7 @@ final class ClockServer {
             .putString("link", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)).commit()) throw new Failure("storage");
     }
 
-    private static String baseURL(String raw) throws Failure {
+    static String baseURL(String raw) throws Failure {
         try {
             URI url = new URI(raw.trim());
             if (!"https".equalsIgnoreCase(url.getScheme()) || url.getHost() == null || url.getUserInfo() != null ||
@@ -89,6 +89,21 @@ final class ClockServer {
         } catch (Exception invalid) {
             throw new Failure("transport");
         }
+    }
+
+    private static boolean matchesScope(JSONObject saved, JSONObject scope) throws Exception {
+        return saved != null && scope != null && saved.getString("url").equals(scope.optString("url")) &&
+            saved.getString("owner").equals(scope.optString("owner")) &&
+            saved.getString("client").equals(scope.optString("client"));
+    }
+
+    boolean hasDeskPairingScope(String url, JSONObject scope) throws Exception {
+        if (scope == null || !url.equals(scope.opt("url")) || scope.optBoolean("paused") ||
+            !(scope.opt("owner") instanceof String owner) || owner.isEmpty() || owner.length() > 128 ||
+            !(scope.opt("client") instanceof String client) || client.isEmpty() || client.length() > 128) return false;
+        JSONObject state = Journal.load(context);
+        JSONObject profile = state == null ? null : state.optJSONObject("profile");
+        return matchesScope(profile, scope) && !profile.optBoolean("paused") && matchesScope(credentials(), scope);
     }
 
     JSONObject link(JSONObject args) throws Exception {
@@ -134,9 +149,7 @@ final class ClockServer {
         JSONObject saved = credentials();
         if (saved == null) throw new Failure("unauthorized");
         JSONObject scope = input.optJSONObject("scope");
-        if (scope == null || !saved.getString("url").equals(scope.optString("url")) ||
-            !saved.getString("owner").equals(scope.optString("owner")) ||
-            !saved.getString("client").equals(scope.optString("client"))) throw new Failure("unauthorized");
+        if (!matchesScope(saved, scope)) throw new Failure("unauthorized");
         String method = input.getString("method");
         String route = input.getString("route");
         if (!List.of("GET", "POST", "PATCH", "DELETE").contains(method) || !ROUTE.matcher(route).matches()) {

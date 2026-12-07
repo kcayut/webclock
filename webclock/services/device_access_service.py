@@ -686,12 +686,15 @@ class DeviceAccessService:
         return {**{key: row[key] for key in ('id', 'group_id', 'created_at', 'expires_at', 'capacity', 'used')},
                 'remaining': remaining, 'status': status}
 
-    def create_invite(self, owner_id, group_id, capacity=5):
+    def create_invite(self, owner_id, group_id, capacity=5, *, replace=True):
         if type(capacity) is not int or not 1 <= capacity <= 100:
             raise ValueError('Capacity must be an integer from 1 to 100')
         with storage_lock:
             state = self._load()
             group = self._group(state, owner_id, group_id)
+            current = state['invites'].get(group_id)
+            if not replace and current and self._invite_metadata(state, current)['status'] == 'active':
+                raise AccessError('Close the active invitation before issuing a new one', 409, 'invite_is_active')
             if not group['enabled']:
                 raise AccessError('Enable the group before creating an invitation', 409, 'group_disabled')
             if len(state['devices']) >= DEVICE_LIMIT:

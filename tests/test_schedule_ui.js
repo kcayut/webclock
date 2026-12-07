@@ -45,6 +45,7 @@ function element(tag = "div") {
             });
         },
         replaceChildren(...children) { this.children = children; },
+        contains(child) { return this === child || this.children.some(item => item.contains(child)); },
         remove() { this.parentNode.children = this.parentNode.children.filter(child => child !== this); },
         setAttribute(key, value) { this.attributes[key] = value; },
         getAttribute(key) { return this.attributes[key]; },
@@ -111,7 +112,8 @@ const englishLabels = {
     capability_display: "Display", capability_audio: "Audio", capability_notifications: "Notifications", capability_background: "Background", capability_calendar: "Calendar",
     yes: "Supported", no: "Not supported", sync_status: "Sync confirmation", sync_idle: "Not requested", sync_pending: "Awaiting confirmation",
     sync_confirmed: "Confirmed", sync_timed_out: "Timed out", sync_requested_at: "Requested", sync_acknowledged_at: "Confirmed at",
-    legacy_devices_title: "Legacy devices / history ({count})", no_authorized_devices: "No authorized devices; expand history below",
+    device_key_not_required: "Shared key not required for report", device_connection_unconfirmed: "Connection method unconfirmed",
+    no_authorized_devices: "No individually paired devices; expand the lists below",
     device_data_stale: "Device data stale", device_revoke: "Revoke access",
     device_revoke_confirm: "Revoke {name}? A new join code is required.", device_revoked: "Device access revoked",
     device_group: "Group", device_move_group: "Move group", device_disable: "Disable device", device_resume: "Resume device",
@@ -257,7 +259,7 @@ function pauseReply(request, skipped = row.next_occurrence, next = nextDate) {
 }
 function descendants(root) { return root.children.flatMap(child => [child, ...descendants(child)]); }
 function calendarInput(id) { return descendants($("schedule-calendar-sources")).find(input => input.name === 'calendar-source' && input.value === id); }
-function deviceNameInput(id) { return [...descendants($("device-list")), ...descendants($("legacy-device-list"))].find(input => input.tag === "input" && input.getAttribute("data-device-name") === id); }
+function deviceNameInput(id) { return ["device-list", "shared-key-device-list", "legacy-device-list"].flatMap(list => descendants($(list))).find(input => input.tag === "input" && input.getAttribute("data-device-name") === id); }
 function deviceGroupInput(id) { return descendants($("device-list")).find(input => input.getAttribute("data-device-group") === id); }
 function button(list, label) {
     const result = descendants($(list)).find(child => child.tag === "button" && child.textContent === label);
@@ -1280,18 +1282,25 @@ const completionTimeout = setTimeout(() => {
     const member = {...savedDevice, can_revoke: true};
     const waitingMember = {id: "waiting", name: "Not yet reported", can_revoke: true, reported: false, online: null};
     const legacyDevice = {id: "legacy", name: "Legacy observation", can_revoke: false};
-    const deviceRows = [member, waitingMember, legacyDevice];
+    const sharedDevice = {id: "shared", name: "Shared-key clock", can_revoke: false, used_shared_key: true, online: false};
+    const noKeyDevice = {id: "no-key", name: "No-key clock", can_revoke: false, used_shared_key: false, online: true};
+    const deviceRows = [member, waitingMember, legacyDevice, sharedDevice, noKeyDevice];
     const memberLoad = qa.loadDevices(); reply(take("/devices"), {devices: deviceRows}); await memberLoad;
     const deviceButton = (id, label) => descendants(deviceNameInput(id).parentNode.parentNode.parentNode)
         .find(item => item.tag === "button" && item.textContent === label);
     assert.equal(descendants($("device-list")).filter(item => item.textContent === "Revoke access").length, 2,
         "Only explicit independent authorizations, including unreported members, can be revoked");
     assert.equal(deviceButton("legacy", "Revoke access"), undefined);
+    assert.equal(deviceButton("shared", "Revoke access"), undefined);
     assert.doesNotMatch(content($("device-list")), /Legacy observation/);
-    assert.match(content($("legacy-device-list")), /Legacy observation/);
+    assert.match(content($("legacy-device-list")), /Legacy observation.*Connection method unconfirmed.*No-key clock.*Shared key not required for report/);
+    assert.match(content($("shared-key-device-list")), /Shared-key clock.*offline/);
+    assert.doesNotMatch(content($("legacy-device-list")), /Shared-key clock/);
     assert.equal($("legacy-devices").hidden, false);
     assert.equal($("legacy-devices").open, false, "Historical device details start collapsed");
-    assert.equal($("legacy-devices-summary").textContent, "Legacy devices / history (1)");
+    assert.equal($("legacy-devices-count").textContent, "2");
+    assert.equal($("shared-key-devices-count").textContent, "1");
+    assert.equal($("shared-key-devices").open, false);
     $("legacy-devices").open = true;
     assert.ok(deviceNameInput("waiting").disabled && deviceButton("waiting", "Save name").disabled &&
         deviceButton("waiting", "sync").disabled && !deviceButton("waiting", "Revoke access").disabled,
@@ -1347,11 +1356,19 @@ const completionTimeout = setTimeout(() => {
     reply(take("/devices"), {error: "offline"}, false); await revokeWaiting;
     assert.equal(deviceNameInput("waiting"), undefined, "Refresh failure does not undo a successful revoke");
     assert.match($("status").textContent, /Device access revoked.*Device data stale/);
-    assert.equal(content($("device-list")).trim(), "No authorized devices; expand history below");
+    assert.equal(content($("device-list")).trim(), "No individually paired devices; expand the lists below");
     assert.equal($("legacy-devices").hidden, false, "History remains available when no independent authorizations remain");
     $("legacy-devices").open = false;
     const historyRefresh = qa.loadDevices(); reply(take("/devices"), {devices: [legacyDevice]}); await historyRefresh;
     assert.equal($("legacy-devices").open, false, "Polling also preserves a collapsed history section");
+    $("legacy-devices").open = true;
+    deviceNameInput("legacy").focus();
+    const verifiedRefresh = qa.loadDevices();
+    reply(take("/devices"), {devices: [{...legacyDevice, used_shared_key: true, online: true}]}); await verifiedRefresh;
+    assert.equal($("legacy-devices").hidden, true);
+    assert.equal($("shared-key-devices").open, true, "A verified connection keeps the edited card visible when it moves");
+    assert.equal(activeElement, deviceNameInput("legacy"));
+    assert.equal(deviceNameInput("legacy").value, "Other device draft");
     const selfLeave = qa.loadDevices(); reply(take("/devices"), {devices: []}); await selfLeave;
     assert.equal(content($("device-list")).trim(), "no_devices", "Polling removes devices that left elsewhere");
     assert.equal($("legacy-devices").hidden, true, "An empty historical section is hidden");

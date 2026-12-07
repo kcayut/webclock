@@ -2,7 +2,7 @@
 import hmac
 import os
 
-from flask import Blueprint, abort, jsonify, request
+from flask import Blueprint, abort, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from .management import management_api
@@ -24,6 +24,7 @@ def register_api(app, state_directory, holidays, template_context, calendar_even
             token = os.getenv('DEVICE_API_TOKEN', '')
             if token and not hmac.compare_digest(request.headers.get('Authorization', '').encode(), ('Bearer ' + token).encode()):
                 abort(401, description='A device API token is required')
+            g.legacy_device_used_shared_key = bool(token)
         if request.is_json and request.content_length and request.content_length > 1024 * 1024:
             abort(413, description='JSON body is too large')
 

@@ -215,6 +215,7 @@ class MobileApiTest(unittest.TestCase):
         invitation = created.json
         before = self.call(invite_path)
         self.assertEqual(before.headers['ETag'], f'"{before.json["revision"]}"')
+        self.assertEqual(invitation['revision'], before.json['revision'])
         self.assertNotIn('code', before.json['invite'])
         headers = {'X-WebClock-Client': 'native-v1'}
         prepared = clock.app.test_client().post('/api/v2/device/token/prepare', base_url=self.base,
@@ -238,6 +239,9 @@ class MobileApiTest(unittest.TestCase):
         self.assertEqual(again.status_code, 200)
         self.assertEqual(again.json['identity']['device_id'], device_id)
         self.assertEqual(self.call(invite_path).json['invite']['used'], 1)
+        cancelled = self.call(invite_path, 'DELETE', match=invitation['revision'])
+        self.assertEqual((cancelled.status_code, cancelled.json['code']), (409, 'revision_conflict'))
+        self.assertEqual(self.call(invite_path).json['invite']['status'], 'full')
 
         device_path = f'{self.mobile}/devices/{device_id}'
         device = self.call(device_path).json['device']

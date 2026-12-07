@@ -40,12 +40,14 @@ class WebClock : public Component {
   void set_desk_tokens(const std::string &control, const std::string &display) {
     control_token_ = control; display_token_ = display;
   }
-  void set_usb_desk_profile(const std::string &url, const std::string &control, const std::string &display) {
+  void set_usb_desk_profile(const std::string &url, const std::string &control, const std::string &display,
+                            const std::string &control_url) {
     server_url_ = url;
+    control_url_ = control_url;
     api_token_.clear();
     set_desk_tokens(control, display);
     usb_desk_only_ = true;
-    if (control.empty() && !display.empty()) phone_alarm_sync_ = true;
+    if (!display.empty() && (control.empty() || !control_url.empty())) phone_alarm_sync_ = true;
   }
   void start_phone_pairing(PhonePairing pairing);
   PhonePairState phone_pair_state() const { return phone_pair_state_.load(); }
@@ -73,6 +75,8 @@ class WebClock : public Component {
  protected:
 #ifdef USE_WEBCLOCK_DESK
   bool usb_desk_only_{false};
+  std::string control_url_;
+  const std::string &control_server_() const { return control_url_.empty() ? server_url_ : control_url_; }
   static void phone_pair_entry_(void *arg);
   PhonePairState pair_phone_(const PhonePairing &pairing);
   std::atomic<PhonePairState> phone_pair_state_{PhonePairState::Idle};

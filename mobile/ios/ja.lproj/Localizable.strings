@@ -5,3 +5,5 @@
 "countdown" = "カウントダウン";
 "restore_weekly" = "毎週のアラームを復元";
 "alarm_id" = "アラーム識別子";
+"desk_scan_title" = "卓上時計の QR コードを読み取る";
+"desk_scan_sending" = "ペアリング情報を送信中…";

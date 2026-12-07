@@ -215,7 +215,7 @@ API 接受 JSON，預期錯誤以 `{"error":"..."}` 回應（已匹配的 API �
 | `/api/v1/devices/<id>/content-settings` | GET／PATCH 單台內容覆寫、繼承與生效預覽；PATCH 必帶 revision |
 | `/api/v1/devices/<id>/commands` | POST `{"action":"sync"}`，回 202 與 `command` |
 
-managed 的 `GET /api/v1/devices` 列出目前 owner 的授權裝置，尚未回報也會出現，`can_revoke: true`；`reported: false` 時管理頁停用改名及同步。self 保留舊觀察列表，legacy 裝置的 `can_revoke: false`；既存未標來源的觀察無法判定是否為歷史退出殘留，因此保留、不猜測刪除。DELETE 對不存在、其他 owner 或只有共用 token 的裝置回 404；不能用它逐台撤銷 legacy 共用 token。
+managed 的 `GET /api/v1/devices` 列出目前 owner 的授權裝置，尚未回報也會出現，`can_revoke: true`；`reported: false` 時管理頁停用改名及同步。self 也列出未經逐台配對的回報紀錄，`can_revoke: false`。`used_shared_key` 表示該裝置最近一次成功的舊版註冊或狀態回報是否經過共用金鑰驗證，未標來源的舊紀錄省略此欄位。DELETE 對不存在、其他 owner 或只有共用 token 的裝置回 404；不能用它逐台撤銷舊版共用金鑰。
 
 `GET /api/v1/devices/<id>/display-settings` 回 `{display_overrides, inherited_settings, effective_settings, sources, revision}`；`sources` 以 `brightness`、`night.enabled` 等路徑標示 `device|group|default`。GET 裝置列表每筆及移組／停用回應頂層亦附 `display_settings`。PATCH 同一路徑須提交 `{"revision":"讀取時的版本","display_overrides":{"brightness":10}}`，整份取代單台覆寫；省略欄位恢復繼承，`{}` 全部恢復。只接受既有顯示欄位，`night` 須完整五欄，`false`／`0` 保留；不接受內容、身份或私人來源。伺服器依單台 > 群組 > 全體計算，移組保留覆寫；外觀設定編輯不改 `assignment_revision`；有效設定變更會更新裝置 `config_revision`／ETag，鬧鐘仍依台灣時間排程。版本涵蓋單台與上層設定／所屬群組，過期回 409 `display_settings_changed` 且不寫入；不存在／其他 owner／legacy 為 404，需重加入為 409 `device_rejoin_required`，驗證、CSRF、儲存與破損資料沿用 400／403／500／503。
 

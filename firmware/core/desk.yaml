@@ -122,9 +122,25 @@ script:
             lambda: return deskusb::active();
           then:
             - lambda: |-
-                if (int32_t(millis() - deskusb::deadline) >= 0) {
+                auto &portal = deskphone::portal;
+                if (deskusb::reviewing &&
+                    (portal.stage == deskphone::Portal::Closed || portal.stage == deskphone::Portal::Result)) {
+                  deskusb::reply(portal.stage == deskphone::Portal::Closed ? "PAIR_CANCELLED" : portal.usb_result());
                   deskusb::clear(); id(wifi_setup).enable_loop(); id(dirty) = true;
-                } else if (deskusb::poll()) {
+                } else if (deskusb::confirm_until && int32_t(millis() - deskusb::confirm_until) >= 0) {
+                  deskusb::confirm_until = 0;
+                  portal.close(); id(dirty) = true;
+                } else if (!deskusb::reviewing && int32_t(millis() - deskusb::deadline) >= 0) {
+                  deskusb::clear(); id(wifi_setup).enable_loop(); id(dirty) = true;
+                } else if (deskusb::poll(millis(), [&](std::string_view payload) {
+                  if (!portal.review_usb(payload, millis())) return false;
+                  id(dirty) = true;
+                  return true;
+                }, [&] {
+                  if (portal.stage == deskphone::Portal::Review) { portal.close(); id(dirty) = true; }
+                }, [&] {
+                  if (portal.stage == deskphone::Portal::Review && portal.confirm(*id(service_clock))) id(dirty) = true;
+                })) {
                   App.safe_reboot();
                 }
             - delay: 25ms
@@ -178,11 +194,15 @@ script:
             id(dirty) = true;
             return;
           }
-          if (deskusb::active()) return;
           if (deskphone::portal.active()) {
-            if (deskphone::portal.confirm(*id(service_clock))) id(dirty) = true;
+            auto &portal = deskphone::portal;
+            // Require a reply after the physical confirmation so a disconnected browser cannot authorize a join.
+            if (deskusb::reviewing && portal.stage == deskphone::Portal::Review && !portal.review_has_more())
+              deskusb::request_confirmation(millis());
+            else if (portal.confirm(*id(service_clock))) id(dirty) = true;
             return;
           }
+          if (deskusb::active()) return;
           auto &clock = deskclock::manual;
           if (clock.field != deskclock::ManualClock::Idle) {
             if (clock.field == deskclock::ManualClock::Units) {

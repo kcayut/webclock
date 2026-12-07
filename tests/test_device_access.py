@@ -486,8 +486,18 @@ class DeviceAccessTest(unittest.TestCase):
         invited = client.post(url, json={})
         self.assertEqual(invited.status_code, 201)
         self.assertIn('code', invited.json)
+        usb = client.post(url, json={'capacity': 1}, headers={'If-None-Match': '*'})
+        self.assertEqual((usb.status_code, usb.json['code']), (409, 'invite_is_active'))
+        self.assertEqual(client.get(url).json['invite']['id'], invited.json['id'])
         self.assertNotIn('code', client.get(url).json['invite'])
         self.assertEqual(client.delete(url).json['invite']['status'], 'closed')
+        usb = client.post(url, json={'capacity': 1}, headers={'If-None-Match': '*'})
+        self.assertEqual((usb.status_code, usb.json['capacity']), (201, 1))
+        cancelled = client.delete(url, headers={'If-Match': '"' + invited.json['revision'] + '"'})
+        self.assertEqual((cancelled.status_code, cancelled.json['code']), (412, 'invite_changed'))
+        self.assertEqual(client.get(url).json['invite']['status'], 'active')
+        cancelled = client.delete(url, headers={'If-Match': '"' + usb.json['revision'] + '"'})
+        self.assertEqual(cancelled.json['invite']['status'], 'closed')
         for body in ([], None, {'capacity': True}, {'capacity': 101}, {'group_id': group_id}):
             self.assertEqual(client.post(url, json=body).status_code, 400 if body is not None else 415)
         owner[0] = 'owner2'

@@ -6,4 +6,5 @@
     <string name="snooze_minutes">%1$d 分後に再通知</string>
     <string name="snooze_failed">スヌーズを設定できません</string>
     <string name="stop">停止</string>
+    <string name="desk_qr_prompt">卓上時計に表示されたペアリング用 QR コードを読み取ってください</string>
 </resources>

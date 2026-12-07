@@ -20,6 +20,7 @@
     <script defer src="{{ static_url('schedules.js') }}"></script>
     <script defer src="{{ url_for('static', filename='vendor/qrcode.js') }}"></script>
     <script defer src="{{ url_for('static', filename='groups.js') }}"></script>
+    <script defer src="{{ static_url('desk-usb.js') }}"></script>
     <script defer src="{{ url_for('static', filename='management.js') }}"></script>
 </head>
 <body class="management" data-management-page="schedules" data-initial-panel="alarms" data-time-format="{{ time_format }}">
@@ -211,16 +212,43 @@
             </section>
             </div>
             <div id="devices-panel-devices" class="management-tab-panel is-current" role="tabpanel" aria-labelledby="devices-tab-devices" data-tab-group="devices" data-management-tab-panel="devices">
+            <button id="desk-usb-open" type="button" class="primary" data-schedule-i18n="desk_usb_add">{{ t.desk_usb_add }}</button>
             <p id="device-refresh-status" class="help" role="status" aria-live="polite"></p>
             <ul id="device-list" class="device-list"><li class="empty" data-schedule-i18n="loading">{{ t.loading }}</li></ul>
-            <details id="legacy-devices" class="panel legacy-devices" hidden>
-                <summary id="legacy-devices-summary"></summary>
-                <p class="help" data-schedule-i18n="legacy_devices_hint">{{ t.legacy_devices_hint }}</p>
-                <ul id="legacy-device-list" class="device-list"></ul>
+            <details id="shared-key-devices" class="panel device-record-section" hidden>
+                <summary><span data-schedule-i18n="shared_key_devices_title">{{ t.shared_key_devices_title }}</span><span id="shared-key-devices-count" class="device-record-count"></span></summary>
+                <div class="device-record-body">
+                    <p class="help" data-schedule-i18n="shared_key_devices_hint">{{ t.shared_key_devices_hint }}</p>
+                    <ul id="shared-key-device-list" class="device-list"></ul>
+                </div>
+            </details>
+            <details id="legacy-devices" class="panel device-record-section" hidden>
+                <summary><span data-schedule-i18n="other_device_records_title">{{ t.other_device_records_title }}</span><span id="legacy-devices-count" class="device-record-count"></span></summary>
+                <div class="device-record-body">
+                    <p class="help" data-schedule-i18n="other_device_records_hint">{{ t.other_device_records_hint }}</p>
+                    <ul id="legacy-device-list" class="device-list"></ul>
+                </div>
             </details>
             </div>
         </section>
     </main>
+    <dialog id="desk-usb-dialog" aria-labelledby="desk-usb-title">
+        <h2 id="desk-usb-title" data-schedule-i18n="desk_usb_add">{{ t.desk_usb_add }}</h2>
+        <form id="desk-usb-form">
+            <p class="help" data-schedule-i18n="desk_usb_prepare">{{ t.desk_usb_prepare }}</p>
+            <label><span data-schedule-i18n="device_group">{{ t.device_group }}</span>
+                <select id="desk-usb-group" required></select>
+            </label>
+            <label id="desk-usb-invite-field" hidden><span data-schedule-i18n="desk_usb_existing_code">{{ t.desk_usb_existing_code }}</span>
+                <input id="desk-usb-invite" type="password" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false">
+            </label>
+            <button id="desk-usb-connect" type="submit" class="primary" disabled data-schedule-i18n="desk_usb_connect">{{ t.desk_usb_connect }}</button>
+        </form>
+        <p id="desk-usb-status" role="status" aria-live="polite"></p>
+        <form method="dialog">
+            <button data-schedule-i18n="desk_usb_close">{{ t.desk_usb_close }}</button>
+        </form>
+    </dialog>
     <dialog id="pause-dialog" aria-labelledby="pause-title" aria-describedby="pause-hint">
         <h2 id="pause-title"></h2>
         <p id="pause-hint" data-schedule-i18n="pause_hint">{{ t.pause_hint }}</p>

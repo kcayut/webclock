@@ -1,2 +1,3 @@
 "NSAlarmKitUsageDescription" = "讓你設定的 WebClock 鬧鐘在指定時間響鈴。";
-"NSLocalNetworkUsageDescription" = "連結你指定的 WebClock Server，以同步鬧鐘和管理桌鐘。";
+"NSCameraUsageDescription" = "掃描桌鐘上的 Wi-Fi QR Code，以傳送配對資料。";
+"NSLocalNetworkUsageDescription" = "連線至 WebClock Server 同步鬧鐘，或連線至桌鐘傳送配對資料。";

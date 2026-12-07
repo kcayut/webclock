@@ -13,7 +13,8 @@
     <key>CFBundleVersion</key><string>2</string>
     <key>LSRequiresIPhoneOS</key><true/>
     <key>NSAlarmKitUsageDescription</key><string>Ring WebClock alarms at the times you set.</string>
-    <key>NSLocalNetworkUsageDescription</key><string>Connect to your WebClock Server to sync alarms and manage desk clocks.</string>
+    <key>NSCameraUsageDescription</key><string>Scan the Wi-Fi QR code on your desk clock to send pairing details.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Connect to your WebClock Server to sync alarms, or to your desk clock to send pairing details.</string>
     <key>NSSupportsLiveActivities</key><true/>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations</key>

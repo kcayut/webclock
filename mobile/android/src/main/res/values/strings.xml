@@ -6,4 +6,5 @@
     <string name="snooze_minutes">Snooze for %1$d min</string>
     <string name="snooze_failed">Could not snooze the alarm</string>
     <string name="stop">Stop</string>
+    <string name="desk_qr_prompt">Scan the pairing QR code on your desk clock</string>
 </resources>

@@ -55,6 +55,12 @@ enum ClockServer {
         guard result == errSecSuccess || result == errSecItemNotFound else { throw ClockFailure(code: "storage") }
     }
 
+    static func matchesPairingProfile(_ scope: [String: Any], url: String) -> Bool {
+        guard let link = try? credential(), (try? baseURL(url)) == url else { return false }
+        return url == link.url && scope["url"] as? String == link.url && scope["owner"] as? String == link.owner &&
+            scope["client"] as? String == link.client && scope["paused"] as? Bool == false
+    }
+
     private static func baseURL(_ raw: String) throws -> String {
         guard var value = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
               value.scheme?.lowercased() == "https", let host = value.host, !host.isEmpty,

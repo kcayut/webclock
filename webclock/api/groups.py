@@ -4,6 +4,7 @@ import json
 from flask import Blueprint, jsonify, request
 
 from webclock.services.device_access_service import AccessError
+from webclock.services.storage import revision, storage_lock
 
 
 def groups_api(service_provider, owner_id_provider, catalog_provider=None, member_observations=None):
@@ -87,9 +88,17 @@ def groups_api(service_provider, owner_id_provider, catalog_provider=None, membe
             data = request.get_json()
             if not isinstance(data, dict) or set(data) - {'capacity'}:
                 raise ValueError('Expected invitation options')
-            return jsonify(service.create_invite(owner, group_id, **data)), 201
+            issued = service.create_invite(owner, group_id, **data,
+                                           replace=not request.if_none_match.star_tag)
+            version = revision({key: value for key, value in issued.items() if key != 'code'})
+            return jsonify(dict(issued, revision=version)), 201
         if request.method == 'DELETE':
-            return jsonify(invite=service.close_invite(owner, group_id))
+            with storage_lock:
+                if 'If-Match' in request.headers:
+                    current = service.get_invite(owner, group_id)
+                    if request.if_match.star_tag or not request.if_match.contains(revision(current)):
+                        raise AccessError('The invitation has changed', 412, 'invite_changed')
+                return jsonify(invite=service.close_invite(owner, group_id))
         return jsonify(invite=service.get_invite(owner, group_id))
 
     return api

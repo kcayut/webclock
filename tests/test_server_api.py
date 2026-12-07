@@ -306,6 +306,36 @@ class ServerApiTest(unittest.TestCase):
         self.assertEqual(self.client.post('/api/v1/schedules', data='x' * (1024 * 1024 + 1),
                                          content_type='application/json').status_code, 413)
 
+    def test_device_records_retain_verified_shared_key_use(self):
+        legacy = {'id': 'earlier', 'name': 'Earlier clock', 'last_seen': '2025-01-01T00:00:00+00:00'}
+        (self.root / 'devices.json').write_text(json.dumps({'earlier': legacy}))
+
+        def rows():
+            return {row['id']: row for row in self.client.get('/api/v1/devices').json['devices']}
+
+        self.assertNotIn('used_shared_key', rows()['earlier'])
+        self.assertEqual(self.client.post('/api/v1/device/register',
+                                         json={'id': 'no-key', 'name': 'No key'}).status_code, 201)
+        self.assertIs(rows()['no-key']['used_shared_key'], False)
+
+        with patch.dict(os.environ, DEVICE_API_TOKEN='test-only'):
+            status = '/api/v1/device/status'
+            headers = {'Authorization': 'Bearer test-only'}
+            self.assertEqual(self.client.post(status, json={'id': 'earlier'}).status_code, 401)
+            self.assertNotIn('used_shared_key', rows()['earlier'])
+            self.assertEqual(self.client.post(status, json={'id': 'earlier', 'used_shared_key': True},
+                                             headers=headers).status_code, 400)
+            response = self.client.post(status, json={'id': 'earlier'}, headers=headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn('used_shared_key', response.json['device'])
+            row = rows()['earlier']
+            self.assertIs(row['used_shared_key'], True)
+            self.assertIs(row['can_revoke'], False)
+            self.assertIs(row['online'], True)
+
+        self.assertEqual(self.client.post('/api/v1/device/status', json={'id': 'earlier'}).status_code, 200)
+        self.assertIs(rows()['earlier']['used_shared_key'], False)
+
     def test_client_registration_shared_sync_heartbeat_and_ack(self):
         self.client.post('/api/v1/schedules', json=self.schedule)
         for device_id in ('bedroom', 'office'):
@@ -358,7 +388,7 @@ class ServerApiTest(unittest.TestCase):
         self.assertEqual(reported['capabilities'], {'background': False})
         self.assertTrue(reported['capabilities_reported_at'])
         listed = self.client.get('/api/v1/devices').json['devices'][0]
-        self.assertEqual(listed, dict(reported, can_revoke=False, reported=True))
+        self.assertEqual(listed, dict(reported, can_revoke=False, reported=True, used_shared_key=False))
         for payload in ({'name': ''}, {'name': 'x' * 101}, {'name': 'Name', 'extra': True}):
             self.assertEqual(self.client.patch('/api/v1/devices/bedroom', json=payload).status_code, 400)
         self.assertEqual(self.client.patch('/api/v1/devices/missing', json={'name': 'Name'}).status_code, 404)
