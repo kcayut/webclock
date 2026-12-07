@@ -285,12 +285,21 @@ struct DeskMessage {
 struct DeskTicker {
   std::string all, reminders, calendar;
   std::array<CalendarDay, 7> week{};
+  int32_t month_start{0};
+  uint32_t month_mask{0};
   std::vector<DeskMessage> messages;
   enum Transition { Fade, Left, Up } transition{Fade};
   unsigned message_seconds{5};
   bool holiday{false};
 
-  bool has_content() const { return !all.empty() || week.front().day || holiday; }
+  bool has_content() const { return !all.empty() || week.front().day || month_start || holiday; }
+
+  bool calendar_marked(int32_t first, int offset) const {
+    if (first == month_start) return month_mask & (uint32_t{1} << offset);
+    for (const auto &entry : week)
+      if (entry.day == first + offset) return entry.count != 0;
+    return false;
+  }
 
   bool same_messages(const DeskTicker &other) const {
     return message_seconds == other.message_seconds && transition == other.transition && messages == other.messages;
@@ -306,7 +315,8 @@ struct DeskTicker {
 
   bool operator==(const DeskTicker &other) const {
     return all == other.all && reminders == other.reminders && calendar == other.calendar &&
-           week == other.week && holiday == other.holiday && same_messages(other);
+           week == other.week && month_start == other.month_start && month_mask == other.month_mask &&
+           holiday == other.holiday && same_messages(other);
   }
 };
 
@@ -386,6 +396,14 @@ inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &t
       ++index;
     }
     if (index == week.size()) ticker.week = std::move(week);
+  }
+  if (carousel) {
+    const auto month = doc["calendar_month"];
+    const auto date = month["date"].as<std::string>();
+    const auto mask = month["mask"];
+    if (date.size() == 10 && date.compare(8, 2, "01") == 0 &&
+        mask.is<uint32_t>() && mask.as<uint32_t>() <= 0x7fffffffu && parse_date(date, ticker.month_start))
+      ticker.month_mask = mask.as<uint32_t>();
   }
   return duration;
 }

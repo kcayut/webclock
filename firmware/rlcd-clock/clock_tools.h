@@ -171,7 +171,7 @@ inline ServerClock server_clock;
 struct Tools {
   enum Screen {
     Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview,
-    StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility
+    StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos
   };
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
@@ -183,6 +183,7 @@ struct Tools {
   Menu::Page page = Menu::World;
   Menu::Page visibility_page = Menu::Clock;
   uint8_t row = 0, field = 0, selected_city = 0;
+  size_t memo_page = 0;
   int duration_draft = 0;
   Menu::Page alert_page = Menu::Clock;
   uint32_t alert_started = 0;
@@ -261,6 +262,11 @@ struct Tools {
   }
 
   bool key(const Menu &menu, Menu::Key key, uint64_t now, Prefs &prefs, bool (*toggle_alarm)() = nullptr) {
+    if (screen == CalendarMemos) {
+      if (key == Menu::Select) ++memo_page;
+      else screen = Closed;
+      return key != Menu::Confirm;  // Confirm opens the existing calendar preferences.
+    }
     if (screen == AlarmPreview) {
       if (key == Menu::Confirm || key == Menu::Back) screen = AlarmActions;
       return true;
@@ -281,6 +287,11 @@ struct Tools {
     }
     if (screen == Closed) {
       if (key != Menu::Confirm) return false;
+      if (!menu.active() && menu.page == Menu::Week) {
+        screen = CalendarMemos;
+        memo_page = 0;
+        return true;
+      }
       if (!menu.active() && menu.page == Menu::NextAlarms) {
         screen = AlarmActions;
         row = ToggleAlarm;

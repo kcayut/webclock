@@ -1,4 +1,5 @@
 #include "buttons.h"
+#include "calendar.h"
 #include "clock_tools.h"
 #include "desk_sync.h"
 #include "home.h"
@@ -13,6 +14,50 @@ int main() {
   using rlcd_buttons::Action;
   using rlcd_buttons::Context;
   using rlcd_buttons::Gesture;
+  constexpr rlcd_calendar::Month december(2026, 12), leap_february(2028, 2), six_rows(2026, 8);
+  static_assert(december.weekday == 2 && december.days == 31 && december.rows() == 5);
+  static_assert(leap_february.days == 29 && six_rows.rows() == 6);
+  assert(rlcd_calendar::lunar_label(rlcd_calendar::almanac(2026, 12, 1)) == "廿三");
+  assert(rlcd_calendar::lunar_label(rlcd_calendar::almanac(2026, 12, 9)) == "冬月");
+  assert(rlcd_calendar::lunar_label(rlcd_calendar::almanac(2025, 7, 25)) == "閏六月");
+  assert(std::string(rlcd_calendar::almanac(2026, 12, 22).term) == "冬至");
+  assert(!rlcd_calendar::almanac(2100, 1, 1).day);
+  rlcd_calendar::MemoScroll memo_scroll;
+  memo_scroll.begin(true, 1, 1000);
+  assert(memo_scroll.offset(64, 64, 3000) == 0 && !memo_scroll.overflow);
+  assert(memo_scroll.offset(76, 64, 1250) == 0 && memo_scroll.overflow);
+  assert(memo_scroll.offset(76, 64, 2250) == 3);
+  assert(memo_scroll.offset(76, 64, 3000) == 12);
+  assert(memo_scroll.offset(76, 64, 4000) == 0);
+  memo_scroll.begin(false, 1, 4000);
+  assert(!memo_scroll.overflow);
+  memo_scroll.begin(true, 1, 5000);
+  assert(memo_scroll.offset(76, 64, 5000) == 0);
+  memo_scroll.begin(true, 2, 8000);
+  assert(memo_scroll.offset(76, 64, 8000) == 0);
+  assert(rlcd_home::message_width<16>("產品評審") == 64);
+  DeskTicker marked;
+  JsonDocument month;
+  assert(!deserializeJson(month, R"({"events":[],"calendar_month":{"date":"2026-12-01","mask":1073741829}})"));
+  const int32_t december_start = december.first.time_since_epoch().count();
+  assert(esphome::webclock::ticker_lines(month, false, marked, true) == 60000);
+  assert(marked.calendar_marked(december_start, 0) && marked.calendar_marked(december_start, 2));
+  assert(!marked.calendar_marked(december_start, 8) && marked.calendar_marked(december_start, 30));
+  assert(!marked.calendar_marked(december_start - 30, 0));
+  month["calendar_month"]["date"] = "2026-12-02";
+  assert(esphome::webclock::ticker_lines(month, false, marked, true) == 60000 && !marked.month_start);
+  marked.week[0] = {december_start + 8, "09:00 會議", 1};
+  assert(marked.calendar_marked(december_start, 8));
+  Tools calendar;
+  Prefs calendar_prefs;
+  Menu calendar_menu;
+  calendar_menu.pages_enabled = true;
+  calendar_menu.page = Menu::Week;
+  assert(calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs) && calendar.screen == Tools::CalendarMemos);
+  assert(calendar.key(calendar_menu, Menu::Select, 0, calendar_prefs) && calendar.memo_page == 1);
+  assert(calendar.key(calendar_menu, Menu::Back, 0, calendar_prefs) && calendar.screen == Tools::Closed);
+  assert(calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs) && calendar.memo_page == 0);
+  assert(!calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs) && calendar.screen == Tools::Closed);
   static_assert(action(Context::Page, Gesture::KeyTap) == Action::Confirm);
   static_assert(action(Context::Page, Gesture::BootTap) == Action::Select);
   static_assert(action(Context::Page, Gesture::KeyHold) == Action::None);

@@ -612,7 +612,7 @@ void WebClock::sync_desk_() {
   const bool managed = !display_token_.empty();
   const uint32_t started = millis();
   const auto url = server_url_ + (managed ? "/api/v2/device/display" : "/api/status");
-  auto response = request(url + (rlcd_display_ ? "?week=1" : ""),
+  auto response = request(url + (rlcd_display_ ? "?week=1&month=1" : ""),
                           display_token_, "", "", HTTP_METHOD_GET, /*event_kinds=*/true);
   const uint32_t received_at = millis();
   auto doc = parse(response);

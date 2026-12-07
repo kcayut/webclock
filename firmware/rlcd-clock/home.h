@@ -38,14 +38,17 @@ inline std::string reminder_time(const std::string &value, const deskclock::Disp
   return language == deskclock::Language::English ? time + " " + period : period + " " + time;
 }
 
+template<int Size = tile_size>
 inline int advance_width(uint32_t code) {
-  return code >= 0x20 && code <= 0x7e ? ascii_widths[code - 0x20] : tile_size;
+  const int width = code >= 0x20 && code <= 0x7e ? ascii_widths[code - 0x20] : tile_size;
+  return (width * Size + tile_size - 1) / tile_size;
 }
 
+template<int Size = tile_size>
 inline int message_width(const std::string &text) {
   size_t pos = 0;
   int width = 0;
-  while (pos < text.size()) width += advance_width(deskclock::next_char(text, pos));
+  while (pos < text.size()) width += advance_width<Size>(deskclock::next_char(text, pos));
   return width;
 }
 
@@ -100,19 +103,20 @@ struct Carousel {
 };
 inline Carousel carousel;
 
-template<class Display, class Atlas, class Color>
+template<int Size = tile_size, class Display, class Atlas, class Color>
 void draw_clipped(Display &display, const Atlas &atlas, const std::string &text, int x, int y,
-                  Color ink, size_t pos = 0) {
-  while (pos < text.size() && x < 388) {
+                  Color ink, size_t pos = 0, int right = 388) {
+  while (pos < text.size() && x < right) {
     const auto code = deskclock::next_char(text, pos);
-    const int width = advance_width(code);
+    const int width = advance_width<Size>(code);
     if (x + width > 12) {
       const int tile = deskclock::tile_index(code);
       const int tile_x = tile % tile_columns * tile_size;
       const int tile_y = tile / tile_columns * tile_size;
-      for (int row = 0; row < tile_size; ++row)
+      for (int row = 0; row < Size; ++row)
         for (int col = 0; col < width; ++col)
-          if (atlas.get_pixel(tile_x + col, tile_y + row).is_on()) display.draw_pixel_at(x + col, y + row, ink);
+          if (atlas.get_pixel(tile_x + col * tile_size / Size, tile_y + row * tile_size / Size).is_on())
+            display.draw_pixel_at(x + col, y + row, ink);
     }
     x += width;
   }

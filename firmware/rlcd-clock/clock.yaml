@@ -6,6 +6,7 @@ substitutions:
   digit_size: "140"
   label_size: "30"
   label_file: "NotoSansCJKtc-Medium-subset.otf"
+  calendar_glyphs: " !%()*+,-./0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz°·…けしちなへりるカダメモレンー一七三下九二五今停備全八六冬分初前十午同四回土夏大定寒小尚廿待後忘戻押按日明星春暑曆曜月期木未次止正步水清滿火無白短確秋種穀立続繼續聖臘至芒處蟄覧設認誕返部金鈴錄長閏間降雨雪霜露響頁驚鳴"
   label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃"
 packages:
   platform: !include ../core/esp32s3.yaml
@@ -29,6 +30,8 @@ esphome:
   name: rlcd-clock
   includes:
     - buttons.h
+    - calendar_data.h
+    - calendar.h
     - clock_tools.h
     - home.h
     - wifi_qr.h
@@ -240,12 +243,16 @@ font:
   - {file: "../views/fonts/Barlow-Bold.ttf", id: tool_digits, size: 112, glyphs: '0123456789:-'}
   - {file: "../views/fonts/Barlow-Bold.ttf", id: home_date, size: 39, glyphs: ' /0123456789FMSTWadehinorstuy'}
   - {file: "../views/fonts/Barlow-Bold.ttf", id: reading, size: 25, glyphs: ' %./0123456789:-C°'}
+  - {file: "../views/fonts/Barlow-Bold.ttf", id: status_reading, size: 20, glyphs: '%-.0123456789C°'}
   - {file: "${label_file}", id: compact_title, size: 20, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: compact_label, size: 24, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: portal_url, size: 14, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: button_label, size: 13,
      glyphs: ' ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzけしへりる了ペアリング一下停出回定對按押次止確短終続繼續認設返退配長戻調整響項頁鳴鈴'}
   - {file: "${label_file}", id: weekday_face, size: 36, glyphs: '星期日一二三四五六曜月火水木金土'}
+  - {file: "calendar-font.otf", id: calendar_label, size: 14, glyphs: "${calendar_glyphs}"}
+  - {file: "calendar-font.otf", id: calendar_subtitle, size: 12, glyphs: "${calendar_glyphs}"}
+  - {file: "calendar-font.otf", id: calendar_today, size: 10, glyphs: 'Today'}
 
 image:
   - id: !extend ticker_atlas
@@ -287,6 +294,7 @@ interval:
           }
           const auto &menu = deskclock::menu;
           if (menu.active() || tools.screen != rlcd_tools::Tools::Closed) return;
+          if (menu.page == Menu::Week && rlcd_calendar::memo_scroll.overflow) id(dirty) = true;
           const auto &service = *id(service_clock);
           if (menu.page == Menu::Clock && !deskusb::active() && !deskphone::portal.active() &&
               deskclock::manual.field == deskclock::ManualClock::Idle &&

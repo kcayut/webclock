@@ -25,6 +25,18 @@ subsetter.populate(text=labels)
 subsetter.subset(font)
 font.save(root / 'NotoSansCJKtc-Medium-subset.otf')
 
+calendar_line = next(line for line in (root / 'clock.yaml').read_text().splitlines()
+                     if line.startswith('  calendar_glyphs: '))
+calendar_glyphs = json.loads(calendar_line.partition(': ')[2])
+calendar_font = subset.load_font(source, subset.Options())
+missing = set(map(ord, calendar_glyphs)) - calendar_font.getBestCmap().keys()
+if missing:
+    raise ValueError(f'Calendar glyphs absent in font: {sorted(missing)}')
+calendar_subset = subset.Subsetter()
+calendar_subset.populate(text=calendar_glyphs)
+calendar_subset.subset(calendar_font)
+calendar_font.save(root / 'calendar-font.otf')
+
 # Same Unicode tile order as deskclock::tile_index().
 ranges = [(0x20, 0x7E), (0x2000, 0x206F), (0x3000, 0x30FF), (0x4E00, 0x9FFF),
           (0xFF00, 0xFFEF), (0xD7, 0xD7), (0x25CF, 0x25CF)]

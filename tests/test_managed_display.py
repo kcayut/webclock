@@ -146,6 +146,10 @@ class ManagedDisplayTest(unittest.TestCase):
                                  False, self.instant),
             clock.calendar_event('b', 'first', 'Private B', day, day + timedelta(hours=1), False, self.instant),
         ]
+        for source, date in [('a', 2), ('a', 28), ('b', 31)]:
+            begins = day.replace(day=date)
+            events.append(clock.calendar_event(source, f'outside-week-{date}', 'Outside week',
+                                               begins, begins + timedelta(hours=1), False, self.instant))
 
         def lookup(start, end, source_ids):
             return [event for event in events if event['source_id'] in source_ids
@@ -155,7 +159,11 @@ class ManagedDisplayTest(unittest.TestCase):
             normal = self.get(client_a)
             a = self.get(client_a, 'display?week=1', headers={'If-None-Match': normal.headers['ETag']})
             b = self.get(client_b, 'display?week=1')
+            month_a = self.get(client_a, 'display?week=1&month=1', headers={'If-None-Match': a.headers['ETag']})
+            month_b = self.get(client_b, 'display?month=1')
         self.assertNotIn('calendar_week', normal.json)
+        self.assertNotIn('calendar_month', normal.json)
+        self.assertNotIn('calendar_month', a.json)
         self.assertNotIn('Second A', normal.get_data(as_text=True))
         self.assertEqual(a.status_code, 200)
         self.assertEqual(len(a.json['calendar_week']), 7)
@@ -164,6 +172,12 @@ class ManagedDisplayTest(unittest.TestCase):
         self.assertEqual(b.json['calendar_week'][1]['text'], '10:00 Private B')
         self.assertNotIn('Private B', a.get_data(as_text=True))
         self.assertNotIn('Private A', b.get_data(as_text=True))
+        self.assertEqual(month_a.status_code, 200)
+        self.assertEqual(month_a.json['calendar_month'], {'date': '2026-10-01',
+                         'mask': sum(1 << (day - 1) for day in (2, 6, 7, 28))})
+        self.assertEqual(month_a.json['calendar_week'], a.json['calendar_week'])
+        self.assertEqual(month_b.json['calendar_month'], {'date': '2026-10-01', 'mask': (1 << 5) | (1 << 30)})
+        self.assertNotIn('Outside week', month_a.get_data(as_text=True))
 
     def test_management_schedule_device_targets_require_existing_devices(self):
         group = self.group('A')
