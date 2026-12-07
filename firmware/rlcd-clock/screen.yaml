@@ -30,8 +30,10 @@
   const bool tap_key = rlcd_buttons::action(controls, Gesture::KeyTap) != Action::None;
   const bool hold_key = rlcd_buttons::action(controls, Gesture::KeyHold) != Action::None;
   const bool tap_boot = rlcd_buttons::action(controls, Gesture::BootTap) != Action::None;
-  const int hint_height = !rlcd_buttons::hints_visible || controls == Context::Unavailable
-      ? 0 : tap_key && hold_key ? 38 : 24;
+  const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
+  const bool show_button_hints = rlcd_buttons::hints_visible && controls != Context::Unavailable;
+  const int button_hint_height = show_button_hints ? (tap_key && hold_key ? 38 : 24) : 0;
+  const int hint_height = std::max(button_hint_height, voice.listening ? 28 : 0);
   const bool home_clock = rlcd_buttons::in_page(controls) && menu.page == Menu::Clock;
   const bool memo_list = tools.screen == Tools::CalendarMemos;
   const bool calendar_face = menu.page == Menu::Week &&
@@ -57,8 +59,10 @@
       default: return nullptr;
     }
   };
-  if (hint_height) {
-    it.filled_rectangle(0, 0, 400, hint_height, ink);
+  if (hint_height) it.filled_rectangle(0, 0, 400, hint_height, ink);
+  if (show_button_hints) {
+    const int key_x = voice.listening ? 80 : 100;
+    const int boot_x = 400 - key_x;
     const char *tap = language("Tap", "短按", "短押し");
     auto hint = [&](int x, int y, const char *press, const char *label) {
       it.printf(x, y - int(calendar_face), calendar_face ? id(calendar_subtitle) : id(button_label), paper,
@@ -67,7 +71,7 @@
     // The two guides meet the buttons above x=156 and x=244.
     if (tap_key || hold_key) {
       it.line(156, 0, 156, 4, paper);
-      it.line(100, 4, 156, 4, paper);
+      it.line(key_x, 4, 156, 4, paper);
     }
     if (tap_key) {
       const char *label = calendar_face ? (memo_list ? language("Next page", "下一頁", "次へ") :
@@ -75,13 +79,13 @@
           rlcd_buttons::in_page(controls) ? language("Setup", "設定", "設定") :
           controls == Context::Adjust ? language("Adjust", "調整", "調整") :
           language("Next item", "下一項", "次へ");
-      hint(100, 14, tap, label);
+      hint(key_x, 14, tap, label);
     }
     if (hold_key) {
       const char *label = controls == Context::Settings ? language("Exit setup", "退出設定", "設定終了") :
           controls == Context::StopPrompt ? language("Keep ringing", "繼續響鈴", "鳴り続ける") :
           language("Back", "返回", "戻る");
-      hint(100, tap_key ? 28 : 14, language("Hold", "長按", "長押し"), label);
+      hint(key_x, tap_key ? 28 : 14, language("Hold", "長按", "長押し"), label);
     }
     if (tap_boot) {
       const auto &portal = deskphone::portal;
@@ -94,9 +98,15 @@
                  language("Pair", "確認配對", "ペアリング")) :
           tr(Text::Confirm);
       it.line(244, 0, 244, 4, paper);
-      it.line(244, 4, 300, 4, paper);
-      hint(300, 14, tap, label);
+      it.line(244, 4, boot_x, 4, paper);
+      hint(boot_x, 14, tap, label);
     }
+  }
+  if (voice.listening) {
+    const std::string status = language("Listening", "聆聽中", "聴取中");
+    constexpr int voice_size = 20;
+    const int x = (400 - rlcd_home::message_width<voice_size>(status)) / 2;
+    rlcd_home::draw_clipped<voice_size>(it, *id(ticker_atlas), status, x, (hint_height - voice_size) / 2, paper);
   }
   // Fit the existing content between the displaced header and the fixed footer.
   auto body_y = [body_inset](int y) { return y + body_inset * std::clamp(276 - y, 0, 235) / 235; };
@@ -594,7 +604,6 @@
 
   if (menu.page == Menu::VoiceDebug) {
     tool_header(Menu::VoiceDebug);
-    const auto voice = rlcd_voice::capture.view();
     using Capture = rlcd_voice::Capture;
     const char *status = nullptr;
     switch (voice.state) {

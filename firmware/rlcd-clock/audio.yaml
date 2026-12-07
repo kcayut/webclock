@@ -52,8 +52,8 @@ micro_wake_word:
   stop_after_detection: false
   on_wake_word_detected:
     - lambda: |-
-        rlcd_voice::capture.wake(id(wifi_enabled) && id(desk_wifi).is_connected(), millis());
-        if (deskclock::menu.page == deskclock::Menu::VoiceDebug) id(dirty) = true;
+        rlcd_voice::capture.wake(id(wifi_enabled) && id(desk_wifi).is_connected(), esp_timer_get_time() / 1000);
+        id(dirty) = true;
 
 audio_dac:
   - platform: es8311
@@ -112,12 +112,13 @@ interval:
           if (blocked && id(rlcd_wake_word).is_running()) id(rlcd_wake_word).stop();
           if (!blocked && !id(rlcd_wake_word).is_running() && !id(rlcd_wake_word).is_failed())
             id(rlcd_wake_word).start();
-          rlcd_voice::capture.send(id(wifi_enabled) && id(desk_wifi).is_connected(), millis());
+          const uint64_t now = esp_timer_get_time() / 1000;
+          rlcd_voice::capture.send(id(wifi_enabled) && id(desk_wifi).is_connected(), now);
           static rlcd_voice::Capture::View previous;
-          static bool previous_listening = false;
-          const auto current = rlcd_voice::capture.view();
-          const bool listening = id(rlcd_voice_mic).is_running();
-          if (deskclock::menu.page == deskclock::Menu::VoiceDebug &&
-              (current != previous || listening != previous_listening)) id(dirty) = true;
+          static bool previous_mic_running = false;
+          const auto current = rlcd_voice::capture.view(now);
+          const bool mic_running = id(rlcd_voice_mic).is_running();
+          if (current.listening != previous.listening || (deskclock::menu.page == deskclock::Menu::VoiceDebug &&
+              (current != previous || mic_running != previous_mic_running))) id(dirty) = true;
           previous = current;
-          previous_listening = listening;
+          previous_mic_running = mic_running;

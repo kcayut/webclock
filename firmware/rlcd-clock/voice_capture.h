@@ -18,6 +18,7 @@ class Capture {
     State state = Waiting;
     uint32_t wakes = 0;
     int status = 0;
+    bool listening = false;
     bool operator==(const View &) const = default;
   };
 
@@ -28,16 +29,20 @@ class Capture {
     if (!buffer_) view_.state = Unavailable;
   }
 
-  View view() {
+  View view(uint64_t now) {
     std::lock_guard guard(lock_);
-    return view_;
+    View current = view_;
+    current.listening = !suspended_ && (current.state == Recording ||
+        ((current.state == Offline || current.state == Unpaired) && now - started_ < 2000));
+    return current;
   }
 
-  void wake(bool connected, uint32_t now) {
+  void wake(bool connected, uint64_t now) {
     std::lock_guard guard(lock_);
     if (!buffer_ || suspended_ || view_.state == Recording || view_.state == Queued || view_.state == Sending) return;
     ++view_.wakes;
     view_.status = 0;
+    started_ = now;
     if (!connected || !clock_->voice_paired()) {
       view_.state = connected ? Unpaired : Offline;
       return;
@@ -51,7 +56,6 @@ class Capture {
     clip_size_ = preroll_size_;
     recorded_ = last_voice_ = 0;
     preroll_size_ = 0;
-    started_ = now;
     view_.state = Recording;
   }
 
@@ -96,7 +100,7 @@ class Capture {
     preroll_size_ = 0;
   }
 
-  void send(bool connected, uint32_t now) {
+  void send(bool connected, uint64_t now) {
     std::lock_guard guard(lock_);
     if (view_.state == Recording && now - started_ >= 9000) view_.state = Interrupted;
     if (view_.state != Queued) return;
@@ -125,7 +129,7 @@ class Capture {
   View view_;
   uint8_t *buffer_ = nullptr;
   size_t clip_size_ = 0, recorded_ = 0, last_voice_ = 0, preroll_head_ = 0, preroll_size_ = 0;
-  uint32_t started_ = 0;
+  uint64_t started_ = 0;
   bool suspended_ = false;
   esphome::webclock::WebClock *clock_ = nullptr;
 
