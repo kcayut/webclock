@@ -24,13 +24,16 @@ from webclock.api.voice import register_voice
 from webclock.services import portable_backup, ringtones, voice
 from webclock.services.storage import load_json, save_json, revision, storage_lock
 from webclock.services.holiday_service import HolidayService
-from webclock.services.schedule_service import BROWSER_SOUNDS, DEFAULT_RING_DURATION_MINUTES, TAIPEI, available_alarm_sound, next_event, read_schedules, read_legacy_schedules, calendar_target_matches
+from webclock.services.schedule_service import (
+    BROWSER_SOUNDS, DEFAULT_RING_DURATION_MINUTES, TAIPEI, available_alarm_sound,
+    calendar_link_available, calendar_target_matches, next_event, read_legacy_schedules, read_schedules,
+)
 from webclock.services.display_service import browser_alarm_payload, parse_display_window
 from webclock.services.calendar_display_service import (
-    validate_display_targets, display_rule, display_bounds, display_item_id,
+    absolute_window_zone, validate_display_targets, display_rule, display_bounds, display_item_id, target_key,
 )
 from webclock.services.event_service import (
-    SOURCE_ID as NATIVE_CALENDAR_SOURCE, read_events, query_events, project_event, event_target,
+    SOURCE_ID as NATIVE_CALENDAR_SOURCE, read_events, save_events, query_events, project_event, event_target,
 )
 from webclock.services.device_service import DeviceService
 from webclock.api.device import conditional
@@ -291,7 +294,7 @@ def get_local_now(settings=None):
 
 
 def load_notes():
-    with settings_lock:
+    with storage_lock:
         try:
             with open(notes_path(), encoding='utf-8') as f:
                 content = f.read()
@@ -314,7 +317,7 @@ def load_notes():
 
 def save_note(text, due_date, display_start='', display_end='', display_mode='range', weekdays=None,
               targets=None, *, display_offset_minutes=None, deduplicate=False):
-    with settings_lock:
+    with storage_lock:
         notes = load_notes()
         note = dict(text=text, due_date=due_date, display_start=display_start, display_end=display_end,
                     display_mode=display_mode, weekdays=weekdays or [], enabled=True)
@@ -326,13 +329,22 @@ def save_note(text, due_date, display_start='', display_end='', display_mode='ra
             for existing in notes:
                 if all(existing.get(key) == value for key, value in note.items()):
                     return existing, False
-        note['id'] = max((row['id'] for row in notes), default=0) + 1
+        # A deleted reminder may still be selected by a group or device.
+        reserved_ids = group_service(read_only=True).reserved_manual_note_ids(content_owner())
+        note['id'] = max(reserved_ids | {row['id'] for row in notes}, default=0) + 1
+        linked_uids = set()
+        for schedule in read_schedules(content_directory()):
+            target = (schedule.get('calendar_link') or {}).get('target')
+            if target and target['source_id'] == 'local':
+                linked_uids.add(target['uid'])
+        while str(note['id']) in linked_uids:
+            note['id'] += 1
         save_json(notes_path(), notes + [note])
         return note, True
 
 
 def delete_note(note_id):
-    with settings_lock:
+    with storage_lock:
         notes = [n for n in load_notes() if n['id'] != int(note_id)]
         save_json(notes_path(), notes)
 
@@ -570,7 +582,7 @@ def load_calendar_settings():
 def get_calendar_sources():
     # Private server-side catalogue. Only /api/calendar may expose its URLs.
     native = native_event_rows()
-    with settings_lock:
+    with storage_lock, settings_lock:
         sources = load_calendar_settings()['sources']
         if native and not any(source['id'] == NATIVE_CALENDAR_SOURCE for source in sources):
             sources.append(dict(id=NATIVE_CALENDAR_SOURCE, name='WebClock', provider='native',
@@ -764,7 +776,7 @@ def get_calendar_events(start=None, end=None, source_ids=None, strict=False):
                            extra={'diagnostic_message': 'Could not read native calendar events'})
         native = []
     # Serialize source edits and fetches so an in-flight removed feed cannot reappear.
-    with settings_lock:
+    with storage_lock, settings_lock:
         return fetch_calendar_events(start, end, source_ids, strict=strict, native_rows=native)
 
 
@@ -962,7 +974,7 @@ def admin_preview():
 
 @app.route('/admin')
 def admin(error=None, editing_id=None):
-    with settings_lock:
+    with storage_lock, settings_lock:
         settings = {'night': DEFAULT_NIGHT, **active_settings()}
         settings_revision = revision(active_settings())
     notes = load_notes()
@@ -1049,8 +1061,12 @@ def calendar_settings():
             if not isinstance(data, dict):
                 raise ValueError('Invalid calendar settings')
             if request.method == 'PATCH':
-                if not data or set(data) - {'local_display_enabled', 'sources', 'calendar_targets'}:
+                if not data or set(data) - {'local_display_enabled', 'sources', 'calendar_targets',
+                                            'subscription_targets', 'calendar_target'}:
                     raise ValueError('Invalid visibility settings')
+                if ('calendar_target' in data and set(data) != {'calendar_target'}
+                        or 'subscription_targets' in data and 'calendar_targets' in data):
+                    raise ValueError('Conflicting calendar target changes')
                 updated = current
                 changes = data.get('sources', [])
                 if not isinstance(changes, list) or len(changes) > MAX_CALENDAR_SOURCES:
@@ -1080,9 +1096,36 @@ def calendar_settings():
                     raise ValueError('Invalid calendar settings')
                 updated = dict(sources=validate_calendar_sources(data['sources'], create_ids=True),
                                local_display_enabled=current['local_display_enabled'])
-            source_ids = {source['id'] for source in updated['sources']} | {NATIVE_CALENDAR_SOURCE}
-            targets = data.get('calendar_targets', [target for target in current.get('calendar_targets', [])
-                                                    if target['source_id'] in source_ids])
+            subscriptions = {source['id'] for source in updated['sources']}
+            source_ids = subscriptions | {NATIVE_CALENDAR_SOURCE}
+            targets = [target for target in current.get('calendar_targets', []) if target['source_id'] in source_ids]
+            if 'calendar_target' in data:
+                target, = validate_display_targets([data['calendar_target']], source_ids)
+                retained = [row for row in targets if target_key(row) != target_key(target)]
+                if target['source_id'] == NATIVE_CALENDAR_SOURCE and NATIVE_CALENDAR_SOURCE not in subscriptions:
+                    directory = content_directory()
+                    owner = content_owner()
+                    events = read_events(directory)
+                    event = next((row for row in events if row['owner_id'] == owner
+                                  and target_key(event_target(row)) == target_key(target)), None)
+                    if event is None:
+                        raise ValueError('Invalid native calendar event')
+                    if display_rule(event_target(event), targets) is None:
+                        # A display window on a private event must not make it visible on the shared clock.
+                        event['display_window'] = target['display_window']
+                        if event['display_window']['mode'] == 'absolute':
+                            event['display_window']['offset_minutes'] = int(get_local_now().utcoffset().total_seconds() // 60)
+                        save_events(directory, events)
+                        return jsonify(status='ok', **calendar_settings_response(current))
+                targets = retained + [target]
+            elif 'subscription_targets' in data:
+                windows = {target_key(target): target['display_window'] for target in targets}
+                selected = validate_display_targets(data['subscription_targets'], subscriptions)
+                targets = [target for target in targets if target['source_id'] not in subscriptions]
+                targets += [dict(target, display_window=windows.get(target_key(target), target['display_window']))
+                            for target in selected]
+            elif 'calendar_targets' in data:
+                targets = data['calendar_targets']
             targets = validate_display_targets(targets, source_ids)
             if targets:
                 updated['calendar_targets'] = targets
@@ -1094,6 +1137,8 @@ def calendar_settings():
                 updated['local_display_enabled'] = data['local_display_enabled']
         except (ValueError, TypeError):
             return jsonify(error='invalid_url' if isinstance(data, dict) and set(data) == {'url'} else 'invalid_settings'), 400
+        except OSError:
+            return jsonify(error='save_failed'), 500
         if (any(source['id'] == NATIVE_CALENDAR_SOURCE for source in updated['sources'])
                 and read_events(content_directory())):
             return jsonify(error='Calendar source ID conflicts with native events', code='calendar_source_conflict'), 409
@@ -1140,7 +1185,7 @@ def schedule(id):
 
 @app.route('/toggle/<int:id>', methods=['POST'])
 def toggle(id):
-    with settings_lock:
+    with storage_lock:
         notes = load_notes()
         note = next((note for note in notes if note['id'] == id), None)
         if note is None:
@@ -1217,8 +1262,7 @@ def service_worker():
 
 @app.route('/delete/<int:id>', methods=['POST'])
 def delete(id):
-    with settings_lock:
-        delete_note(id)
+    delete_note(id)
     return redirect(url_for('admin', _anchor='calendar-list'))
 
 
@@ -1231,7 +1275,7 @@ def calendar_selected_occurrence(target, settings, zone, strict=False):
     source = next((row for row in settings['sources'] if row['id'] == target['source_id']), None)
     if source is None:
         return []
-    with settings_lock:
+    with storage_lock, settings_lock:
         cached = fetch_calendar_source(source['url'])
         if cached['calendar'] is None:
             if strict:
@@ -1306,8 +1350,10 @@ def calendar_display_events(now, settings, whole_sources=None, targets=None, exc
     # Absolute windows need the actual selected occurrence even when it is years away.
     for rule in relevant:
         window = rule['display_window']
-        if window['mode'] == 'absolute' and window['start'] <= management_now.isoformat(timespec='minutes')[:16] < window['end']:
-            events += calendar_selected_occurrence(rule, settings, management_now.tzinfo)
+        if window['mode'] == 'absolute':
+            local_now = management_now.astimezone(absolute_window_zone(window, management_now.tzinfo))
+            if window['start'] <= local_now.isoformat(timespec='minutes')[:16] < window['end']:
+                events += calendar_selected_occurrence(rule, settings, management_now.tzinfo)
     if (management_now - management_start < timedelta(minutes=1)
             and any(rule['display_window'].get('end') == 'event_end' for rule in relevant)):
         events += get_calendar_events(start=management_start - timedelta(minutes=1), end=management_start,
@@ -1420,6 +1466,10 @@ def calendar_display_items():
                                   title=event['text'][:500], display_window=dict(series['display_window']) if series else {'mode': 'day'})
                              if event.get('recurring') else None)
             first, last = display_bounds(event, target, rule_zone)
+            if window['mode'] == 'absolute':
+                target['display_window'] = dict(mode='absolute',
+                    start=datetime.fromtimestamp(first / 1000, now.tzinfo).isoformat(timespec='minutes')[:16],
+                    end=datetime.fromtimestamp(last / 1000, now.tzinfo).isoformat(timespec='minutes')[:16])
             if rule is None:
                 # Whole-source legacy events remain visible on every overlapping day.
                 first_day = datetime.fromtimestamp(event['starts_at'] / 1000, now.tzinfo).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -1645,7 +1695,7 @@ def managed_content(identity):
                     continue
             elif row['id'] not in content['schedule_ids']:
                 continue
-            if set((row.get('calendar_link') or {}).get('source_ids', [])) - (sources | {'local'}):
+            if not calendar_link_available(row.get('calendar_link'), sources):
                 continue
             schedules.append(row)
         needed = set(content['calendar_source_ids']) | {

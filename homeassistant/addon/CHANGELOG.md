@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.11
+
+- 修正網頁時鐘切換 12／24 小時制後無法更新，以及配對後的純顯示頁收不到鬧鐘。
+- 修正行事曆顯示區間及提醒指派。Server、Home Assistant App、HACS 整合與卡片同步至 1.8.11。
+
 ## 1.8.10
 
 - Server、Home Assistant 附加元件、HACS 整合與卡片版號同步至 1.8.10。

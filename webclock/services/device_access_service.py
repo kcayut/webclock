@@ -13,7 +13,7 @@ from uuid import uuid4
 from .device_service import DeviceService, _identifier
 from .display_settings import migrate_display_overrides
 from .storage import load_json, revision, save_json, storage_lock
-from .schedule_service import validate_calendar_target, calendar_target_matches
+from .schedule_service import calendar_link_available, calendar_target_matches, validate_calendar_target
 
 
 CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
@@ -298,9 +298,21 @@ class DeviceAccessService:
             result['calendar_exclusions'] = exclusions
         for schedule_id in result['schedule_ids']:
             link = schedules[schedule_id].get('calendar_link')
-            if link and set(link['source_ids']) - (available['calendar_source_ids'] | {'local'}):
+            if not calendar_link_available(link, available['calendar_source_ids']):
                 raise ValueError('Selected alarm depends on a missing calendar source')
         return result
+
+    def reserved_manual_note_ids(self, owner_id):
+        with storage_lock:
+            state = self._load()
+            ids = set()
+            for group in state['groups'].values():
+                if group['owner_id'] == owner_id:
+                    ids.update(group['content']['manual_note_ids'])
+            for device in state['devices'].values():
+                if device['owner_id'] == owner_id:
+                    ids.update(device.get('content_overrides', {}).get('manual_note_ids', []))
+            return ids
 
     def _device_overrides(self, overrides):
         # Night mode is one override, so parent changes cannot create an invalid

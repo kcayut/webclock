@@ -6,7 +6,7 @@ import re
 
 from .device_access_service import calendar_content_allows
 from .event_service import read_events, save_events, validate_event
-from .schedule_service import TAIPEI, next_occurrence, read_schedules, save_schedules, validate_schedule
+from .schedule_service import TAIPEI, calendar_link_available, next_occurrence, read_schedules, save_schedules, validate_schedule
 from .storage import load_json, revision, save_json
 
 
@@ -324,7 +324,7 @@ class ControlService:
         available = dict(calendar_source_ids=sources,
                          manual_note_ids=set(catalog.get('manual_note_ids', [])),
                          schedule_ids={row['id'] for row in catalog.get('schedules', [])
-                             if not set((row.get('calendar_link') or {}).get('source_ids', [])) - (sources | {'local'})})
+                             if calendar_link_available(row.get('calendar_link'), sources)})
         removed_events = {row['item_id'] for row in self.requests().values() if row['kind'] == 'events'} - {
             row['id'] for row in self.rows('events')}
 

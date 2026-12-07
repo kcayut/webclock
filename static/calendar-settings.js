@@ -2,7 +2,7 @@
 (function () {
     'use strict';
     var saved = null, busy = false, rows = [], serial = 0, sourcesSaved = false;
-    var selection = {source_ids: [], targets: []}, displayDirty = false, treeOpen = new Set();
+    var selection = {source_ids: [], targets: []}, localDirty = false, subscriptionsDirty = false, treeOpen = new Set();
     var chooser = null, localChoice = null, treeContainer = null;
     var cards = new Map(), listGeneration = 0;
     var noteAssignments = [];
@@ -124,7 +124,7 @@
             var input = node('input');
             input.type = 'checkbox';
             input.setAttribute('data-calendar-source', 'local');
-            input.addEventListener('change', function () { displayDirty = true; status('calendar-display-status', 'calendar_display_pending'); });
+            input.addEventListener('change', function () { localDirty = true; status('calendar-display-status', 'calendar_display_pending'); });
             var text = node('span');
             container.appendChild(input);
             container.appendChild(text);
@@ -140,7 +140,7 @@
                         });
                     });
                 },
-                onChange: function (next) { selection = next; displayDirty = true; status('calendar-display-status', 'calendar_display_pending'); }
+                onChange: function (next) { selection = next; subscriptionsDirty = true; status('calendar-display-status', 'calendar_display_pending'); }
             });
         }
         localChoice.input.checked = draft ? draft.local : saved.local_display_enabled;
@@ -338,11 +338,9 @@
         var setting = windowValue(card);
         if (!setting) { cardStatus(card, 'calendar_window_failed', true); return; }
         var scope = card.scope.value, target = copy(cardTarget(card, scope)); target.display_window = setting;
-        var targets = copy(saved.calendar_targets || []).filter(function (entry) { return targetKey(entry) !== targetKey(target); });
-        targets.push(target);
         var submitted = readEditor(card);
         cardStatus(card, 'calendar_saving');
-        request('PATCH', {calendar_targets: targets}, function (ok, data) {
+        request('PATCH', {calendar_target: target}, function (ok, data) {
             if (!ok) { cardStatus(card, 'calendar_window_failed', true); return; }
             saved = data;
             // Apply the saved timing to a pending tree draft only if that draft
@@ -351,7 +349,7 @@
                 return targetKey(entry) === targetKey(target) || targetKey(entry) === targetKey(card.item.target) ||
                     entry.source_id === target.source_id && entry.uid === target.uid && entry.scope === 'series';
             });
-            if (!displayDirty) renderDisplay();
+            if (!localDirty && !subscriptionsDirty) renderDisplay();
             else if (covered) {
                 selection.targets = selection.targets.filter(function (entry) { return targetKey(entry) !== targetKey(target); });
                 selection.targets.push(copy(target)); renderTree();
@@ -513,15 +511,19 @@
     $('calendar-display-form').addEventListener('submit', function (event) {
         event.preventDefault();
         if (busy || !saved) return;
+        if (!localDirty && !subscriptionsDirty) return;
         var values = visibilityDraft();
-        var payload = {local_display_enabled: values.local, calendar_targets: values.targets, sources: saved.sources.map(function (source) {
-            return {id: source.id, display_enabled: values.values[source.id]};
-        })};
+        var payload = {};
+        if (localDirty) payload.local_display_enabled = values.local;
+        if (subscriptionsDirty) {
+            payload.subscription_targets = values.targets;
+            payload.sources = saved.sources.map(function (source) { return {id: source.id, display_enabled: values.values[source.id]}; });
+        }
         status('calendar-display-status', 'calendar_saving');
         request('PATCH', payload, function (ok, data) {
             if (!ok) { status('calendar-display-status', failure(data), true); return; }
             saved = data;
-            displayDirty = false;
+            localDirty = subscriptionsDirty = false;
             renderDisplay();
             status('calendar-display-status', 'calendar_display_saved');
             refreshList();

@@ -81,7 +81,8 @@
             text(document.getElementById('alarm-prompt'), t(confirmed ? 'alarm_second_tap' : 'alarm_first_tap'));
         }
         text(document.getElementById('alarm-help'), t('alarm_sound_hint'));
-        text(document.getElementById('alarm-manage'), t('alarm_manage'));
+        var manage = document.getElementById('alarm-manage');
+        if (manage) text(manage, t('alarm_manage'));
     }
     function stopRing(save) {
         if (save) {

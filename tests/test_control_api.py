@@ -298,8 +298,12 @@ class ControlApiTest(unittest.TestCase):
     def test_assignments_prune_deleted_references_and_preserve_ungranted_content(self):
         foreign = self.issue()['token']
         untouched = self.event(foreign)['event']['id']
+        source = dict(id='retired', name='Retired calendar', provider='google',
+                      url='https://calendar.example/retired.ics', display_enabled=False)
+        self.assertEqual(self.admin.post('/api/calendar', json={'sources': [source]}).status_code, 200)
         ordinary = self.admin.post('/api/v1/schedules', json=dict(
-            id='untouched-alarm', name='Other alarm', time='08:00'))
+            id='untouched-alarm', name='Other alarm', time='08:00',
+            calendar_link=dict(mode='day', source_ids=['retired', 'local'])))
         self.assertEqual(ordinary.status_code, 201, ordinary.json)
         with clock.app.test_request_context('/'):
             owner, access = clock.auth_service().owner_id(), clock.group_service()
@@ -310,6 +314,7 @@ class ControlApiTest(unittest.TestCase):
             prepared = access.prepare(owner, 'stale-targets')
             joined = access.join(owner, prepared['token'], prepared['attempt_id'], invite['code'], 'stale-targets')
             device_id = joined['identity']['device_id']
+        self.assertEqual(self.admin.post('/api/calendar', json={'sources': []}).status_code, 200)
         token = self.issue(group_ids=[group['id']], device_ids=[device_id])['token']
         replacements = {}
         for generation in ('deleted', 'replacement'):

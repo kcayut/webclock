@@ -1,5 +1,6 @@
 """Management lists and revocation follow authority, never observation IDs."""
 from copy import deepcopy
+from datetime import datetime, timedelta
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ import app as clock
 from webclock.services.auth_service import AuthService
 from webclock.services.device_access_service import DeviceAccessService, _RATE_WINDOWS
 from webclock.services.device_service import DeviceService
+from webclock.services.schedule_service import TAIPEI, save_schedules
 from webclock.services.storage import load_json, save_json
 
 
@@ -107,6 +109,60 @@ class DeviceManagementTest(unittest.TestCase):
         self.assertEqual(reset.status_code, 200)
         self.assertEqual(reset.json['effective_content']['manual_note_ids'], [1])
         self.assertEqual(self.rows()[device_id]['content_settings'], reset.json)
+
+    def test_deleted_reminder_assignments_do_not_apply_to_new_reminder(self):
+        for overriding in (False, True):
+            with self.subTest(device_override=overriding):
+                save_json(self.root / 'manual_notes.json', [dict(id=1, text='Assigned', due_date='')])
+                device = self.device('Override' if overriding else 'Group')
+                identity = device['identity']
+                if overriding:
+                    path = '/api/v1/devices/' + identity['device_id'] + '/content-settings'
+                    current = self.call(path).json
+                    result = self.call(path, 'PATCH', headers=self.headers, json=dict(
+                        content_overrides={'manual_note_ids': [1]}, revision=current['revision']))
+                    self.assertEqual(result.status_code, 200, result.text)
+                else:
+                    self.service().update_group(self.owner, identity['group_id'], {'content': {'manual_note_ids': [1]}})
+                self.assertEqual([row['text'] for row in self.device_call(device).json['events']], ['Assigned'])
+                self.assertEqual(self.call('/delete/1', 'POST', headers=self.headers).status_code, 302)
+                result = self.call('/add', 'POST', data={'note_text': 'Unassigned'}, headers=self.headers)
+                self.assertEqual(result.status_code, 302, result.text)
+                self.assertEqual(load_json(self.root / 'manual_notes.json', [])[0]['id'], 2)
+                self.assertEqual(self.device_call(device).json['events'], [])
+                # Remove the previous selection so the next subtest covers the other storage location alone.
+                if not overriding:
+                    self.service().update_group(self.owner, identity['group_id'], {'content': {'manual_note_ids': []}})
+
+    def test_paired_calendar_alarm_keeps_remaining_sources_without_retargeting(self):
+        sources = [dict(id=key, name=key, provider='google', url=f'https://calendar.example/{key}.ics',
+                        display_enabled=False) for key in ('removed', 'remaining')]
+
+        def set_sources(rows):
+            response = self.call('/api/calendar', 'POST', json={'sources': rows}, headers=self.headers)
+            self.assertEqual(response.status_code, 200, response.text)
+
+        set_sources(sources)
+        device = self.device()
+        group_id = device['identity']['group_id']
+        link = dict(mode='event', source_ids=['removed', 'remaining'], offset_minutes=0)
+        target = dict(source_id='removed', uid='meeting', scope='series')
+        save_schedules(self.root, [
+            dict(id='multi', name='All linked events', time='08:00', calendar_link=link),
+            dict(id='specific', name='Selected meeting', time='08:00', calendar_link=dict(link, target=target)),
+        ])
+        self.service().update_group(self.owner, group_id, {'content': {'schedule_ids': ['multi', 'specific']}})
+        set_sources(sources[1:])
+        starts_at = int((datetime.now(TAIPEI) + timedelta(minutes=5)).timestamp() * 1000)
+        event = dict(source_id='remaining', uid='meeting', starts_at=starts_at)
+        with patch.object(clock, 'get_calendar_events', return_value=[event]):
+            response = self.device_call(device, 'browser-alarms')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json['enabled_ids'], ['multi'])
+        self.assertEqual([row['id'] for row in response.json['alarms']], ['multi'])
+        self.service().update_group(self.owner, group_id, {'content': {'schedule_ids': ['multi']}})
+        set_sources([])
+        self.assertEqual(self.device_call(device, 'browser-alarms').json['alarms'], [])
 
     def test_device_content_api_requires_owner_csrf_and_rechecks_inflight_changes(self):
         device, foreign = self.device('Own'), self.device('Foreign', owner='other')

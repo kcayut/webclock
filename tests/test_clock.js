@@ -474,6 +474,24 @@ function checkLegacyPage(failOptionalEditor, bootSettings) {
             legacy.enterServerMode({events: [], server_timestamp: invalid});
             assert.equal(legacy.getClockUtcMs(), serverNow, 'invalid timestamps must not replace the corrected time base');
         }
+        const afternoon = Date.parse('2026-10-01T07:30:00Z');
+        const afternoonReminder = {text: 'Afternoon reminder', time: '15:45'};
+        for (const [settings, time, period, reminderTime, flash, vibration] of [
+            [{time_format: '24h', alarm_flash: 'steady', alarm_vibration: true}, '15:30', '', '15:45', 'steady', true],
+            [{time_format: '12h', alarm_flash: 'off', alarm_vibration: true}, '03:30', '下午', '下午 03:45', 'off', true],
+            [{time_format: '24h'}, '15:30', '', '15:45', 'pulse', false],
+        ]) {
+            const xhr = newRequest();
+            assert.match(xhr.url, /\/api\/status\?/);
+            reply(xhr, {events: [afternoonReminder], server_timestamp: afternoon,
+                settings: {...settings, default_alarm_sound: 'sonar', timezone_offset: 8, language: 'zh-TW'}});
+            assert.equal(node('time').textContent, time);
+            assert.equal(node('time-period').textContent, period);
+            assert.equal(node('list-container').children[0].children[0].children[0].textContent, reminderTime);
+            assert.equal(node('alarm-flash').getAttribute('data-alarm-flash'), flash);
+            assert.equal(legacy.activeSettings.alarm_vibration, vibration);
+            assert.equal('default_alarm_sound' in legacy.activeSettings, false);
+        }
         legacy.applySettings({alarm_flash: 'off', alarm_vibration: true});
         legacy.enterServerMode({events: [], settings: {brightness: 35},
             next_event: {text: 'Meeting', starts_at: now + 300000}});

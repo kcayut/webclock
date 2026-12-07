@@ -46,6 +46,14 @@ def calendar_target_matches(event, target):
             and (target['scope'] == 'series' or event.get('recurrence_id', '') == target['recurrence_id']))
 
 
+def calendar_link_available(link, sources):
+    if not link:
+        return True
+    target = link.get('target')
+    selected = {target['source_id']} if target else set(link['source_ids'])
+    return bool(selected & (sources | {'local'}))
+
+
 def validate_schedule_targets(targets):
     if targets is None:
         return None

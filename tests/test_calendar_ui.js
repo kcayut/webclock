@@ -149,11 +149,12 @@ assert.equal(input(added, 'url').type, 'password');
 assert.equal(input(added, 'url').focused, true);
 input(added, 'url').value = 'https://google.example/second.ics';
 display('local').checked = false;
+display('local').trigger('change');
 display('google1').checked = false;
 display('google1').trigger('change');
 submit('calendar-display-form');
 const firstPatch = take('PATCH');
-assert.deepEqual(JSON.parse(firstPatch.body), {local_display_enabled: false, calendar_targets: [], sources: [
+assert.deepEqual(JSON.parse(firstPatch.body), {local_display_enabled: false, subscription_targets: [], sources: [
     {id: 'apple1', display_enabled: true}, {id: 'google1', display_enabled: false}
 ]});
 assert.doesNotMatch(firstPatch.body, /url|provider|name|new\.ics/);
@@ -252,7 +253,13 @@ async function calendarWindows() {
     const form = entry => descendants(entry).find(child => child.tag === 'form');
     function change(entry, name, value) { const input = field(entry, name); input.value = value; input.trigger('change'); return input; }
     function saveReply(request) {
-        const payload = JSON.parse(request.body);
+        const {calendar_target: target, subscription_targets: selected, ...payload} = JSON.parse(request.body);
+        if (target) {
+            config.calendar_targets = config.calendar_targets.filter(entry => key(entry) !== key(target)).concat(target);
+        }
+        if (selected) {
+            config.calendar_targets = config.calendar_targets.filter(entry => entry.source_id === 'webclock').concat(selected);
+        }
         config = {...config, ...payload, sources: payload.sources ? config.sources.map(source => ({...source, ...payload.sources.find(entry => entry.id === source.id)})) : config.sources};
         reply(request, 200, plain(config));
     }
@@ -291,8 +298,8 @@ async function calendarWindows() {
     form(firstCard).trigger('submit');
     let patch = take('PATCH');
     const timing = JSON.parse(patch.body);
-    assert.deepEqual(Object.keys(timing), ['calendar_targets'], 'Window save does not submit unsaved tree/local/source fields');
-    assert.deepEqual(timing.calendar_targets.find(target => target.scope === 'series').display_window, {mode: 'relative', before_minutes: 4320, end: 'day_end'});
+    assert.deepEqual(Object.keys(timing), ['calendar_target'], 'Window save does not submit unsaved tree/local/source fields');
+    assert.deepEqual(timing.calendar_target.display_window, {mode: 'relative', before_minutes: 4320, end: 'day_end'});
     reply(patch, 500, {error: 'save_failed'});
     assert.equal(field(firstCard, 'calendar_window_before').value, '3', 'A failed window save retains entered values');
     form(firstCard).trigger('submit'); saveReply(take('PATCH')); listReply();
@@ -302,12 +309,13 @@ async function calendarWindows() {
     assert.equal(field(firstCard, 'calendar_window_mode').value, 'absolute');
     assert.equal(field(firstCard, 'display_start').value, '2030-01-01T10:00', 'Both scope drafts survive switching and successful saves');
     form(firstCard).trigger('submit'); patch = take('PATCH');
-    assert.deepEqual(JSON.parse(patch.body).calendar_targets.find(target => target.scope === 'occurrence').display_window,
+    assert.deepEqual(JSON.parse(patch.body).calendar_target.display_window,
         {mode: 'absolute', start: '2030-01-01T10:00', end: '2030-01-02T20:00'});
     saveReply(patch); listReply();
     submit('calendar-display-form'); patch = take('PATCH');
-    assert.equal(JSON.parse(patch.body).calendar_targets.length, 2, 'Pending selection save preserves windows saved through cards');
+    assert.equal(JSON.parse(patch.body).subscription_targets.length, 2, 'Pending selection save retains the selected calendar scopes');
     saveReply(patch); listReply();
+    assert.equal(config.calendar_targets.length, 2, 'Pending selection save preserves windows saved through cards');
 
     const sourceInput = display('cal'), sourceTree = sourceInput.parentNode.parentNode.parentNode;
     sourceTree.open = true; sourceTree.trigger('toggle');
@@ -321,12 +329,12 @@ async function calendarWindows() {
     function click(input, checked, shift = false) { input.checked = checked; input.trigger('click', {shiftKey: shift}); input.trigger('change'); }
     click(sourceInput, false); click(sourceInput, true);
     submit('calendar-display-form'); patch = take('PATCH');
-    assert.equal(JSON.parse(patch.body).calendar_targets.length, 2, 'Whole-source selection does not erase explicit window overrides');
+    assert.equal(JSON.parse(patch.body).subscription_targets.length, 2, 'Whole-source selection does not erase explicit window overrides');
     saveReply(patch); listReply();
     click(sourceInput, false);
     const seriesInput = choice(series); click(seriesInput, false); click(seriesInput, true);
     submit('calendar-display-form'); patch = take('PATCH');
-    assert.equal(JSON.parse(patch.body).calendar_targets.find(target => target.scope === 'occurrence').display_window.mode, 'absolute', 'Whole-series selection keeps occurrence window overrides');
+    assert.equal(JSON.parse(patch.body).subscription_targets.find(target => target.scope === 'occurrence').display_window.mode, 'absolute', 'Whole-series selection keeps occurrence window overrides');
     saveReply(patch);
     const seriesItem = item('stable-series', series, '2030-01-02T03:00:00Z', {selection_scope: 'series'});
     listReply([seriesItem, items()[0]]);
@@ -358,8 +366,18 @@ async function calendarWindows() {
     const branch = choice(series).parentNode.parentNode.parentNode; branch.open = true; branch.trigger('toggle');
     click(choice(occurrence), false);
     submit('calendar-display-form'); patch = take('PATCH');
-    assert.deepEqual(JSON.parse(patch.body).calendar_targets, []);
+    assert.deepEqual(JSON.parse(patch.body).subscription_targets, []);
     saveReply(patch); listReply([]);
+    const nativeWindow = {source_id: 'webclock', uid: 'native-event', scope: 'occurrence', recurrence_id: '', display_window: relative};
+    submit('calendar-form');
+    config.calendar_targets = [nativeWindow];
+    reply(take('POST'), 200, config); listReply([]);
+    const localToggle = descendants($('calendar-display-list')).find(input => input.getAttribute('data-calendar-source') === 'local');
+    localToggle.checked = true; localToggle.trigger('change');
+    submit('calendar-display-form'); patch = take('PATCH');
+    assert.deepEqual(JSON.parse(patch.body), {local_display_enabled: true}, 'Local switch leaves all calendar targets on the server');
+    saveReply(patch); listReply([]);
+    assert.deepEqual(config.calendar_targets, [nativeWindow]);
     assert.equal(firstNote.input.value, 'Unsent manual note');
     assert.equal(laterNote.li.parentNode, $('calendar-current-list')); assert.equal(undated.li.parentNode, $('calendar-current-list'));
     // Device filter matches targeted reminders, hides other cards, and resets to all devices.

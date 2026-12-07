@@ -153,11 +153,18 @@ class MobileApiTest(unittest.TestCase):
             self.assertEqual(self.call(reminder_path, 'POST', dict(body, text='  ')).status_code, 400)
             self.assertEqual(self.call(reminder_path, 'POST', dict(body, text='a' * 1001)).status_code, 400)
             self.assertFalse(Path(clock.NOTES_FILE).exists())
+            old, _ = clock.save_note('Previously assigned reminder', '')
+            with clock.app.test_request_context('/'):
+                owner = clock.auth_service().owner_id()
+                clock.group_service().update_group(owner, group['id'], {'content': {'manual_note_ids': [old['id']]}})
+            deleted = self.admin.post(f"/delete/{old['id']}", base_url=self.base, headers={'X-CSRF-Token': self.csrf})
+            self.assertEqual(deleted.status_code, 302)
             with ThreadPoolExecutor(2) as pool:
                 results = list(pool.map(lambda _: self.call(reminder_path, 'POST', body), range(2)))
             self.assertEqual(sorted(result.status_code for result in results), [200, 201])
             note = results[0].json['reminder']
             self.assertEqual(results[1].json['reminder'], note)
+            self.assertGreater(note['id'], old['id'])
             self.assertEqual(clock.load_notes(), [note])
             self.assertEqual(note['due_date'], '2026-12-04')
             self.assertEqual(note['targets'], dict(group_ids=[], device_ids=[device_id]))

@@ -566,7 +566,7 @@
             return !!match;
         }
 
-        function normalizeDisplaySettings(candidate, fallback, serverSnapshot) {
+        function normalizeDisplaySettings(candidate, fallback, serverSnapshot, sharedSnapshot) {
             if (!isSettingsObject(candidate)) return null;
             var base = fallback && fallback.night ? copyDisplaySettings(fallback) : defaultDisplaySettings();
             if (serverSnapshot) {
@@ -583,6 +583,8 @@
             };
             var key;
             for (key in candidate) {
+                // The shared status response still carries this setting for older updaters.
+                if (sharedSnapshot && key === 'default_alarm_sound') continue;
                 if (owns(candidate, key) && !owns(allowed, key)) return null;
             }
 
@@ -692,9 +694,9 @@
             return writeStoredJson(settingsStorageKey(), normalized);
         }
 
-        function applySettings(settings, serverSnapshot) {
+        function applySettings(settings, serverSnapshot, sharedSnapshot) {
             var normalized = normalizeDisplaySettings(settings,
-                activeSettings, serverSnapshot);
+                activeSettings, serverSnapshot, sharedSnapshot);
             if (!normalized) return false;
             var formatChanged = activeSettings.time_format !== normalized.time_format ||
                 normalized.language !== currentLanguage;
@@ -804,7 +806,7 @@
             }))) return false;
             if (privateSnapshot && data.settings && !normalizeDisplaySettings(data.settings, activeSettings)) return false;
             connectionMode = 'server';
-            if (data.settings && applySettings(data.settings, true)) {
+            if (data.settings && applySettings(data.settings, true, !privateSnapshot)) {
                 saveSettings(activeSettings);
             }
             setClockBase(data.server_timestamp);

@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from threading import Barrier
 from unittest.mock import patch
 
 import app as clock
+from webclock.services.event_service import save_events
 
 
 class CalendarSettingsTest(unittest.TestCase):
@@ -44,6 +46,104 @@ class CalendarSettingsTest(unittest.TestCase):
             response = self.client.get('/api/status')
         self.assertEqual(response.status_code, 200, response.text)
         return response.json
+
+    def test_native_window_does_not_change_visibility_assignment(self):
+        owner = clock.auth_service().ensure_initialized()['owner_id']
+        self.client.post('/api/calendar', json={'sources': []})
+        save_events(self.root, [dict(id='native', title='Assigned event', owner_id=owner, timezone='Asia/Tokyo',
+            creator_client_id='test', start='2026-10-09T11:00:00+09:00', end='2026-10-09T12:00:00+09:00')])
+        target = dict(source_id='webclock', uid='native', scope='occurrence', recurrence_id='')
+        service = clock.group_service(read_only=True)
+        group = service.create_group(owner, {'name': 'Assigned display', 'content': {'calendar_targets': [target]}})
+        invite = service.create_invite(owner, group['id'])
+        attempt = service.prepare(owner, 'display')
+        service.join(owner, attempt['token'], attempt['attempt_id'], invite['code'], 'display')
+        paired = clock.app.test_client()
+        paired.set_cookie('webclock_device', attempt['token'], path='/api/v2/device')
+
+        def window(minutes):
+            return dict(target, display_window=dict(mode='relative', before_minutes=minutes, end='event_end'))
+
+        def save_window(minutes):
+            response = self.client.patch('/api/calendar', json={'calendar_target': window(minutes)})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json
+
+        at = '2026-10-09T09:30:00+08:00'
+        with patch.object(clock, 'get_local_now', return_value=datetime.fromisoformat(at)):
+            self.assertEqual([row['text'] for row in paired.get('/api/v2/device/display').json['events']], ['Assigned event'])
+            self.assertEqual(save_window(5).get('calendar_targets', []), [])
+            self.assertEqual(paired.get('/api/v2/device/display').json['events'], [])
+            save_window(60)
+            self.assertEqual([row['text'] for row in paired.get('/api/v2/device/display').json['events']], ['Assigned event'])
+            self.assertEqual(self.client.get('/api/status').json['events'], [])
+
+            absolute = dict(mode='absolute', start='2026-10-09T09:00', end='2026-10-09T09:45')
+            response = self.client.patch('/api/calendar', json={'calendar_target': dict(target, display_window=absolute)})
+            self.assertEqual(response.status_code, 200, response.text)
+            item = self.client.get('/api/calendar/display-items').json['items'][0]
+            self.assertEqual(item['target']['display_window'], absolute)
+            self.assertTrue(item['visible'])
+            self.assertEqual([row['text'] for row in paired.get('/api/v2/device/display').json['events']], ['Assigned event'])
+            self.assertEqual(self.client.get('/api/status').json['events'], [])
+
+            # An explicitly shared event remains selected, with the newest window after a visibility save.
+            self.client.patch('/api/calendar', json={'calendar_targets': [window(5)]})
+            save_window(60)
+            saved = self.client.patch('/api/calendar', json={'local_display_enabled': False, 'subscription_targets': []})
+            self.assertEqual(saved.json['calendar_targets'], [window(60)])
+            self.assertEqual([row['text'] for row in self.client.get('/api/status').json['events']], ['Assigned event'])
+
+    def test_subscription_selection_keeps_latest_window_from_another_tab(self):
+        target = dict(source_id='legacy', uid='event', scope='occurrence', recurrence_id='')
+        old = dict(target, display_window={'mode': 'day'})
+        self.select_display(old)
+        latest = dict(target, display_window=dict(mode='relative', before_minutes=15, end='event_end'))
+        self.assertEqual(self.client.patch('/api/calendar', json={'calendar_target': latest}).status_code, 200)
+        result = self.client.patch('/api/calendar', json={'subscription_targets': [old],
+            'sources': [{'id': 'legacy', 'display_enabled': True}]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json['calendar_targets'], [latest])
+
+    def test_subscription_selection_validates_total_with_native_targets(self):
+        targets = [dict(source_id='webclock', uid=str(index), scope='occurrence') for index in range(1000)]
+        self.assertEqual(self.client.patch('/api/calendar', json={'calendar_targets': targets}).status_code, 200)
+        extra = dict(source_id='legacy', uid='existing', scope='occurrence')
+        response = self.client.patch('/api/calendar', json={'subscription_targets': [extra]})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(len(self.client.get('/api/calendar').json['calendar_targets']), 1000)
+
+    def test_calendar_reads_take_storage_lock_before_settings_lock(self):
+        instant = datetime.fromisoformat('2026-10-09T09:00:00+08:00')
+        self.calendar_feed('BEGIN:VEVENT\nUID:meeting\nDTSTART:20261009T020000Z\nSUMMARY:Meeting\nEND:VEVENT\n')
+        settings = clock.load_calendar_settings()
+        notes_path = clock.notes_path()
+        target = dict(source_id='legacy', uid='meeting', scope='occurrence', recurrence_id='')
+
+        def storage_is_free():
+            if not clock.storage_lock.acquire(blocking=False):
+                return False
+            clock.storage_lock.release()
+            return True
+
+        with ThreadPoolExecutor(max_workers=1) as observer, \
+                patch.object(clock, 'settings_lock') as checked_settings_lock, \
+                patch.object(clock, 'get_local_now', return_value=instant):
+            def check_storage_lock():
+                self.assertFalse(observer.submit(storage_is_free).result(timeout=2),
+                                 'Calendar readers must acquire storage before settings, as writes do')
+            checked_settings_lock.__enter__.side_effect = check_storage_lock
+            self.assertEqual([event['text'] for event in clock.get_calendar_events()], ['Meeting'])
+            self.assertEqual([row['id'] for row in clock.get_calendar_sources()], ['legacy'])
+            selected = clock.calendar_selected_occurrence(target, settings, instant.tzinfo)
+            self.assertEqual([event['text'] for event in selected], ['Meeting'])
+
+            def reminder_path():
+                check_storage_lock()
+                return notes_path
+
+            with patch.object(clock, 'notes_path', side_effect=reminder_path):
+                self.assertEqual(clock.load_notes(), [])
 
     def test_selected_display_day_relative_boundaries_and_raw_alarm_time(self):
         self.calendar_feed('BEGIN:VEVENT\nUID:meeting\nDTSTART:20261009T020000Z\nDTEND:20261009T030000Z\nSUMMARY:Selected\nEND:VEVENT\n'

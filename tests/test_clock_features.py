@@ -9,6 +9,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 import app as clock
+from scripts.update_clock import settings_match
 
 
 class ClockFeaturesTest(unittest.TestCase):
@@ -176,6 +177,28 @@ class ClockFeaturesTest(unittest.TestCase):
         backup['settings'].pop('time_format')
         self.assertEqual(self.client.post('/api/backup', json=backup).status_code, 200)
         self.assertEqual(clock.load_display_settings()['time_format'], '24h')
+
+    def test_status_keeps_default_sound_for_existing_updaters(self):
+        saved = self.client.post('/api/control', json={'default_alarm_sound': 'sonar'})
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json['settings']['default_alarm_sound'], 'sonar')
+        for time_format, flash, vibration in [('24h', 'steady', True), ('12h', 'off', True), ('24h', 'pulse', False)]:
+            with self.subTest(time_format=time_format, flash=flash, vibration=vibration):
+                display = dict(time_format=time_format, alarm_flash=flash, alarm_vibration=vibration, message_duration=9)
+                saved = self.client.post('/api/control', json=display)
+                self.assertEqual(saved.status_code, 200, saved.text)
+                shown = self.status_at('2026-10-01T15:30')['settings']
+                self.assertEqual(shown['default_alarm_sound'], 'sonar')
+                self.assertTrue(settings_match(shown, saved.json['settings']))
+                self.assertEqual(shown['time_format'], time_format)
+                self.assertEqual(shown['message_duration'], 9)
+                if flash == 'pulse':
+                    self.assertNotIn('alarm_flash', shown)
+                    self.assertNotIn('alarm_vibration', shown)
+                else:
+                    self.assertEqual(shown['alarm_flash'], flash)
+                    self.assertIs(shown['alarm_vibration'], vibration)
+        self.assertEqual(self.client.get('/api/v1/schedules').json['default_alarm_sound'], 'sonar')
 
     def test_clock_appearance_and_message_settings(self):
         defaults = dict(show_seconds=False, show_date=True, date_format='m/d', show_weekday=True,

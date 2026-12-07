@@ -67,6 +67,7 @@ function browser(storage = {}, usePerformance = false, managed = false) {
     const context = vm.createContext({window,
         document: {getElementById(id) {
             if (id === 'alarm-motion' || id === 'alarm-motion-label') return null;
+            if (managed && id === 'alarm-manage') return null;
             assert.ok(!['alarm-status', 'notice', 'notice-text'].includes(id),
                 'optional alarms must not use an automatic error notice surface');
             return node(id);
@@ -382,10 +383,20 @@ console.log('Alarm checks passed: ES5/webkit audio, unlock, scheduling, holidays
 // Private alarm queues, current ring and dismissals are scoped and memory-only.
 const privateStorage = {};
 const managedPage = browser(privateStorage, true, true);
+assert.equal(managedPage.requests.at(-1).url, '/api/v2/device/browser-alarms',
+    'display-only clock fetches alarms without the management link');
+managedPage.reply([]);
+const firstPoll = managedPage.requests.at(-1);
+managedPage.poll();
+assert.notEqual(managedPage.requests.at(-1), firstPoll, 'display-only clock continues polling');
+assert.equal(managedPage.requests.at(-1).url, '/api/v2/device/browser-alarms');
 managedPage.node('alarm-bell').onclick();
-managedPage.reply([alarm(managedPage, 'Private group alarm')]);
+managedPage.reply([{...alarm(managedPage, 'Private group alarm', 'sonar'), volume: 35, ring_duration_minutes: 2}]);
+assert.equal(managedPage.node('alarm-bell').style.display, 'block');
 managedPage.advance(1000); managedPage.tick();
 assert.ok(managedPage.ringing());
+assert.deepEqual(managedPage.sound.played, ['sonar']);
+assert.deepEqual(managedPage.sound.volumes, [35]);
 managedPage.session.clear('revoked');
 assert.equal(managedPage.ringing(), false);
 assert.equal(managedPage.node('alarm-name').textContent, '');

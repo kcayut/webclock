@@ -105,6 +105,21 @@ END:VCALENDAR
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(self.client.put('/api/v1/schedules/external', json={'enabled': False}).status_code, 200)
 
+    def test_deleted_local_event_is_not_replaced_in_linked_alarm(self):
+        (self.root / 'notes.json').write_text(json.dumps([
+            dict(id=1, text='Original meeting', due_date='2026-09-30 11:30', enabled=True)]))
+        self.add_alarm('selected', calendar_link=dict(mode='event', source_ids=['local'], offset_minutes=0,
+            target=dict(source_id='local', uid='1', scope='occurrence', recurrence_id='')))
+        original, = self.client.get('/api/v1/schedules').json['schedules']
+        self.assertEqual(original['next_occurrence'], '2026-09-30T11:30:00+08:00')
+        self.assertEqual(self.client.post('/delete/1').status_code, 302)
+        created = self.client.post('/add', data=dict(note_text='Unrelated meeting', note_date='2026-09-30', note_time='12:00'))
+        self.assertEqual(created.status_code, 302)
+        note, = clock.load_notes()
+        self.assertEqual(note['id'], 2)
+        selected, = self.client.get('/api/v1/schedules').json['schedules']
+        self.assertIsNone(selected['next_occurrence'])
+
     def test_browser_response_keeps_two_linked_events_in_the_same_minute(self):
         self.add_alarm('seconds', calendar_link=dict(mode='event', source_ids=['work'], offset_minutes=30))
         now = datetime.fromisoformat('2026-09-30T10:00:50+08:00')
