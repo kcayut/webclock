@@ -595,20 +595,20 @@
   if (calendar_face) {
     constexpr int sidebar = 120;
     const int top = header_y;
-    int page_number = 0;
-    for (int i = 0; i <= Menu::Week; ++i)
-      page_number += menu.page_visible(static_cast<Menu::Page>(i));
-    it.filled_rectangle(8, hint_height + 5, 44, 20, ink);
-    it.printf(30, status_y, id(calendar_label), paper, TextAlign::CENTER,
-              "%02d/%02d", page_number, menu.visible_page_count());
-    const char *title = memo_list ? language("All memos", "全部備忘", "メモ一覧") :
-        language("CALENDAR", "月曆 · CALENDAR", "月間カレンダー");
-    const int title_width = calendar_alarm_x - 64;
-    const auto &title_font = status_width(title, id(calendar_label)) <= title_width ?
-        id(calendar_label) : id(calendar_subtitle);
-    if (status_width(title, title_font) > title_width)
-      title = memo_list ? language("Memos", "備忘", "メモ") : language("Calendar", "月曆", "月間");
-    it.print(60, status_y, title_font, ink, TextAlign::CENTER_LEFT, title);
+    if (memo_list) {
+      int page_number = 0;
+      for (int i = 0; i <= Menu::Week; ++i)
+        page_number += menu.page_visible(static_cast<Menu::Page>(i));
+      it.filled_rectangle(8, hint_height + 5, 44, 20, ink);
+      it.printf(30, status_y, id(calendar_label), paper, TextAlign::CENTER,
+                "%02d/%02d", page_number, menu.visible_page_count());
+      const char *title = language("All memos", "全部備忘", "メモ一覧");
+      const int title_width = calendar_alarm_x - 64;
+      const auto &title_font = status_width(title, id(calendar_label)) <= title_width ?
+          id(calendar_label) : id(calendar_subtitle);
+      if (status_width(title, title_font) > title_width) title = language("Memos", "備忘", "メモ");
+      it.print(60, status_y, title_font, ink, TextAlign::CENTER_LEFT, title);
+    }
     it.line(0, top, 399, top, ink);
     if (!now.is_valid()) {
       body_text(200, 143, tr(Text::Waiting), 376, true);
@@ -711,10 +711,6 @@
       rlcd_home::draw_clipped<16>(it, *id(ticker_atlas), title, x - offset, y - 8, paper, 0, right);
       it.end_clipping();
     }
-    it.rectangle(8, 274, sidebar - 16, 19, paper);
-    it.print(sidebar / 2, 283, id(calendar_subtitle), paper, TextAlign::CENTER,
-             language("KEY All memos", "KEY 全部備忘", "KEY メモ一覧"));
-
     constexpr int grid_x = 124, grid_width = 273;
     const char *weekdays[][7] = {
         {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
