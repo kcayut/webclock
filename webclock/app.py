@@ -30,7 +30,7 @@ from webclock.services.schedule_service import (
 )
 from webclock.services.display_service import browser_alarm_payload, parse_display_window
 from webclock.services.calendar_display_service import (
-    absolute_window_zone, validate_display_targets, display_rule, display_bounds, display_item_id, target_key,
+    validate_display_targets, display_rule, display_bounds, display_item_id, target_key,
 )
 from webclock.services.event_service import (
     SOURCE_ID as NATIVE_CALENDAR_SOURCE, read_events, save_events, query_events, project_event, event_target,
@@ -1112,9 +1112,17 @@ def calendar_settings():
                         raise ValueError('Invalid native calendar event')
                     if display_rule(event_target(event), targets) is None:
                         # A display window on a private event must not make it visible on the shared clock.
-                        event['display_window'] = target['display_window']
-                        if event['display_window']['mode'] == 'absolute':
-                            event['display_window']['offset_minutes'] = int(get_local_now().utcoffset().total_seconds() // 60)
+                        window = dict(target['display_window'])
+                        if window['mode'] == 'absolute':
+                            management_zone = get_local_now().tzinfo
+                            event_zone = ZoneInfo(event['timezone'])
+                            for boundary in ('start', 'end'):
+                                requested = datetime.fromisoformat(window[boundary]).replace(tzinfo=management_zone)
+                                window[boundary] = requested.astimezone(event_zone).isoformat(timespec='minutes')[:16]
+                                stored = datetime.fromisoformat(window[boundary]).replace(tzinfo=event_zone)
+                                if stored.timestamp() != requested.timestamp():
+                                    raise ValueError('The event timezone cannot represent this display time')
+                        event['display_window'] = window
                         save_events(directory, events)
                         return jsonify(status='ok', **calendar_settings_response(current))
                 targets = retained + [target]
@@ -1135,7 +1143,7 @@ def calendar_settings():
                 if type(data['local_display_enabled']) is not bool:
                     raise ValueError('Invalid local display flag')
                 updated['local_display_enabled'] = data['local_display_enabled']
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             return jsonify(error='invalid_url' if isinstance(data, dict) and set(data) == {'url'} else 'invalid_settings'), 400
         except OSError:
             return jsonify(error='save_failed'), 500
@@ -1350,10 +1358,8 @@ def calendar_display_events(now, settings, whole_sources=None, targets=None, exc
     # Absolute windows need the actual selected occurrence even when it is years away.
     for rule in relevant:
         window = rule['display_window']
-        if window['mode'] == 'absolute':
-            local_now = management_now.astimezone(absolute_window_zone(window, management_now.tzinfo))
-            if window['start'] <= local_now.isoformat(timespec='minutes')[:16] < window['end']:
-                events += calendar_selected_occurrence(rule, settings, management_now.tzinfo)
+        if window['mode'] == 'absolute' and window['start'] <= management_now.isoformat(timespec='minutes')[:16] < window['end']:
+            events += calendar_selected_occurrence(rule, settings, management_now.tzinfo)
     if (management_now - management_start < timedelta(minutes=1)
             and any(rule['display_window'].get('end') == 'event_end' for rule in relevant)):
         events += get_calendar_events(start=management_start - timedelta(minutes=1), end=management_start,

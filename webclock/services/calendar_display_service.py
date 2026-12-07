@@ -1,5 +1,5 @@
 """Display-only calendar selectors and windows; alarm event times stay untouched."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import hashlib
 import json
 
@@ -29,13 +29,9 @@ def validate_display_targets(values, sources):
             if (type(window['before_minutes']) is not int or not 0 <= window['before_minutes'] <= 525600
                     or window['end'] not in ('event_end', 'day_end')):
                 raise ValueError('Invalid relative display window')
-        elif (mode == 'absolute' and target['scope'] == 'occurrence'
-              and {'mode', 'start', 'end'} <= set(window) <= {'mode', 'start', 'end', 'offset_minutes'}):
+        elif mode == 'absolute' and set(window) == {'mode', 'start', 'end'} and target['scope'] == 'occurrence':
             if not isinstance(window['start'], str) or not isinstance(window['end'], str) or not window['start'] or not window['end']:
                 raise ValueError('Invalid absolute display window')
-            offset = window.get('offset_minutes', 0)
-            if type(offset) is not int or not -720 <= offset <= 840:
-                raise ValueError('Invalid display window offset')
             parse_display_window(dict(display_start=window['start'], display_end=window['end']))
         else:
             raise ValueError('Invalid calendar display window')
@@ -49,12 +45,6 @@ def display_rule(event, targets):
     return next((target for target in matches if target['scope'] == 'occurrence'), matches[0] if matches else None)
 
 
-def absolute_window_zone(window, fallback):
-    if 'offset_minutes' in window:
-        return timezone(timedelta(minutes=window['offset_minutes']))
-    return fallback
-
-
 def display_bounds(event, rule, zone):
     """Return absolute half-open bounds, interpreted in the management display zone."""
     window = rule.get('display_window', {'mode': 'day'})
@@ -63,7 +53,6 @@ def display_bounds(event, rule, zone):
     if window['mode'] == 'day':
         first, last = midnight, midnight + timedelta(days=1)
     elif window['mode'] == 'absolute':
-        zone = absolute_window_zone(window, zone)
         first = datetime.fromisoformat(window['start']).replace(tzinfo=zone)
         last = datetime.fromisoformat(window['end']).replace(tzinfo=zone)
     else:

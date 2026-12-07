@@ -81,6 +81,8 @@ class CalendarSettingsTest(unittest.TestCase):
             absolute = dict(mode='absolute', start='2026-10-09T09:00', end='2026-10-09T09:45')
             response = self.client.patch('/api/calendar', json={'calendar_target': dict(target, display_window=absolute)})
             self.assertEqual(response.status_code, 200, response.text)
+            stored, = clock.read_events(self.root)
+            self.assertEqual(stored['display_window'], dict(mode='absolute', start='2026-10-09T10:00', end='2026-10-09T10:45'))
             item = self.client.get('/api/calendar/display-items').json['items'][0]
             self.assertEqual(item['target']['display_window'], absolute)
             self.assertTrue(item['visible'])
@@ -93,6 +95,18 @@ class CalendarSettingsTest(unittest.TestCase):
             saved = self.client.patch('/api/calendar', json={'local_display_enabled': False, 'subscription_targets': []})
             self.assertEqual(saved.json['calendar_targets'], [window(60)])
             self.assertEqual([row['text'] for row in self.client.get('/api/status').json['events']], ['Assigned event'])
+
+    def test_native_absolute_window_rejects_unrepresentable_repeated_hour(self):
+        owner = clock.auth_service().ensure_initialized()['owner_id']
+        save_events(self.root, [dict(id='native', title='New York event', owner_id=owner, timezone='America/New_York',
+            creator_client_id='test', start='2026-11-01T12:00:00-05:00', end='2026-11-01T13:00:00-05:00')])
+        target = dict(source_id='webclock', uid='native', scope='occurrence', recurrence_id='',
+                      display_window=dict(mode='absolute', start='2026-11-01T14:30', end='2026-11-01T14:45'))
+        with patch.object(clock, 'get_local_now', return_value=datetime.fromisoformat('2026-11-01T14:00:00+08:00')):
+            response = self.client.patch('/api/calendar', json={'calendar_target': target})
+        self.assertEqual(response.status_code, 400)
+        row, = clock.read_events(self.root)
+        self.assertEqual(row['display_window'], {'mode': 'day'})
 
     def test_subscription_selection_keeps_latest_window_from_another_tab(self):
         target = dict(source_id='legacy', uid='event', scope='occurrence', recurrence_id='')
