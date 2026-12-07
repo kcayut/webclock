@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.10
+
+- Server、Home Assistant 附加元件、HACS 整合與卡片版號同步至 1.8.10。
+- 管理頁與手機 App 支援透過可信的 HTTPS WebClock 入口將 RLCD 桌鐘加入群組，分別使用 USB 與 QR Code 配對。
+
 ## 1.8.9
 
 - Server、Home Assistant 附加元件、HACS 整合與卡片版號同步至 1.8.9。
