@@ -40,7 +40,7 @@ SCOPED_FILES = frozenset(('settings.json', 'manual_notes.json', 'calendar.json',
                           'schedules.json', EVENTS_FILENAME, VOICE_EVENTS_FILENAME, 'control-requests.json', 'ringtones.json',
                           'desk-operations.json', 'desk-operations-pending.json', REMINDER_REQUESTS_FILENAME))
 ROOT_FILES = SCOPED_FILES | {'auth.json', 'auth-required', 'device-access.json',
-                             'devices.json', 'control-clients.json'}
+                             'devices.json', 'unpaired-devices.json', 'control-clients.json'}
 MAX_INVENTORY_FILES = len(ROOT_FILES) + 100 * len(SCOPED_FILES)
 OWNER_PATTERN = r'[A-Za-z0-9_-]{1,128}'
 
@@ -218,8 +218,11 @@ def validate(payload, validate_content=None):
                 read_reminder_requests(directory)
                 if any(row['owner_id'] != owner for row in read_history(directory).values()):
                     raise BackupError('invalid_owner_data')
-            access = DeviceAccessService(root / 'device-access.json', lambda: '', validate_settings,
-                                         lambda: {'night': dict(DEFAULT_NIGHT)}, lambda: {})._load()
+            service = DeviceAccessService(root / 'device-access.json', lambda: '', validate_settings,
+                                          lambda: {'night': dict(DEFAULT_NIGHT)}, lambda: {})
+            access = service._load()
+            if any(row['owner_id'] not in owner_ids for row in service._load_unpaired(access).values()):
+                raise BackupError('invalid_owner_data')
             if any(row['owner_id'] not in owner_ids for field in ('groups', 'devices', 'invites', 'attempts')
                    for row in access[field].values()):
                 raise BackupError('invalid_owner_data')
@@ -462,6 +465,9 @@ def restore(payload, state_dir, notes_file, validate_content=None, *, target_cal
         auth['setup_code'] = None
         auth['scope_changed_at'] = int(datetime.now(timezone.utc).timestamp() * 1000)
         files['auth.json'] = auth
+        if not summary['preserve_devices']:
+            for device in files.get('unpaired-devices.json', {}).values():
+                device['credential_digest'] = None
         if 'device-access.json' in files:
             access = files['device-access.json']
             access['attempts'] = {}

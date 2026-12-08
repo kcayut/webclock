@@ -31,7 +31,7 @@
     auto line = [&](int top, const std::string &value) {
       deskclock::draw_line(it, *id(ticker_atlas), value, 0, y(top), ink, x(36), cell_scale, 26);
     };
-    line(30, deskphone::title(lang));
+    line(30, portal.heading(lang));
     line(105, portal.status(lang));
     if (portal.stage == deskphone::Portal::Waiting) {
       line(169, deskphone::Portal::ssid);
@@ -42,6 +42,16 @@
       const auto url = portal.review_url();
       for (size_t i = 0; i < url.size(); i += 26) line(159 + 52 * (i / 26), url.substr(i, 26));
       line(427, portal.review_hint(lang));
+      return;
+    } else if (portal.stage == deskphone::Portal::UnpairLocalConfirm) {
+      line(168, deskphone::text(lang, "Server record may remain", "伺服器的配對狀態未確認", "サーバーの解除は未確認"));
+    }
+    if (portal.stage == deskphone::Portal::UnpairConfirm || portal.stage == deskphone::Portal::UnpairLocalConfirm) {
+      line(427, deskphone::text(lang, "● Confirm   × Back", "● 確認   × 返回", "● 確認   × 戻る"));
+      return;
+    }
+    if (portal.offers_local_unpair()) {
+      line(427, deskphone::text(lang, "● Clear device   × Back", "● 刪除本機配對   × 返回", "● 端末だけ解除   × 戻る"));
       return;
     }
     if (portal.stage == deskphone::Portal::Waiting || portal.stage == deskphone::Portal::Result) hint(Text::BackMenu);
@@ -89,8 +99,8 @@
       const int row = 146 + slot * (menu.preferences() ? 65 : 55);
       if (i == menu.selected())
         it.print(x(205), y(row), id(label), ink, TextAlign::CENTER_LEFT, ">");
-      if (menu.screen == deskclock::Menu::List && i == deskclock::Menu::PhonePair)
-        deskclock::draw_line(it, *id(ticker_atlas), deskphone::title(lang), 0, y(row - 16), ink, x(245), cell_scale);
+      if (menu.screen == deskclock::Menu::List && (i == deskclock::Menu::PhonePair || i == deskclock::Menu::UnpairServer))
+        deskclock::draw_line(it, *id(ticker_atlas), menu.row_label(i, prefs, lang), 0, y(row - 16), ink, x(245), cell_scale);
       else it.print(x(245), y(row), id(label), ink, TextAlign::CENTER_LEFT, menu.row_label(i, prefs, lang).c_str());
     }
     hint(menu.preferences() ? Text::ChangeKeys : Text::ChooseKeys);

@@ -438,12 +438,18 @@ def note_from_form(existing=None):
         targets = {
             'group_ids': request.form.getlist('target_group_ids') or request.form.getlist('announcement_group_ids'),
             'device_ids': request.form.getlist('target_device_ids') or request.form.getlist('announcement_device_ids')}
-        if targets['group_ids'] or targets['device_ids']:
+        if targets['group_ids'] or targets['device_ids'] or request.form.get('targets_explicit') == '1':
             note['targets'] = targets
         else:
             note.pop('targets', None)
     note = validate_note(note)
     validate_note_ownership(note)
+    if request.form.get('targets_explicit') == '1' and note.get('targets'):
+        targets = note['targets']
+        if targets['group_ids'] and targets['device_ids']:
+            devices = group_service(read_only=True)._load()['devices']
+            targets['device_ids'] = [identifier for identifier in targets['device_ids']
+                                     if devices[identifier]['group_id'] not in targets['group_ids']]
     return note
 
 
@@ -453,7 +459,8 @@ def note_display_zone(note, zone):
 
 
 def missing_target_confirmation(note):
-    return ('display_offset_minutes' in request.form and not note.get('targets')
+    targets = note.get('targets', {})
+    return ('display_offset_minutes' in request.form and not any(targets.values())
             and request.form.get('confirm_no_targets') != '1')
 
 
@@ -991,7 +998,8 @@ def admin(error=None, editing_id=None):
     notes = load_notes()
     access = group_service(read_only=True)
     owner = getattr(g, 'owner_id', None) or auth_service().owner_id()
-    devices = access.list_devices(owner)
+    groups = access.list_groups(owner)
+    devices = [device for device in access.list_devices(owner) if not device['rejoin_required']]
     now = get_local_now(settings)
     tomorrow = now.date() + timedelta(days=1)
     reminder_defaults = dict(
@@ -1000,11 +1008,10 @@ def admin(error=None, editing_id=None):
         display_offset_minutes=int(now.utcoffset().total_seconds() / 60),
         display_start=now.strftime('%Y-%m-%dT%H:%M'),
         display_end=f'{tomorrow.isoformat()}T00:00',
-        targets=dict(group_ids=[], device_ids=[
-            row['id'] for row in devices if row.get('online') is True and row['enabled']
-            and row['group_enabled'] and not row['rejoin_required']
-        ]),
     )
+    if groups or devices:
+        reminder_defaults['targets'] = dict(group_ids=[row['id'] for row in groups],
+                                            device_ids=[row['id'] for row in devices])
     context = template_context()
     preview_keys = ['sound_' + sound for sound in BROWSER_SOUNDS] + ['audio_unavailable']
     context['translations'] = {
@@ -1016,7 +1023,7 @@ def admin(error=None, editing_id=None):
     return render_template(
         'admin.html', browser_sounds=BROWSER_SOUNDS, ringtones=clips,
         notes=notes,
-        target_groups=[{key: row[key] for key in ('id', 'name', 'enabled')} for row in access.list_groups(owner)],
+        target_groups=[{key: row[key] for key in ('id', 'name', 'enabled')} for row in groups],
         target_devices=[{key: row[key] for key in ('id', 'name', 'group_id', 'group_name')}
                         for row in devices],
         reminder_defaults=reminder_defaults,
@@ -1176,7 +1183,7 @@ def add():
         except (ValueError, TypeError):
             return admin(error='window_error'), 400
         if missing_target_confirmation(note):
-            return admin(error='note_confirm_no_targets'), 400
+            return admin(error='note_confirm_no_recipients' if 'targets' in note else 'note_confirm_no_targets'), 400
         save_note(note['text'], note['due_date'], note['display_start'], note['display_end'],
                   note['display_mode'], note['weekdays'], note.get('targets'),
                   display_offset_minutes=note.get('display_offset_minutes'))
@@ -1195,7 +1202,8 @@ def schedule(id):
         except (ValueError, TypeError):
             return admin(error='window_error', editing_id=id), 400
         if missing_target_confirmation(updated):
-            return admin(error='note_confirm_no_targets', editing_id=id), 400
+            return admin(error='note_confirm_no_recipients' if 'targets' in updated else 'note_confirm_no_targets',
+                         editing_id=id), 400
         note.clear()
         note.update(updated)
         save_json(notes_path(), notes)

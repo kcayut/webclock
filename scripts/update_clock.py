@@ -323,7 +323,7 @@ def protected_paths(project, *layouts):
                   project / 'webclock_state': 'directory'}
     for state, notes in layouts:
         reserved = [state / name for name in (
-            'settings.json', 'auth.json', 'auth-required', 'device-access.json', 'devices.json',
+            'settings.json', 'auth.json', 'auth-required', 'device-access.json', 'devices.json', 'unpaired-devices.json',
             'control-clients.json', 'control-requests.json', 'calendar.json', 'schedules.json',
             'events.json', 'voice-events.json', 'ringtones.json', 'desk-operations.json', 'desk-operations-pending.json',
             'voice-reminder-requests.json', 'owners', '.portable-restore-pending', '.portable-restore-previous')]
@@ -550,8 +550,11 @@ if owners.is_symlink() or (owners.exists() and not owners.is_dir()):
 for scope in owners.iterdir() if owners.exists() else ():
     if scope.is_symlink() or not scope.is_dir() or scope.name not in data.get('accounts', {}) or scope.name == data.get('data_owner_id'):
         raise RuntimeError('Invalid account data directory')
-DeviceAccessService(state / 'device-access.json', auth.invite_secret, validate_settings,
-    lambda: {'night': dict(DEFAULT_NIGHT)}, lambda: {})._load()
+access = DeviceAccessService(state / 'device-access.json', auth.invite_secret, validate_settings,
+    lambda: {'night': dict(DEFAULT_NIGHT)}, lambda: {})
+active = access._load()
+if (state / 'unpaired-devices.json').exists() and hasattr(access, '_load_unpaired'):
+    access._load_unpaired(active)
 '''
     try:
         run([str(project / 'venv/bin/python3'), '-c', source, str(state)], cwd=project)

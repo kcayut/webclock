@@ -56,6 +56,45 @@ class EnrollmentServiceTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, code)
         return caught.exception
 
+    def test_unpair_is_owner_scoped_terminal_and_idempotent(self):
+        attempt = self.prepare()
+        token = attempt['token']
+        device_id = self.join(attempt)['identity']['device_id']
+        self.assert_error('not_found', lambda: self.service.unpair('another-owner', device_id))
+        self.service.unpair(self.owner, device_id)
+        self.service.unpair(self.owner, device_id)
+        self.assertEqual(self.service.list_devices(self.owner, include_legacy=True), [])
+        self.assertEqual(self.service.list_unpaired('another-owner'), [])
+        record, = self.service.list_unpaired(self.owner)
+        self.assertEqual((record['id'], record['source'], record['acknowledged']), (device_id, 'server', False))
+        self.assertNotIn('credential_digest', record)
+        self.assertNotIn(token, self.service.unpaired_path.read_text())
+        self.assert_error('device_unpaired', lambda: self.service.authenticate(token, self.owner))
+        self.assert_error('device_authentication_required', lambda: self.service.authenticate(token, 'another-owner'))
+        self.service.unpair_token(token, self.owner)
+        self.service.unpair_token(token, self.owner)
+        self.assertTrue(self.service.list_unpaired(self.owner)[0]['acknowledged'])
+        self.assert_error('device_unpaired', lambda: self.service.authenticate(token, self.owner))
+
+    def test_deleting_history_does_not_drop_a_pending_notice(self):
+        attempt = self.prepare()
+        token = attempt['token']
+        device_id = self.join(attempt)['identity']['device_id']
+        with patch.object(self.service, '_remove_device', side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.service.unpair(self.owner, device_id)
+        self.assertEqual(self.service.authenticate(token, self.owner)['device_id'], device_id)
+        self.assertEqual(self.service.list_unpaired(self.owner), [])
+        self.service.unpair(self.owner, device_id)
+        self.assertEqual(set(load_json(self.path, {})), {'version', 'groups', 'invites', 'attempts', 'devices'})
+        self.assert_error('not_found', lambda: self.service.delete_unpaired_record('another-owner', device_id))
+        self.service.delete_unpaired_record(self.owner, device_id)
+        self.assertEqual(self.service.list_unpaired(self.owner), [])
+        self.assertIsNone(load_json(self.service.unpaired_path, {})[device_id]['record'])
+        self.assert_error('device_unpaired', lambda: self.service.authenticate(token, self.owner))
+        self.service.unpair_token(token, self.owner)
+        self.assertEqual(self.service.list_unpaired(self.owner), [])
+
     def test_prepare_is_bounded_pending_identity_and_reuses_cookie_without_authority(self):
         prepared = self.prepare()
         state = load_json(self.path, {})
@@ -388,6 +427,48 @@ class EnrollmentTransportTest(unittest.TestCase):
 
     def cookie(self):
         return self.client.get_cookie(DEVICE_COOKIE, path='/api/v2/device')
+
+    def test_device_native_unpair_requires_tls_and_retries_after_revocation(self):
+        self.join()
+        token = self.cookie().value
+        owner = self.auth.owner_id()
+        client = self.app.test_client(use_cookies=False)
+        route = '/api/v2/device/token/unpair'
+        headers = {'X-WebClock-Client': 'native-v1', 'Authorization': 'Bearer ' + token}
+        for base, supplied in [('http://localhost', headers),
+                               (self.base, dict(headers, Origin=self.base)),
+                               (self.base, dict(headers, Cookie=f'{DEVICE_COOKIE}={token}'))]:
+            self.assertEqual(client.post(route, base_url=base, json={}, headers=supplied).status_code, 403)
+        self.assertEqual(self.call('/api/v2/device/display').status_code, 200)
+        for _ in range(2):
+            result = client.post(route, base_url=self.base, json={}, headers=headers)
+            self.assertEqual((result.status_code, result.json), (200, {'status': 'unpaired'}))
+        denied = self.call('/api/v2/device/display', headers={'If-None-Match': '"test-revision"'})
+        self.assertEqual((denied.status_code, denied.json['code']), (403, 'device_unpaired'))
+        record, = self.service.list_unpaired(owner)
+        self.assertEqual((record['source'], record['acknowledged']), ('device', True))
+
+    def test_browser_acknowledgement_requires_unpaired_cookie_and_csrf(self):
+        identity = self.join().json['identity']
+        owner = self.auth.owner_id()
+        route = '/api/v2/device/unpair/ack'
+        csrf = {'X-CSRF-Token': self.csrf}
+        response = self.call(route, 'POST', json={}, headers=csrf)
+        self.assertEqual(response.status_code, 401)
+        self.service.unpair(owner, identity['device_id'])
+        with patch.object(self.auth, 'owner_active', return_value=False):
+            response = self.call('/api/v2/device/identity')
+            self.assertEqual((response.status_code, response.json['code']), (403, 'device_unpaired'))
+            response = self.call(route, 'POST', json={})
+            self.assertEqual((response.status_code, response.json['code']), (403, 'csrf_failed'))
+            self.assertFalse(self.service.list_unpaired(owner)[0]['acknowledged'])
+            response = self.call(route, 'POST', json={}, headers=csrf)
+        self.assertEqual(response.json, {'status': 'unpaired'})
+        self.assertEqual(response.headers.getlist('Set-Cookie'), [])
+        original = self.cookie().value
+        self.assertTrue(self.service.list_unpaired(owner)[0]['acknowledged'])
+        self.assertEqual(self.prepare().status_code, 201)
+        self.assertNotEqual(self.cookie().value, original)
 
     def test_native_join_uses_same_transaction_without_cookie_or_csrf(self):
         client = self.app.test_client(use_cookies=False)

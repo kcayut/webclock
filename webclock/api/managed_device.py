@@ -16,7 +16,8 @@ from webclock.services.storage import storage_lock, revision
 
 DEVICE_COOKIE = 'webclock_device'
 COOKIE_SECONDS = 365 * 24 * 60 * 60
-NATIVE_ENDPOINTS = {'managed_device.token_prepare', 'managed_device.token_join', 'managed_device.token_leave'}
+NATIVE_ENDPOINTS = {'managed_device.token_prepare', 'managed_device.token_join', 'managed_device.token_leave',
+                    'managed_device.token_unpair'}
 
 
 def managed_device_api(access_provider, device_provider, auth_provider, display_provider, alarms_provider,
@@ -65,6 +66,13 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
         digest = access._credential_digest(token)
         state = access._load()
         row = access._device_for_digest(state, digest)
+        if row is None and request.endpoint not in ('managed_device.prepare', 'managed_device.join',
+                                                     'managed_device.token_prepare', 'managed_device.token_join'):
+            unpaired = access._unpaired_for_digest(state, digest)
+            if unpaired is not None:
+                # A retired credential may receive only its terminal response, even if its owner is dormant.
+                g.owner_id = unpaired['owner_id']
+                return g.owner_id
         if row is None and digest:
             row = next((value for value in state['attempts'].values()
                         if value['credential_digest'] == digest), None)
@@ -95,6 +103,8 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             raise AccessError('HTTPS is required for device access', 403, 'https_required')
         authorization = request.headers.get('Authorization')
         if request.endpoint in NATIVE_ENDPOINTS:
+            if request.endpoint == 'managed_device.token_unpair' and not request.is_secure:
+                raise AccessError('HTTPS is required to unpair a device', 403, 'https_required')
             # This separate JSON transport never accepts ambient browser cookies.
             # The marker is not authentication: prepare grants no authority, and
             # join still needs both the prepared secret and a valid invitation.
@@ -112,7 +122,8 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             return None
         token = request.cookies.get(DEVICE_COOKIE)
         if authorization:
-            if (request.endpoint in ('managed_device.prepare', 'managed_device.join', 'managed_device.leave')
+            if (request.endpoint in ('managed_device.prepare', 'managed_device.join', 'managed_device.leave',
+                                     'managed_device.unpair_ack')
                     or not authorization.startswith('Bearer ')):
                 raise AccessError('A device credential is required', 401, 'device_authentication_required')
             token = authorization[7:]
@@ -128,6 +139,8 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
                 raise AccessError('HTTPS is required for voice upload', 403, 'https_required')
         if request.endpoint == 'managed_device.leave':
             return access_provider().authorize_leave(token, owner())
+        if request.endpoint == 'managed_device.unpair_ack':
+            return access_provider().authorize_unpair_ack(token, owner())
         if request.endpoint in ('managed_device.prepare', 'managed_device.join'):
             return None
         if request.endpoint == 'managed_device.identity':
@@ -171,6 +184,20 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
         body(())
         access_provider().leave(g.device_token, owner())
         return jsonify(status='left')
+
+    @api.route('/token/unpair', methods=['POST'])
+    def token_unpair():
+        body(())
+        with storage_lock:
+            access_provider().unpair_token(g.device_token, owner())
+        return jsonify(status='unpaired')
+
+    @api.route('/unpair/ack', methods=['POST'])
+    def unpair_ack():
+        body(())
+        with storage_lock:
+            access_provider().unpair_token(g.device_token, owner(), acknowledge_only=True)
+        return jsonify(status='unpaired')
 
     @api.route('/join/prepare', methods=['POST'])
     def prepare():

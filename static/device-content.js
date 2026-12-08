@@ -25,9 +25,9 @@
             const state = {id: device.id, info, base: info.revision, overrides: copy(info.content_overrides),
                 dirty: false, busy: false, sequence: 0, message: '', error: false, conflict: false,
                 sections: [], open: new Set()};
-            state.root = node('details', 'device-content-settings group-section');
+            state.root = node('section', 'panel device-content-settings');
             state.root.setAttribute('data-device-content', state.id);
-            state.summary = node('summary'); state.hint = node('p', 'help'); state.form = node('form');
+            state.summary = node('h2'); state.hint = node('p', 'help'); state.form = node('form');
             state.catalogStatus = node('p', 'error'); state.catalogStatus.setAttribute('role', 'status');
             state.root.append(state.summary, state.hint, state.catalogStatus, state.form);
             fields.forEach(([key, collection, title, labelKey, sourceKey]) => {
@@ -38,9 +38,14 @@
                 const options = node('fieldset', 'device-content-options'), legend = node('legend');
                 const list = node('div', 'group-content-options'), empty = node('p', 'help');
                 options.append(legend, list, empty);
+                const heading = node('h3'), assignment = node('div', 'device-content-assignment');
+                const effective = node('div', 'device-content-effective');
                 const current = node('p', 'help'), preview = node('ul', 'device-content-preview');
-                section.append(label, policy, current, preview, options); state.form.append(section);
-                const row = {key, collection, title, labelKey, sourceKey, label, policy, inherit, custom,
+                assignment.append(label, policy, options);
+                effective.append(current, preview);
+                section.append(heading, assignment, effective);
+                state.form.append(section);
+                const row = {key, collection, title, labelKey, sourceKey, heading, label, policy, inherit, custom,
                     options, legend, list, empty, current, preview, choices: new Map()};
                 state.sections.push(row);
                 policy.addEventListener('change', () => {
@@ -95,7 +100,7 @@
                 }));
             }
             row.preview.replaceChildren();
-            (names.length ? names : [t('none')]).forEach(name => {
+            (names.length ? names : [t('device_content_empty')]).forEach(name => {
                 const item = node('li'); item.textContent = name; row.preview.append(item);
             });
         }
@@ -137,7 +142,8 @@
             state.summary.textContent = t('device_content_title'); state.hint.textContent = t('device_content_hint');
             state.catalogStatus.textContent = catalogFailed ? t('device_content_catalog_failed') : !catalog ? t('loading') : '';
             state.sections.forEach(row => {
-                row.label.textContent = row.legend.textContent = t(row.labelKey);
+                row.heading.textContent = row.legend.textContent = t(row.labelKey);
+                row.label.textContent = t('group_setting_source');
                 row.policy.value = row.key in state.overrides ? 'custom' : 'inherit';
                 row.policy.disabled = !!state.locked;
                 row.inherit.textContent = t('device_display_inherit'); row.custom.textContent = t('group_override');

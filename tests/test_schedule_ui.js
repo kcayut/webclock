@@ -20,6 +20,8 @@ assert.ok(template.indexOf("time-inputs.js") < template.indexOf("schedules.js"))
 assert.ok(template.indexOf("group-assignment.js") < template.indexOf("schedules.js"));
 assert.match(template, /data-tab-group="devices"/);
 assert.match(template, /id="devices-tab-groups"/);
+assert.doesNotMatch(template, /id="device-target-select"/);
+assert.match(template, /id="devices-panel-add"[\s\S]*id="desk-usb-open"/);
 assert.ok(template.indexOf("schedules.js") < template.indexOf("management.js"), "Language controls wait for the schedule translation hook");
 const row = {id: "alarm", name: "Morning", type: "alarm", enabled: true, time: "07:30", rule: {},
     skipped_occurrences: [], next_occurrence: "2026-10-01T07:30:00+08:00"};
@@ -49,6 +51,7 @@ function element(tag = "div") {
         remove() { this.parentNode.children = this.parentNode.children.filter(child => child !== this); },
         setAttribute(key, value) { this.attributes[key] = value; },
         getAttribute(key) { return this.attributes[key]; },
+        removeAttribute(key) { delete this.attributes[key]; },
         addEventListener(type, listener) { this.listeners[type] = listener; },
         trigger(type) { return this.listeners[type].call(this, {preventDefault() {}}); },
         scrollIntoView() {}, focus() { this.focused = true; activeElement = this; },
@@ -129,6 +132,12 @@ $("editor").hidden = true;
 const weekdays = Array.from({length: 7}, (_, i) => Object.assign(element("input"), {value: String(i + 1)}));
 $("alarms-panel").setAttribute("data-management-panel", "alarms");
 $("devices-panel").setAttribute("data-management-panel", "devices");
+const deviceSections = ["devices", "add", "groups", "history"];
+deviceSections.forEach(name => {
+    $("devices-tab-" + name).setAttribute("data-device-section", name);
+    $("devices-panel-" + name).setAttribute("data-tab-group", "devices");
+    $("devices-panel-" + name).setAttribute("data-management-tab-panel", name);
+});
 const saveButton = element("button");
 $("schedule-form").querySelector = selector => {
     assert.equal(selector, '[type="submit"]');
@@ -148,7 +157,7 @@ const assignmentValues = {alarm: {group_ids: ["work"], partial_group_ids: []}};
 let assignmentGroups = [{id: "alpha", name: "Alpha", enabled: true}];
 const assignmentSummaries = new Set();
 let assignmentOptions, assignmentLoads = 0, assignmentLanguages = 0, groupRefreshes = 0;
-let operatingIdentity = null, operatingIdentityFailed = false, operatingIdentityPending = null, chosenGroup = null;
+let operatingIdentity = null, operatingIdentityFailed = false, operatingIdentityPending = null;
 const timeouts = new Map();
 let monotonicTime = 0, timeoutId = 0;
 const body = element("body");
@@ -167,8 +176,10 @@ const context = vm.createContext({
         getElementById: id => elements.get(id) || null, createElement: element, addEventListener() {},
         querySelectorAll(selector) {
             if (selector === '[data-management-panel]') return [$("alarms-panel"), $("devices-panel")];
+            if (selector === '[data-management-tab-panel]') return deviceSections.map(name => $("devices-panel-" + name));
+            if (selector === '[data-device-section]') return deviceSections.map(name => $("devices-tab-" + name));
             if (selector === '[data-management-link]' || selector.startsWith('[data-schedule-')
-                || selector === '[data-management-tab]' || selector === '[data-management-tab-panel]'
+                || selector === '[data-management-tab]'
                 || selector === '[data-filter-value]' || selector === '[data-filter-list]'
                 || selector === '[data-dialog-open]' || selector === '[data-dialog-close]'
                 || selector === 'dialog.management-dialog') return [];
@@ -177,7 +188,7 @@ const context = vm.createContext({
             return selector.endsWith(":checked") ? weekdays.filter(input => input.checked) : weekdays;
         }
     },
-    window: {confirm: () => true, location: {hash: ""}, scrollTo() {},
+    window: {confirm: () => true, location: {_hash: "", get hash() { return this._hash; }, set hash(value) { this._hash = value.startsWith("#") ? value : "#" + value; }}, scrollTo() {},
         WebClockAssignments: {create(options) {
             assignmentOptions = options;
             return {
@@ -192,7 +203,7 @@ const context = vm.createContext({
                 applyLanguage() { assignmentLanguages++; }
             };
         }},
-        WebClockGroups: {refresh() { groupRefreshes++; }, choose(id) { chosenGroup = id; }},
+        WebClockGroups: {refresh() { groupRefreshes++; }},
         WebClockTimeInputs: {refresh(root, format, language) {
             assert.equal(root, $("schedule-form"));
             inputRefreshes.push({format, language, required: $("schedule-time").required, disabled: $("schedule-time").disabled});
@@ -259,8 +270,8 @@ function pauseReply(request, skipped = row.next_occurrence, next = nextDate) {
 }
 function descendants(root) { return root.children.flatMap(child => [child, ...descendants(child)]); }
 function calendarInput(id) { return descendants($("schedule-calendar-sources")).find(input => input.name === 'calendar-source' && input.value === id); }
-function deviceNameInput(id) { return ["device-list", "shared-key-device-list", "legacy-device-list"].flatMap(list => descendants($(list))).find(input => input.tag === "input" && input.getAttribute("data-device-name") === id); }
-function deviceGroupInput(id) { return descendants($("device-list")).find(input => input.getAttribute("data-device-group") === id); }
+function deviceNameInput(id) { return descendants($("device-page")).find(input => input.tag === "input" && input.getAttribute("data-device-name") === id); }
+function deviceGroupInput(id) { return descendants($("device-page")).find(input => input.getAttribute("data-device-group") === id); }
 function button(list, label) {
     const result = descendants($(list)).find(child => child.tag === "button" && child.textContent === label);
     assert.ok(result, "Expected button " + label);
@@ -280,14 +291,14 @@ const completionTimeout = setTimeout(() => {
     assert.match($("day-status").textContent, /2026-09-30.*workday/);
     assert.match($("next-event").textContent, /Morning/);
     assert.doesNotMatch(content($("schedule-list")), /Device reminder/);
-    assert.match(content($("device-list")), /config_revision.*unknown.*schedule_revision.*unknown.*holiday_revision.*unknown/);
-    assert.equal(descendants($("device-list")).filter(item => item.tag === "button").length, 3);
-    const deviceDetails = descendants($("device-list")).find(item => item.getAttribute("data-device-details") === "desk");
-    assert.ok(deviceDetails, "Device summaries expose a details drawer");
-    deviceDetails.open = true; deviceDetails.trigger("toggle");
-    assert.equal(body.classList.contains("drawer-open"), true);
-    deviceDetails.open = false; deviceDetails.trigger("toggle");
-    assert.equal(body.classList.contains("drawer-open"), false);
+    showPanel("devices");
+    const deviceLink = descendants($("device-list")).find(item => item.tag === "a" && item.href === "#devices/desk");
+    assert.ok(deviceLink, "Device list links directly to the device page");
+    showPanel("devices/desk");
+    assert.equal($("devices-overview").hidden, true);
+    assert.match(content($("device-page")), /config_revision.*unknown.*schedule_revision.*unknown.*holiday_revision.*unknown/);
+    assert.equal(descendants($("device-page")).filter(item => item.tag === "button").length, 2);
+    showPanel("alarms");
     assert.equal(button("schedule-list", "disable").attributes.role, "switch");
     assert.equal(button("schedule-list", "disable").attributes["aria-checked"], "true");
     assert.equal($("next-event").textContent, "Tomorrow 07:30 · Morning");
@@ -1156,6 +1167,7 @@ const completionTimeout = setTimeout(() => {
         sync_status: {state: "confirmed", command_id: "old-command", requested_at: "2026-09-30T09:55:00+08:00", acknowledged_at: "2026-09-30T09:56:00+08:00"},
         commands: []
     };
+    showPanel("devices/desk");
     let nameInput = deviceNameInput("desk");
     nameInput.value = "Unsaved device name";
     nameInput.focus();
@@ -1167,28 +1179,28 @@ const completionTimeout = setTimeout(() => {
     nameInput = deviceNameInput("desk");
     assert.equal(nameInput.value, "Unsaved device name", "15-second refresh preserves the rename draft");
     assert.equal(activeElement, nameInput, "15-second refresh restores focus to the rename field");
-    assert.match(content($("device-list")), /Firmware desk.*browser.*Display: Supported.*Audio: Not supported.*Notifications: unknown/);
-    assert.match(content($("device-list")), /Sync confirmation: Confirmed.*Requested.*Confirmed at/);
+    assert.match(content($("device-page")), /Firmware desk.*browser.*Display: Supported.*Audio: Not supported.*Notifications: unknown/);
+    assert.match(content($("device-page")), /Sync confirmation: Confirmed.*Requested.*Confirmed at/);
 
     const failedRefresh = qa.loadDevices(), failedRefreshRequest = take("/devices");
     reply(failedRefreshRequest, {error: "offline"}, false);
     await assert.rejects(failedRefresh, /offline/);
-    assert.match(content($("device-list")), /Firmware desk/, "A failed refresh retains the last successful list");
+    assert.match(content($("device-page")), /Firmware desk/, "A failed refresh retains the last successful list");
     assert.equal($("device-refresh-status").textContent, "Device data stale");
     assert.equal(deviceNameInput("desk").value, "Unsaved device name");
 
-    const failedRename = button("device-list", "Save name").trigger("click");
+    const failedRename = button("device-page", "Save name").trigger("click");
     const failedRenameRequest = take("/devices/desk", "PATCH");
     assert.deepEqual(JSON.parse(failedRenameRequest.options.body), {name: "Unsaved device name"});
     reply(failedRenameRequest, {error: "disk full"}, false);
     await failedRename;
     assert.equal(deviceNameInput("desk").value, "Unsaved device name", "A failed save retains the rename draft");
-    assert.equal(button("device-list", "Save name").disabled, false, "A failed save enables the current retry button");
+    assert.equal(button("device-page", "Save name").disabled, false, "A failed save enables the current retry button");
     const savedDevice = {...refreshedDevice, name: "Managed desk", admin_name: "Managed desk"};
-    const savingName = button("device-list", "Save name").trigger("click");
+    const savingName = button("device-page", "Save name").trigger("click");
     reply(take("/devices/desk", "PATCH"), {device: savedDevice});
     await savingName;
-    assert.match(content($("device-list")), /Managed desk/);
+    assert.match(content($("device-page")), /Managed desk/);
     assert.equal(deviceNameInput("desk").value, "Managed desk", "The rendered result matches the saved server value");
 
     nameInput = deviceNameInput("desk");
@@ -1211,12 +1223,12 @@ const completionTimeout = setTimeout(() => {
     nameInput = deviceNameInput("desk");
     nameInput.value = "First submitted name";
     await nameInput.trigger("input");
-    const concurrentSave = button("device-list", "Save name").trigger("click");
+    const concurrentSave = button("device-page", "Save name").trigger("click");
     const concurrentSaveRequest = take("/devices/desk", "PATCH");
     assert.deepEqual(JSON.parse(concurrentSaveRequest.options.body), {name: "First submitted name"});
     reply(beforeRenameRequest, {devices: [{...refreshedDevice, name: "Before-save stale name"}]});
     await beforeRename;
-    assert.doesNotMatch(content($("device-list")), /Before-save stale name/, "Starting a rename invalidates earlier list requests");
+    assert.doesNotMatch(content($("device-page")), /Before-save stale name/, "Starting a rename invalidates earlier list requests");
     nameInput.value = "Newer unsaved name";
     await nameInput.trigger("input");
 
@@ -1227,12 +1239,12 @@ const completionTimeout = setTimeout(() => {
     await refreshDuringSave;
     assert.equal(deviceNameInput("desk").value, "Newer unsaved name");
     assert.equal($("device-refresh-status").textContent, "", "A successful refresh clears the stale-data notice");
-    assert.equal(button("device-list", "Save name").disabled, true, "Polling cannot enable a pending rename button");
+    assert.equal(button("device-page", "Save name").disabled, true, "Polling cannot enable a pending rename button");
     context.document.documentElement.lang = "ja";
     context.window.applyManagementLanguage("ja");
-    assert.equal(button("device-list", "Save name").disabled, true, "Language changes cannot enable a pending rename button");
+    assert.equal(button("device-page", "Save name").disabled, true, "Language changes cannot enable a pending rename button");
     const requestsBeforeDuplicate = requests.length;
-    await button("device-list", "Save name").trigger("click");
+    await button("device-page", "Save name").trigger("click");
     assert.equal(requests.length, requestsBeforeDuplicate, "The handler also rejects a duplicate rename while saving");
     context.document.documentElement.lang = "en";
     context.window.applyManagementLanguage("en");
@@ -1241,19 +1253,19 @@ const completionTimeout = setTimeout(() => {
     const firstSavedDevice = {...savedDevice, name: "First submitted name", admin_name: "First submitted name", sync_status: {state: "pending"}};
     reply(concurrentSaveRequest, {device: firstSavedDevice});
     await concurrentSave;
-    assert.match(content($("device-list")), /First submitted name/);
+    assert.match(content($("device-page")), /First submitted name/);
     assert.equal(deviceNameInput("desk").value, "Newer unsaved name", "A successful save preserves edits made after submission");
-    assert.equal(button("device-list", "Save name").disabled, false, "Success enables the currently rendered save button");
-    assert.match(content($("device-list")), /New firmware self-name.*firmware 2\.0.*Background: Supported/,
+    assert.equal(button("device-page", "Save name").disabled, false, "Success enables the currently rendered save button");
+    assert.match(content($("device-page")), /New firmware self-name.*firmware 2\.0.*Background: Supported/,
         "A delayed rename response preserves newer device reports");
-    assert.match(content($("device-list")), /Sync confirmation: Confirmed/,
+    assert.match(content($("device-page")), /Sync confirmation: Confirmed/,
         "A delayed rename response cannot roll back newer sync confirmation");
     reply(delayedRefreshRequest, {devices: [refreshedDevice]});
     await delayedRefresh;
-    assert.match(content($("device-list")), /First submitted name/, "A delayed list response cannot roll back a completed rename");
+    assert.match(content($("device-page")), /First submitted name/, "A delayed list response cannot roll back a completed rename");
     assert.equal(deviceNameInput("desk").value, "Newer unsaved name");
 
-    const saveNewerDraft = button("device-list", "Save name").trigger("click");
+    const saveNewerDraft = button("device-page", "Save name").trigger("click");
     const saveNewerDraftRequest = take("/devices/desk", "PATCH");
     assert.deepEqual(JSON.parse(saveNewerDraftRequest.options.body), {name: "Newer unsaved name"});
     reply(saveNewerDraftRequest, {device: {...firstSavedDevice, name: "Newer unsaved name", admin_name: "Newer unsaved name"}});
@@ -1263,15 +1275,20 @@ const completionTimeout = setTimeout(() => {
     await externalRename;
     assert.equal(deviceNameInput("desk").value, "Managed desk", "A successfully submitted draft is cleared so later server updates appear");
 
-    const syncing = button("device-list", "sync").trigger("click");
+    const syncing = button("device-page", "sync").trigger("click");
     const commandRequest = take("/devices/desk/commands", "POST");
     assert.deepEqual(JSON.parse(commandRequest.options.body), {action: "sync"});
     reply(commandRequest, {id: "command", action: "sync", status: "pending"});
     await flush();
     reply(take("/devices"), {devices: [{id: "desk", online: false, status: {firmware: "1.0", config_revision: "config123", schedule_revision: "schedule123", holiday_revision: "holiday123"}, commands: [{action: "sync", status: "pending"}]}]});
     await syncing;
-    assert.match(content($("device-list")), /offline.*1.0.*config123.*schedule123.*holiday123.*Sync confirmation: Awaiting confirmation.*sync/);
+    assert.match(content($("device-page")), /offline.*1.0.*config123.*schedule123.*holiday123.*Sync confirmation: Awaiting confirmation.*sync/);
 
+    const notice = Array.from(timeouts).find(([, timer]) => timer.delay === 4500);
+    assert.ok(notice, "Queued sync notice is temporary");
+    timeouts.delete(notice[0]); notice[1].callback();
+    assert.equal($("status").textContent, "");
+    showPanel("devices");
     const oldDevices = qa.loadDevices(), oldDevicesRequest = take("/devices");
     const newDevices = qa.loadDevices(), newDevicesRequest = take("/devices");
     reply(newDevicesRequest, {devices: []});
@@ -1286,12 +1303,13 @@ const completionTimeout = setTimeout(() => {
     const noKeyDevice = {id: "no-key", name: "No-key clock", can_revoke: false, used_shared_key: false, online: true};
     const deviceRows = [member, waitingMember, legacyDevice, sharedDevice, noKeyDevice];
     const memberLoad = qa.loadDevices(); reply(take("/devices"), {devices: deviceRows}); await memberLoad;
-    const deviceButton = (id, label) => descendants(deviceNameInput(id).parentNode.parentNode.parentNode)
+    const deviceButton = (id, label) => deviceNameInput(id) && descendants($("device-page"))
         .find(item => item.tag === "button" && item.textContent === label);
-    assert.equal(descendants($("device-list")).filter(item => item.textContent === "Revoke access").length, 2,
-        "Only explicit independent authorizations, including unreported members, can be revoked");
-    assert.equal(deviceButton("legacy", "Revoke access"), undefined);
-    assert.equal(deviceButton("shared", "Revoke access"), undefined);
+    for (const id of ["legacy", "shared"]) {
+        showPanel("devices/" + id);
+        assert.equal(deviceButton(id, "Revoke access"), undefined);
+    }
+    showPanel("devices");
     assert.doesNotMatch(content($("device-list")), /Legacy observation/);
     assert.match(content($("legacy-device-list")), /Legacy observation.*Connection method unconfirmed.*No-key clock.*Shared key not required for report/);
     assert.match(content($("shared-key-device-list")), /Shared-key clock.*offline/);
@@ -1302,13 +1320,16 @@ const completionTimeout = setTimeout(() => {
     assert.equal($("shared-key-devices-count").textContent, "1");
     assert.equal($("shared-key-devices").open, false);
     $("legacy-devices").open = true;
+    showPanel("devices/waiting");
     assert.ok(deviceNameInput("waiting").disabled && deviceButton("waiting", "Save name").disabled &&
         deviceButton("waiting", "sync").disabled && !deviceButton("waiting", "Revoke access").disabled,
         "Unreported authorizations can be revoked but cannot rename or sync before a device report");
     const beforeUnreportedAction = requests.length;
     await deviceButton("waiting", "Save name").trigger("click"); await deviceButton("waiting", "sync").trigger("click");
     assert.equal(requests.length, beforeUnreportedAction, "Handlers also reject unreported-device actions");
+    showPanel("devices/legacy");
     nameInput = deviceNameInput("legacy"); nameInput.value = "Other device draft"; nameInput.focus(); await nameInput.trigger("input");
+    showPanel("devices/desk");
     let confirmation = "";
     context.window.confirm = text => { confirmation = text; return false; };
     const beforeCancel = requests.length;
@@ -1317,17 +1338,16 @@ const completionTimeout = setTimeout(() => {
     assert.equal(confirmation, "Revoke Managed desk? A new join code is required.");
     context.window.confirm = () => true;
     const failedRevoke = deviceButton("desk", "Revoke access").trigger("click");
-    reply(take("/devices/desk", "DELETE"), {error: "storage failed"}, false); await failedRevoke;
+    reply(take("/devices/desk/unpair", "POST"), {error: "storage failed"}, false); await failedRevoke;
     assert.ok(deviceNameInput("desk"), "A failed revoke retains its card");
-    assert.equal(deviceNameInput("legacy").value, "Other device draft");
     assert.equal(deviceButton("desk", "Revoke access").disabled, false);
     assert.match($("status").textContent, /storage failed/);
 
     const memberRemovals = [];
-    context.window.WebClockGroups = {memberRemoved(id) { memberRemovals.push(id); }, choose(id) { chosenGroup = id; }};
+    context.window.WebClockGroups = {memberRemoved(id) { memberRemovals.push(id); }};
     const preRevokeRead = qa.loadDevices(), preRevokeRequest = take("/devices");
     const revoke = deviceButton("desk", "Revoke access").trigger("click");
-    const revokeRequest = take("/devices/desk", "DELETE");
+    const revokeRequest = take("/devices/desk/unpair", "POST");
     assert.equal(deviceButton("desk", "Revoke access").disabled, true);
     assert.equal(deviceButton("desk", "Save name").disabled, true);
     assert.equal(deviceButton("desk", "sync").disabled, true);
@@ -1339,20 +1359,24 @@ const completionTimeout = setTimeout(() => {
     assert.equal(deviceButton("desk", "Revoke access").disabled, true, "Language redraw retains pending state");
     assert.equal($("legacy-devices").open, true, "Language redraw preserves expanded device history");
     context.document.documentElement.lang = "en"; context.window.applyManagementLanguage("en");
-    reply(revokeRequest, {status: "revoked"}); await flush();
+    reply(revokeRequest, {status: "unpaired"}); await flush();
     assert.equal(deviceNameInput("desk"), undefined, "Success immediately removes the authorized device");
     assert.deepEqual(memberRemovals, ["desk"], "Group membership is updated without replacing group drafts");
     reply(preRevokeRequest, {devices: deviceRows}); await preRevokeRead;
     reply(duringRevokeRequest, {devices: deviceRows}); await duringRevokeRead;
     assert.equal(deviceNameInput("desk"), undefined, "Older reads cannot restore a revoked member");
-    reply(take("/devices"), {devices: [waitingMember, legacyDevice]}); await revoke;
+    reply(take("/devices"), {devices: [waitingMember, legacyDevice],
+        unpaired: [{id: "desk", name: "Managed desk", group_name: "Home", source: "server", acknowledged: false, at: "2026-09-30T10:00:00+08:00"}]}); await revoke;
+    assert.equal(context.window.location.hash, "#device-history");
+    assert.match(content($("device-history-list")), /Managed desk.*Home.*device_history_waiting/);
+    showPanel("devices/legacy");
     assert.equal(deviceNameInput("legacy").value, "Other device draft");
-    assert.equal(activeElement, deviceNameInput("legacy"), "Removing a different device preserves rename focus");
-    assert.equal(deviceNameInput("legacy").value, "Other device draft");
+    showPanel("devices");
     assert.equal($("legacy-devices").open, true, "Successful refresh preserves expanded history and its draft");
 
+    showPanel("devices/waiting");
     const revokeWaiting = deviceButton("waiting", "Revoke access").trigger("click");
-    reply(take("/devices/waiting", "DELETE"), {status: "revoked"}); await flush();
+    reply(take("/devices/waiting/unpair", "POST"), {status: "unpaired"}); await flush();
     reply(take("/devices"), {error: "offline"}, false); await revokeWaiting;
     assert.equal(deviceNameInput("waiting"), undefined, "Refresh failure does not undo a successful revoke");
     assert.match($("status").textContent, /Device access revoked.*Device data stale/);
@@ -1362,13 +1386,14 @@ const completionTimeout = setTimeout(() => {
     const historyRefresh = qa.loadDevices(); reply(take("/devices"), {devices: [legacyDevice]}); await historyRefresh;
     assert.equal($("legacy-devices").open, false, "Polling also preserves a collapsed history section");
     $("legacy-devices").open = true;
+    showPanel("devices/legacy");
     deviceNameInput("legacy").focus();
     const verifiedRefresh = qa.loadDevices();
     reply(take("/devices"), {devices: [{...legacyDevice, used_shared_key: true, online: true}]}); await verifiedRefresh;
-    assert.equal($("legacy-devices").hidden, true);
-    assert.equal($("shared-key-devices").open, true, "A verified connection keeps the edited card visible when it moves");
-    assert.equal(activeElement, deviceNameInput("legacy"));
+    assert.equal(activeElement, deviceNameInput("legacy"), "Changing record category retains detail focus");
     assert.equal(deviceNameInput("legacy").value, "Other device draft");
+    showPanel("devices");
+    assert.equal($("legacy-devices").hidden, true);
     const selfLeave = qa.loadDevices(); reply(take("/devices"), {devices: []}); await selfLeave;
     assert.equal(content($("device-list")).trim(), "no_devices", "Polling removes devices that left elsewhere");
     assert.equal($("legacy-devices").hidden, true, "An empty historical section is hidden");
@@ -1384,6 +1409,7 @@ const completionTimeout = setTimeout(() => {
         return {...fields, ...changes};
     };
     let deviceLoad = qa.loadDevices(); reply(take("/devices"), {devices: [authorized, legacyDevice]}); await deviceLoad;
+    showPanel("devices/desk");
     assert.deepEqual(deviceGroupInput("desk").children.map(option => option.value), ["a", "b", "c"], "Move choices contain only enabled owner groups");
     assert.equal(deviceGroupInput("legacy"), undefined);
     assert.ok(deviceButton("desk", "Move group").disabled, "An unchanged group is not resubmitted");
@@ -1399,7 +1425,7 @@ const completionTimeout = setTimeout(() => {
     await deviceButton("desk", "Move group").trigger("click"); await deviceButton("desk", "Disable device").trigger("click");
     assert.equal(requests.length, beforeDuplicateMove, "Handlers reject duplicate authorization mutations");
     reply(beforeMoveRequest, {devices: [{...authorized, name: "Old before move"}]}); await beforeMove;
-    assert.doesNotMatch(content($("device-list")), /Old before move/);
+    assert.doesNotMatch(content($("device-page")), /Old before move/);
     groupSelect = deviceGroupInput("desk"); groupSelect.value = "c"; groupSelect.focus(); await groupSelect.trigger("change");
     const duringMove = qa.loadDevices(), duringMoveRequest = take("/devices");
     const newerReport = {...authorized, reported_name: "Newest report", capabilities: {display: true, background: true},
@@ -1409,13 +1435,13 @@ const completionTimeout = setTimeout(() => {
     assert.equal(deviceButton("desk", "Move group").disabled, true, "Polling cannot enable pending authorization actions");
     const lateMoveRead = qa.loadDevices(), lateMoveRequest = take("/devices");
     reply(moveRequest, {device: authFields({group_id: "b", group_name: "Beta", assignment_revision: 2})}); await moving;
-    assert.match(content($("device-list")), /Group: Beta/);
-    assert.match(content($("device-list")), /Newest report.*fresh-4.*fresh-config/);
-    assert.match(content($("device-list")), /Sync confirmation: Confirmed/, "A slow authorization response preserves newer ACK data");
+    assert.match(content($("device-page")), /Group: Beta/);
+    assert.match(content($("device-page")), /Newest report.*fresh-4.*fresh-config/);
+    assert.match(content($("device-page")), /Sync confirmation: Confirmed/, "A slow authorization response preserves newer ACK data");
     assert.equal(deviceGroupInput("desk").value, "c", "A successful move keeps a newer unsaved group choice");
     assert.equal(deviceNameInput("desk").value, "Unsent while moving");
     reply(lateMoveRequest, {devices: [authorized]}); await lateMoveRead;
-    assert.match(content($("device-list")), /Group: Beta/, "Pre-completion reads cannot roll back a completed move");
+    assert.match(content($("device-page")), /Group: Beta/, "Pre-completion reads cannot roll back a completed move");
     for (const language of ["zh-TW", "ja", "en"]) {
         groupSelect = deviceGroupInput("desk"); groupSelect.focus();
         context.document.documentElement.lang = language; context.window.applyManagementLanguage(language);
@@ -1424,14 +1450,14 @@ const completionTimeout = setTimeout(() => {
     }
     const failedMove = deviceButton("desk", "Move group").trigger("click");
     reply(take("/devices/desk/authorization", "PATCH"), {code: "group_disabled", error: "Group disabled"}, false); await failedMove;
-    assert.equal(deviceGroupInput("desk").value, "c"); assert.match(content($("device-list")), /Device authorization failed/);
+    assert.equal(deviceGroupInput("desk").value, "c"); assert.match(content($("device-page")), /Device authorization failed/);
     assert.equal(deviceButton("desk", "Move group").disabled, false);
     const newerMove = deviceButton("desk", "Move group").trigger("click");
     const newerMoveRequest = take("/devices/desk/authorization", "PATCH");
     deviceLoad = qa.loadDevices();
     reply(take("/devices"), {devices: [{...newerReport, ...authFields({group_id: "a", group_name: "Alpha", assignment_revision: 9})}]}); await deviceLoad;
     reply(newerMoveRequest, {device: authFields({group_id: "c", group_name: "Gamma", assignment_revision: 3})}); await newerMove;
-    assert.match(content($("device-list")), /Group: Alpha/, "A lower assignment revision cannot overwrite a newer observed authorization");
+    assert.match(content($("device-page")), /Group: Alpha/, "A lower assignment revision cannot overwrite a newer observed authorization");
     assert.equal(deviceGroupInput("desk").value, "a", "Saved group drafts clear when the request completes");
     const disabling = deviceButton("desk", "Disable device").trigger("click");
     let authRequest = take("/devices/desk/authorization", "PATCH"); assert.deepEqual(JSON.parse(authRequest.options.body), {enabled: false});
@@ -1443,7 +1469,7 @@ const completionTimeout = setTimeout(() => {
     assert.ok(deviceButton("desk", "Disable device"));
     deviceLoad = qa.loadDevices(); reply(take("/devices"), {devices: [{...authorized, enabled: false, authorization_status: "revoked", rejoin_required: true}]}); await deviceLoad;
     assert.equal(deviceGroupInput("desk"), undefined); assert.equal(deviceButton("desk", "Resume device"), undefined);
-    assert.ok(deviceButton("desk", "Revoke access")); assert.match(content($("device-list")), /Rejoin with a new code/);
+    assert.ok(deviceButton("desk", "Revoke access")); assert.match(content($("device-page")), /Rejoin with a new code/);
     deviceLoad = qa.loadDevices(); reply(take("/devices"), {devices: [{...authorized, enabled: false, authorization_status: "disabled", rejoin_required: true}]}); await deviceLoad;
     assert.equal(deviceButton("desk", "Resume device"), undefined, "A historical missing credential is not resumable even if its old state says disabled");
     }
@@ -1454,52 +1480,45 @@ const completionTimeout = setTimeout(() => {
     reply(emptyPostRequest, {ok: true});
     await emptyPost;
     assert.equal(pending.length, 0);
-    const option = element('option'); option.value = 'target-group'; option.textContent = 'Target group';
-    $('group-select').append(option);
+    showPanel('devices');
+    for (const [route, name] of [['devices', 'devices'], ['device-add', 'add'], ['device-groups', 'groups'], ['device-history', 'history']]) {
+        showPanel(route);
+        for (const other of deviceSections) {
+            assert.equal($('devices-panel-' + other).hidden, name !== other);
+            assert.equal($('devices-tab-' + other).getAttribute('aria-current'), name === other ? 'page' : undefined);
+        }
+    }
     operatingIdentity = {device_id: 'target-one', group_id: 'target-group'};
     const targets = qa.loadDevices();
     reply(take('/devices'), {devices: [{id: 'target-one', name: 'First target'}, {id: 'target-two', name: 'Second target'}]});
     await targets;
-    assert.equal($('device-target-select').children.length, 5);
-    async function target(value) { $('device-target-select').value = value; await $('device-target-select').trigger('change'); }
-    await target('device:target-one');
-    assert.equal($('device-list').children[0].hidden, false);
-    assert.equal($('device-list').children[1].hidden, true);
-    assert.match($('device-target-status').textContent, /device_target_same/);
+    showPanel('devices/target-one');
+    assert.equal($('devices-overview').hidden, true);
+    assert.match(content($('device-page')), /device_target_same/);
     const draft = deviceNameInput('target-one'); draft.value = 'Kept while switching'; await draft.trigger('input');
-    await target('device:target-two');
-    assert.match($('device-target-status').textContent, /device_target_other/);
-    await target('group:target-group');
-    assert.equal(chosenGroup, 'target-group');
-    assert.equal($('group-manager').hidden, false); assert.equal($('group-select').hidden, true);
-    assert.equal($('device-list').hidden, true);
-    assert.match($('device-target-status').textContent, /device_target_in_group/);
-    await target('all');
-    assert.equal($('device-default-target').hidden, false); assert.equal($('group-manager').hidden, true);
-    for (const language of ['zh-TW', 'en', 'ja']) {
-        context.document.documentElement.lang = language; context.window.applyManagementLanguage(language);
-        assert.equal($('device-target-select').value, 'all');
-        assert.equal(deviceNameInput('target-one').value, 'Kept while switching');
-    }
-    await target('device:target-one');
+    showPanel('devices/target-two');
+    assert.match(content($('device-page')), /device_target_other/);
+    showPanel('device-groups');
+    showPanel('devices/target-one');
+    assert.equal(deviceNameInput('target-one').value, 'Kept while switching');
     const missingTarget = qa.loadDevices();
     reply(take('/devices'), {devices: [{id: 'target-two', name: 'Second target'}]}); await missingTarget;
-    assert.equal($('device-target-select').value, 'device:target-one');
-    assert.match($('device-target-status').textContent, /device_target_unavailable/);
-    assert.equal($('device-list').children[0].hidden, true, 'A removed target never silently switches to another device');
+    assert.equal(context.window.location.hash, '#devices/target-one');
+    assert.match(content($('device-page')), /device_target_unavailable/);
+    assert.equal(deviceNameInput('target-two'), undefined, 'A removed target never silently switches to another device');
     operatingIdentityFailed = true;
     const unknownIdentity = qa.loadDevices();
     reply(take('/devices'), {devices: [{id: 'target-two', name: 'Second target'}]}); await unknownIdentity;
-    await target('device:target-two');
-    assert.doesNotMatch($('device-target-status').textContent, /device_target_other|device_target_same/);
+    showPanel('devices/target-two');
+    assert.doesNotMatch(content($('device-page')), /device_target_other|device_target_same/);
     operatingIdentityPending = {};
     const delayedIdentity = qa.loadDevices();
     reply(take('/devices'), {devices: [{id: 'target-two', name: 'Latest target'}]}); await delayedIdentity;
-    assert.match(content($('device-list')), /Latest target/, 'Slow identity reads do not block device updates');
-    assert.doesNotMatch($('device-target-status').textContent, /device_target_other|device_target_same/);
+    assert.match(content($('device-page')), /Latest target/, 'Slow identity reads do not block device updates');
+    assert.doesNotMatch(content($('device-page')), /device_target_other|device_target_same/);
     operatingIdentityPending.resolve({ok: false}); operatingIdentityPending = null; await flush();
-    await target('');
-    assert.equal($('group-select').hidden, false); assert.equal($('device-list').hidden, false);
+    showPanel('devices');
+    assert.equal($('devices-panel-devices').hidden, false);
     context.document.documentElement.lang = "en";
     context.window.applyManagementLanguage("en");
     showPanel("alarms");

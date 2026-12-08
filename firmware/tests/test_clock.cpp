@@ -203,6 +203,10 @@ int main() {
   legacy.next(); assert(legacy.item == Menu::AlarmDuration);
   legacy.next(); assert(legacy.item == Menu::PhonePair);
   legacy.next(); assert(legacy.item == Menu::Time);
+  legacy.server_paired = true;
+  legacy.item = Menu::PhonePair;
+  legacy.next(); assert(legacy.row_count() == 7 && legacy.item == Menu::UnpairServer);
+  legacy.next(); assert(legacy.item == Menu::Time);
   legacy.open_preferences();
   assert(legacy.option == Menu::UiLanguage && legacy.row_label(0, prefs, lang) == "Language  English");
   legacy.change(prefs, lang); assert(legacy.row_label(0, prefs, lang) == "語言  繁體中文");

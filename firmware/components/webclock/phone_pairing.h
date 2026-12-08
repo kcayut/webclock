@@ -14,7 +14,8 @@ struct PhonePairAttempt {
   std::string id, token;
 };
 
-enum class PhonePairState { Idle, Connecting, Saved, Network, Invitation, Clock, Storage, Existing, Pending, Server };
+enum class PhonePairState { Idle, Connecting, Saved, Network, Invitation, Clock, Storage, Existing, Pending, Server,
+                            Unpaired, UnpairedByServer, UnpairedLocally, UnpairStorage };
 
 inline bool pairing_id(std::string_view id) {
   return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string_view::npos;

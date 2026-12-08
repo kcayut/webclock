@@ -18,9 +18,10 @@
     const deviceNamesSaving = new Set();
     const deviceRevoking = new Set();
     const deviceGroupDrafts = new Map(), deviceAuthorizationSaving = new Set(), deviceAuthorizationMessages = new Map();
-    const openDeviceDetails = new Set();
+    let deviceHistory = [], noticeTimer;
+    const deviceHistoryDeleting = new Set();
     let deviceDataStale = false;
-    let deviceTarget = '', operatingDevice = null;
+    let operatingDevice = null;
     const deviceSettings = window.WebClockDeviceSettings ? window.WebClockDeviceSettings.create({
         t, onBusy: () => renderDevices(),
         async request(id, method, data) {
@@ -173,9 +174,11 @@
         if (className) element.className = className;
         return element;
     }
-    function notice(text, error) {
+    function notice(text, error, duration) {
+        clearTimeout(noticeTimer);
         $("status").textContent = text;
         $("status").classList.toggle("error", !!error);
+        if (duration) noticeTimer = setTimeout(() => notice(""), duration);
     }
     async function api(path, options) {
         options = Object.assign({cache: "no-store"}, options);
@@ -1153,21 +1156,21 @@
         catch (error) {
             if (request === deviceRequest) {
                 deviceDataStale = true;
-                renderDeviceRefreshStatus();
-                renderDeviceTargets();
+                renderDevices();
             }
             throw error;
         }
         if (request !== deviceRequest) return;
         devices = data.devices;
+        deviceHistory = data.unpaired || [];
         deviceDataStale = false;
-        operatingDevice = null;
         renderDevices();
         if (!$("editor").hidden) renderScheduleTargets();
         identity.then(result => {
             if (request !== deviceRequest) return;
+            const changed = operatingDevice?.device_id !== result?.device_id || operatingDevice?.group_id !== result?.group_id;
             operatingDevice = result;
-            renderDeviceTargets();
+            if (changed && deviceRoute()) renderDevices();
         });
         if (deviceContent && devices.some(device => device.content_settings)) deviceContent.refreshCatalog();
     }
@@ -1186,58 +1189,9 @@
                 ['device_id', 'group_id'].every(key => typeof result.identity[key] === 'string' && result.identity[key]) ? result.identity : null;
         } catch (error) { return null; }
     }
-    function renderDeviceTargets() {
-        const select = $('device-target-select'), groupTarget = deviceTarget.startsWith('group:');
-        const deviceId = deviceTarget.startsWith('device:') ? deviceTarget.slice(7) : null;
-        const options = [['', t('device_target_overview')], ['all', t('device_target_defaults')]];
-        Array.from($('group-select').children).filter(option => option.value).forEach(option => {
-            options.push(['group:' + option.value, t('device_group') + ' · ' + option.textContent]);
-        });
-        devices.forEach(device => options.push(['device:' + device.id, t('device_target_device') + ' · ' + (device.name || device.id)]));
-        const missing = !options.some(([value]) => value === deviceTarget);
-        if (missing) options.push([deviceTarget, t('device_target_unavailable')]);
-        select.replaceChildren();
-        options.forEach(([value, label]) => { const option = node('option', label); option.value = value; select.append(option); });
-        select.value = deviceTarget;
-        $('device-default-target').hidden = deviceTarget !== 'all';
-        $('group-manager').hidden = !!deviceTarget && !groupTarget;
-        $('group-select').hidden = $('group-select-label').hidden = groupTarget;
-        $('device-list').hidden = !!deviceTarget && !deviceId;
-        $('device-list').classList.toggle('device-target-single', !!deviceId);
-        const known = operatingDevice && !deviceDataStale;
-        const current = known && devices.find(device => device.id === operatingDevice.device_id);
-        let relation = missing ? 'device_target_unavailable' : '';
-        if (!relation && deviceTarget && known) {
-            if (deviceId) relation = operatingDevice.device_id === deviceId ? 'device_target_same' : 'device_target_other';
-            else if (groupTarget) relation = operatingDevice.group_id === deviceTarget.slice(6) ? 'device_target_in_group' : 'device_target_other_group';
-        }
-        $('device-target-status').textContent = format('device_target_operating', {
-            name: known ? current && (current.name || current.id) || operatingDevice.device_id : t('device_target_unknown')
-        }) + (relation ? ' · ' + t(relation) : '');
+    function deviceRoute() {
+        return window.location.hash.match(/^#devices\/([A-Za-z0-9_-]{1,64})(?:\/(display|content))?$/);
     }
-    $('device-target-select').addEventListener('change', () => {
-        deviceTarget = $('device-target-select').value;
-        if (deviceTarget.startsWith('group:') && window.WebClockGroups) window.WebClockGroups.choose(deviceTarget.slice(6));
-        const tab = document.getElementById(deviceTarget.startsWith('group:') ? 'devices-tab-groups' : 'devices-tab-devices');
-        if (tab && tab.click) tab.click();
-        renderDevices();
-    });
-    ['devices', 'groups'].forEach(name => {
-        const button = document.getElementById('devices-tab-' + name);
-        if (!button) return;
-        button.addEventListener('click', () => {
-            const select = $('device-target-select'), value = select.value;
-            const wrongTab = name === 'groups' ? value && !value.startsWith('group:') : value.startsWith('group:');
-            if (wrongTab) {
-                select.value = '';
-                select.dispatchEvent(new Event('change'));
-            }
-        });
-    });
-    window.WebClockDeviceTargets = {
-        refresh: renderDeviceTargets,
-        groupSelected(id) { if (deviceTarget.startsWith('group:')) deviceTarget = id ? 'group:' + id : ''; }
-    };
     function capabilityText(capabilities) {
         if (!capabilities) return t("unknown");
         return capabilityFields.map(key => t("capability_" + key) + ": " +
@@ -1290,8 +1244,8 @@
         ++deviceRequest;
         renderDevices();
         try {
-            const result = await api("/devices/" + encodeURIComponent(device.id), {method: "DELETE"});
-            if (result.status !== "revoked") throw new Error(t("request_failed"));
+            const result = await api("/devices/" + encodeURIComponent(device.id) + "/unpair", {method: "POST"});
+            if (result.status !== "unpaired") throw new Error(t("request_failed"));
             ++deviceRequest;
             devices = devices.filter(item => item.id !== device.id);
             deviceNameDrafts.delete(device.id);
@@ -1300,7 +1254,8 @@
             deviceGroupDrafts.delete(device.id); deviceAuthorizationMessages.delete(device.id);
             renderDevices();
             if (window.WebClockGroups) window.WebClockGroups.memberRemoved(device.id);
-            notice(t("device_revoked"));
+            if (deviceRoute()?.[1] === device.id) window.location.hash = "device-history";
+            notice(t("device_revoked"), false, 5000);
             try { await loadDevices(); }
             catch (error) { notice(t("device_revoked") + " · " + t("device_data_stale"), true); }
         } finally {
@@ -1310,62 +1265,123 @@
     }
     function renderDevices() {
         renderDeviceRefreshStatus();
-        renderDeviceTargets();
         const list = $("device-list"), sharedList = $("shared-key-device-list"), recordsList = $("legacy-device-list");
         const active = document.activeElement;
         const activeDevice = active && active.getAttribute ? active.getAttribute("data-device-name") : null;
         const activeControl = active && active.getAttribute ? active.getAttribute("data-device-control") : null;
-        const activeSection = activeDevice && (sharedList.contains(active) ? "shared-key" : recordsList.contains(active) ? "legacy" : "");
         const selectionStart = active && typeof active.selectionStart === "number" ? active.selectionStart : null;
         const selectionEnd = active && typeof active.selectionEnd === "number" ? active.selectionEnd : null;
-        let refocus = null, sharedCount = 0, recordsCount = 0, selectedSection = "", focusedSection = "";
+        let refocus = null, sharedCount = 0, recordsCount = 0;
         function control(element, key) {
             element.setAttribute("data-device-control", key);
             if (activeControl === key) refocus = element;
             return element;
         }
-        list.replaceChildren(); sharedList.replaceChildren(); recordsList.replaceChildren();
-        const currentDeviceIds = new Set(devices.map(device => device.id));
-        openDeviceDetails.forEach(id => { if (!currentDeviceIds.has(id)) openDeviceDetails.delete(id); });
-        document.body.classList.toggle("drawer-open", openDeviceDetails.size > 0);
-        devices.forEach(device => {
-            const card = node("li", undefined, "panel card"), heading = node("div", undefined, "card-heading");
-            card.hidden = !!deviceTarget && deviceTarget !== 'device:' + device.id;
+        const route = deviceRoute();
+        const page = $("device-page"), overview = $("devices-overview");
+        page.hidden = !route;
+        overview.hidden = !!route;
+        const history = $("device-history-list");
+        if (!route) {
+            list.replaceChildren(); sharedList.replaceChildren(); recordsList.replaceChildren(); history.replaceChildren();
+            deviceHistory.forEach(device => {
+                const row = node("li", undefined, "panel device-row");
+                const receipt = device.acknowledged ? "device_history_acknowledged" :
+                    device.notification_available === false ? "device_history_unavailable" : "device_history_waiting";
+                const erase = control(action(t("device_history_delete"), async () => {
+                    if (deviceHistoryDeleting.has(device.id) || !window.confirm(format("device_history_delete_confirm", {name: device.name}))) return;
+                    deviceHistoryDeleting.add(device.id);
+                    erase.disabled = true;
+                    try {
+                        const result = await api("/devices/unpaired/" + encodeURIComponent(device.id), {method: "DELETE"});
+                        if (result.status !== "deleted") throw new Error(t("request_failed"));
+                        ++deviceRequest;
+                        deviceHistory = deviceHistory.filter(item => item.id !== device.id);
+                        renderDevices();
+                        $("devices-tab-history").focus();
+                        notice(t("device_history_deleted"), false, 4500);
+                    } finally {
+                        deviceHistoryDeleting.delete(device.id);
+                        renderDevices();
+                    }
+                }, "danger"), "delete-history-" + device.id);
+                erase.disabled = deviceHistoryDeleting.has(device.id);
+                const actions = node("div", undefined, "device-history-actions");
+                actions.append(node("span", t(receipt), "badge"), erase);
+                row.append(node("strong", device.name), node("span", device.group_name),
+                    node("span", eventTime(device.at), "help"),
+                    node("span", t(device.source === "server" ? "device_history_server" : "device_history_device"), "help"),
+                    actions);
+                history.append(row);
+            });
+            if (!deviceHistory.length) history.append(node("li", t("device_history_empty"), "empty"));
+        }
+        const shown = route ? devices.filter(device => device.id === route[1]) : devices;
+        const section = route && (route[2] || "info");
+        const body = node("div", undefined, "device-page-body");
+        const back = node("a", t("device_back"), "device-back");
+        back.href = "#devices";
+        const title = node("h1", shown[0]?.name || (route ? t("device_target_unavailable") : ""));
+        title.id = "device-page-title";
+        title.tabIndex = -1;
+        if (route && !shown.length) page.replaceChildren(back, title);
+        shown.forEach(device => {
             const status = device.status || device;
             const connection = typeof device.online === "boolean" ? (device.online ? "online" : "offline") : "unknown";
-            heading.append(node("h3", device.name || device.id), node("span", t(connection), "badge" + (device.online ? "" : " offline")));
-            card.append(heading);
-            const summaryLine = node("p", t("last_seen") + ": " + (device.last_seen ? eventTime(device.last_seen) : t("unknown")), "help");
-            if (device.group_name) summaryLine.textContent += " · " + t("device_group") + ": " + device.group_name;
-            if (device.reported === false) summaryLine.textContent = t("device_not_reported");
-            if (device.can_revoke === false && device.used_shared_key !== true) {
-                const label = device.used_shared_key === false ? "device_key_not_required" : "device_connection_unconfirmed";
-                summaryLine.append(node("span", " · " + t(label), "device-connection-label"));
+            const badge = node("span", t(connection), "badge" + (device.online ? "" : " offline"));
+            const seen = device.last_seen ? eventTime(device.last_seen) : t("unknown");
+            const destination = "#devices/" + encodeURIComponent(device.id);
+            if (!route) {
+                const row = node("li", undefined, "panel device-row");
+                const name = node("strong", device.name || device.id);
+                const link = control(node("a", t("device_manage"), "button"), "open-" + device.id);
+                link.href = destination;
+                link.setAttribute("aria-label", t("device_manage") + " · " + (device.name || device.id));
+                const summary = node("span", device.reported === false ? t("device_not_reported") : t("last_seen") + " · " + seen, "help");
+                if (device.can_revoke === false && !device.used_shared_key)
+                    summary.append(node("small", t(device.used_shared_key === false ? "device_key_not_required" : "device_connection_unconfirmed")));
+                const sync = device.sync_status?.state;
+                if (sync && sync !== "idle") summary.append(node("small", t("sync_" + sync)));
+                row.append(name, badge, node("span", device.group_name || "—", "device-row-group"), summary, link);
+                if (device.can_revoke === false && device.used_shared_key === true) { sharedList.append(row); sharedCount++; }
+                else if (device.can_revoke === false) { recordsList.append(row); recordsCount++; }
+                else list.append(row);
+                return;
             }
-            card.append(summaryLine);
-            const details = node("details", undefined, "device-details");
-            details.setAttribute("data-device-details", device.id);
-            details.open = openDeviceDetails.has(device.id);
-            details.addEventListener("toggle", () => {
-                if (details.open) openDeviceDetails.add(device.id);
-                else openDeviceDetails.delete(device.id);
-                document.body.classList.toggle("drawer-open", openDeviceDetails.size > 0);
-            });
-            details.addEventListener("click", event => { if (event.target === details) details.open = false; });
-            const drawer = node("div", undefined, "management-drawer-body");
-            drawer.setAttribute("role", "dialog");
-            drawer.setAttribute("aria-modal", "true");
-            drawer.setAttribute("aria-label", t("device_manage"));
-            const drawerHeader = node("div", undefined, "management-overlay-header");
-            const drawerTitle = node("h3", (device.name || device.id) + " · " + t("device_manage"), "management-overlay-title");
-            const close = node("button", "×", "management-overlay-close");
-            close.type = "button";
-            close.setAttribute("aria-label", t("device_close"));
-            close.addEventListener("click", () => { details.open = false; });
-            drawerHeader.append(drawerTitle, close);
-            drawer.append(drawerHeader);
-            details.append(node("summary", t("device_manage")), drawer);
-            card.append(details);
+            title.textContent = device.name || device.id;
+            const heading = node("div", undefined, "page-heading");
+            const titleLine = node("div", undefined, "device-page-title-line");
+            titleLine.append(title, badge);
+            heading.append(titleLine);
+            if (deviceDataStale) heading.append(node("p", t("device_data_stale"), "help"));
+            if (operatingDevice && !deviceDataStale) {
+                heading.append(node("p", t(operatingDevice.device_id === device.id ? "device_target_same" : "device_target_other"), "help"));
+            }
+            const nav = node("nav", undefined, "management-tabs device-page-nav");
+            nav.setAttribute("aria-label", t("device_manage"));
+            const sections = [["info", "device_info"], ["display", "device_display_title"], ["content", "device_content_title"]];
+            for (const [key, label] of sections.slice(0, manageableDevice(device) ? sections.length : 1)) {
+                const link = control(node("a", t(label)), "section-" + key);
+                link.href = destination + (key === "info" ? "" : "/" + key);
+                if (key === section) link.setAttribute("aria-current", "page");
+                nav.append(link);
+            }
+            if (section !== "info" && manageableDevice(device)) {
+                const component = section === "display" ? deviceSettings : deviceContent;
+                const other = section === "display" ? deviceContent : deviceSettings;
+                const editor = component && component.render(device, deviceAuthorizationSaving.has(device.id) ||
+                    deviceRevoking.has(device.id) || !!(other && other.busy(device.id)));
+                if (editor) {
+                    if (active && editor.contains(active)) refocus = active;
+                    body.append(editor);
+                }
+                page.replaceChildren(back, heading, nav, body);
+                return;
+            }
+            const info = node("section", undefined, "panel device-info");
+            info.append(node("h2", t("device_info")));
+            body.append(info);
+            page.replaceChildren(back, heading, nav, body);
             const facts = node("dl");
             const values = {
                 reported_name: device.reported_name, device_type: device.device_type,
@@ -1382,12 +1398,12 @@
             facts.append(node("dt", t("capabilities")), node("dd", capabilityText(device.capabilities)),
                          node("dt", t("capabilities_reported_at")),
                          node("dd", device.capabilities_reported_at ? eventTime(device.capabilities_reported_at) : t("unknown")));
-            drawer.append(facts);
+            info.append(facts);
             const sync = device.sync_status || {state: (device.commands || []).length ? "pending" : "idle"};
             let syncText = t("sync_" + sync.state);
             if (sync.requested_at) syncText += " · " + t("sync_requested_at") + ": " + eventTime(sync.requested_at);
             if (sync.acknowledged_at) syncText += " · " + t("sync_acknowledged_at") + ": " + eventTime(sync.acknowledged_at);
-            drawer.append(node("p", t("sync_status") + ": " + syncText, "meta device-sync-status"));
+            info.append(node("p", t("sync_status") + ": " + syncText, "meta device-sync-status"));
             if (device.can_revoke === true && device.authorization_status) {
                 const authorization = node("div", undefined, "device-authorization-editor");
                 authorization.append(node("p", t("device_group") + ": " + (device.group_name || device.group_id || t("unknown")), "help"));
@@ -1419,18 +1435,7 @@
                     authorization.append(node("p", t(message === "device_authorization_failed" || deviceAuthorizationSaving.has(device.id) ? message : pending ? "device_group_pending" : message || ""),
                         message === "device_authorization_failed" ? "form-error" : "help"));
                 }
-                drawer.append(authorization);
-            }
-            if (manageableDevice(device)) {
-                [deviceSettings, deviceContent].forEach(component => {
-                    const other = component === deviceSettings ? deviceContent : deviceSettings;
-                    const editor = component && component.render(device, deviceAuthorizationSaving.has(device.id) ||
-                        deviceRevoking.has(device.id) || !!(other && other.busy(device.id)));
-                    if (editor) {
-                        if (active && editor.contains(active)) refocus = active;
-                        drawer.append(editor);
-                    }
-                });
+                info.append(authorization);
             }
             const rename = node("div", undefined, "device-name-editor");
             const label = node("label", t("admin_name"));
@@ -1462,13 +1467,13 @@
             }, "primary");
             saveName.disabled = device.reported === false || deviceNamesSaving.has(device.id) || deviceRevoking.has(device.id) || deviceBusy(device.id);
             rename.append(label, saveName);
-            drawer.append(rename);
+            info.append(rename);
             if (activeDevice === device.id) refocus = input;
             const actions = node("div", undefined, "actions");
             const syncButton = action(t("sync"), async () => {
                 if (device.reported === false || deviceRevoking.has(device.id) || deviceBusy(device.id)) return;
                 await api("/devices/" + encodeURIComponent(device.id) + "/commands", json("POST", {action: "sync"}));
-                notice(t("pending"));
+                notice(t("pending"), false, 4500);
                 await loadDevices();
             });
             syncButton.disabled = device.reported === false || deviceRevoking.has(device.id) || deviceBusy(device.id);
@@ -1478,25 +1483,16 @@
                 revoke.disabled = deviceRevoking.has(device.id) || deviceNamesSaving.has(device.id) || deviceBusy(device.id);
                 actions.append(revoke);
             }
-            drawer.append(actions);
-            if (device.can_revoke === false) {
-                const section = device.used_shared_key === true ? "shared-key" : "legacy";
-                if (section === "shared-key") { sharedList.append(card); sharedCount++; }
-                else { recordsList.append(card); recordsCount++; }
-                if (deviceTarget === 'device:' + device.id) selectedSection = section;
-                if (activeDevice === device.id && activeSection && activeSection !== section) focusedSection = section;
-            } else list.append(card);
+            info.append(actions);
         });
-        for (const [section, count] of [["shared-key", sharedCount], ["legacy", recordsCount]]) {
-            const details = $(section + "-devices");
-            const selected = selectedSection === section;
-            details.hidden = count === 0 || !!deviceTarget && !selected;
-            if (selected || (!details.hidden && focusedSection === section)) details.open = true;
-            $(section + "-devices-count").textContent = String(selected ? 1 : count);
-            $(section + "-device-list").classList.toggle("device-target-single", selected);
-        }
-        if (devices.length === sharedCount + recordsCount) {
-            list.append(node("li", t(devices.length ? "no_authorized_devices" : "no_devices"), "empty"));
+        if (!route) {
+            for (const [key, count] of [["shared-key", sharedCount], ["legacy", recordsCount]]) {
+                $(key + "-devices").hidden = count === 0;
+                $(key + "-devices-count").textContent = String(count);
+            }
+            if (devices.length === sharedCount + recordsCount) {
+                list.append(node("li", t(devices.length ? "no_authorized_devices" : "no_devices"), "empty"));
+            }
         }
         if (refocus) {
             refocus.focus({preventScroll: true});
@@ -1510,6 +1506,12 @@
         catch (error) { notice(error.message || t("request_failed"), true); }
         finally { refreshing = false; }
     }
+    window.addEventListener("hashchange", event => {
+        renderDevices();
+        if (window.location.hash.startsWith("#devices/")) $("device-page-title")?.focus({preventScroll: true});
+        else if (window.location.hash === "#device-history") $("devices-tab-history").focus();
+        else if (event?.oldURL?.includes("#devices/") && window.location.hash === "#devices") $("devices-tab-devices").focus();
+    });
     refresh();
     setInterval(refresh, 15000);
     setInterval(() => {

@@ -318,6 +318,11 @@ int main() {
   assert(tools.link_key(Menu::Confirm) == LinkAction::PairUsb);
   tools.link_key(Menu::Select);
   assert(tools.link_key(Menu::Confirm) == LinkAction::PairPhone);
+  tools.link_key(Menu::Select, true);
+  assert(tools.link_key(Menu::Confirm, true) == LinkAction::Unpair);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::None);
+  tools.link_key(Menu::Select, true);
+  assert(tools.link_key(Menu::Confirm, true) == LinkAction::PairUsb);
   tools.link_key(Menu::Back);
   assert(tools.screen == Tools::Connection && tools.row == Tools::PairingEntry);
   tools.link_key(Menu::Select);

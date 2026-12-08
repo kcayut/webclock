@@ -166,6 +166,24 @@ class PortableBackupTest(unittest.TestCase):
         self.assertEqual(len(control.list(self.owner)), 1)
         self.assertIsNone(control.authenticate(self.client['token'], self.owner, 'managed'))
 
+    def test_unpaired_history_survives_backup_but_acknowledgement_credentials_rotate(self):
+        self.access.unpair(self.owner, self.identity['device_id'])
+        payload = backup.capture(self.source, self.source_notes, self.calendar)
+        self.assertIn('unpaired-devices.json', payload['files'])
+        self.assertNotIn('unpaired', payload['files']['device-access.json'])
+        self.assertTrue(backup.restore(payload, self.target, self.notes)['preserve_devices'])
+        restored = devices(self.target, AuthService(self.target / 'auth.json'))
+        with self.assertRaises(AccessError) as denied:
+            restored.authenticate(self.token, self.owner)
+        self.assertEqual(denied.exception.code, 'device_unpaired')
+        restored.unpair_token(self.token, self.owner)
+        self.assertTrue(restored.list_unpaired(self.owner)[0]['acknowledged'])
+        self.assertFalse(backup.restore(payload, self.target, self.notes)['preserve_devices'])
+        self.assertFalse(restored.list_unpaired(self.owner)[0]['notification_available'])
+        with self.assertRaises(AccessError) as denied:
+            restored.unpair_token(self.token, self.owner)
+        self.assertEqual(denied.exception.code, 'device_authentication_required')
+
     def test_invalid_paths_authorization_and_owner_data_are_rejected(self):
         for name in ('../outside.json', '/tmp/outside.json', 'owners/../auth.json',
                      'owners/unknown/calendar.json', 'options.json', '.env',

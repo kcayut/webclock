@@ -297,10 +297,25 @@ def management_api(state_directory, holidays, template_context, calendar_events=
     def list_devices():
         if device_access:
             access = device_access()
-            rows = access.list_devices(owner_id(), include_legacy=getattr(g, 'deployment_mode', 'self') == 'self')
-        else:
-            rows = [dict(row, can_revoke=False, reported=True) for row in devices().list()]
-        return jsonify(devices=rows)
+            with storage_lock:
+                owner = owner_id()
+                rows = access.list_devices(owner, include_legacy=getattr(g, 'deployment_mode', 'self') == 'self')
+                return jsonify(devices=rows, unpaired=access.list_unpaired(owner))
+        return jsonify(devices=[dict(row, can_revoke=False, reported=True) for row in devices().list()], unpaired=[])
+
+    @api.route('/api/v1/devices/<device_id>/unpair', methods=['POST'])
+    def unpair_device(device_id):
+        if device_access is None:
+            abort(503, description='Device authorization is unavailable')
+        device_access().unpair(owner_id(), device_id)
+        return jsonify(status='unpaired')
+
+    @api.route('/api/v1/devices/unpaired/<device_id>', methods=['DELETE'])
+    def delete_unpaired_record(device_id):
+        if device_access is None:
+            abort(503, description='Device authorization is unavailable')
+        device_access().delete_unpaired_record(owner_id(), device_id)
+        return jsonify(status='deleted')
 
     @api.route('/api/v1/devices/<device_id>', methods=['PATCH', 'DELETE'])
     def rename_device(device_id):

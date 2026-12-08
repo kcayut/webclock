@@ -65,6 +65,16 @@ if (typeof document !== "undefined") (() => {
     const inviteField = $("desk-usb-invite-field");
     const base = (window.webclockBase || location.origin).replace(/\/$/, "");
     const eligible = location.protocol === "https:" && window.isSecureContext && Boolean(navigator.serial);
+    const opener = $("desk-usb-open");
+    if (!eligible) {
+        const reason = $("pairing-browser-status");
+        const key = location.protocol === "https:" ? "desk_usb_browser" : "desk_usb_https";
+        opener.disabled = true;
+        reason.setAttribute("data-schedule-i18n", key);
+        reason.textContent = t(key);
+        reason.hidden = false;
+        $("pairing-browser").before($("pairing-desktop"));
+    }
     let run = null;
     let invitation = null;
     let confirmationPending = false;
@@ -240,5 +250,5 @@ if (typeof document !== "undefined") (() => {
         releaseInvitation();
     });
     group.addEventListener("change", resetInviteField);
-    $("desk-usb-open").addEventListener("click", () => { if (!run) loadDialog(); });
+    opener.addEventListener("click", () => { if (!run) loadDialog(); });
 })();

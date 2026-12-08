@@ -113,7 +113,7 @@ sudo systemctl restart webclock
 
 要用 iOS 或 Android 配對，請從安裝主機開啟 `tls/pairing/pairing.html`，在 App 的「設定」選「掃描伺服器 QR Code」。較早只建立 USB 配對檔的安裝，可用原本的位址和連接埠重新執行 `pairing-https` 以產生 QR 頁面，既有憑證與桌鐘配對仍可沿用。完整步驟見[用手機配對桌鐘](../../mobile/README.md#用手機配對桌鐘)。
 
-1. 在原管理頁的「裝置」或登入畫面按「下載配對工具」。在新分頁確認網址開頭是 `https://github.com/kcayut/webclock/releases/`，再下載並解壓縮 `webclock-pairing.zip`。官方發行頁也提供 `SHA256SUMS` 可核對下載內容。
+1. 在管理頁的「裝置管理 → 新增裝置」或登入畫面按「下載配對工具」。在新分頁確認網址開頭是 `https://github.com/kcayut/webclock/releases/`，再下載並解壓縮 `webclock-pairing.zip`。官方發行頁也提供 `SHA256SUMS` 可核對下載內容。
 2. 在有 Python 3.10 以上、Tk 與 PySerial 的電腦開啟 `WebClock-Pairing.pyw`。Windows 的 Python Launcher 可直接開啟，macOS 可使用 Python Launcher。從 Server 主機本機或已驗證的管理連線取得 `tls/pairing/pairing.json`，在工具中選取它。
 3. 桌鐘先連上家用 Wi-Fi。用 USB 資料線接到電腦，再在桌鐘開啟「USB 配對」。工具驗證 Server 身分後才會要求 managed 帳密。選群組並在桌鐘核對網址，再確認配對。
 

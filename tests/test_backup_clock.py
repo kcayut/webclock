@@ -316,6 +316,10 @@ class HostBackupTest(unittest.TestCase):
         source_state, auth, access = self.protect(project, values)
         access['devices']['device']['display_overrides'] = {'brightness': 10}
         (source_state / 'device-access.json').write_text(json.dumps(access))
+        retired = {'id': 'retired', 'owner_id': auth['owner_id'], 'credential_digest': 'b' * 64,
+                   'acknowledged': False, 'record': {'name': 'Retired device', 'group_name': 'Desk',
+                                                    'source': 'server', 'at': access['devices']['device']['created_at']}}
+        (source_state / 'unpaired-devices.json').write_text(json.dumps({'retired': retired}))
         target, target_values, target_roots = self.installation('protected-target', True)
         state, _, _ = self.protect(target, target_values)
         directory, rollback = self.root / 'protected-backup', self.root / 'protected-rollback'
@@ -343,8 +347,10 @@ class HostBackupTest(unittest.TestCase):
         self.assertEqual(device['credential_generation'], 4)
         self.assertEqual(device['display_overrides'], {'brightness': 10})
         self.assertTrue(device['rejoin_required'])
+        unpaired = json.loads((state / 'unpaired-devices.json').read_text())
+        self.assertEqual(unpaired, {'retired': dict(retired, credential_digest=None)})
         self.assertEqual((state / 'devices.json').read_bytes(), (source_state / 'devices.json').read_bytes())
-        for name in ('auth.json', 'auth-required', 'device-access.json'):
+        for name in ('auth.json', 'auth-required', 'device-access.json', 'unpaired-devices.json'):
             self.assertEqual(stat.S_IMODE((state / name).stat().st_mode), 0o600)
         self.assertEqual(json.loads((source_state / 'auth.json').read_text()), auth)
         from webclock.services.auth_service import AuthService

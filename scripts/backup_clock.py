@@ -203,12 +203,13 @@ def remove_data(path):
 def revoke_restored_access(state):
     """Only schema-1 credential records can be safely retained and invalidated."""
     path = state / 'device-access.json'
-    if not path.exists():
-        return
     try:
         service = DeviceAccessService(path, lambda: '', validate_settings,
             lambda: {'night': dict(DEFAULT_NIGHT)}, lambda: {})
         data = service._load()
+        history = service._load_unpaired(data)
+        for row in history.values():
+            row['credential_digest'] = None
         for invite in data['invites'].values():
             if not isinstance(invite, dict) or type(invite.get('closed')) is not bool:
                 raise ValueError()
@@ -231,7 +232,10 @@ def revoke_restored_access(state):
         data['attempts'] = {}
     except (ValueError, KeyError, TypeError, OSError):
         raise ValueError('Unsupported or invalid device authorization state. Keep the service stopped.') from None
-    write_private_json(path, data)
+    if path.exists():
+        write_private_json(path, data)
+    if service.unpaired_path.exists():
+        write_private_json(service.unpaired_path, history)
 
 
 def write_private_json(path, value):
@@ -257,7 +261,7 @@ def invalidate_restored_authorization(state, target_auth):
             raise ValueError('Invalid program credentials, requests or calendar events. Keep the service stopped.') from None
     if auth is None:
         # Legacy backups have no authorization contract; reject orphaned access data.
-        if (state / 'device-access.json').exists():
+        if any((state / name).exists() for name in ('device-access.json', 'unpaired-devices.json')):
             raise ValueError('Device authorization state is missing its owner authorization data.')
         return
     auth['session_secret'] = secrets.token_urlsafe(32)

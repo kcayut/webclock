@@ -188,7 +188,7 @@ void WebClock::setup() {
 #endif
   updates_ = xQueueCreate(1, sizeof(Update));
   applied_ = xQueueCreate(1, sizeof(bool));
-  if (!updates_ || !applied_ || xTaskCreate(task_entry_, "webclock_sync", 16384, this, 1, nullptr) != pdPASS) {
+  if (!updates_ || !applied_ || xTaskCreate(task_entry_, "webclock_sync", 16384, this, 1, &sync_worker_) != pdPASS) {
     ESP_LOGE(TAG, "Cannot start sync worker");
     return;
   }
@@ -458,20 +458,86 @@ void WebClock::set_usb_desk_profile(const std::string &url, const std::string &c
 }
 
 void WebClock::start_phone_pairing(PhonePairing pairing) {
-  if (phone_pair_state() == PhonePairState::Connecting || phone_pair_state() == PhonePairState::Saved) return;
+  auto state = phone_pair_state();
+  if (state == PhonePairState::Connecting || state == PhonePairState::Saved ||
+      state == PhonePairState::Unpaired || state == PhonePairState::UnpairedByServer || state == PhonePairState::UnpairedLocally ||
+      !phone_pair_state_.compare_exchange_strong(state, PhonePairState::Connecting)) return;
   phone_pairing_ = std::move(pairing);
-  phone_pair_state_ = PhonePairState::Connecting;
   if (xTaskCreate(phone_pair_entry_, "webclock_pair", 12288, this, 1, nullptr) != pdPASS) {
     phone_pairing_ = {};
-    phone_pair_state_ = PhonePairState::Storage;
+    state = PhonePairState::Connecting;
+    phone_pair_state_.compare_exchange_strong(state, PhonePairState::Storage);
   }
+}
+
+void WebClock::start_server_unpair(bool local_only) {
+  auto state = phone_pair_state();
+  if (state == PhonePairState::Unpaired || state == PhonePairState::UnpairedByServer || state == PhonePairState::UnpairedLocally ||
+      state == PhonePairState::Connecting ||
+      !phone_pair_state_.compare_exchange_strong(state, PhonePairState::Connecting)) return;
+  wifi_ap_record_t ap;
+  if (!sync_worker_ || !storage_ready_) {
+    phone_pair_state_ = PhonePairState::Storage;
+    return;
+  }
+  if (!local_only && (!voice_paired() || esp_wifi_sta_get_ap_info(&ap) != ESP_OK)) {
+    phone_pair_state_ = PhonePairState::Network;
+    return;
+  }
+  unpair_requested_ = local_only ? UnpairRequest::LocalOnly : UnpairRequest::Server;
+  xTaskNotifyGive(sync_worker_);
+}
+
+PhonePairState WebClock::unpair_server_(bool remote, bool local_only) {
+  nvs_handle_t store;
+  if (nvs_open("desk_usb", NVS_READWRITE, &store) != ESP_OK) return PhonePairState::Storage;
+  if (!local_only) {
+    const auto response = request(server_url_ + "/api/v2/device/token/unpair", display_token_, server_ca_, "{}",
+                                  "", HTTP_METHOD_POST, false, true);
+    if (response.status != 200 || parse(response)["status"] != "unpaired") {
+      nvs_close(store);
+      return response.status == 404 ? PhonePairState::Server : PhonePairState::Network;
+    }
+  }
+  publish_(nullptr, false);
+  auto error = nvs_erase_key(store, "phone_attempt");
+  if (error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND) {
+    if (!control_token_.empty() && !control_url_.empty()) {
+      const auto control_profile = json::build_json([&](JsonObject root) {
+        root["url"] = control_url_;
+        root["control"] = control_token_;
+        root["display"] = "";
+        root["local_http"] = control_url_.starts_with("http://");
+      });
+      error = nvs_set_str(store, "profile", control_profile.c_str());
+    } else {
+      error = nvs_erase_key(store, "profile");
+    }
+  }
+  const bool saved = (error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(store) == ESP_OK;
+  nvs_close(store);
+  if (!saved) return PhonePairState::Storage;
+  if (local_only) return PhonePairState::UnpairedLocally;
+  return remote ? PhonePairState::UnpairedByServer : PhonePairState::Unpaired;
+}
+
+void WebClock::handle_unpair_notice_(std::string_view code) {
+  if (code != "device_unpaired") return;
+  auto previous = phone_pair_state();
+  if (previous == PhonePairState::Connecting ||
+      !phone_pair_state_.compare_exchange_strong(previous, PhonePairState::Connecting)) return;
+  const auto result = unpair_server_(true);
+  if (result == PhonePairState::UnpairedByServer) phone_pair_state_ = result;
+  else if (result == PhonePairState::Storage) phone_pair_state_ = PhonePairState::UnpairStorage;
+  else phone_pair_state_ = previous;
 }
 
 void WebClock::phone_pair_entry_(void *arg) {
   auto &clock = *static_cast<WebClock *>(arg);
   const auto result = clock.pair_phone_(clock.phone_pairing_);
   clock.phone_pairing_ = {};
-  clock.phone_pair_state_ = result;
+  auto expected = PhonePairState::Connecting;
+  clock.phone_pair_state_.compare_exchange_strong(expected, result);
   vTaskDelete(nullptr);
 }
 
@@ -724,6 +790,7 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
   lease.received = millis();
   if (response.status == 401 || response.status == 403 || response.status == 404 || response.status == 409) {
     publish_(nullptr, false);
+    if (response.status == 403) handle_unpair_notice_(parse(response)["code"] | "");
     reported = false;
     return false;
   }
@@ -776,6 +843,7 @@ void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool
     publish_(nullptr, false);
     pending_sync.clear();
     named = false;
+    if (response.status == 403) handle_unpair_notice_(parse(response)["code"] | "");
   }
   if (response.status != 200) return;
   named = true;
@@ -870,18 +938,32 @@ void WebClock::sync_task_() {
   std::string pending_sync;
 #endif
   while (true) {
-    wifi_ap_record_t ap;
-    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || !storage_ready_) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
 #ifdef USE_WEBCLOCK_DESK
-    if (has_phone_alarms()) {
-      const bool synced = sync_phone_alarms_(phone_reported);
+    if (phone_pair_state() == PhonePairState::Unpaired || phone_pair_state() == PhonePairState::UnpairedByServer ||
+        phone_pair_state() == PhonePairState::UnpairedLocally) {
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
+    }
+    const auto unpair = unpair_requested_.exchange(UnpairRequest::None);
+    if (unpair != UnpairRequest::None) {
+      phone_pair_state_ = unpair_server_(false, unpair == UnpairRequest::LocalOnly);
+      continue;
+    }
+#endif
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || !storage_ready_) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)); continue; }
+#ifdef USE_WEBCLOCK_DESK
+    if (voice_paired()) {
+      const bool synced = has_phone_alarms() && sync_phone_alarms_(phone_reported);
+      if (phone_pair_state() == PhonePairState::UnpairedByServer) continue;
       if (millis() - last_status >= 60000 || (synced && !pending_sync.empty())) {
         report_phone_status_(pending_sync, synced, phone_named);
         last_status = millis();
       }
+      if (phone_pair_state() == PhonePairState::UnpairedByServer) continue;
     }
     sync_desk_();
-    if (!subscribe_legacy_schedules(usb_desk_only_, !display_token_.empty())) { vTaskDelay(pdMS_TO_TICKS(30000)); continue; }
+    if (!subscribe_legacy_schedules(usb_desk_only_, !display_token_.empty())) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(30000)); continue; }
 #endif
     bool ok = false, denied = false, synced = false;
     if (!registered) {
@@ -973,7 +1055,7 @@ void WebClock::sync_task_() {
 #ifdef USE_WEBCLOCK_DESK
     delay_ms = std::min(delay_ms, uint32_t(30000));
 #endif
-    vTaskDelay(pdMS_TO_TICKS(delay_ms + (esp_random() % 1000)));
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(delay_ms + (esp_random() % 1000)));
   }
 }
 

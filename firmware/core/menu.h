@@ -37,7 +37,8 @@ struct DisplayPrefs {
 
 struct Menu {
   enum Item {
-    Time, Alarm, Usb, Display, AlarmDuration, PhonePair, StatusBar, Connection, PageVisibility, LanguageSelection, Count
+    Time, Alarm, Usb, Display, AlarmDuration, PhonePair, UnpairServer, StatusBar, Connection, PageVisibility,
+    LanguageSelection, Count
   };
   enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
   // Page values are also the bit positions in the saved visibility mask.
@@ -56,6 +57,7 @@ struct Menu {
   Option option = UiLanguage;
   Page page = Clock;
   bool pages_enabled = false;
+  bool server_paired = false;
   bool (*tool_key)(Key) = nullptr;
   Screen preferences_parent = List;
   static constexpr Item rlcd_items[] = {StatusBar, PageVisibility, LanguageSelection, Connection};
@@ -91,7 +93,7 @@ struct Menu {
   int row_count() const {
     if (screen == ClockList || screen == CalendarPreferences) return 2;
     if (preferences()) return pages_enabled ? int(sizeof(rlcd_options) / sizeof(*rlcd_options)) : int(Battery);
-    return pages_enabled ? int(sizeof(rlcd_items) / sizeof(*rlcd_items)) : int(PhonePair) + 1;
+    return pages_enabled ? int(sizeof(rlcd_items) / sizeof(*rlcd_items)) : int(server_paired ? UnpairServer : PhonePair) + 1;
   }
   Item list_item(int row) const {
     if (screen == ClockList) return row ? Display : Time;
@@ -125,10 +127,11 @@ struct Menu {
   void close() { screen = Home; }
 
   std::string row_label(int row, const DisplayPrefs &p, Language language) const {
-    static constexpr Text items[] = {Text::SetTime, Text::DailyAlarm, Text::UsbPair, Text::Display, Text::AlarmDuration, Text::PhonePair};
+    static constexpr Text items[] = {Text::SetTime, Text::DailyAlarm, Text::UsbPair, Text::Display,
+                                     Text::AlarmDuration, Text::PhonePair, Text::UnpairServer};
     if (!preferences()) {
       const auto entry = list_item(row);
-      return entry <= PhonePair ? translate(language, items[entry]) : "";
+      return entry <= UnpairServer ? translate(language, items[entry]) : "";
     }
     row = preference(row);
     static constexpr Text options[] = {Text::Language, Text::Time, Text::Date, Text::AlarmStatus,

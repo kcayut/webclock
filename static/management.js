@@ -80,7 +80,8 @@
     }
     var panels = document.querySelectorAll('[data-management-panel]');
     var links = document.querySelectorAll('[data-management-link]');
-    var aliases = {'calendar-title': 'calendar', 'calendar-list': 'calendar', 'notes-title': 'calendar', 'devices-title': 'devices'};
+    var aliases = {'calendar-title': 'calendar', 'calendar-list': 'calendar', 'notes-title': 'calendar',
+        'devices-title': 'devices', 'device-add': 'devices', 'device-groups': 'devices', 'device-history': 'devices'};
     var initial = document.body.getAttribute('data-initial-panel');
     var themeToggle = document.getElementById('management-theme-toggle');
     if (themeToggle) {
@@ -147,6 +148,17 @@
     function showPanel(scroll) {
         var hash = window.location.hash.slice(1);
         if (hash === 'management-main') return;
+        if (hash.indexOf('devices/') === 0) hash = 'devices';
+        var deviceSections = {'devices': 'devices', 'devices-title': 'devices', 'device-add': 'add',
+            'device-groups': 'groups', 'device-history': 'history'};
+        if (Object.prototype.hasOwnProperty.call(deviceSections, hash)) {
+            var deviceSection = deviceSections[hash];
+            activateTab('devices', deviceSection);
+            document.querySelectorAll('[data-device-section]').forEach(function (link) {
+                if (link.getAttribute('data-device-section') === deviceSection) link.setAttribute('aria-current', 'page');
+                else link.removeAttribute('aria-current');
+            });
+        }
         if (hash === 'calendar-list') activateTab('calendar', 'list');
         var selected = aliases[hash] || hash || initial;
         var found = false;

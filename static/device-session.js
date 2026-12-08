@@ -5,6 +5,7 @@
     var source = '', mode = 'unknown', identity = null, group = null, pending = null, phase = 'unknown';
     var generation = 0, sequence = 0, handled = {}, listeners = [], joining = 0, enrolling = false;
     var resources = {}, bound = false, checked = false, checking = false, lastIdentityCheck = 0, identityWaiters = [];
+    var unpairAck = null;
     var applied = {display: 0, alarms: 0}, revisions = {}, commands = [], reporting = false, lastReport = 0;
     var MAX_LEASE = 300000;
     function wall() { return new Date().getTime(); }
@@ -39,7 +40,7 @@
         generation += 1;
         checking = false; identityWaiters = [];
         handled = {}; resources = {}; commands = []; revisions = {}; applied = {display: 0, alarms: 0};
-        reporting = false;
+        reporting = false; unpairAck = null;
         if (forget) { identity = null; group = null; pending = null; }
         notify(reason || 'clear');
     }
@@ -125,7 +126,19 @@
     function unauthorized(error) {
         if (error && (error.status === 401 || error.status === 403)) {
             if (error.code === 'csrf_failed') { phase = 'unknown'; checked = false; clear('authorization-check', true); checkIdentity(); return true; }
-            markBound(); phase = 'revoked'; checked = true; clear('revoked', true);
+            if (error.code === 'device_unpaired') {
+                if (phase !== 'unpaired') {
+                    markBound(); phase = 'unpaired'; checked = true; clear('unpaired-by-server', true);
+                }
+                if (unpairAck === null) {
+                    unpairAck = 'pending';
+                    post('/api/v2/device/unpair/ack', {}, 'unpair-ack', function (failure, result) {
+                        unpairAck = !failure && result && result.status === 'unpaired' ? 'confirmed' : null;
+                    });
+                }
+            } else if (phase !== 'unpaired' || error.status !== 401) {
+                markBound(); phase = 'revoked'; checked = true; clear('revoked', true);
+            }
             return true;
         }
         return false;

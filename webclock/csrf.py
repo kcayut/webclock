@@ -63,7 +63,7 @@ def register_csrf(app):
                 and getattr(g, 'device_bearer_authenticated', False)):
             return None
         if (request.endpoint in {'managed_device.token_prepare', 'managed_device.token_join',
-                                 'managed_device.token_leave'}
+                                 'managed_device.token_leave', 'managed_device.token_unpair'}
                 and getattr(g, 'device_native_request', False)):
             return None
         expected = session.get('csrf_token')

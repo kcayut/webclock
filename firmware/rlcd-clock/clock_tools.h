@@ -184,8 +184,8 @@ struct Tools {
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
   enum ConnectionRow { WifiEntry, PairingEntry, DownloadEntry, ConnectionRowCount };
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
-  enum PairingRow { UsbEntry, PhoneEntry, PairingRowCount };
-  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, PairUsb, PairPhone };
+  enum PairingRow { UsbEntry, PhoneEntry, UnpairEntry, PairingRowCount };
+  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, PairUsb, PairPhone, Unpair };
   Screen screen = Closed;
   Menu::Page page = Menu::World;
   Menu::Page visibility_page = Menu::Clock;
@@ -259,7 +259,7 @@ struct Tools {
   bool link_screen() const {
     return screen == Connection || screen == Wifi || screen == Pairing || screen == GetServer;
   }
-  LinkAction link_key(Menu::Key key) {
+  LinkAction link_key(Menu::Key key, bool paired = false) {
     if (key == Menu::Back) {
       if (screen == Connection) screen = Closed;
       else {
@@ -269,7 +269,7 @@ struct Tools {
     } else if (screen != GetServer) {
       if (key == Menu::Select) {
         const int rows = screen == Connection ? int(ConnectionRowCount) :
-                         screen == Wifi ? int(WifiRowCount) : int(PairingRowCount);
+                         screen == Wifi ? int(WifiRowCount) : paired ? int(PairingRowCount) : int(UnpairEntry);
         row = (row + 1) % rows;
       } else if (screen == Connection) {
         static constexpr Screen entries[] = {Wifi, Pairing, GetServer};
@@ -279,7 +279,9 @@ struct Tools {
         constexpr LinkAction actions[] = {LinkAction::DisconnectWifi, LinkAction::ReconnectWifi, LinkAction::SetupWifi};
         return actions[row];
       } else {
-        return row == UsbEntry ? LinkAction::PairUsb : LinkAction::PairPhone;
+        if (row == UsbEntry) return LinkAction::PairUsb;
+        if (row == PhoneEntry) return LinkAction::PairPhone;
+        if (paired && row == UnpairEntry) return LinkAction::Unpair;
       }
     }
     return LinkAction::None;

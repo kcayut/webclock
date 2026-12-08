@@ -30,9 +30,14 @@ inline const char *title(deskclock::Language lang) {
   return deskclock::translate(lang, deskclock::Text::PhonePair);
 }
 
+inline const char *unpair_title(deskclock::Language lang) {
+  return deskclock::translate(lang, deskclock::Text::UnpairServer);
+}
+
 class Portal {
  public:
-  enum Stage { Closed, Waiting, Closing, Review, Connecting, Result, WifiApply, WifiConnecting, WifiResult };
+  enum Stage { Closed, Waiting, Closing, Review, UnpairConfirm, UnpairLocalConfirm, Connecting, Result,
+               WifiApply, WifiConnecting, WifiResult };
   static constexpr char ssid[] = "WebClock-Pair";
   static constexpr char host[] = "192.168.4.1";
   Stage stage = Closed;
@@ -41,6 +46,13 @@ class Portal {
 
   bool active() const { return stage != Closed; }
   bool setting_wifi() const { return wifi_ != nullptr; }
+  const char *heading(deskclock::Language lang) const {
+    if (unpair_) return unpair_title(lang);
+    return usb_ ? deskclock::translate(lang, deskclock::Text::UsbPair) : title(lang);
+  }
+  bool offers_local_unpair() const {
+    return stage == Result && unpair_ && (result == PhonePairState::Network || result == PhonePairState::Server);
+  }
   const char *network_name() const { return setting_wifi() ? "WebClock-Setup" : ssid; }
   void enable_captive() { captive_ = true; }
   static void enable_saved_wifi(esphome::wifi::WiFiComponent &wifi) {
@@ -60,6 +72,7 @@ class Portal {
   void open(bool wifi_connected, deskclock::Language language, uint32_t now) {
     if (active()) return;
     if (wifi_) clear_wifi_();
+    usb_ = unpair_ = false;
     result = PhonePairState::Network;
     stage = Result;
     wifi_required_ = !wifi_connected;
@@ -70,6 +83,7 @@ class Portal {
   void open_wifi(esphome::wifi::WiFiComponent &wifi, bool &enabled, deskclock::Language language, uint32_t now) {
     if (active()) return;
     if (wifi_) clear_wifi_();
+    usb_ = unpair_ = false;
     wifi_ = &wifi;
     wifi_enabled_ = &enabled;
     wifi_required_ = false;
@@ -180,12 +194,22 @@ class Portal {
  public:
   bool review_usb(std::string_view payload, uint32_t now) {
     if (active() || !decode_pairing_(payload, pairing_)) return false;
+    usb_ = true;
+    unpair_ = false;
     deadline_ = now + 300000;
     review_offset_ = 0;
     wifi_required_ = false;
     result = PhonePairState::Idle;
     stage = Review;
     return true;
+  }
+
+  void open_unpair() {
+    if (active()) return;
+    if (wifi_) clear_wifi_();
+    usb_ = false;
+    unpair_ = true;
+    stage = UnpairConfirm;
   }
 
   const char *usb_result() const {
@@ -207,14 +231,19 @@ class Portal {
       clock.start_phone_pairing(std::move(pairing_));
       pairing_ = {};
       stage = Connecting;
-    } else if (stage == WifiResult || (stage == Result && result != PhonePairState::Saved)) close();
+    } else if (stage == UnpairConfirm || stage == UnpairLocalConfirm) {
+      clock.start_server_unpair(stage == UnpairLocalConfirm);
+      stage = Connecting;
+    } else if (offers_local_unpair()) {
+      stage = UnpairLocalConfirm;
+    } else if (stage == WifiResult || (stage == Result && !restart_pending())) close();
     else return false;
     return true;
   }
 
   void close() {
     if (stage == Closing) { after_close_ = Closed; pairing_ = {}; return; }
-    if (stage == Connecting || (stage == Result && result == PhonePairState::Saved)) return;
+    if (stage == Connecting || (stage == Result && restart_pending())) return;
     if (stage == Waiting) {
       auto open = Submission::Open;
       if (!submission_.compare_exchange_strong(open, Submission::Closed) && open == Submission::Sending) {
@@ -230,6 +259,22 @@ class Portal {
   bool tick(WebClock &clock, uint32_t now) {
     if (stage == Closed && wifi_) {
       clear_wifi_();
+      return true;
+    }
+    const auto state = clock.phone_pair_state();
+    if ((stage == Closed || (unpair_ && (stage != Result || result != state))) &&
+        state == PhonePairState::UnpairedByServer) {
+      if (stage == Closed) open_unpair();
+      result = state;
+      stage = Result;
+      deadline_ = now + 3600;
+      return true;
+    }
+    if (stage == Closed && state == PhonePairState::UnpairStorage && !remote_storage_alert_) {
+      open_unpair();
+      result = state;
+      stage = Result;
+      remote_storage_alert_ = true;
       return true;
     }
     if (stage == Review && int32_t(now - deadline_) >= 0) {
@@ -299,17 +344,18 @@ class Portal {
       stage = WifiResult;
       return true;
     }
-    if (stage == Connecting && clock.phone_pair_state() != PhonePairState::Connecting) {
-      result = clock.phone_pair_state();
+    if (stage == Connecting && state != PhonePairState::Connecting) {
+      result = state;
+      if (result == PhonePairState::UnpairedByServer) unpair_ = true;
       stage = Result;
-      deadline_ = now + 1800;
+      deadline_ = now + (unpair_ ? 3600 : 1800);
       return true;
     }
     return false;
   }
 
   bool restart_due(uint32_t now) const {
-    return stage == Result && result == PhonePairState::Saved && int32_t(now - deadline_) >= 0;
+    return stage == Result && restart_pending() && int32_t(now - deadline_) >= 0;
   }
 
   const char *status(deskclock::Language lang) const {
@@ -319,6 +365,23 @@ class Portal {
       return result == PhonePairState::Saved
           ? text(lang, "Wi-Fi connected", "Wi-Fi 已連線", "Wi-Fi 接続済み")
           : text(lang, "Could not connect. Try again.", "無法連線 請重試", "接続できません。再試行してください");
+    if (unpair_) {
+      if (stage == UnpairConfirm) return text(lang, "Unpair this Server?", "確定解除配對？", "ペアリングを解除しますか？");
+      if (stage == UnpairLocalConfirm)
+        return text(lang, "Clear this device only?", "刪除本機配對？", "端末だけ解除しますか？");
+      if (stage == Connecting) return text(lang, "Contacting Server…", "正在連接伺服器…", "サーバーに接続中…");
+      if (result == PhonePairState::UnpairedByServer)
+        return text(lang, "Server unpaired this device", "伺服器已解除配對", "サーバーがペアリングを解除");
+      if (result == PhonePairState::Unpaired)
+        return text(lang, "Unpaired. Restarting…", "已解除配對 正在重啟", "解除完了、再起動中");
+      if (result == PhonePairState::UnpairedLocally)
+        return text(lang, "Device pairing cleared", "已刪除本機配對", "端末のペアリングを解除");
+      if (result == PhonePairState::Storage || result == PhonePairState::UnpairStorage)
+        return text(lang, "Could not save. Try again.", "無法儲存 請重試", "保存できません。再試行してください");
+      if (result == PhonePairState::Server)
+        return text(lang, "Update WebClock Server", "請更新 WebClock Server", "WebClock サーバーを更新");
+      return text(lang, "Server did not confirm", "伺服器未確認解除", "サーバーの解除は未確認");
+    }
     if (stage == Waiting) return text(lang, "Join this Wi-Fi on your phone", "手機加入此 Wi-Fi", "スマホをこの Wi-Fi に接続");
     if (stage == Review) return text(lang, "Check your WebClock Server", "確認 WebClock 伺服器", "WebClock サーバーを確認");
     if (stage == Closing) return text(lang, "Closing setup Wi-Fi", "正在關閉配對熱點", "設定用 Wi-Fi を終了中");
@@ -335,6 +398,11 @@ class Portal {
   }
 
  private:
+  bool usb_{false}, unpair_{false}, remote_storage_alert_{false};
+  bool restart_pending() const {
+    return result == PhonePairState::Saved || result == PhonePairState::Unpaired ||
+           result == PhonePairState::UnpairedByServer || result == PhonePairState::UnpairedLocally;
+  }
   struct Message {
     char url[321], group[33], code[7], ssid[33], psk[65];
     char ca[esphome::webclock::max_pairing_ca + 1];

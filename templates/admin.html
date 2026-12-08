@@ -96,11 +96,14 @@
     {% macro target_fields(values, suffix) %}
         {% set targets = values.get('targets', {}) %}
         {% set selected_groups = values.getlist('target_group_ids') if values.getlist is defined else targets.get('group_ids', []) %}
-        {% set selected_devices = values.getlist('target_device_ids') if values.getlist is defined else targets.get('device_ids', []) %}
+        {% set direct_devices = values.getlist('target_device_ids') if values.getlist is defined else targets.get('device_ids', []) %}
+        {% set selected_devices = direct_devices + (target_devices|selectattr('group_id', 'in', selected_groups)|map(attribute='id')|list) %}
+        {% set explicit = values.get('targets_explicit') == '1' if values.getlist is defined else ('targets' in values) %}
         <div class="note-targets" data-note-targets>
             <input type="hidden" name="targets_present" value="1">
+            <input type="hidden" name="targets_explicit" value="{{ '1' if explicit else '0' }}">
             <p class="help" data-i18n="note_targets_hint">{{ translations[language].note_targets_hint }}</p>
-            {% if suffix == 'add' %}<p class="help" data-i18n="note_targets_online_default">{{ translations[language].note_targets_online_default }}</p>{% endif %}
+            {% if suffix == 'add' and (target_groups or target_devices) %}<p class="help" data-i18n="note_targets_all_default">{{ translations[language].note_targets_all_default }}</p>{% endif %}
             {% for key, items, selected_ids, title in [('group_ids', target_groups, selected_groups, 'target_groups'), ('device_ids', target_devices, selected_devices, 'target_devices')] %}
             <fieldset>
                 <legend data-i18n="{{ title }}">{{ translations[language][title] }}</legend>
@@ -110,7 +113,7 @@
                 </div>
                 <div class="target-list">
                     {% for item in items %}
-                    <label class="group-choice"><input type="checkbox" name="target_{{ key }}" value="{{ item.id }}" {% if item.id in selected_ids %}checked{% endif %} data-note-target-option data-target-label="{{ item.name or item.id }}{% if key == 'device_ids' %} · {{ item.group_name or item.group_id }}{% endif %}"><span>{{ item.name or item.id }}{% if key == 'device_ids' %} · {{ item.group_name or item.group_id }}{% endif %}</span></label>
+                    <label class="group-choice"><input type="checkbox" name="target_{{ key }}" value="{{ item.id }}" {% if item.id in selected_ids %}checked{% endif %} data-note-target-option{% if key == 'device_ids' %} data-target-group="{{ item.group_id }}"{% endif %} data-target-label="{{ item.name or item.id }}{% if key == 'device_ids' %} · {{ item.group_name or item.group_id }}{% endif %}"><span>{{ item.name or item.id }}{% if key == 'device_ids' %} · {{ item.group_name or item.group_id }}{% endif %}</span></label>
                     {% endfor %}
                     {% for id in selected_ids if id not in items|map(attribute='id')|list %}
                     <label class="group-choice"><input type="checkbox" name="target_{{ key }}" value="{{ id }}" checked data-target-label="{{ id }}"><span>{{ id }} · <span data-i18n="note_targets_missing">{{ translations[language].note_targets_missing }}</span></span></label>
@@ -123,8 +126,8 @@
                 <span class="field-label" data-i18n="note_targets">{{ translations[language].note_targets }}</span>
                 <p class="help" data-target-preview role="status" aria-live="polite"></p>
                 <label class="group-choice" data-confirm-no-targets {% if selected_groups or selected_devices %}hidden{% endif %}>
-                    <input type="checkbox" name="confirm_no_targets" value="1" {% if selected_groups or selected_devices %}disabled{% else %}required{% endif %} {% if values.get('confirm_no_targets') or (suffix != 'add' and not targets and values.getlist is not defined) %}checked{% endif %}>
-                    <span data-i18n="note_confirm_no_targets">{{ translations[language].note_confirm_no_targets }}</span>
+                    <input type="checkbox" name="confirm_no_targets" value="1" {% if selected_groups or selected_devices %}disabled{% else %}required{% endif %} {% if values.get('confirm_no_targets') or (suffix != 'add' and not selected_groups and not selected_devices and values.getlist is not defined) %}checked{% endif %}>
+                    <span data-i18n="{{ 'note_confirm_no_recipients' if explicit else 'note_confirm_no_targets' }}">{{ translations[language]['note_confirm_no_recipients' if explicit else 'note_confirm_no_targets'] }}</span>
                 </label>
             </div>
         </div>
@@ -761,7 +764,7 @@
             if (!form) return;
             form.querySelectorAll('input').forEach(function (input) {
                 if (input.type === 'hidden' && !input.hasAttribute('data-clock-time-type')) return;
-                if (input.type === 'checkbox' || input.type === 'radio') input.checked = false;
+                if (input.type === 'checkbox' || input.type === 'radio') input.checked = input.hasAttribute('data-note-target-option');
                 else input.value = '';
             });
             form.querySelectorAll('textarea').forEach(function (field) { field.value = ''; });
@@ -786,12 +789,17 @@
             var groups = selected('target_group_ids'), devices = selected('target_device_ids'), lines = [];
             if (groups.length) lines.push(t('target_groups') + ': ' + groups.join(' · '));
             if (devices.length) lines.push(t('target_devices') + ': ' + devices.join(' · '));
-            preview.textContent = lines.length ? lines.join('\n') : t('note_targets_none');
+            var explicit = container.querySelector('[name="targets_explicit"]').value === '1';
+            preview.textContent = lines.length ? lines.join('\n') : t(explicit ? 'note_targets_none_selected' : 'note_targets_none');
             var confirmation = container.querySelector('[data-confirm-no-targets]');
             var checkbox = confirmation.querySelector('input');
             confirmation.hidden = checkbox.disabled = lines.length > 0;
             checkbox.required = !checkbox.disabled;
             if (checkbox.disabled) checkbox.checked = false;
+            var caption = confirmation.querySelector('span');
+            var key = explicit ? 'note_confirm_no_recipients' : 'note_confirm_no_targets';
+            caption.setAttribute('data-i18n', key);
+            caption.textContent = t(key);
         }
 
         function updateTargetPreviews() {
@@ -1102,13 +1110,32 @@
         }
 
         document.querySelectorAll('[data-note-targets]').forEach(function (container) {
-            container.addEventListener('change', function () { updateTargetPreview(container); });
+            var groups = Array.from(container.querySelectorAll('[name="target_group_ids"]'));
+            var devices = Array.from(container.querySelectorAll('[name="target_device_ids"]'));
+            function selectTarget(input) {
+                container.querySelector('[name="targets_explicit"]').value = '1';
+                if (input.name === 'target_group_ids') {
+                    devices.filter(function (device) { return device.getAttribute('data-target-group') === input.value; })
+                        .forEach(function (device) { device.checked = input.checked; });
+                } else if (!input.checked) {
+                    var group = groups.find(function (choice) { return choice.value === input.getAttribute('data-target-group'); });
+                    if (group) group.checked = false;
+                }
+            }
+            container.addEventListener('change', function (event) {
+                if (groups.includes(event.target) || devices.includes(event.target)) selectTarget(event.target);
+                updateTargetPreview(container);
+            });
             container.addEventListener('click', function (event) {
                 var button = event.target.closest('[data-note-target-bulk]');
                 if (!button) return;
                 var all = button.getAttribute('data-note-target-bulk') === 'all';
                 button.closest('fieldset').querySelectorAll('input[type="checkbox"]').forEach(function (input) {
-                    input.checked = all && input.hasAttribute('data-note-target-option');
+                    var checked = all && input.hasAttribute('data-note-target-option');
+                    if (input.checked !== checked) {
+                        input.checked = checked;
+                        selectTarget(input);
+                    }
                 });
                 updateTargetPreview(container);
             });

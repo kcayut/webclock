@@ -146,7 +146,10 @@
         }
     }
     session.subscribe(function (event) {
-        if (event.type === 'source' || event.type === 'authorization-check' || (event.type === 'revoked' && !busy) || (event.type === 'identity' && event.state.phase === 'unknown')) {
+        if (event.type === 'unpaired-by-server') {
+            epoch += 1; attempt = null; busy = false; input.value = ''; opened = true;
+            show('join_unpaired_by_server');
+        } else if (event.type === 'source' || event.type === 'authorization-check' || (event.type === 'revoked' && !busy) || (event.type === 'identity' && event.state.phase === 'unknown')) {
             epoch += 1; attempt = null; busy = false; input.value = ''; show('join_conflict');
         } else {
             if (event.state.identity && !busy) { attempt = null; input.value = ''; statusKey = 'join_connected'; }

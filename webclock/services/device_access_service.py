@@ -811,13 +811,62 @@ class DeviceAccessService:
                          and hmac.compare_digest(row['credential_digest'], digest)), None)
         return None
 
+    @property
+    def unpaired_path(self):
+        return self.path.with_name('unpaired-devices.json')
+
+    def _load_unpaired(self, state):
+        try:
+            history = load_json(self.unpaired_path, {})
+            fields = {'id', 'owner_id', 'record', 'acknowledged', 'credential_digest'}
+            if not isinstance(history, dict):
+                raise ValueError()
+            digests = set()
+            for device_id, row in history.items():
+                if (not isinstance(row, dict) or set(row) != fields or row['id'] != device_id
+                        or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', device_id)
+                        or not isinstance(row['owner_id'], str) or not 1 <= len(row['owner_id']) <= 128
+                        or type(row['acknowledged']) is not bool):
+                    raise ValueError()
+                record = row['record']
+                if record is not None:
+                    if (not isinstance(record, dict) or set(record) != {'name', 'group_name', 'source', 'at'}
+                            or record['source'] not in ('server', 'device')):
+                        raise ValueError()
+                    _name(record['name'])
+                    _name(record['group_name'])
+                    _epoch(record['at'])
+                digest = row['credential_digest']
+                if digest is not None:
+                    if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest) or digest in digests:
+                        raise ValueError()
+                    digests.add(digest)
+            # The active-state write commits removal. Until then a staged record has no effect.
+            return {key: row for key, row in history.items() if key not in state['devices']}
+        except (ValueError, TypeError, KeyError, OverflowError) as error:
+            raise AccessError('Invalid unpaired device history', 503, 'access_not_ready') from error
+
+    def _unpaired_for_digest(self, state, digest, history=None):
+        if digest is not None:
+            return next((row for row in (self._load_unpaired(state) if history is None else history).values()
+                         if row['credential_digest'] is not None
+                         and hmac.compare_digest(row['credential_digest'], digest)), None)
+        return None
+
+    def _check_unpaired(self, state, digest, owner_id):
+        row = self._unpaired_for_digest(state, digest)
+        if row is not None and row['owner_id'] == owner_id:
+            raise AccessError('The device was unpaired', 403, 'device_unpaired')
+
     def authenticate(self, token, owner_id):
         """Validate the current owner, credential and assignment before any response/304."""
         with storage_lock:
             self._owner(owner_id)
             state = self._load()
-            row = self._device_for_digest(state, self._credential_digest(token))
+            digest = self._credential_digest(token)
+            row = self._device_for_digest(state, digest)
             if row is None:
+                self._check_unpaired(state, digest, owner_id)
                 raise AccessError('A device credential is required', 401, 'device_authentication_required')
             return self._active_identity(state, row, owner_id)
 
@@ -833,6 +882,7 @@ class DeviceAccessService:
                 return {'status': 'active', 'identity': identity,
                         'group': {'id': group['id'], 'name': group['name']}}
             if digest is not None:
+                self._check_unpaired(state, digest, owner_id)
                 for attempt in state['attempts'].values():
                     if hmac.compare_digest(attempt['credential_digest'], digest):
                         if attempt['device_id'] is not None:
@@ -932,6 +982,72 @@ class DeviceAccessService:
             self._owned_device(state, owner_id, device_id)
             self._remove_device(state, device_id)
 
+    def _record_unpair(self, state, row, source):
+        device_id = row['id']
+        observed = next((item for item in DeviceService(self.path.with_name('devices.json')).list()
+                         if item['id'] == device_id), {})
+        history = self._load_unpaired(state)
+        record = dict(name=observed.get('name') or device_id, group_name=state['groups'][row['group_id']]['name'],
+                      at=_stamp(self.clock()), source=source)
+        history[device_id] = dict(id=device_id, owner_id=row['owner_id'], record=record, acknowledged=source == 'device',
+                                  credential_digest=row['credential_digest'])
+        save_json(self.unpaired_path, history)
+        self._remove_device(state, device_id)
+
+    def unpair(self, owner_id, device_id):
+        with storage_lock:
+            state = self._load()
+            self._owner(owner_id)
+            previous = self._load_unpaired(state).get(device_id)
+            if previous is not None and previous['owner_id'] == owner_id:
+                return
+            self._record_unpair(state, self._owned_device(state, owner_id, device_id), 'server')
+
+    def authorize_unpair_ack(self, token, owner_id):
+        with storage_lock:
+            previous = self._unpaired_for_digest(self._load(), self._credential_digest(token))
+            if previous is None or previous['owner_id'] != owner_id:
+                raise AccessError('A previously unpaired device credential is required', 401, 'device_authentication_required')
+
+    def unpair_token(self, token, owner_id, *, acknowledge_only=False):
+        with storage_lock:
+            state = self._load()
+            self._owner(owner_id)
+            history = self._load_unpaired(state)
+            previous = self._unpaired_for_digest(state, self._credential_digest(token), history)
+            if previous is not None and previous['owner_id'] == owner_id:
+                if not previous['acknowledged']:
+                    previous['acknowledged'] = True
+                    save_json(self.unpaired_path, history)
+                return
+            if acknowledge_only:
+                raise AccessError('A previously unpaired device credential is required', 401, 'device_authentication_required')
+            self._record_unpair(state, self._leave_device(state, token, owner_id), 'device')
+
+    def list_unpaired(self, owner_id):
+        with storage_lock:
+            self._owner(owner_id)
+            history = self._load_unpaired(self._load())
+            rows = [dict(row['record'], id=row['id'], acknowledged=row['acknowledged'],
+                         notification_available=row['credential_digest'] is not None)
+                    for row in history.values() if row['record'] is not None and row['owner_id'] == owner_id]
+            return sorted(rows, key=lambda row: row['at'], reverse=True)
+
+    def delete_unpaired_record(self, owner_id, device_id):
+        with storage_lock:
+            self._owner(owner_id)
+            _identifier(device_id)
+            history = self._load_unpaired(self._load())
+            row = history.get(device_id)
+            if row is None or row['owner_id'] != owner_id or row['record'] is None:
+                raise AccessError('Unpaired device record not found', 404, 'not_found')
+            if row['credential_digest'] is None:
+                del history[device_id]
+            else:
+                # Remove the visible record without discarding a reconnecting device's terminal authorization response.
+                row['record'] = None
+            save_json(self.unpaired_path, history)
+
     def device_ids(self):
         """Internal snapshot for pruning observations; includes every owner."""
         with storage_lock:
@@ -948,8 +1064,9 @@ class DeviceAccessService:
                            content_settings=self._device_content(state, row))
                       for row in state['devices'].values() if row['owner_id'] == owner_id]
             if include_legacy:
+                history = self._load_unpaired(state)
                 result.extend(dict(row, can_revoke=False, reported=True) for key, row in observed.items()
-                              if key not in state['devices'])
+                              if key not in state['devices'] and key not in history)
             return result
 
     def prepare(self, owner_id, source, token=None):
@@ -982,6 +1099,7 @@ class DeviceAccessService:
                 new_token = secrets.token_urlsafe(32)
                 new_digest = self._credential_digest(new_token)
                 if (self._device_for_digest(state, new_digest) is None
+                        and self._unpaired_for_digest(state, new_digest) is None
                         and not any(row['credential_digest'] == new_digest for row in state['attempts'].values())):
                     break
             else:
@@ -1025,7 +1143,7 @@ class DeviceAccessService:
             if invitation['owner_id'] != owner_id:
                 raise AccessError('Invalid or unavailable invitation', 400, 'invalid_invitation')
             observed = DeviceService(self.path.with_name('devices.json')).ids()
-            device_id = self._new_id(set(state['devices']) | set(state['groups']) | observed)
+            device_id = self._new_id(set(state['devices']) | set(state['groups']) | set(self._load_unpaired(state)) | observed)
             row = dict(id=device_id, owner_id=owner_id, group_id=invitation['group_id'], enabled=True,
                        status='active', credential_digest=digest, credential_generation=1,
                        created_at=_stamp(self.clock()), assignment_revision=1, rejoin_required=False)

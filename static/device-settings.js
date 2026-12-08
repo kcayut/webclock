@@ -48,9 +48,9 @@
             const state = {id: device.id, info: device.display_settings, base: device.display_settings.revision,
                 overrides: normalizedOverrides(copy(device.display_settings.display_overrides)), dirty: false, busy: false,
                 sequence: 0, message: '', error: false, controls: [], policies: new Map()};
-            state.root = node('details', 'device-display-settings group-section');
+            state.root = node('section', 'panel device-display-settings');
             state.root.setAttribute('data-device-settings', device.id);
-            state.summary = node('summary'); state.hint = node('p', 'help'); state.form = node('form');
+            state.summary = node('h2'); state.hint = node('p', 'help'); state.form = node('form');
             state.root.append(state.summary, state.hint, state.form);
             function policy(key, parent, labelKey) {
                 const select = node('select'); select.id = 'device-' + device.id + '-' + key + '-policy';
@@ -132,6 +132,7 @@
                 const value = normalizedValue(path, at(custom ? state.overrides : state.info.inherited_settings, path));
                 if (input.value !== String(value)) input.value = String(value);
                 input.disabled = !custom;
+                input.hidden = !custom;
                 current.textContent = text('device_display_current', {
                     value: valueText(field, normalizedValue(path, at(state.info.effective_settings, path))),
                     source: t('device_display_source_' + state.info.sources[path])

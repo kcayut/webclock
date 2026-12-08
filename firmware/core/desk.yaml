@@ -15,7 +15,9 @@ esphome:
   on_boot:
     - priority: 650
       then:
-        - lambda: deskusb::restore(id(service_clock));
+        - lambda: |-
+            deskusb::restore(id(service_clock));
+            deskclock::menu.server_paired = id(service_clock).voice_paired();
     - priority: -100
       then:
         - lambda: |-
@@ -255,6 +257,9 @@ script:
                 break;
               case deskclock::Menu::PhonePair:
                 id(begin_phone_pairing).execute();
+                break;
+              case deskclock::Menu::UnpairServer:
+                deskphone::portal.open_unpair();
                 break;
               case deskclock::Menu::Display:
                 deskclock::menu.open_preferences();

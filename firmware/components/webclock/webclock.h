@@ -14,6 +14,7 @@
 #include "esphome/components/display/display.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/task.h>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -44,6 +45,7 @@ class WebClock : public Component {
   void set_usb_desk_profile(const std::string &url, const std::string &control, const std::string &display,
                             const std::string &control_url, const std::string &ca);
   void start_phone_pairing(PhonePairing pairing);
+  void start_server_unpair(bool local_only = false);
   PhonePairState phone_pair_state() const { return phone_pair_state_.load(); }
   bool desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, DeskRingOverride &ring_override);
   bool save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit kind);
@@ -77,7 +79,11 @@ class WebClock : public Component {
   const std::string &control_server_() const { return control_url_.empty() ? server_url_ : control_url_; }
   static void phone_pair_entry_(void *arg);
   PhonePairState pair_phone_(const PhonePairing &pairing);
+  PhonePairState unpair_server_(bool remote, bool local_only = false);
+  void handle_unpair_notice_(std::string_view code);
   std::atomic<PhonePairState> phone_pair_state_{PhonePairState::Idle};
+  enum class UnpairRequest { None, Server, LocalOnly };
+  std::atomic<UnpairRequest> unpair_requested_{UnpairRequest::None};
   PhonePairing phone_pairing_;
   struct TickerUpdate {
     DeskTicker *content;
@@ -103,6 +109,7 @@ class WebClock : public Component {
   // Network/JSON work stays on a worker; only the ESPHome loop touches output/display.
   struct Update { Snapshot *snapshot; bool authorized; AlarmLease lease; };
   static void task_entry_(void *arg);
+  TaskHandle_t sync_worker_{nullptr};
   void sync_task_();
   bool publish_(const Snapshot *snapshot, bool authorized, AlarmLease lease = {});
   bool record_fire_(int64_t stamp);

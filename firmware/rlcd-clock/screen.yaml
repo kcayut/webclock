@@ -360,7 +360,7 @@
   }
   if (deskphone::portal.active()) {
     const auto &portal = deskphone::portal;
-    header(portal.setting_wifi() ? language("Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定") : deskphone::title(lang));
+    header(portal.setting_wifi() ? language("Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定") : portal.heading(lang));
     if (portal.stage == deskphone::Portal::Waiting) {
       it.print(200, 87 + hint_height, id(compact_label), ink, TextAlign::CENTER,
                language("Scan to join Wi-Fi", "用手機掃 QR Code", "QR コードで接続"));
@@ -386,6 +386,14 @@
       return;
     } else {
       body_text(12, 59, portal.status(lang));
+      if (portal.stage == deskphone::Portal::UnpairConfirm)
+        body_text(12, 279, language("BOOT: Confirm unpair", "BOOT 確認解除", "BOOT 解除を確定"));
+      if (portal.offers_local_unpair())
+        body_text(12, 279, language("BOOT: Clear this device", "BOOT 刪除本機配對", "BOOT 端末だけ解除"));
+      if (portal.stage == deskphone::Portal::UnpairLocalConfirm) {
+        body_text(12, 107, language("Server record may remain", "伺服器的配對狀態未確認", "サーバーの解除は未確認"));
+        body_text(12, 279, language("BOOT: Confirm local removal", "BOOT 確認刪除", "BOOT 解除を確定"));
+      }
     }
     return;
   }
@@ -517,6 +525,7 @@
     header(pairing_title(), Menu::Settings);
     option(44, tr(Text::UsbPair), tools.row == Tools::UsbEntry);
     option(97, deskphone::title(lang), tools.row == Tools::PhoneEntry);
+    if (id(service_clock).voice_paired()) option(150, deskphone::unpair_title(lang), tools.row == Tools::UnpairEntry);
     return;
   }
   if (tools.screen == Tools::Wifi) {

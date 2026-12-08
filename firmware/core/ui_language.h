@@ -29,7 +29,7 @@ enum class Text {
   Pm, ClimateFormat, Enabled, Disabled, RemoteChanged, Skipped, OpenMenu,
   Alarm, Cancel, Confirm, Time, Date, AlarmStatus, Reminders,
   Calendar, Battery, Environment, Hours24, Hours12, FullDate, ShortDate,
-  Shown, Hidden, AlarmNotSaved, AlarmDuration, SetOnServer, PhonePair, Weekday,
+  Shown, Hidden, AlarmNotSaved, AlarmDuration, SetOnServer, PhonePair, UnpairServer, Weekday,
 };
 
 inline const char *translate(Language language, Text text) {
@@ -45,6 +45,7 @@ inline const char *translate(Language language, Text text) {
     case Text::DailyAlarm: return pick("Daily alarm", "每日鬧鐘", "毎日のアラーム");
     case Text::UsbPair: return pick("USB pairing", "USB 配對", "USB ペアリング");
     case Text::PhonePair: return pick("Phone pairing", "手機配對", "スマホでペアリング");
+    case Text::UnpairServer: return pick("Unpair Server", "解除伺服器配對", "サーバーのペアリング解除");
     case Text::Display: return pick("Display settings", "顯示設定", "表示設定");
     case Text::Language: return pick("Language", "語言", "言語");
     case Text::Menu: return pick("Menu", "選單", "メニュー");

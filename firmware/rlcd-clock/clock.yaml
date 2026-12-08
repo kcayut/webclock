@@ -179,7 +179,7 @@ esphome:
                 return true;
               }
               if (tools.link_screen()) {
-                switch (tools.link_key(key)) {
+                switch (tools.link_key(key, id(service_clock).voice_paired())) {
                   case Tools::LinkAction::DisconnectWifi:
                     id(wifi_enabled) = false;
                     id(desk_wifi).disable();
@@ -194,6 +194,7 @@ esphome:
                   case Tools::LinkAction::SetupWifi: id(begin_wifi_settings).execute(); break;
                   case Tools::LinkAction::PairUsb: id(begin_usb_pairing).execute(); break;
                   case Tools::LinkAction::PairPhone: id(begin_phone_pairing).execute(); break;
+                  case Tools::LinkAction::Unpair: deskphone::portal.open_unpair(); break;
                   case Tools::LinkAction::None: break;
                 }
                 return true;

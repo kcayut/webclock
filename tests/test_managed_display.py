@@ -50,9 +50,9 @@ class ManagedDisplayTest(unittest.TestCase):
     def group(self, name, **extra):
         return self.service().create_group(self.owner, dict(name=name, **extra))
 
-    def device(self, group):
+    def device(self, group, code=None):
         service = self.service()
-        code = service.create_invite(self.owner, group['id'], 5)['code']
+        code = code or service.create_invite(self.owner, group['id'], 5)['code']
         attempt = service.prepare(self.owner, 'test-' + group['id'])
         joined = service.join(self.owner, attempt['token'], attempt['attempt_id'], code, 'test-' + group['id'])
         client = clock.app.test_client()
@@ -116,6 +116,43 @@ class ManagedDisplayTest(unittest.TestCase):
         self.assertIn('X-WebClock-Event-Kinds', typed.vary)
         self.assertEqual(typed.json['events'], [dict(text='device-target', time='', kind='reminder')])
         self.assertNotEqual(legacy.headers['ETag'], typed.headers['ETag'])
+
+    def test_reminder_form_selects_offline_devices_and_keeps_explicit_recipients(self):
+        group = self.group('Desk clocks')
+        other_group = self.group('Other clocks')
+        code = self.service().create_invite(self.owner, group['id'], 5)['code']
+        included, first = self.device(group, code)
+        excluded, second = self.device(group, code)
+        other, third = self.device(other_group)
+        client = clock.app.test_client()
+        base = 'https://localhost'
+        token = client.get('/api/csrf', base_url=base).json['csrf_token']
+        client.post('/login', base_url=base, data={
+            'username': 'owner', 'password': 'a-long-test-password', 'csrf_token': token})
+        token = client.get('/api/csrf', base_url=base).json['csrf_token']
+        page = client.get('/admin', base_url=base).text.split('id="add-note-form"', 1)[1].split('</form>', 1)[0]
+        for key, ids in (('group', [group['id'], other_group['id']]),
+                         ('device', [row['device_id'] for row in (first, second, third)])):
+            for identifier in ids:
+                self.assertIn(f'name="target_{key}_ids" value="{identifier}" checked', page)
+        fields = dict(csrf_token=token, targets_present='1', targets_explicit='1', display_offset_minutes='480')
+        response = client.post('/add', base_url=base, data=dict(
+            fields, note_text='Whole group', target_group_ids=group['id'],
+            target_device_ids=[first['device_id'], second['device_id']]))
+        self.assertEqual(response.status_code, 302)
+        response = client.post('/add', base_url=base, data=dict(
+            fields, note_text='Only one clock', target_device_ids=[first['device_id']]))
+        self.assertEqual(response.status_code, 302)
+        response = client.post('/add', base_url=base, data=dict(fields, note_text='No recipient'))
+        self.assertEqual(response.status_code, 400)
+        response = client.post('/add', base_url=base, data=dict(fields, note_text='No recipient', confirm_no_targets='1'))
+        self.assertEqual(response.status_code, 302)
+        saved = {row['text']: row.get('targets') for row in clock.load_notes()}
+        self.assertEqual(saved['Whole group'], {'group_ids': [group['id']], 'device_ids': []})
+        self.assertEqual(saved['No recipient'], {'group_ids': [], 'device_ids': []})
+        for display, expected in ((included, ['Whole group', 'Only one clock']),
+                                  (excluded, ['Whole group']), (other, [])):
+            self.assertEqual([event['text'] for event in self.get(display).json['events']], expected)
 
     def test_targeted_alarms_are_delivered_only_to_matching_devices(self):
         group_a = self.group('A')

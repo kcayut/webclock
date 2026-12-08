@@ -42,7 +42,7 @@ class ReminderWindowTest(unittest.TestCase):
                 self.assertEqual(response.headers['Location'], '/admin#calendar-list')
         self.assertEqual(clock.load_notes(), [])
 
-    def test_new_form_defaults_to_the_server_time_and_available_online_devices(self):
+    def test_new_form_defaults_to_the_server_time_and_all_paired_devices(self):
         device = dict(id='living-room', name='Living room', group_id='home', group_name='Home',
                       online=True, enabled=True, group_enabled=True, rejoin_required=False)
         devices = [device, dict(device, id='offline', online=False), dict(device, id='paused', enabled=False),
@@ -56,8 +56,9 @@ class ReminderWindowTest(unittest.TestCase):
             for name, value in (('note_date', '2026-12-31'), ('note_time', '23:35'),
                                 ('display_start', '2026-12-31T23:35'), ('display_end', '2027-01-01T00:00')):
                 self.assertRegex(form, rf'name="{name}"[^>]*value="{value}"')
-            self.assertRegex(form, r'name="target_device_ids" value="living-room"\s+checked')
-            self.assertNotRegex(form, r'name="target_device_ids" value="(?:offline|paused|inactive-group|unpaired)"\s+checked')
+            for identifier in ('living-room', 'offline', 'paused', 'inactive-group'):
+                self.assertRegex(form, rf'name="target_device_ids" value="{identifier}"\s+checked')
+            self.assertNotIn('name="target_device_ids" value="unpaired"', form)
 
             error = self.client.post('/add', data={'note_text': 'draft', 'note_date': '2026-07-09',
                                                  'display_start': 'invalid', 'targets_present': '1'})
