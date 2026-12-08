@@ -1,5 +1,7 @@
 import io
 import json
+from base64 import b64decode
+from datetime import datetime
 from pathlib import Path
 import socket
 import tempfile
@@ -10,8 +12,9 @@ import wave
 from flask import Request
 
 import app as clock
-from webclock.services import voice, voice_actions
+from webclock.services import voice, voice_actions, voice_tts
 from webclock.services.auth_service import AuthService
+from webclock.services.schedule_service import TAIPEI, read_schedules
 from webclock.services.storage import revision, save_json
 
 
@@ -140,6 +143,145 @@ class VoiceSettingsTest(unittest.TestCase):
         prepared = access.prepare(owner, 'test')
         identity = access.join(owner, prepared['token'], prepared['attempt_id'], invite['code'], 'test')['identity']
         return identity['device_id'], prepared['token']
+
+    def device_voice(self, token, manifest, turn, **headers):
+        return self.anonymous.post('/api/v2/device/voice', data=wav(), content_type='audio/wav', base_url=self.base,
+                                   headers={'Authorization': 'Bearer ' + token, 'X-WebClock-Actions': '1 ' + manifest,
+                                            'X-WebClock-Voice-Id': f'{turn:032x}', **headers})
+
+    @patch.object(voice, 'wyoming')
+    def test_literal_alarm_uses_taipei_and_targets_only_the_receiving_device(self, stt):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        device_id, token = self.pair(clock.auth_service().owner_id())
+        _, other = self.pair(clock.auth_service().owner_id())
+        now = datetime(2030, 4, 2, 16, tzinfo=TAIPEI)
+        cases = [('幫我設定10:30的鬧鐘', '2030-04-02T22:30:00+08:00'),
+                 ('幫我設定明天10:30的鬧鐘', '2030-04-03T10:30:00+08:00'),
+                 ('set an alarm for 10:30 tomorrow', '2030-04-03T10:30:00+08:00'),
+                 ('明日の10:30にアラームをセットして', '2030-04-03T10:30:00+08:00')]
+        with patch('webclock.api.voice.datetime', wraps=datetime) as clock_time:
+            clock_time.now.side_effect = now.astimezone
+            for index, (text, expected) in enumerate(cases, 20):
+                stt.return_value = text
+                data = self.device_voice(token, 'alarm.create@1', index).json
+                self.assertEqual(data['intent'], 'saved', data)
+                self.assertEqual(data['item']['starts_at'], expected)
+                self.assertFalse(data['item']['repeat'])
+        self.assertEqual(self.device_voice(token, 'alarm.create@1', 20).json['code'], 'voice_request_replayed')
+        schedules = read_schedules(self.root)
+        self.assertEqual(len(schedules), len(cases))
+        self.assertTrue(all(row['targets']['device_ids'] == [device_id] for row in schedules))
+        other_rows = self.anonymous.get('/api/v2/device/alarm-sync', base_url=self.base,
+                                        headers={'Authorization': 'Bearer ' + other}).json['schedules']
+        self.assertEqual(other_rows, [])
+
+    @patch.object(voice_actions, 'model_decision')
+    @patch.object(voice, 'wyoming', return_value='幫我在明天早上七點設鬧鐘')
+    def test_an_invented_recurrence_is_never_written(self, stt, model):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        model.return_value = {'kind': 'call', 'action': 'alarm.create', 'arguments': {
+            'time': {'day': 'tomorrow', 'hour': 7, 'minute': 0, 'period': 'am'}, 'repeat': 'daily'}}
+        rejected = self.device_voice(token, 'alarm.create@1', 21).json
+        self.assertEqual(rejected['intent'], 'clarify')
+        self.assertEqual(read_schedules(self.root), [])
+        stt.return_value = '毎日午前7時にアラームをセットして'
+        model.return_value['arguments']['time'].pop('day')
+        saved = self.device_voice(token, 'alarm.create@1', 22).json
+        self.assertEqual(saved['intent'], 'saved', saved)
+        self.assertEqual(read_schedules(self.root)[0]['rule'], {'weekdays': list(range(1, 8))})
+
+    @patch.object(voice_tts.requests, 'post')
+    @patch.object(voice, 'wyoming', return_value='現在幾點？')
+    def test_spoken_time_uses_the_devices_language_and_resamples_wav(self, stt, synthesize):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        response = synthesize.return_value.__enter__.return_value
+        response.status_code = 200
+        response.iter_content.return_value = [wav(24000)]
+        now = datetime(2030, 4, 2, 16, 5, tzinfo=TAIPEI)
+        with patch('webclock.api.voice.datetime', wraps=datetime) as clock_time, patch.dict('os.environ', {
+            'WEBCLOCK_VOICE_TTS_URL': 'https://speech.invalid/v1/audio/speech', 'WEBCLOCK_VOICE_TTS_MODEL': 'fake',
+            'WEBCLOCK_VOICE_TTS_VOICE_JA': 'japanese-voice',
+        }):
+            clock_time.now.side_effect = now.astimezone
+            data = self.device_voice(token, 'clock.speak_time@1', 27, **{'X-WebClock-Voice-Language': 'ja'}).json
+        self.assertEqual(data['command']['action'], 'clock.speak_time')
+        self.assertEqual(len(b64decode(data['command']['arguments']['pcm_b64'])), 212)
+        payload = synthesize.call_args.kwargs['json']
+        self.assertEqual((payload['input'], payload['voice'], payload['response_format']),
+                         ('ただいま、午後4時5分です。', 'japanese-voice', 'wav'))
+        stt.assert_called_with(self.url, voice.wav_pcm(wav()), None)
+
+    @patch.object(voice_actions, 'model_decision')
+    @patch.object(voice, 'wyoming', return_value='start a 20-second countdown on the Lab, East clock')
+    def test_remote_countdown_is_once_only_for_named_clock(self, stt, model):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        owner = clock.auth_service().owner_id()
+        _, source = self.pair(owner)
+        _, target = self.pair(owner)
+        headers = {'Authorization': 'Bearer ' + target, 'X-WebClock-Actions': '1 timer.start@1'}
+        response = self.anonymous.post('/api/v2/device/status', json={'name': 'Lab, East', 'device_type': 'rlcd'},
+                                       base_url=self.base, headers=headers)
+        self.assertEqual(response.status_code, 200, response.json)
+        command = {'kind': 'call', 'action': 'timer.start', 'arguments': {'target': 'Lab, East', 'duration_seconds': 20}}
+        model.return_value = command
+        offline = self.device_voice(source, 'timer.start@1', 29).json
+        self.assertEqual(offline['intent'], 'target_offline')
+        path = '/api/v2/device/voice/pending'
+        with patch('webclock.api.voice.Event') as event:
+            self.assertEqual(self.anonymous.head(path, base_url=self.base, headers=headers).status_code, 204)
+            self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).status_code, 204)
+            event.return_value.wait.assert_called_once_with(10)
+            model.return_value = {'kind': 'call', 'action': 'timer.start', 'arguments': {'duration_seconds': 20}}
+            self.assertEqual(self.device_voice(source, 'timer.start@1', 28).json['intent'], 'clarify')
+            model.return_value = command
+            queued = self.device_voice(source, 'timer.start@1', 30).json
+            self.assertEqual(queued['intent'], 'queued', queued)
+            self.assertNotIn('command', queued)
+            self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=dict(
+                headers, Authorization='Bearer ' + source)).status_code, 204)
+            self.assertEqual(self.anonymous.head(path, base_url=self.base, headers=headers).status_code, 204)
+            delivered = self.anonymous.get(path, base_url=self.base, headers=headers).json
+            self.assertIsInstance(delivered['expires_at_ms'], int)
+            self.assertEqual(delivered['command']['arguments'], {'duration_seconds': 20})
+            self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).status_code, 204)
+        ack = {'id': delivered['command']['id'], 'status': 'applied'}
+        reply = '/api/v2/device/voice/result'
+        self.assertEqual(self.anonymous.post(reply, json=ack, base_url=self.base,
+                                            headers={'Authorization': 'Bearer ' + source}).status_code, 404)
+        self.assertEqual(self.anonymous.post(reply, json=ack, base_url=self.base, headers=headers).status_code, 200)
+
+    @patch.object(voice_actions, 'model_decision')
+    @patch.object(voice, 'wyoming')
+    def test_name_in_title_and_remote_local_only_actions_do_not_dispatch(self, stt, model):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        owner = clock.auth_service().owner_id()
+        _, source = self.pair(owner)
+        _, target = self.pair(owner)
+        response = self.anonymous.post('/api/v2/device/status', json={'name': 'Kitchen', 'device_type': 'rlcd'},
+                                       base_url=self.base, headers={'Authorization': 'Bearer ' + target})
+        self.assertEqual(response.status_code, 200)
+        model.return_value = {'kind': 'call', 'action': 'reminder.create',
+                              'arguments': {'title': 'Work on the Kitchen clock', 'target': 'Kitchen'}}
+        for index, quotes in enumerate(('""', "''", '＂＂', ('', '')), 31):
+            stt.return_value = f'Set a reminder called {quotes[0]}Work on the Kitchen clock{quotes[1]}'
+            self.assertEqual(self.device_voice(source, 'reminder.create@1', index).json['intent'], 'clarify')
+        self.assertFalse((self.root / 'manual_notes.json').exists())
+
+        model.return_value = {'kind': 'call', 'action': 'display.show_page', 'arguments': {'page': 'alarm'}}
+        for index, place in enumerate(('the Kitchen clock', "the Kitchen's clock"), 35):
+            stt.return_value = f'show the alarm screen on {place}'
+            rejected = self.device_voice(source, 'display.show_page@1', index).json
+            self.assertEqual(rejected['intent'], 'unsupported')
+            self.assertNotIn('command', rejected)
+
+        model.reset_mock()
+        for index, phrase in enumerate(('轉到鬧鐘畫面', 'go to the alarm screen', 'アラーム画面を開いて'), 37):
+            stt.return_value = phrase
+            self.assertEqual(self.device_voice(source, 'display.show_page@1', index).json['command']['arguments'],
+                             {'page': 'alarm'})
+        model.assert_not_called()
 
     @patch.object(voice_actions, 'model_decision')
     @patch.object(voice, 'wyoming', return_value='停止鬧鐘。')

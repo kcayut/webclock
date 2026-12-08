@@ -325,8 +325,8 @@ def protected_paths(project, *layouts):
         reserved = [state / name for name in (
             'settings.json', 'auth.json', 'auth-required', 'device-access.json', 'devices.json',
             'control-clients.json', 'control-requests.json', 'calendar.json', 'schedules.json',
-            'events.json', 'ringtones.json', 'desk-operations.json', 'desk-operations-pending.json',
-            'owners', '.portable-restore-pending', '.portable-restore-previous')]
+            'events.json', 'voice-events.json', 'ringtones.json', 'desk-operations.json', 'desk-operations-pending.json',
+            'voice-reminder-requests.json', 'owners', '.portable-restore-pending', '.portable-restore-previous')]
         if (notes == state or notes in state.parents
                 or any(notes == path or path in notes.parents for path in reserved)):
             raise RuntimeError('Settings directory and notes file overlap.')
@@ -463,7 +463,8 @@ def supports_authorization(project, auth=None):
 def has_control_data(state):
     return any((scope / name).exists() or (scope / name).is_symlink()
                for scope in [state, *(state / 'owners').glob('*')]
-               for name in ('control-clients.json', 'control-requests.json', 'events.json'))
+               for name in ('control-clients.json', 'control-requests.json', 'events.json', 'voice-events.json',
+                            'voice-reminder-requests.json'))
 
 
 def owner_state_directories(state, auth):
@@ -494,15 +495,20 @@ def verify_control_data(project, state):
     if not has_control_data(state):
         return
     source = '''
+from importlib.util import find_spec
 from pathlib import Path
 import sys
 from webclock.services.auth_service import AuthService
 from webclock.services.control_access_service import ControlAccessService
 from webclock.services.control_service import read_control_requests
 from webclock.services.event_service import read_events
+if find_spec('webclock.services.voice_items'):
+    from webclock.services.voice_items import read_reminder_requests
+else:
+    read_reminder_requests = None
 state = Path(sys.argv[1])
 if not (state / 'auth.json').is_file() or any((state / name).is_symlink()
-        for name in ('auth.json', 'control-clients.json', 'control-requests.json', 'events.json')):
+        for name in ('auth.json', 'control-clients.json')):
     raise RuntimeError('Program state requires regular owner authorization data')
 auth = AuthService(state / 'auth.json')
 data = auth.state()
@@ -511,10 +517,13 @@ for scope in [state, *(state / 'owners').glob('*')]:
     if scope != state and (scope.is_symlink() or not scope.is_dir()
             or scope.name not in data.get('accounts', {}) or scope.name == data.get('data_owner_id')):
         raise RuntimeError('Invalid account data directory')
-    if any((scope / name).is_symlink() for name in ('control-requests.json', 'events.json')):
+    if any((scope / name).is_symlink() for name in ('control-requests.json', 'events.json', 'voice-events.json',
+                                                   'voice-reminder-requests.json')):
         raise RuntimeError('Program files must not be symlinks')
     read_control_requests(scope)
     read_events(scope)
+    if read_reminder_requests is not None:
+        read_reminder_requests(scope)
 '''
     try:
         run([str(project / 'venv/bin/python3'), '-c', source, str(state)], cwd=project)

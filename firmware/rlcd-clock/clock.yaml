@@ -41,6 +41,7 @@ esphome:
     - home.h
     - wifi_qr.h
     - ticker_metrics.h
+    - voice_ui.h
     - <clock_tools.h>
     - <esp_sntp.h>
     - <esp_timer.h>
@@ -262,9 +263,11 @@ esphome:
           sound.server_start = id(service_clock).server_ring_start();
           sound.preview = tools.screen == rlcd_tools::Tools::AlarmPreview;
           sound.preview_start = tools.preview_started;
-          rlcd_voice::capture.process(now, id(wifi_enabled) && id(desk_wifi).is_connected(), sound,
-              [&](const VoiceCommand &command, const VoiceSoundState &heard) -> VoiceResult {
-            if (deskusb::active() || deskphone::portal.active()) return {VoiceStatus::Expired};
+          const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();
+          const bool blocked = deskusb::active() || deskphone::portal.active();
+          if (rlcd_voice::speech.active() && (sound.active() || blocked)) id(mix_audio).execute();
+          auto execute = [&](const VoiceCommand &command, const VoiceSoundState &heard, VoicePcm pcm) -> VoiceResult {
+            if (blocked) return {VoiceStatus::Expired};
             if (command.tool == VoiceTool::Sound) {
               const bool local = VoiceSoundState::match(command.sound, sound.local) &&
                   sound.local == heard.local && sound.local_start == heard.local_start;
@@ -282,16 +285,48 @@ esphome:
               id(dirty) = true;
               return {VoiceStatus::Applied};
             }
-            if (sound.active() || heard.active()) return {VoiceStatus::InvalidState};
-            auto result = tools.voice_action(command, now, id(tool_prefs));
+            if (id(ringing) || id(service_clock).is_ringing() ||
+                tools.screen == rlcd_tools::Tools::AlarmPreview || heard.active()) return {VoiceStatus::InvalidState};
             auto &menu = deskclock::menu;
+            if (command.tool == VoiceTool::Clock) {
+              if (id(rlcd_alarm_i2s).is_failed() || !pcm.data) return {VoiceStatus::InvalidState};
+              const auto started = millis();
+              rlcd_audio::alarm.update(0.0f, started, *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), false);
+              if (!rlcd_voice::speech.begin(std::move(pcm), started, *id(rlcd_alarm_speaker)))
+                return {VoiceStatus::InvalidState};
+              id(mix_audio).execute();
+              return {VoiceStatus::Playing};
+            }
+            if (command.tool == VoiceTool::Display) {
+              const auto context = rlcd_buttons::context();
+              if (command.verb == VoiceVerb::Confirm) {
+                if (!rlcd_voice::confirm_display(menu, tools) ||
+                    deskclock::manual.field != deskclock::ManualClock::Idle ||
+                    deskclock::editor.field != deskclock::Editor::Clock ||
+                    deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed)
+                  return {VoiceStatus::InvalidState};
+                id(desk_confirm).execute();
+              } else if (!rlcd_buttons::in_page(context)) {
+                return {VoiceStatus::InvalidState};
+              } else if (command.verb == VoiceVerb::Next) {
+                if (context == rlcd_buttons::Context::SinglePage) return {VoiceStatus::InvalidState};
+                id(desk_select).execute();
+              } else if (!rlcd_voice::show_page(menu, command.page)) {
+                return {VoiceStatus::InvalidState};
+              }
+              id(dirty) = true;
+              return {VoiceStatus::Applied};
+            }
+            auto result = tools.voice_action(command, now, id(tool_prefs));
             const Menu::Page target = command.tool == VoiceTool::Timer ? Menu::Timer :
                                       command.tool == VoiceTool::Pomodoro ? Menu::Pomodoro : Menu::Stopwatch;
             if (result.status == VoiceStatus::Applied && menu.page_visible(target) &&
                 rlcd_buttons::in_page(rlcd_buttons::context())) menu.page = target;
             id(dirty) = true;
             return result;
-          });
+          };
+          rlcd_voice::capture.process(now, connected, sound, execute);
+          rlcd_voice::capture.process_remote(now, connected, execute);
           if (alert == Menu::Clock) {
             const auto page = deskclock::menu.page;
             const auto seconds = tools.timer_page_seconds(page, now, id(tool_prefs));

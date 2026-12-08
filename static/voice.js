@@ -64,10 +64,13 @@
     function renderCommand(item, clip) {
         const output = item.querySelector('[data-voice-command]');
         const command = clip.command;
+        const saved = clip.item;
         output.hidden = !command && !clip.intent;
-        const status = labels['command_' + (command ? command.status : clip.intent)] || '';
+        const state = command ? command.status : clip.intent;
+        const status = state && (labels['command_' + state] || labels.failed);
         const seconds = command?.seconds;
-        output.textContent = [command?.action, status, Number.isInteger(seconds) ? seconds + ' s' : '']
+        const when = saved?.starts_at || saved?.due_date;
+        output.textContent = [command?.action, status, saved?.text, when, Number.isInteger(seconds) ? seconds + ' s' : '']
             .filter(Boolean).join(' · ');
     }
 

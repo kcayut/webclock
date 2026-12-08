@@ -1,0 +1,316 @@
+"""Resolve spoken schedule parameters in Taipei using the WebClock schedule rule."""
+
+from datetime import date, datetime, timedelta
+import re
+import unicodedata
+
+from .schedule_service import TAIPEI
+
+
+class VoiceTimeError(ValueError):
+    """The schedule needs a different or more precise time or recurrence."""
+
+
+_DAY_OFFSETS = {'today': 0, 'tomorrow': 1, 'day_after_tomorrow': 2}
+_TIME_FIELDS = {'hour', 'minute', 'period', 'day', 'date', 'weekday', 'week', 'offset_minutes'}
+_DATE_FIELDS = {'day', 'date', 'weekday'}
+_ZH_WEEKDAY_PREFIX = re.compile(r'星期|週|周')
+_ZH_WEEKDAY_DIGITS = '一二三四五六日'
+_WEEKDAYS = tuple(re.compile(pattern) for pattern in (
+    r'\bmon(?:day)?s?\b|(?:星期|週|周)一|月曜(?:日)?',
+    r'\btue(?:sday)?s?\b|(?:星期|週|周)二|火曜(?:日)?',
+    r'\bwed(?:nesday)?s?\b|(?:星期|週|周)三|水曜(?:日)?',
+    r'\bthu(?:rsday)?s?\b|(?:星期|週|周)四|木曜(?:日)?',
+    r'\bfri(?:day)?s?\b|(?:星期|週|周)五|金曜(?:日)?',
+    r'\bsat(?:urday)?s?\b|(?:星期|週|周)六|土曜(?:日)?',
+    r'\bsun(?:day)?s?\b|(?:星期|週|周)[日天](?!曜)|日曜(?:日)?',
+))
+_WEEKDAY_JOIN = re.compile(
+    r'\s*(?:(?:[,、&]\s*)?(?:and\b|以及|及|和|與|与|跟|と)|[,、&])\s*'
+    r'(?:(?:every|each) |[每毎](?:個|个|逢)?(?:週(?:の)?)?)?'
+)
+_ZH_WEEKDAY_TAIL = re.compile(r'\s*(?:[,、]|以及|及|和|與|与|跟)\s*([一二三四五六日天])(?![年月日點点時时分秒])')
+_ZH_WEEKDAY_RANGE = re.compile(r'\s*(?:到|至|或|[-~〜～–—])\s*[一二三四五六日天](?![點点時时分秒])')
+_CADENCES = {
+    'daily': re.compile(
+        r'\b(?:every|each) (?:single )?day\b|\bdaily(?=\s*(?:[.,!?]|$|at\b|alarm\b|reminder\b))|'
+        r'[每毎](?:一)?[天日](?:(?!的)|的(?:[鬧闹][鐘钟]|提醒|行程))'
+    ),
+    'weekdays': re.compile(r'\bweekdays\b|\b(?:every|each) weekday\b|每(?:個|个)?工作日|平日|平常上班日'),
+    'weekends': re.compile(r'\bweekends\b|\b(?:every|each) weekend\b|[每毎](?:個|个)?(?:[週周]末|週(?:の)?土日)'),
+    'weekly': re.compile(
+        r'\b(?:every|each) (?:week\b|mon(?:day)?\b|tue(?:sday)?\b|wed(?:nesday)?\b|'
+        r'thu(?:rsday)?\b|fri(?:day)?\b|sat(?:urday)?\b|sun(?:day)?\b)|'
+        r'\bweekly(?=\s*(?:[.,!?]|$|at\b|on\b|alarm\b|reminder\b))|'
+        r'\b(?:mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays)\b|'
+        r'(?:[每毎](?:個|个|逢)?|逢)(?:週(?!末|(?:の)?土日)|周(?!末)|星期)'
+    ),
+}
+_REPEATED_DAYS = {'daily': range(1, 8), 'weekdays': range(1, 6), 'weekends': (6, 7)}
+_UNRECOGNIZED_REPEAT = re.compile(
+    r'\b(?:every|each|monthly|yearly|annually|biweekly|fortnightly)\b|'
+    r'[每毎](?:隔|逢|月|個|个|年|季|小時|小时|分鐘|分钟|時|时|分|秒|[0-9一二三四五六七八九十兩两半])|隔[日天週周]'
+)
+_VAGUE_REPEAT = re.compile(r'\b(?:recurring|repeat(?:s|ed)?)\b|[繰く]り返|重[複复]|土日')
+_REPEAT_LIMIT = re.compile(
+    r'\b(?:except|excluding|until|throughout|twice|three times|every other)\b|\bfor \d+ (?:days?|weeks?|months?)\b|'
+    r'不含|除外|以外|為止|为止|まで|每隔|隔[日天週周]|(?:[2-9二兩两三四五六七八九十]+|[0-9]{2,})\s*[次回]'
+)
+_NO_REPEAT = re.compile(
+    r"\b(?:one[ -]time|once only|only once|(?:do not|don't|never) repeat|without repeating)\b|"
+    r'單次|单次|只(?:要|設|设|響|响)?一次|不(?:要|用)?(?:重[複复]|[繰く]り返)|(?:1|一)回(?:だけ|限り)|'
+    r'[繰く]り返(?:さない|しない)'
+)
+_NEGATION = re.compile(r"\b(?:do not|don't|never|not)\b|不要|不用|不必|別設|别设|設定しない|セットしない")
+_QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|(?<!\w)\'[^\'\n]+\'(?!\w)')
+_TITLE_AFTER = re.compile(
+    r'\b(?:named|called|with the name)\b|(?:名字|名稱|名称)\s*(?:叫[做作]?|為|为|是)|命名[為为]|'
+    r'取名(?:叫[做作]?|為|为)?|叫[做作]|[鬧闹][鐘钟]叫[做作]?'
+)
+_TITLE_BEFORE = re.compile(r'(?:という|って)(?:名前|名称|アラーム)(?:で|の|に)?')
+_TITLE_CLAUSE = re.compile(
+    r'[,、。;!?]|\b(?:at|around|starting)\s+(?:\d|noon|midnight)|\d{1,2}:\d{2}|'
+    r'[0-9一二三四五六七八九十]+[點点時]|午前|午後|夕方|アラーム|目覚まし'
+)
+_REPEAT_HINT = re.compile('|'.join(pattern.pattern for pattern in (*_CADENCES.values(), _UNRECOGNIZED_REPEAT, _VAGUE_REPEAT)))
+
+
+def without_quoted_text(transcript, replacement=' '):
+    return _QUOTED.sub(replacement, unicodedata.normalize('NFKC', transcript))
+
+
+def _schedule_phrase(transcript):
+    text = ' '.join(without_quoted_text(transcript, '""').casefold().split())
+    if title := _TITLE_AFTER.search(text):
+        rest = text[title.end():].lstrip(' :')
+        if rest.startswith('""'):
+            return text[:title.start()] + ' ' + rest[2:]
+        hint = _REPEAT_HINT.search(rest)
+        if hint and (hint.start() != 0 or _TITLE_CLAUSE.search(rest)):
+            raise VoiceTimeError('Distinguish the alarm name from the recurrence')
+        return text[:title.start()]
+    if title := _TITLE_BEFORE.search(text):
+        before = text[:title.start()].rstrip()
+        if before.endswith('""'):
+            return before[:-2] + ' ' + text[title.end():]
+        clauses = list(re.finditer(r'[,、。;!?]', before))
+        boundary = clauses[-1].end() if clauses else 0
+        name = before[boundary:]
+        if _REPEAT_HINT.search(name) and _TITLE_CLAUSE.search(name):
+            raise VoiceTimeError('Distinguish the alarm name from the recurrence')
+        return before[:boundary] + ' ' + text[title.end():]
+    return text
+
+
+def _weekly_days(text):
+    mentions = [(match.start(), match.end(), day)
+                for day, pattern in enumerate(_WEEKDAYS, start=1) for match in pattern.finditer(text)]
+    for start, end, _ in mentions.copy():
+        if _ZH_WEEKDAY_PREFIX.match(text, start):
+            while tail := _ZH_WEEKDAY_TAIL.match(text, end):
+                day = _ZH_WEEKDAY_DIGITS.index(tail[1].replace('天', '日')) + 1
+                mentions.append((tail.start(1), tail.end(), day))
+                end = tail.end()
+            if _ZH_WEEKDAY_RANGE.match(text, end):
+                raise VoiceTimeError('List the repeat weekdays explicitly')
+    mentions.sort()
+    if not mentions or any(not _WEEKDAY_JOIN.fullmatch(text[previous[1]:current[0]])
+                           for previous, current in zip(mentions, mentions[1:])):
+        raise VoiceTimeError('List the repeat weekdays together at one time')
+    return sorted({day for _, _, day in mentions})
+
+
+def repeat_rule(spec, transcript):
+    """Return a rule backed by the words spoken, with ISO weekdays 1 through 7."""
+    if not isinstance(spec, dict) or not isinstance(transcript, str):
+        raise VoiceTimeError('Invalid recurrence parameters')
+    requested = spec.get('repeat')
+    if requested is not None and (not isinstance(requested, str) or requested not in _CADENCES):
+        raise VoiceTimeError('Unsupported recurrence')
+    text = _schedule_phrase(transcript)
+    cadence = [name for name, pattern in _CADENCES.items() if pattern.search(text)]
+    if _NO_REPEAT.search(text):
+        if not cadence and requested is None:
+            return None
+        raise VoiceTimeError('Conflicting recurrence')
+    if not cadence and requested is None:
+        if _UNRECOGNIZED_REPEAT.search(text) or _VAGUE_REPEAT.search(text):
+            raise VoiceTimeError('Specify one supported recurrence')
+        return None
+    if (len(cadence) != 1 or requested not in (None, cadence[0]) or _REPEAT_LIMIT.search(text)
+            or _NEGATION.search(text) or _UNRECOGNIZED_REPEAT.search(_CADENCES[cadence[0]].sub(' ', text))):
+        raise VoiceTimeError('Specify one supported recurrence')
+    if cadence[0] != 'weekly':
+        return {'weekdays': list(_REPEATED_DAYS[cadence[0]])}
+    weekdays = _weekly_days(text)
+    time_spec = spec.get('time')
+    if isinstance(time_spec, dict) and 'weekday' in time_spec:
+        weekday = time_spec['weekday']
+        if type(weekday) is not int or weekday + 1 not in weekdays:
+            raise VoiceTimeError('The weekday does not match the spoken recurrence')
+    return {'weekdays': weekdays}
+
+
+def resolve_time(spec, now, *, repeat=None):
+    """Return the first future, minute-aligned time in Taipei."""
+    if not isinstance(spec, dict) or set(spec) - _TIME_FIELDS:
+        raise VoiceTimeError('Invalid voice time')
+    if repeat is not None and (not isinstance(repeat, dict) or set(repeat) != {'weekdays'}
+            or not isinstance(repeat['weekdays'], list) or not repeat['weekdays']
+            or any(type(day) is not int or not 1 <= day <= 7 for day in repeat['weekdays'])):
+        raise VoiceTimeError('Invalid repeat weekdays')
+    try:
+        return _resolve_time(spec, _taipei(now), repeat)
+    except OverflowError as error:
+        raise VoiceTimeError('Time is outside the supported date range') from error
+
+
+def resolve_date(spec, now):
+    """Resolve an all-day schedule date, defaulting to today in Taipei."""
+    if not isinstance(spec, dict) or set(spec) - (_DATE_FIELDS | {'week'}):
+        raise VoiceTimeError('Invalid voice date')
+    try:
+        now = _taipei(now)
+        day = _explicit_date(spec, now) or now.date()
+    except OverflowError as error:
+        raise VoiceTimeError('Date is outside the supported range') from error
+    if day < now.date():
+        raise VoiceTimeError('The requested date has passed')
+    return day
+
+
+def _taipei(now):
+    if not isinstance(now, datetime) or now.utcoffset() is None:
+        raise VoiceTimeError('Reference time needs a timezone')
+    return now.astimezone(TAIPEI)
+
+
+def _resolve_time(spec, now, repeat):
+    if 'offset_minutes' in spec:
+        offset = spec['offset_minutes']
+        if type(offset) is not int or offset <= 0 or len(spec) != 1 or repeat:
+            raise VoiceTimeError('Specify one positive relative time for a single occurrence')
+        # The alarm and reminder stores accept whole minutes. Never round a delay down.
+        minute = now.replace(second=0, microsecond=0)
+        return minute + timedelta(minutes=offset + (now > minute))
+
+    hour, minute = spec.get('hour'), spec.get('minute')
+    period = spec.get('period')
+    if type(hour) is not int or not 0 <= hour <= 23 or type(minute) is not int or not 0 <= minute <= 59:
+        raise VoiceTimeError('Specify a valid hour and minute')
+    if 'period' in spec and period not in ('am', 'pm', '24h'):
+        raise VoiceTimeError('Specify AM, PM or 24-hour time')
+    if period in ('am', 'pm'):
+        if not 1 <= hour <= 12:
+            raise VoiceTimeError('AM and PM require an hour from 1 through 12')
+        hour = hour % 12 + (12 if period == 'pm' else 0)
+
+    day = _explicit_date(spec, now, repeat)
+    if day is not None:
+        first = now.replace(year=day.year, month=day.month, day=day.day,
+                            hour=hour, minute=minute, second=0, microsecond=0)
+        if first <= now:
+            raise VoiceTimeError('The requested time has passed')
+        if repeat and first.isoweekday() not in repeat['weekdays']:
+            raise VoiceTimeError('The first date does not match the repeat days')
+        # A weekday-only schedule cannot defer the first occurrence beyond its next matching day.
+        if repeat and first != _next_time(now, (hour,), minute, repeat):
+            raise VoiceTimeError('The first date is later than the first repeat day')
+        return first
+
+    if period is None and 1 <= hour <= 12:
+        if repeat:
+            raise VoiceTimeError('Specify AM or PM for the repeating time')
+        hours = (hour % 12, hour % 12 + 12)
+    else:
+        hours = (hour,)
+    return _next_time(now, hours, minute, repeat)
+
+
+def _explicit_date(spec, now, repeat=None):
+    if len(_DATE_FIELDS & spec.keys()) > 1 or ('week' in spec and 'weekday' not in spec):
+        raise VoiceTimeError('Specify at most one date')
+    if 'day' in spec:
+        day = spec['day']
+        if not isinstance(day, str) or day not in _DAY_OFFSETS:
+            raise VoiceTimeError('Unsupported relative day')
+        return now.date() + timedelta(days=_DAY_OFFSETS[day])
+    if 'date' in spec:
+        day = spec['date']
+        if not isinstance(day, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', day):
+            raise VoiceTimeError('Dates must use YYYY-MM-DD')
+        try:
+            return date.fromisoformat(day)
+        except ValueError as error:
+            raise VoiceTimeError('Invalid date') from error
+    if 'weekday' not in spec:
+        return None
+    weekday, week = spec['weekday'], spec.get('week')
+    if type(weekday) is not int or not 0 <= weekday <= 6 or ('week' in spec and week not in ('this', 'next')):
+        raise VoiceTimeError('Invalid weekday')
+    if week is None and repeat and repeat['weekdays'] == [weekday + 1]:
+        return None
+    delta = weekday - now.weekday()
+    if week == 'next':
+        delta += 7
+    elif week is None:
+        delta %= 7
+    return now.date() + timedelta(days=delta)
+
+
+def _next_time(now, hours, minute, repeat):
+    first_day = now.replace(minute=minute, second=0, microsecond=0)
+    for offset in range(8 if repeat else 2):
+        day = first_day + timedelta(days=offset)
+        if not repeat or day.isoweekday() in repeat['weekdays']:
+            for hour in hours:
+                candidate = day.replace(hour=hour)
+                if candidate > now:
+                    return candidate
+
+
+_CLOCK = r'(?P<hour>[01]?[0-9]|2[0-3]):(?P<minute>[0-5][0-9])'
+_ASIAN_DAY = r'(?P<day>今天|今日|明天|明日|後天|后天|明後日|あさって)?'
+_ASIAN_PERIOD = r'(?P<period>早上|上午|凌晨|中午|下午|晚上|晚間|晚间|午前|午後)?'
+_ALARM_PHRASES = tuple(re.compile(pattern) for pattern in (
+    rf'(?:請|请)?\s*(?:幫我|帮我|給我|给我)?\s*(?:設定|设定|設置|设置|設|设|訂|订)\s*(?:一[個个])?\s*'
+    rf'{_ASIAN_DAY}\s*{_ASIAN_PERIOD}\s*{_CLOCK}\s*(?:的)?(?:鬧鐘|闹钟)',
+    rf'{_ASIAN_DAY}(?:の)?\s*{_ASIAN_PERIOD}\s*{_CLOCK}\s*(?:に|の)\s*'
+    r'(?:アラーム|目覚まし)を(?:セット|設定)(?:して(?:ください)?)?',
+    rf'(?:please )?set (?:me )?(?:an? |the )?alarm (?:for|at) '
+    rf'(?:(?P<day>the day after tomorrow|today|tomorrow)(?: at)? )?{_CLOCK}'
+    r'(?:\s*(?P<period>a\.?m\.?|p\.?m\.?))?(?: (?P<after>the day after tomorrow|today|tomorrow))?(?: please)?',
+))
+_SPOKEN_DAYS = {
+    'today': 'today', '今天': 'today', '今日': 'today',
+    'tomorrow': 'tomorrow', '明天': 'tomorrow', '明日': 'tomorrow',
+    'the day after tomorrow': 'day_after_tomorrow', '後天': 'day_after_tomorrow',
+    '后天': 'day_after_tomorrow', '明後日': 'day_after_tomorrow', 'あさって': 'day_after_tomorrow',
+}
+_SPOKEN_PERIODS = {
+    'am': 'am', '早上': 'am', '上午': 'am', '凌晨': 'am', '午前': 'am',
+    'pm': 'pm', '下午': 'pm', '晚上': 'pm', '晚間': 'pm', '晚间': 'pm', '午後': 'pm',
+}
+
+
+def literal_alarm(transcript):
+    """Recognize a complete single-alarm HH:MM command without an LLM."""
+    text = ' '.join(unicodedata.normalize('NFKC', transcript).casefold().strip(' \t\n。.!！').split())
+    for phrase in _ALARM_PHRASES:
+        match = phrase.fullmatch(text)
+        if not match:
+            continue
+        fields = match.groupdict()
+        day, after = fields['day'], fields.get('after')
+        if day and after:
+            return None
+        result = {'hour': int(fields['hour']), 'minute': int(fields['minute'])}
+        if day or after:
+            result['day'] = _SPOKEN_DAYS[day or after]
+        period = (fields['period'] or '').replace('.', '')
+        if period == '中午' and result['hour'] != 12:
+            return None
+        if period:
+            result['period'] = 'pm' if period == '中午' else _SPOKEN_PERIODS[period]
+        return {'time': result}
+    return None

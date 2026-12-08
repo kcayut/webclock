@@ -8,6 +8,7 @@
 #include <esp_http_client.h>
 #include <esp_random.h>
 #include <esp_wifi.h>
+#include <mbedtls/base64.h>
 #include <mbedtls/sha256.h>
 #include <nvs.h>
 #include <nvs_flash.h>
@@ -28,7 +29,9 @@ Buffer buffer(size_t size) {
   return Buffer(static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
 }
 struct Response {
-  Buffer body{buffer(MAX_RESPONSE)};
+  explicit Response(size_t capacity) : body(buffer(capacity)), capacity(capacity) {}
+  Buffer body;
+  size_t capacity;
   size_t length{0};
   int status{0};
   bool overflow{false};
@@ -36,8 +39,9 @@ struct Response {
 };
 struct VoiceHeaders {
   const char *actions;
-  const char *id;
-  const char *sounds;
+  const char *id{nullptr};
+  const char *sounds{nullptr};
+  const char *language{nullptr};
 };
 esp_err_t receive(esp_http_client_event_t *event) {
   auto &r = *static_cast<Response *>(event->user_data);
@@ -47,7 +51,7 @@ esp_err_t receive(esp_http_client_event_t *event) {
   }
   if (event->event_id == HTTP_EVENT_ON_DATA && event->data_len > 0) {
     const size_t length = static_cast<size_t>(event->data_len);
-    if (length > MAX_RESPONSE - r.length) { r.overflow = true; return ESP_FAIL; }
+    if (length > r.capacity - r.length) { r.overflow = true; return ESP_FAIL; }
     std::memcpy(r.body.get() + r.length, event->data, length);
     r.length += length;
   }
@@ -57,8 +61,8 @@ Response request(const std::string &url, const std::string &token,
                  std::string_view body = "", const std::string &etag = "",
                  esp_http_client_method_t method = HTTP_METHOD_POST, bool event_kinds = false,
                  bool native_pairing = false, const char *content_type = "application/json", int timeout_ms = 5000,
-                 const VoiceHeaders *voice = nullptr) {
-  Response response;
+                 const VoiceHeaders *voice = nullptr, size_t capacity = MAX_RESPONSE) {
+  Response response(capacity);
   if (!response.body) return response;
   esp_http_client_config_t config{};
   config.url = url.c_str();
@@ -76,9 +80,10 @@ Response request(const std::string &url, const std::string &token,
   if (native_pairing) esp_http_client_set_header(client, "X-WebClock-Client", "native-v1");
   if (!etag.empty()) esp_http_client_set_header(client, "If-None-Match", etag.c_str());
   if (voice) {
-    esp_http_client_set_header(client, "X-WebClock-Actions", voice->actions);
-    esp_http_client_set_header(client, "X-WebClock-Voice-Id", voice->id);
-    if (*voice->sounds) esp_http_client_set_header(client, "X-WebClock-Sound", voice->sounds);
+    if (voice->actions) esp_http_client_set_header(client, "X-WebClock-Actions", voice->actions);
+    if (voice->id) esp_http_client_set_header(client, "X-WebClock-Voice-Id", voice->id);
+    if (voice->sounds && *voice->sounds) esp_http_client_set_header(client, "X-WebClock-Sound", voice->sounds);
+    if (voice->language) esp_http_client_set_header(client, "X-WebClock-Voice-Language", voice->language);
   }
   if (!body.empty()) {
     esp_http_client_set_method(client, method);
@@ -88,7 +93,7 @@ Response request(const std::string &url, const std::string &token,
   const auto error = esp_http_client_perform(client);
   const int status = esp_http_client_get_status_code(client);
   if (error == ESP_OK && !response.overflow &&
-      (status == 304 || esp_http_client_is_complete_data_received(client))) response.status = status;
+      (status == 204 || status == 304 || esp_http_client_is_complete_data_received(client))) response.status = status;
   esp_http_client_cleanup(client);
   return response;
 }
@@ -266,36 +271,53 @@ void WebClock::loop() {
 }
 
 #ifdef USE_WEBCLOCK_DESK
-VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds) const {
-  if (!voice_paired()) return {.status = 401};
-  const auto url = server_url_ + "/api/v2/device/voice";
-  char voice_id[33];
-  uint32_t random[4];
-  esp_fill_random(random, sizeof(random));
-  snprintf(voice_id, sizeof(voice_id), "%08" PRIx32 "%08" PRIx32 "%08" PRIx32 "%08" PRIx32,
-           random[0], random[1], random[2], random[3]);
-  static const auto actions = voice_manifest();
-  const VoiceHeaders headers{actions.c_str(), voice_id, sounds};
-  const auto ready = request(url, display_token_, "", "", HTTP_METHOD_GET, false, false, "application/json", 2500, &headers);
-  if (ready.status != 200) return {.status = ready.status};
-  const bool supports_actions = parse(ready)["action_protocol"] == 1;
-  const auto response = request(url, display_token_, wav, "", HTTP_METHOD_POST,
-                                false, false, "audio/wav", *sounds ? 8000 : 50'000,
-                                supports_actions ? &headers : nullptr);
+namespace {
+std::string_view voice_string(JsonVariantConst value) {
+  const auto text = value.as<JsonString>();
+  return text.isNull() ? std::string_view{} : std::string_view{text.c_str(), text.size()};
+}
+
+bool valid_voice_id(std::string_view id) {
+  return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
+VoicePcm decode_voice_pcm(JsonString encoded) {
+  constexpr size_t max_encoded = (voice_pcm_max_bytes + 2) / 3 * 4;
+  if (encoded.isNull() || encoded.size() == 0 || encoded.size() > max_encoded || encoded.size() % 4) return {};
+  const auto *source = reinterpret_cast<const uint8_t *>(encoded.c_str());
+  size_t size = 0;
+  if (mbedtls_base64_decode(nullptr, 0, &size, source, encoded.size()) != MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL ||
+      !size || size > voice_pcm_max_bytes || size % 2) return {};
+  VoicePcm pcm;
+  pcm.data.reset(static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+  if (!pcm.data || mbedtls_base64_decode(pcm.data.get(), size, &pcm.size, source, encoded.size()) != 0) return {};
+  return pcm;
+}
+
+VoiceReply decode_voice_reply(const Response &response, std::string_view voice_id, bool sounding) {
   VoiceReply reply{.status = response.status};
-  if (reply.status != 200 || !supports_actions) return reply;
+  if (reply.status != 200) return reply;
+  const bool remote = voice_id.empty();
   const auto doc = parse(response);
-  const std::string_view intent = doc["intent"] | "";
+  const auto intent = voice_string(doc["intent"]);
   if (intent == "clarify") reply.intent = VoiceIntent::Clarify;
   else if (intent == "unsupported") reply.intent = VoiceIntent::Unsupported;
   else if (intent == "no_sound") reply.intent = VoiceIntent::NoSound;
   else if (intent == "model_unavailable") reply.intent = VoiceIntent::ModelUnavailable;
   else if (intent == "expired") reply.intent = VoiceIntent::Expired;
+  else if (intent == "saved") reply.intent = VoiceIntent::Saved;
+  else if (intent == "queued") reply.intent = VoiceIntent::Queued;
+  else if (intent == "tts_unavailable") reply.intent = VoiceIntent::TtsUnavailable;
   const auto wire = doc["command"].as<JsonObjectConst>();
-  const std::string_view id = wire["id"] | "";
-  if (wire.isNull() || wire["voice_id"] != voice_id || !wire["version"].is<int>() || wire["version"] != 1 ||
-      id.size() != 32 || id.find_first_not_of("0123456789abcdef") != std::string_view::npos) return reply;
-  const std::string_view name = wire["action"] | "";
+  const auto id = voice_string(wire["id"]);
+  const auto received_voice_id = voice_string(wire["voice_id"]);
+  if (wire.isNull() || !valid_voice_id(received_voice_id) || (!remote && received_voice_id != voice_id) ||
+      !wire["version"].is<int>() || wire["version"] != 1 || !valid_voice_id(id)) return reply;
+  const auto name = voice_string(wire["action"]);
+  if (remote) {
+    if (name != "timer.start" || !doc["expires_at_ms"].is<int64_t>()) return reply;
+    reply.expires_at_ms = doc["expires_at_ms"].as<int64_t>();
+  }
   const size_t dot = name.find('.');
   if (dot == std::string_view::npos) return reply;
   const auto tool = std::find(voice_tools.begin(), voice_tools.end(), name.substr(0, dot));
@@ -307,11 +329,19 @@ VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds) cons
   const auto arguments = wire["arguments"].as<JsonObjectConst>();
   if (arguments.isNull() || !voice_supported(command.tool, command.verb)) return reply;
   if (command.tool == VoiceTool::Sound) {
-    const std::string_view source = arguments["source"] | "";
+    const auto source = voice_string(arguments["source"]);
     const auto sound = std::find(voice_sounds.begin(), voice_sounds.end(), source);
-    if (arguments.size() != 1 || sound == voice_sounds.end() || !*sounds) return reply;
+    if (arguments.size() != 1 || sound == voice_sounds.end() || !sounding) return reply;
     command.sound = static_cast<VoiceSound>(sound - voice_sounds.begin());
-  } else if (arguments.size()) {
+  } else if (command.tool == VoiceTool::Clock) {
+    if (arguments.size() != 1 || !arguments["pcm_b64"].is<const char *>() || sounding) return reply;
+    reply.pcm = decode_voice_pcm(arguments["pcm_b64"].as<JsonString>());
+  } else if (command.verb == VoiceVerb::ShowPage) {
+    const auto page = voice_string(arguments["page"]);
+    const auto target = std::find(voice_pages.begin(), voice_pages.end(), page);
+    if (arguments.size() != 1 || target == voice_pages.end()) return reply;
+    command.page = static_cast<VoicePage>(target - voice_pages.begin());
+  } else if (remote || arguments.size()) {
     const auto seconds = arguments["duration_seconds"];
     if (command.tool != VoiceTool::Timer || command.verb != VoiceVerb::Start || arguments.size() != 1 ||
         !seconds.is<int>() || seconds.as<int>() < 1 || seconds.as<int>() > voice_timer_max_seconds) return reply;
@@ -320,6 +350,35 @@ VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds) cons
   std::copy(id.begin(), id.end(), command.id.begin());
   reply.command = command;
   return reply;
+}
+}  // namespace
+
+VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, const char *language) const {
+  if (!voice_paired()) return {.status = 401};
+  const auto url = server_url_ + "/api/v2/device/voice";
+  char voice_id[33];
+  uint32_t random[4];
+  esp_fill_random(random, sizeof(random));
+  snprintf(voice_id, sizeof(voice_id), "%08" PRIx32 "%08" PRIx32 "%08" PRIx32 "%08" PRIx32,
+           random[0], random[1], random[2], random[3]);
+  static const auto actions = voice_manifest();
+  const VoiceHeaders headers{actions.c_str(), voice_id, sounds, language};
+  const auto ready = request(url, display_token_, "", "", HTTP_METHOD_GET, false, false, "application/json", 2500, &headers, 2048);
+  if (ready.status != 200) return {.status = ready.status};
+  const bool supports_actions = parse(ready)["action_protocol"] == 1;
+  const VoiceHeaders language_header{.language = language};
+  const auto response = request(url, display_token_, wav, "", HTTP_METHOD_POST,
+                                false, false, "audio/wav", *sounds ? 8000 : 50'000,
+                                supports_actions ? &headers : &language_header);
+  return supports_actions ? decode_voice_reply(response, voice_id, *sounds) : VoiceReply{.status = response.status};
+}
+
+VoiceReply WebClock::poll_voice() const {
+  if (!voice_paired()) return {.status = 401};
+  const VoiceHeaders headers{remote_voice_manifest};
+  const auto response = request(server_url_ + "/api/v2/device/voice/pending", display_token_, "", "",
+                                HTTP_METHOD_GET, false, false, "application/json", 15'000, &headers, 2048);
+  return decode_voice_reply(response, {}, false);
 }
 
 void WebClock::report_voice_result(const VoiceCommand &command, const VoiceResult &result) const {

@@ -651,6 +651,9 @@
         case VoiceIntent::NoSound: status = language("No matching sound", "目前沒有對應的聲音", "該当する音はありません"); break;
         case VoiceIntent::ModelUnavailable: status = language("Parser unavailable", "語音指令解析暫停", "指示を解析できません"); break;
         case VoiceIntent::Expired: status = language("Command timed out", "指令已逾時", "指示が時間切れです"); break;
+        case VoiceIntent::Saved: status = language("Saved", "已儲存", "保存しました"); break;
+        case VoiceIntent::Queued: status = language("Sent to device", "已送出", "機器に送信しました"); break;
+        case VoiceIntent::TtsUnavailable: status = language("Spoken time unavailable", "暫時無法語音報時", "音声時刻は使用できません"); break;
         default: break;
       }
     }

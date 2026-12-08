@@ -228,14 +228,14 @@ class ControlService:
                 result['assignment_error'] = getattr(error, 'code', 'assignment_failed')
         return result, status
 
-    def create(self, kind, body, *, target=None):
+    def create(self, kind, body, *, target=None, request_scope=None):
         self.require(kind + ':write')
         key = 'schedule' if kind == 'schedules' else 'event'
         if (not isinstance(body, dict) or set(body) != {'request_id', key}
                 or not isinstance(body['request_id'], str)
                 or not re.fullmatch(r'[A-Za-z0-9_-]{8,128}', body['request_id'])):
             raise ControlError('invalid_request')
-        request_key = revision([self.client['owner_id'], self.client['id'], body['request_id']])
+        request_key = revision([self.client['owner_id'], request_scope or self.client['id'], body['request_id']])
         fields = [kind, body[key]]
         if target is not None:
             fields.append(target)

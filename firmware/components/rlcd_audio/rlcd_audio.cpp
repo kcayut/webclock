@@ -10,12 +10,6 @@ namespace esphome::rlcd_duplex {
 
 static const char *const TAG = "rlcd_audio";
 
-constexpr int16_t alarm_sample(int16_t sample, bool ducking) { return ducking ? sample / 6 : sample; }
-
-static_assert(alarm_sample(-1200, false) == -1200);
-static_assert(alarm_sample(-1200, true) == -200);
-static_assert(alarm_sample(0, true) == 0);
-
 // Allow IRQ latency and FIFO skew, then resynchronize when an interrupt is missed.
 constexpr bool frame_before(int64_t first, int64_t second) { return first + 16000 <= second; }
 
@@ -57,6 +51,7 @@ void RlcdSpeaker::stop() {
   portENTER_CRITICAL(&this->duplex_->playback_reset_lock_);
   xStreamBufferReset(this->duplex_->playback_);
   portEXIT_CRITICAL(&this->duplex_->playback_reset_lock_);
+  this->set_paused(false);
   this->stopped_at_ = millis();
   this->state_ = speaker::STATE_STOPPING;
 }
@@ -72,7 +67,7 @@ bool RlcdSpeaker::has_buffered_data() const {
   return !this->duplex_->is_failed() && !xStreamBufferIsEmpty(this->duplex_->playback_);
 }
 
-void RlcdSpeaker::set_ducking(bool ducking) { this->duplex_->ducking_.store(ducking); }
+void RlcdSpeaker::set_paused(bool paused) { this->duplex_->paused_.store(paused, std::memory_order_relaxed); }
 
 void DuplexAudio::setup() {
   this->reference_queue_ = xQueueCreate(3, sizeof(Frame));
@@ -174,16 +169,19 @@ bool IRAM_ATTR DuplexAudio::on_sent_(i2s_chan_handle_t, i2s_event_data_t *event,
   self.tx_frame_.timestamp = esp_timer_get_time();
   auto *stereo = static_cast<int16_t *>(event->dma_buf);
   BaseType_t wake = pdFALSE;
-  portENTER_CRITICAL_ISR(&self.playback_reset_lock_);
-  const size_t count = xStreamBufferReceiveFromISR(self.playback_, self.next_playback_, sizeof(Frame::samples), &wake) /
-                       sizeof(int16_t);
-  portEXIT_CRITICAL_ISR(&self.playback_reset_lock_);
-  const bool ducking = self.ducking_.load(std::memory_order_relaxed);
+  size_t count = 0;
+  // Pause consumption only. The alarm's existing expiry still shuts the amp off and clears the queue.
+  if (!self.paused_.load(std::memory_order_relaxed)) {
+    portENTER_CRITICAL_ISR(&self.playback_reset_lock_);
+    count = xStreamBufferReceiveFromISR(self.playback_, self.next_playback_, sizeof(Frame::samples), &wake) /
+            sizeof(int16_t);
+    portEXIT_CRITICAL_ISR(&self.playback_reset_lock_);
+  }
   bool audible = false;
   for (size_t i = 0; i < SAMPLES; ++i) {
     self.tx_frame_.samples[i] = stereo[2 * i];  // The DMA buffer still holds the audio just sent to the DAC.
     audible |= stereo[2 * i] != 0;
-    stereo[2 * i] = i < count ? alarm_sample(self.next_playback_[i], ducking) : 0;
+    stereo[2 * i] = i < count ? self.next_playback_[i] : 0;
     stereo[2 * i + 1] = 0;
   }
   self.tx_frame_.audible = audible;

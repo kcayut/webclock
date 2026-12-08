@@ -1,18 +1,25 @@
 #pragma once
 
+#include "esphome/components/speaker/speaker.h"
+#include "esphome/components/switch/switch.h"
 #include "esphome/components/webclock/webclock.h"
+#include <esp_timer.h>
 #include <esp_heap_caps.h>
+#include <esp_pm.h>
 #include <freertos/task.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <sys/time.h>
 #include <vector>
 
 namespace rlcd_voice {
 using esphome::webclock::VoiceCommand;
 using esphome::webclock::VoiceIntent;
+using esphome::webclock::VoicePcm;
 using esphome::webclock::VoiceResult;
 using esphome::webclock::VoiceSound;
 using esphome::webclock::VoiceSoundState;
@@ -30,6 +37,7 @@ class Capture {
     uint32_t wakes = 0;
     int status = 0;
     bool listening = false;
+    bool pause_alarm = false;
     VoiceIntent intent{};
     bool operator==(const View &) const = default;
   };
@@ -37,6 +45,7 @@ class Capture {
   void setup(esphome::webclock::WebClock &clock) {
     clock_ = &clock;
     result_ = xQueueCreate(1, sizeof(VoiceResult));
+    remote_result_ = xQueueCreate(1, sizeof(VoiceResult));
     buffer_ = static_cast<uint8_t *>(heap_caps_malloc(header_size + clip_capacity + preroll_capacity,
                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!buffer_ || !result_) view_.state = Unavailable;
@@ -45,6 +54,7 @@ class Capture {
   View view(uint64_t now) {
     std::lock_guard guard(lock_);
     View current = view_;
+    current.pause_alarm = !suspended_ && sound_.pause_after_wake(local_sound_, now, local_stop_until_);
     current.listening = !suspended_ && (current.state == Recording || now < local_stop_until_ ||
         ((current.state == Offline || current.state == Unpaired) && now - started_ < 2000));
     return current;
@@ -135,8 +145,14 @@ class Capture {
     preroll_size_ = 0;
   }
 
-  void send(bool connected, uint64_t now) {
+  void send(bool connected, uint64_t now, const char *language) {
     std::lock_guard guard(lock_);
+    const bool poll = connected && !suspended_ && clock_ && clock_->voice_paired();
+    remote_allowed_.store(poll, std::memory_order_relaxed);
+    if (poll && remote_result_ && !remote_started_ && now >= remote_retry_) {
+      remote_started_ = xTaskCreate(poll_, "voice_poll", 8192, this, 1, nullptr) == pdPASS;
+      remote_retry_ = now + 30'000;
+    }
     if (view_.state == Recording && now - started_ >= 9000) view_.state = Interrupted;
     if (view_.state != Queued) return;
     if (!connected) {
@@ -153,12 +169,14 @@ class Capture {
     write_size_(buffer_ + 40, clip_size_);
     view_.state = Sending;
     sent_ = now;
+    language_ = language;
     if (xTaskCreate(upload_, "voice_upload", 8192, this, 2, nullptr) != pdPASS) view_.state = Failed;
   }
 
   template<typename Execute>
   void process(uint64_t now, bool connected, const VoiceSoundState &sound, Execute execute) {
     VoiceCommand command;
+    VoicePcm pcm;
     VoiceSoundState captured;
     bool expired, local;
     {
@@ -176,16 +194,41 @@ class Capture {
         captured = captured_sound_;
         command = pending_;
         pending_ = {};
+        pcm = std::move(pending_pcm_);
       }
       expired = suspended_ || (!local && (!connected || now - sent_ >= (captured.active() ? 8000 : 12000)));
     }
-    const auto result = expired ? VoiceResult{VoiceStatus::Expired} : execute(command, captured);
+    const auto result = expired ? VoiceResult{VoiceStatus::Expired} : execute(command, captured, std::move(pcm));
     if (local) {
       std::lock_guard guard(lock_);
       if (view_.state != Sending) view_.state = result.status == VoiceStatus::Applied ? Applied : Rejected;
-    } else {
+    } else if (result.status != VoiceStatus::Playing) {
       xQueueSend(result_, &result, 0);
     }
+  }
+
+  void complete_playback(VoiceStatus status) {
+    const VoiceResult result{status};
+    xQueueSend(result_, &result, 0);
+  }
+
+  template<typename Execute>
+  void process_remote(uint64_t now, bool connected, Execute execute) {
+    VoiceCommand command;
+    bool expired;
+    {
+      std::lock_guard guard(lock_);
+      if (!remote_pending_.id[0]) return;
+      command = remote_pending_;
+      remote_pending_ = {};
+      timeval wall{};
+      gettimeofday(&wall, nullptr);
+      const int64_t epoch_ms = int64_t(wall.tv_sec) * 1000 + wall.tv_usec / 1000;
+      expired = suspended_ || !connected ||
+                !esphome::webclock::remote_voice_fresh(now, remote_arrived_, epoch_ms, remote_expires_);
+    }
+    const auto result = expired ? VoiceResult{VoiceStatus::Expired} : execute(command, {}, {});
+    xQueueSend(remote_result_, &result, 0);
   }
 
  private:
@@ -201,8 +244,16 @@ class Capture {
   bool suspended_ = false, local_stop_pending_ = false;
   VoiceSoundState sound_, captured_sound_, local_sound_;
   VoiceCommand pending_;
+  VoicePcm pending_pcm_;
   QueueHandle_t result_{nullptr};
+  const char *language_ = "en";
   esphome::webclock::WebClock *clock_ = nullptr;
+  VoiceCommand remote_pending_;
+  QueueHandle_t remote_result_{nullptr};
+  std::atomic<bool> remote_allowed_{false};
+  uint64_t remote_arrived_ = 0, remote_retry_ = 0;
+  int64_t remote_expires_ = 0;
+  bool remote_started_ = false;
 
   static void write_size_(uint8_t *target, uint32_t size) {
     for (size_t i = 0; i < 4; ++i) target[i] = (size >> (8 * i)) & 0xff;
@@ -212,12 +263,13 @@ class Capture {
     auto &self = *static_cast<Capture *>(argument);
     const std::string_view wav(reinterpret_cast<const char *>(self.buffer_), header_size + self.clip_size_);
     const auto sounds = self.captured_sound_.sources();
-    const auto reply = self.clock_->upload_voice(wav, sounds.c_str());
+    auto reply = self.clock_->upload_voice(wav, sounds.c_str(), self.language_);
     VoiceResult result;
     if (reply.command.id[0]) {
       {
         std::lock_guard guard(self.lock_);
         self.pending_ = reply.command;
+        if (self.last_voice_ != 0) self.pending_pcm_ = std::move(reply.pcm);
       }
       xQueueReceive(self.result_, &result, portMAX_DELAY);
       self.clock_->report_voice_result(reply.command, result);
@@ -231,7 +283,101 @@ class Capture {
     }
     vTaskDelete(nullptr);
   }
+
+  static void poll_(void *argument) {
+    auto &self = *static_cast<Capture *>(argument);
+    std::array<char, 33> last_id{};
+    while (true) {
+      if (!self.remote_allowed_.load(std::memory_order_relaxed)) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        continue;
+      }
+      const auto reply = self.clock_->poll_voice();
+      if (reply.command.id[0] && reply.command.id != last_id) {
+        last_id = reply.command.id;
+        {
+          std::lock_guard guard(self.lock_);
+          self.remote_arrived_ = esp_timer_get_time() / 1000;
+          self.remote_expires_ = reply.expires_at_ms;
+          self.remote_pending_ = reply.command;
+        }
+        VoiceResult result;
+        xQueueReceive(self.remote_result_, &result, portMAX_DELAY);
+        self.clock_->report_voice_result(reply.command, result);
+      }
+      const int delay_ms = reply.status == 200 || reply.status == 204 ? 1000 :
+                           reply.status == 0 ? 5000 : 60'000;
+      vTaskDelay(pdMS_TO_TICKS(delay_ms));
+    }
+  }
 };
 
 inline Capture capture;
+
+class SpeechPlayback {
+ public:
+  bool active() const { return bool(pcm_.data); }
+
+  bool begin(VoicePcm pcm, uint32_t now, esphome::speaker::Speaker &speaker) {
+    if (active() || !pcm.data || !pcm.size) return false;
+    pcm_ = std::move(pcm);
+    started_ = now;
+    offset_ = 0;
+    draining_ = false;
+    if (!lock_) esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "voice_speech", &lock_);
+    locked_ = lock_ && esp_pm_lock_acquire(lock_) == ESP_OK;
+    speaker.set_audio_stream_info(esphome::audio::AudioStreamInfo(16, 1, 16000));
+    speaker.set_volume(0.75f);  // ES8311 unity gain; use the same peak limit as alarms.
+    return true;
+  }
+
+  bool update(bool blocked, uint32_t now, esphome::speaker::Speaker &speaker, esphome::switch_::Switch &amp) {
+    if (!active()) return false;
+    if (blocked || now - started_ >= 6000) {
+      amp.turn_off();
+      speaker.stop();
+      finish_(blocked ? VoiceStatus::InvalidState : VoiceStatus::Expired);
+      return false;
+    }
+    if (offset_ < pcm_.size) {
+      int16_t frame[512];
+      const size_t count = std::min(sizeof(frame), pcm_.size - offset_);
+      std::memcpy(frame, pcm_.data.get() + offset_, count);
+      for (size_t i = 0; i < count / sizeof(frame[0]); ++i) frame[i] /= 4;
+      const size_t written = speaker.play(reinterpret_cast<const uint8_t *>(frame), count, 0);
+      offset_ += written;
+      if (written && !amp.state) amp.turn_on();
+    } else if (!speaker.has_buffered_data()) {
+      if (!draining_) {
+        draining_ = true;
+        drain_started_ = now;
+      }
+      // Three 32 ms DMA buffers and the frame just handed off by the speaker.
+      if (now - drain_started_ >= 128) {
+        amp.turn_off();
+        finish_(VoiceStatus::Applied);
+        return false;
+      }
+    }
+    return true;
+  }
+
+ private:
+  void finish_(VoiceStatus status) {
+    pcm_ = {};
+    if (locked_) {
+      esp_pm_lock_release(lock_);
+      locked_ = false;
+    }
+    capture.complete_playback(status);
+  }
+
+  VoicePcm pcm_;
+  size_t offset_ = 0;
+  uint32_t started_ = 0, drain_started_ = 0;
+  bool draining_ = false, locked_ = false;
+  esp_pm_lock_handle_t lock_ = nullptr;
+};
+
+inline SpeechPlayback speech;
 }  // namespace rlcd_voice

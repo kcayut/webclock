@@ -56,8 +56,11 @@ micro_wake_word:
         const uint64_t now = esp_timer_get_time() / 1000;
         if (wake_word == "Stop") {
           rlcd_voice::capture.local_stop(now);
-        } else {
+        } else if (wake_word == "Hey Jarvis") {
+          if (rlcd_voice::speech.active())
+            rlcd_voice::speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
           rlcd_voice::capture.wake(id(wifi_enabled) && id(desk_wifi).is_connected(), now);
+          id(rlcd_alarm_speaker).set_paused(rlcd_voice::capture.view(now).pause_alarm);
         }
         id(dirty) = true;
 
@@ -91,6 +94,9 @@ script:
             lambda: |-
               const bool preview = !id(ringing) && !id(service_clock).is_ringing() &&
                                    rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview;
+              const bool blocked = id(ringing) || id(service_clock).is_ringing() || preview ||
+                  deskusb::active() || deskphone::portal.active() || id(rlcd_alarm_i2s).is_failed();
+              if (rlcd_voice::speech.update(blocked, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp))) return true;
               const float level = std::max((id(ringing) || preview) ? 0.25f : 0.0f, id(service_clock).ring_volume());
               return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview);
           then:
@@ -111,11 +117,12 @@ interval:
           if (stop_enabled && !id(rlcd_stop_word).is_enabled()) id(rlcd_stop_word).enable();
           if (!stop_enabled && id(rlcd_stop_word).is_enabled()) id(rlcd_stop_word).disable();
           const uint64_t now = esp_timer_get_time() / 1000;
-          rlcd_voice::capture.send(id(wifi_enabled) && id(desk_wifi).is_connected(), now);
+          rlcd_voice::capture.send(id(wifi_enabled) && id(desk_wifi).is_connected(), now,
+                                 rlcd_tools::localized(id(ui_language), "en", "zh", "ja"));
           static rlcd_voice::Capture::View previous;
           static bool previous_mic_running = false;
           const auto current = rlcd_voice::capture.view(now);
-          id(rlcd_alarm_speaker).set_ducking(sounding && current.listening);
+          id(rlcd_alarm_speaker).set_paused(sounding && current.pause_alarm);
           const bool mic_running = id(rlcd_voice_mic).is_running();
           if (current.listening != previous.listening || (deskclock::menu.page == deskclock::Menu::VoiceDebug &&
               (current != previous || mic_running != previous_mic_running))) id(dirty) = true;

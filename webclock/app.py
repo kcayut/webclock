@@ -10,7 +10,7 @@ import time
 import hashlib
 import re
 from uuid import uuid4
-from functools import lru_cache
+from functools import lru_cache, partial
 from math import ceil
 from concurrent.futures import ThreadPoolExecutor
 from threading import RLock
@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 from webclock import __version__
 from webclock.api.ringtones import assigned_audio, register_ringtones
 from webclock.api.voice import register_voice
-from webclock.services import portable_backup, ringtones, voice
+from webclock.services import portable_backup, ringtones, voice, voice_items
 from webclock.services.storage import load_json, save_json, revision, storage_lock
 from webclock.services.holiday_service import HolidayService
 from webclock.services.schedule_service import (
@@ -33,7 +33,8 @@ from webclock.services.calendar_display_service import (
     validate_display_targets, display_rule, display_bounds, display_item_id, target_key,
 )
 from webclock.services.event_service import (
-    SOURCE_ID as NATIVE_CALENDAR_SOURCE, read_events, save_events, query_events, project_event, event_target,
+    EVENTS_FILENAME, VOICE_EVENTS_FILENAME, SOURCE_ID as NATIVE_CALENDAR_SOURCE,
+    read_events, save_events, query_events, project_event, event_target, voice_event_target,
 )
 from webclock.services.device_service import DeviceService
 from webclock.api.device import conditional
@@ -103,6 +104,7 @@ MAX_CALENDAR_SOURCES = 20
 MAX_CALENDAR_QUERY_DAYS = 366
 MAX_CALENDAR_EVENTS = 10000
 MAX_CALENDAR_QUERY_CACHE = 3
+MANAGEMENT_CALENDAR = object()
 DISPLAY_ASSET_FILES = (
     'clock.css',
     'time-inputs.css',
@@ -590,12 +592,14 @@ def get_calendar_sources():
         return sources
 
 
-def native_event_rows(owner_id=None):
+def native_event_rows(owner_id=None, *, display_device_id=MANAGEMENT_CALENDAR):
     # Keep an older subscription with this ID authoritative until explicitly migrated.
     if any(source['id'] == NATIVE_CALENDAR_SOURCE for source in load_calendar_settings()['sources']):
         return []
     owner = owner_id or content_owner()
-    return [row for row in read_events(content_directory()) if row['owner_id'] == owner]
+    return [row for row in read_events(content_directory()) if row['owner_id'] == owner
+            and (display_device_id is MANAGEMENT_CALENDAR
+                 or voice_event_target(row) in (None, display_device_id))]
 
 
 def get_calendar_url():
@@ -765,10 +769,10 @@ def fetch_calendar_source(url, namespace=None, *, diagnostic_scope=None):
     return cached
 
 
-def get_calendar_events(start=None, end=None, source_ids=None, strict=False):
+def get_calendar_events(start=None, end=None, source_ids=None, strict=False, *, display_device_id=MANAGEMENT_CALENDAR):
     # Snapshot native storage before the separate settings lock or network I/O.
     try:
-        native = native_event_rows()
+        native = native_event_rows(display_device_id=display_device_id)
     except (OSError, ValueError, TypeError, KeyError) as error:
         if strict:
             raise AccessError('Calendar catalog is unavailable; retry later', 503, 'calendar_not_ready') from error
@@ -778,6 +782,12 @@ def get_calendar_events(start=None, end=None, source_ids=None, strict=False):
     # Serialize source edits and fetches so an in-flight removed feed cannot reappear.
     with storage_lock, settings_lock:
         return fetch_calendar_events(start, end, source_ids, strict=strict, native_rows=native)
+
+
+def display_calendar_lookup(start, end, source_ids, *, device_id=None):
+    if NATIVE_CALENDAR_SOURCE in source_ids:
+        return get_calendar_events(start=start, end=end, source_ids=source_ids, display_device_id=device_id)
+    return get_calendar_events(start=start, end=end, source_ids=source_ids)
 
 
 def fetch_calendar_events(start=None, end=None, source_ids=None, strict=False, native_rows=()):
@@ -1274,11 +1284,12 @@ def delete(id):
     return redirect(url_for('admin', _anchor='calendar-list'))
 
 
-def calendar_selected_occurrence(target, settings, zone, strict=False):
+def calendar_selected_occurrence(target, settings, zone, strict=False, *, display_device_id=MANAGEMENT_CALENDAR):
     """Locate an exact saved occurrence beyond the catalog horizon, then use the normal expander."""
     if (target['source_id'] == NATIVE_CALENDAR_SOURCE
             and not any(row['id'] == NATIVE_CALENDAR_SOURCE for row in settings['sources'])):
-        return [project_event(row, get_local_now().astimezone(zone)) for row in native_event_rows()
+        return [project_event(row, get_local_now().astimezone(zone))
+                for row in native_event_rows(display_device_id=display_device_id)
                 if row['enabled'] and row['id'] == target['uid'] and not target.get('recurrence_id')]
     source = next((row for row in settings['sources'] if row['id'] == target['source_id']), None)
     if source is None:
@@ -1324,17 +1335,24 @@ def calendar_selected_occurrence(target, settings, zone, strict=False):
             source_ids=[target['source_id']], strict=strict) if calendar_target_matches(event, target)]
 
 
-def calendar_display_events(now, settings, whole_sources=None, targets=None, exclusions=None, *, range_days=1, preview=False):
+def calendar_display_events(now, settings, whole_sources=None, targets=None, exclusions=None,
+                            *, range_days=1, preview=False, device_id=None):
     """Apply selection and display windows after fetching raw alarm-compatible events."""
     rules = settings.get('calendar_targets', [])
     native_source = not any(row['id'] == NATIVE_CALENDAR_SOURCE for row in settings['sources'])
-    if whole_sources is None and not rules and range_days == 1:
-        return get_calendar_events()  # Preserve legacy whole-source and multi-day display.
+    lookup = partial(display_calendar_lookup, device_id=device_id)
+    if whole_sources is None and not rules and range_days == 1 and device_id is None:
+        return get_calendar_events(display_device_id=None)  # Legacy whole-source and multi-day display.
     whole = set(whole_sources if whole_sources is not None else
                 [source['id'] for source in settings['sources'] if source['display_enabled']])
     selected = targets if targets is not None else rules
     sources = sorted(whole | {target['source_id'] for target in selected})
-    if not sources:
+    native = {}
+    if device_id is not None or NATIVE_CALENDAR_SOURCE in sources:
+        native = {row['id']: row for row in native_event_rows(display_device_id=device_id) if row['enabled']}
+    direct = [event_target(row) for row in native.values()
+              if device_id is not None and voice_event_target(row) == device_id]
+    if not sources and not direct:
         return []
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=range_days)
@@ -1342,10 +1360,10 @@ def calendar_display_events(now, settings, whole_sources=None, targets=None, exc
     preview = preview or (range_days > 1 and whole_sources is not None)
     visible_from = int((start if preview else now).timestamp() * 1000)
     visible_until = int(end.timestamp() * 1000) if preview else visible_from + 1
-    events = get_calendar_events(start=start, end=end, source_ids=sources)
-    native = {row['id']: row for row in native_event_rows() if row['enabled']} if NATIVE_CALENDAR_SOURCE in sources else {}
+    events = lookup(start=start, end=end, source_ids=sources) if sources else []
     # Native windows can begin long before (or after) the event itself.
-    events += [project_event(row, now) for row in native.values()]
+    events += [project_event(row, now) for row in native.values()
+               if NATIVE_CALENDAR_SOURCE in sources or voice_event_target(row) == device_id]
     base_keys = {(event.get('source_id'), event.get('uid'), event.get('recurrence_id', '')) for event in events}
     relevant = [rule for rule in rules if rule['source_id'] in sources]
     management_now = get_local_now()
@@ -1353,19 +1371,19 @@ def calendar_display_events(now, settings, whole_sources=None, targets=None, exc
     days = max([1] + [ceil(rule['display_window'].get('before_minutes', 0) / 1440) + 1
                      if rule['display_window']['mode'] != 'absolute' else 1 for rule in relevant])
     if relevant and (days > 1 or management_start != start):
-        events += get_calendar_events(start=management_start, end=management_start + timedelta(days=days),
-                                      source_ids=sorted({rule['source_id'] for rule in relevant}))
+        events += lookup(start=management_start, end=management_start + timedelta(days=days),
+                         source_ids=sorted({rule['source_id'] for rule in relevant}))
     # Absolute windows need the actual selected occurrence even when it is years away.
     for rule in relevant:
         window = rule['display_window']
         if window['mode'] == 'absolute' and window['start'] <= management_now.isoformat(timespec='minutes')[:16] < window['end']:
-            events += calendar_selected_occurrence(rule, settings, management_now.tzinfo)
+            events += calendar_selected_occurrence(rule, settings, management_now.tzinfo, display_device_id=device_id)
     if (management_now - management_start < timedelta(minutes=1)
             and any(rule['display_window'].get('end') == 'event_end' for rule in relevant)):
-        events += get_calendar_events(start=management_start - timedelta(minutes=1), end=management_start,
-                                      source_ids=sorted({rule['source_id'] for rule in relevant}))
+        events += lookup(start=management_start - timedelta(minutes=1), end=management_start,
+                         source_ids=sorted({rule['source_id'] for rule in relevant}))
     unique, visible = {}, []
-    grants = dict(calendar_source_ids=whole, calendar_targets=selected, calendar_exclusions=exclusions or [])
+    grants = dict(calendar_source_ids=whole, calendar_targets=[*selected, *direct], calendar_exclusions=exclusions or [])
     for event in events:
         if not calendar_content_allows(grants, event):
             continue
@@ -1392,12 +1410,12 @@ def calendar_display_events(now, settings, whole_sources=None, targets=None, exc
     return sorted(visible, key=lambda event: (event['starts_at'], event['source_id'], event['uid']))
 
 
-def desk_calendar_week(now, settings, content=None):
+def desk_calendar_week(now, settings, content=None, *, device_id=None):
     now = now.astimezone(TAIPEI)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     assignments = () if content is None else (content['calendar_source_ids'],
         content.get('calendar_targets', []), content.get('calendar_exclusions', []))
-    events = calendar_display_events(now, settings, *assignments, range_days=7)
+    events = calendar_display_events(now, settings, *assignments, range_days=7, device_id=device_id)
     days = []
     for offset in range(7):
         day = start + timedelta(days=offset)
@@ -1412,12 +1430,13 @@ def desk_calendar_week(now, settings, content=None):
     return days
 
 
-def desk_calendar_month(now, settings, content=None):
+def desk_calendar_month(now, settings, content=None, *, device_id=None):
     start = now.astimezone(TAIPEI).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     end = (start + timedelta(days=31)).replace(day=1)
     assignments = () if content is None else (content['calendar_source_ids'],
         content.get('calendar_targets', []), content.get('calendar_exclusions', []))
-    events = calendar_display_events(start, settings, *assignments, range_days=(end - start).days, preview=True)
+    events = calendar_display_events(start, settings, *assignments, range_days=(end - start).days,
+                                     preview=True, device_id=device_id)
     mask = 0
     for offset in range((end - start).days):
         day = start + timedelta(days=offset)
@@ -1581,7 +1600,8 @@ def status():
         calendar_settings = {'sources': [], 'local_display_enabled': True}
     notes = [note for note in load_notes() if 'targets' not in note] if show_local else []
     payload = display_snapshot(now, notes, read_legacy_schedules(content_directory()),
-                               calendar_display_events(now, calendar_settings), get_calendar_events,
+                               calendar_display_events(now, calendar_settings),
+                               display_calendar_lookup,
                                event_kinds=request.headers.get('X-WebClock-Event-Kinds') == '1')
     if request.args.get('week') == '1':
         payload['calendar_week'] = desk_calendar_week(now, calendar_settings)
@@ -1710,8 +1730,12 @@ def managed_content(identity):
         # This server-only digest detects deletion/replacement during calendar I/O.
         dependencies = [[row for row in source_rows if row['id'] in needed],
                         [note for note in all_notes if 'targets' not in note] if 'local' in needed else []]
-        if NATIVE_CALENDAR_SOURCE in needed:
-            dependencies.append(native_event_rows(identity['owner_id']))
+        device_id = identity['device_id']
+        native = [row for row in native_event_rows(identity['owner_id'], display_device_id=device_id)
+                  if NATIVE_CALENDAR_SOURCE in needed
+                  or (device_id is not None and voice_event_target(row) == device_id)]
+        if native or NATIVE_CALENDAR_SOURCE in needed:
+            dependencies.append(native)
         rules = [target for target in calendar_settings.get('calendar_targets', []) if target['source_id'] in needed]
         # Management display rules/timezone can change while calendar I/O is running.
         if rules:
@@ -1720,11 +1744,11 @@ def managed_content(identity):
         return group, notes, schedules, source_revision
 
 
-def managed_calendar_events(start, end, source_ids):
+def managed_calendar_events(start, end, source_ids, *, device_id=None):
     # Linked local reminders keep the scheduler's Asia/Taipei semantics even if
     # a group's display timezone differs. Display selection is independent.
     external = [value for value in source_ids if value != 'local']
-    events = get_calendar_events(start=start, end=end, source_ids=external) if external else []
+    events = display_calendar_lookup(start, end, external, device_id=device_id) if external else []
     if 'local' in source_ids:
         events += local_calendar_events(start, end, zone=TAIPEI)
     return events
@@ -1758,16 +1782,17 @@ def managed_display(identity):
     settings = group['effective_settings']
     now = get_local_now(settings)
     calendar_settings = load_calendar_settings()
+    device_id = identity['device_id']
     calendar = calendar_display_events(now, calendar_settings,
                                        group['content']['calendar_source_ids'],
                                        group['content'].get('calendar_targets', []),
-                                       group['content'].get('calendar_exclusions', []))
-    payload = display_snapshot(now, notes, schedules, calendar, managed_calendar_events,
+                                       group['content'].get('calendar_exclusions', []), device_id=device_id)
+    payload = display_snapshot(now, notes, schedules, calendar, partial(managed_calendar_events, device_id=device_id),
                                event_kinds=request.headers.get('X-WebClock-Event-Kinds') == '1')
     if request.args.get('week') == '1':
-        payload['calendar_week'] = desk_calendar_week(now, calendar_settings, group['content'])
+        payload['calendar_week'] = desk_calendar_week(now, calendar_settings, group['content'], device_id=device_id)
     if request.args.get('month') == '1':
-        payload['calendar_month'] = desk_calendar_month(now, calendar_settings, group['content'])
+        payload['calendar_month'] = desk_calendar_month(now, calendar_settings, group['content'], device_id=device_id)
     payload['settings'] = settings
     response = managed_response(identity, group, notes, schedules, source_revision, payload)
     response.vary.add('X-WebClock-Event-Kinds')
@@ -1780,9 +1805,48 @@ def save_device_reminder(device_id, text, display_date):
     return save_note(note['text'], note['due_date'], targets=note['targets'], deduplicate=True)
 
 
+def voice_targets(device):
+    owner = device['owner_id']
+    with storage_lock:
+        access = group_service(read_only=True)
+        state = access._load()
+        names = {row['id']: row.get('name') for row in device_service().list()}
+        targets = []
+        for row in state['devices'].values():
+            try:
+                current = access._active_identity(state, row, owner)
+            except AccessError:
+                continue
+            identifier = current['device_id']
+            targets.append(dict(id=identifier, name=names.get(identifier) or '',
+                                identity_revision=current['identity_revision']))
+        return targets
+
+
+def execute_voice_item(action, arguments, transcript, device, turn_id, now, language, *, target_id):
+    with storage_lock:
+        owner = device['owner_id']
+        if owner != content_owner() or not auth_service().owner_active(owner):
+            raise voice_items.VoiceItemError('target_unavailable')
+        access = group_service(read_only=True)
+        try:
+            source = access.management_identity(owner, device['device_id'])
+            access.management_identity(owner, target_id)
+        except AccessError as error:
+            raise voice_items.VoiceItemError('target_unavailable') from error
+        if source['identity_revision'] != device['identity_revision']:
+            raise voice_items.VoiceItemError('target_unavailable')
+        calendar_available = (action != 'calendar.create' or not any(row['id'] == NATIVE_CALENDAR_SOURCE
+                              for row in load_calendar_settings()['sources']))
+        return voice_items.execute_item(action, arguments, transcript, device, turn_id, now, language,
+            target_id=target_id, directory=content_directory(owner), access=access, holidays=holiday_service,
+            save_reminder=save_device_reminder, calendar_available=calendar_available)
+
+
 def managed_alarms(identity):
     group, notes, schedules, source_revision = managed_content(identity)
-    payload = browser_alarm_payload(schedules, holiday_service, datetime.now(TAIPEI), managed_calendar_events,
+    calendar_lookup = partial(managed_calendar_events, device_id=identity['device_id'])
+    payload = browser_alarm_payload(schedules, holiday_service, datetime.now(TAIPEI), calendar_lookup,
                                     not_before=auth_service().state().get('scope_changed_at', 0))
     return managed_response(identity, group, notes, schedules, source_revision, payload)
 
@@ -1890,7 +1954,7 @@ def validate_backup_content(files):
                                      {row['id'] for row in sources} | {NATIVE_CALENDAR_SOURCE})
             prefix = name[:-len('calendar.json')]
             if (any(row['id'] == NATIVE_CALENDAR_SOURCE for row in sources)
-                    and files.get(prefix + 'events.json')):
+                    and any(files.get(prefix + filename) for filename in (EVENTS_FILENAME, VOICE_EVENTS_FILENAME))):
                 raise ValueError('Calendar source conflicts with native events')
 
 
@@ -1909,7 +1973,8 @@ from webclock.api.backup import register_backup
 register_backup(app, auth_service, lambda: NOTES_FILE, lambda: {'url': ICAL_URL},
                 validate_backup_content, refresh_restored_state, lambda: DEFAULT_SETTINGS)
 register_diagnostics(app, diagnostics, auth_service, template_context)
-register_voice(app, auth_service, template_context, upload_window, content_directory)
+register_voice(app, auth_service, template_context, upload_window, content_directory,
+               item_execute=execute_voice_item, targets_provider=voice_targets)
 
 
 def collect_api_history():

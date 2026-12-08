@@ -3,6 +3,7 @@
 #include "clock_tools.h"
 #include "desk_sync.h"
 #include "home.h"
+#include "voice_ui.h"
 #include <cassert>
 #include <limits>
 
@@ -40,8 +41,47 @@ int main() {
   assert(VoiceSoundState::match(VoiceSound::Prompt, VoiceSound::Timer));
   assert(!VoiceSoundState::match(VoiceSound::Prompt, VoiceSound::Alarm));
   assert((VoiceSoundState{.local = VoiceSound::Timer, .server = true}.sources() == "alarm,timer"));
+  const VoiceSoundState ringing{.local = VoiceSound::Alarm, .local_start = 1000};
+  const VoiceSoundState next_ring{.local = VoiceSound::Alarm, .local_start = 2000};
+  assert(!ringing.pause_after_wake(ringing, 1100, 0));
+  assert(ringing.pause_after_wake(ringing, 5099, 5100));
+  assert(!ringing.pause_after_wake(ringing, 5100, 5100));
+  assert(!VoiceSoundState{}.pause_after_wake(ringing, 2000, 5100));
+  assert(!next_ring.pause_after_wake(ringing, 2000, 5100));
   assert(voice_manifest().find("timer.start@1") != std::string::npos);
   assert(voice_manifest().find("sound.stop@1") != std::string::npos);
+  const auto manifest = voice_manifest();
+  for (const auto action : {"display.next@1", "display.confirm@1", "display.show_page@1", "clock.speak_time@1",
+                            "alarm.create@1", "calendar.create@1", "reminder.create@1"})
+    assert(manifest.find(action) != std::string::npos);
+  assert(!voice_supported(VoiceTool::Display, VoiceVerb::Start));
+  assert(!voice_supported(VoiceTool::Clock, VoiceVerb::Stop));
+  assert(!voice_supported(VoiceTool::Timer, VoiceVerb::Confirm));
+  assert(remote_voice_fresh(2000, 501, 1'800'000'000'000, 1'800'000'010'000));
+  assert(!remote_voice_fresh(2000, 500, 1'800'000'000'000, 1'800'000'010'000));
+  assert(!remote_voice_fresh(2000, 501, 1'800'000'010'000, 1'800'000'010'000));
+  assert(!remote_voice_fresh(2000, 501, 0, 1'800'000'010'000));
+  Menu voice_menu;
+  assert(rlcd_voice::show_page(voice_menu, VoicePage::Calendar) && voice_menu.page == Menu::Week);
+  assert(rlcd_voice::show_page(voice_menu, VoicePage::Alarm) && voice_menu.page == Menu::NextAlarms);
+  voice_menu.set_page_visible(Menu::VoiceDebug, false);
+  assert(!rlcd_voice::show_page(voice_menu, VoicePage::Voice) && voice_menu.page == Menu::NextAlarms);
+  assert(rlcd_voice::confirm_display(voice_menu, voice_clock));
+  voice_menu.open();
+  for (auto item : {Menu::Connection, Menu::Usb, Menu::PhonePair, Menu::Alarm, Menu::Time}) {
+    voice_menu.item = item;
+    assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+  }
+  for (auto screen : {Tools::Connection, Tools::Wifi, Tools::Pairing, Tools::GetServer, Tools::AlarmPreview}) {
+    voice_clock.screen = screen;
+    assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+  }
+  voice_clock.screen = Tools::Actions;
+  voice_clock.page = Menu::Timer;
+  voice_clock.row = 1;
+  assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+  voice_clock.row = 0;
+  assert(rlcd_voice::confirm_display(voice_menu, voice_clock));
   constexpr rlcd_calendar::Month december(2026, 12), leap_february(2028, 2), six_rows(2026, 8);
   static_assert(december.weekday == 2 && december.days == 31 && december.rows() == 5);
   static_assert(leap_february.days == 29 && six_rows.rows() == 6);

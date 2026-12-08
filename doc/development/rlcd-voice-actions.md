@@ -1,6 +1,6 @@
 # RLCD 語音控制設計
 
-配對後，說 **Hey Jarvis** 可讓桌鐘把錄音送給 WebClock。說「開始番茄鐘」等固定語句可直接操作，配置模型後也可說「幫我倒數三分半」。響鈴時同樣可喚醒，再說「停止鬧鐘」等短句，Server 會在轉錄後立即比對。斷網時可說 **Hey Jarvis → Stop**，由桌鐘本機辨識英文關鍵詞。免喚醒、離線中文停鈴與繪圖仍屬擴充設計。
+配對後，說 **Hey Jarvis** 可讓桌鐘把錄音送給 WebClock。語音轉指令支援繁體中文、英文與日文，可操作倒數、番茄鐘、碼表、桌鐘頁面，也可新增鬧鐘、WebClock 行事曆與提醒。配置文字轉語音後可報時。響鈴時同樣可喚醒，再說「停止鬧鐘」等短句。斷網時可說 **Hey Jarvis → Stop**，由桌鐘本機辨識英文關鍵詞。免喚醒、離線中文停鈴與繪圖仍屬擴充設計。
 
 ## 現有能力與語音操作
 
@@ -9,17 +9,17 @@
 | 倒數 | 一組倒數，可開始、暫停、繼續、重設。預設 5 分鐘，可儲存的設定範圍為 1–5,999 秒。到期會響。離線與翻頁時繼續，重開機回到待開始。 | 提供 `timer.start`、`timer.pause`、`timer.resume`、`timer.reset`、`timer.status`。單次口令的時間只套用這一次，保留桌鐘儲存的預設。 |
 | 番茄鐘 | 專注 25 分鐘，前三輪之後各休息 5 分鐘，第四輪後休息 15 分鐘。完成時提示並推進至下一階段，需手動開始下一段。重設回第一輪。 | 第一階段提供 `pomodoro.start`、`pomodoro.pause`、`pomodoro.resume`、`pomodoro.reset`、`pomodoro.status`。開始目前階段，不接受自訂分鐘數。 |
 | 碼表 | 一組碼表，可開始、暫停、繼續、重設。離線與翻頁時繼續，重開機歸零。 | 第一階段提供 `stopwatch.start`、`stopwatch.pause`、`stopwatch.resume`、`stopwatch.reset`、`stopwatch.status`。 |
-| 鬧鐘與提示聲 | 本機每日鬧鐘可啟用、改時間、跳過下一次、恢復、調整響鈴分鐘。HTTPS 配對可接收 App 派送的單次、每日與指定星期鬧鐘。另有倒數及番茄鐘到期聲、試響、microSD `alarm.wav` 與內建鈴聲。 | 第一階段只加入 `sound.stop`。日後讀取本機鬧鐘可增加 `daily_alarm.status`。若要變更每日鬧鐘或 Server 排程，分別沿用本機同步與 Server 既有控制流程。 |
-| 時鐘與世界時間 | 本機時間、日期、星期、RTC、手動校時、網路或 Server 校時。世界時鐘從九個城市選三個。 | 後續可加 `clock.status` 與 `display.show_page`。城市選擇與時間設定維持既有操作。 |
-| 行事曆與提醒 | 本機月曆與繁中農曆、節氣。配對後依群組同步行事曆、備忘、提醒輪播，並顯示近期派送鬧鐘。 | 可開啟行事曆頁。需要新增行程或提醒時，Server 使用現有控制操作和權限。 |
+| 鬧鐘與提示聲 | 本機每日鬧鐘及 Server 派送鬧鐘。另有倒數及番茄鐘到期聲、試響、microSD `alarm.wav` 與內建鈴聲。 | `sound.stop` 停本次，`alarm.create` 新增指定桌鐘的 Server 排程。 |
+| 時鐘與世界時間 | 本機時間、日期、星期、RTC、手動校時、網路或 Server 校時。世界時鐘從九個城市選三個。 | `clock.speak_time` 用桌鐘目前介面語言播報台北時間。城市選擇與校時維持既有操作。 |
+| 行事曆與提醒 | 本機月曆與繁中農曆、節氣。配對後同步行事曆、備忘與提醒輪播。 | `calendar.create` 新增本機 WebClock 行程，`reminder.create` 新增桌鐘提醒。 |
 | 溫濕度、電量與連線 | 有溫度、濕度、電池電壓估算和 Wi-Fi 狀態。 | 後續可加 `environment.status`，回傳量測時間與尚無讀值的狀態。 |
-| 螢幕、設定與語音 | 400 × 300 單色畫面，有頁面與狀態列設定、三種介面語言、Wi-Fi 設定、配對、Hey Jarvis 與語音測試頁。 | 後續可加頁面切換及暫時繪圖。配網、配對、更新與憑證維持既有入口。 |
+| 螢幕、設定與語音 | 400 × 300 單色畫面，有頁面與狀態列設定、三種介面語言、Wi-Fi 設定、配對、Hey Jarvis 與語音測試頁。 | `display.next`、`display.confirm`、`display.show_page` 可操作可見頁面。配網、配對和敏感選項須按實體鍵。 |
 
 計時狀態與按鍵共用，語音不依賴目前所在頁面。同步而來的鬧鐘只在已取得的有效租約內運作，本機每日鬧鐘及計時工具可獨立運作。[RLCD 使用手冊](../../firmware/rlcd-clock/使用手冊.md)、[計時工具](../../firmware/rlcd-clock/clock_tools.h)、[裝置鬧鐘同步](../api/mobile-api.md#裝置同步)
 
 ## 裝置如何回報能力
 
-沿用逐台 Bearer 驗證的 `GET/POST /api/v2/device/voice`。韌體透過現有就緒查詢送出 `X-WebClock-Actions`，格式為協議版本、空格、逗號分隔的 `動作@版本`。能力僅在語音交換時使用，保留原本定期回報的頻率與格式。[韌體上傳](../../firmware/components/webclock/webclock.cpp#L269)、[Server 語音路徑](../../webclock/api/voice.py#L155)
+沿用逐台 Bearer 驗證的 `GET/POST /api/v2/device/voice`。韌體透過現有就緒查詢送出 `X-WebClock-Actions`，格式為協議版本、空格、逗號分隔的 `動作@版本`。能力僅在語音交換時使用，保留原本定期回報的頻率與格式。[韌體上傳](../../firmware/components/webclock/webclock.cpp)、[Server 語音路徑](../../webclock/api/voice.py)
 
 1. Server 支援此協議時回 `action_protocol: 1`，桌鐘才在 WAV 請求帶上完整能力、`X-WebClock-Voice-Id` 和正在發聲時的 `X-WebClock-Sound`。缺少協議回應時沿用既有轉錄。
 2. Server 的上限是 4 KiB 與 64 個唯一動作。從憑證取得資料所有者與裝置，不將裝置名稱或祕密交給模型。每次使用本次回報與 Server 核准目錄的交集，能力清單不落盤。
@@ -35,7 +35,15 @@ X-WebClock-Sound: alarm,timer
 
 ## LLM 如何解析與執行
 
-一般指令沿用 `Hey Jarvis → WAV → /api/v2/device/voice → STT`。Server 優先比對停鈴的固定說法，再接受「開始番茄鐘」、「暫停碼表」、「查詢倒數」等固定指令。其餘自然語句可由已設定的 LLM 解析。模型只取得核准的動作定義及轉錄文字，每次回傳一個 `call`、`clarify` 或 `unsupported`。韌體再次驗證參數及當下狀態。管理頁的手動音檔測試維持轉錄用途。[Server 動作目錄](../../webclock/services/voice_actions.py)、[語音 API 測試](../../tests/test_voice.py)
+一般指令沿用 `Hey Jarvis → WAV → /api/v2/device/voice → STT`。Server 查固定用語表，優先處理停鈴。「下一頁」、「確定」、「開始番茄鐘」等固定指令與完整的 `HH:MM` 單次鬧鐘句型也可直接處理。其餘自然語句由已設定的 LLM 解析。模型取得這台桌鐘的核准動作定義、轉錄文字及參考時間，每次回傳一個 `call`、`clarify` 或 `unsupported`。Server 驗證動作和參數，計算時間、核對指定裝置後，依動作名稱交給對應的處理器。韌體再次檢查參數與裝置目前狀態。管理頁的手動音檔測試維持轉錄用途。[Server 動作目錄](../../webclock/services/voice_actions.py)、[語音 API 測試](../../tests/test_voice.py)
+
+### 時間與目標桌鐘
+
+Server 以收到錄音時的台北時間為基準。未指定日期或早晚的時刻，選最近的未來時間。下午 16:00 說「幫我設定 10:30 的鬧鐘」會設為當天 22:30。「幫我設定明天 10:30 的鬧鐘」會設為隔天 10:30。指定明天或日期且只有 1–12 點時，按早上的時間解讀。若明確指定的時間已過，請重新說出時間。
+
+鬧鐘預設單次。「每天早上七點」、「每週一上午八點」或「工作日上午九點」會採用明示的重複規則。週期指令的 1–12 點要說早晚。日期、週期或目標不確定時，語音紀錄會提示重說。新增本機行程沒有指定結束或長度時預設一小時。定時提醒會在指定時間起於桌鐘顯示。
+
+未指定目標時，只給收音的桌鐘。若要指定別台，說出已配對的完整裝置名稱，例如「在廚房桌鐘設定明天早上七點的鬧鐘」。目標須屬於同一個資料所有者，重名時請用不同的裝置名稱。指定別台倒數時還需說出長度，且目標須在線並支援語音派送。排程與行事曆儲存成功後，桌鐘會在後續同步取得資料。
 
 ### 啟用自然語句解析
 
@@ -46,6 +54,17 @@ WEBCLOCK_VOICE_LLM_URL=http://127.0.0.1:11434/v1/chat/completions
 WEBCLOCK_VOICE_LLM_MODEL=填入已安裝的模型名稱
 ```
 
+### 設定語音報時
+
+在 Server 的 `.env` 設定 `WEBCLOCK_VOICE_TTS_URL`（完整的 OpenAI 相容 `/v1/audio/speech` 端點）與 `WEBCLOCK_VOICE_TTS_MODEL`，重啟 Server。端點需回傳 16-bit PCM WAV。可分別用 `WEBCLOCK_VOICE_TTS_VOICE_ZH`、`WEBCLOCK_VOICE_TTS_VOICE_EN`、`WEBCLOCK_VOICE_TTS_VOICE_JA` 指定三語音色。端點需要金鑰時，設定 `WEBCLOCK_VOICE_TTS_API_KEY` 並使用 HTTPS。報時由桌鐘的介面語言決定，與你問話的語言獨立。[設定範例](../../.env.example)
+
+| 操作 | 繁體中文 | English | 日本語 |
+| --- | --- | --- | --- |
+| 切頁 | 下一頁 | Next page | 次のページ |
+| 確認 | 確定 | Confirm | 決定 |
+| 開啟鬧鐘頁 | 轉到鬧鐘畫面 | Open the alarm screen | アラーム画面を開いて |
+| 報時 | 現在幾點？ | What time is it? | 今何時ですか？ |
+
 | 動作範例 | 提供給模型的資訊及桌鐘的執行規則 |
 | --- | --- |
 | `timer.start` | `duration_seconds` 可省略，若提供須是 1–5,999 的整數。省略時用桌鐘已存的預設值。「幫我倒數三分半」給 `210`。只從待開始或已結束狀態開始，已運行或暫停時保留原倒數並回報。 |
@@ -54,16 +73,16 @@ WEBCLOCK_VOICE_LLM_MODEL=填入已安裝的模型名稱
 | `stopwatch.pause`／`stopwatch.status` | 無參數。暫停保留讀數，查詢回 `phase` 與 `elapsed_ms`。只說「暫停一下」且沒有明確對象時，請使用者說出要暫停的計時工具。 |
 | `sound.stop` | 交由固定詞處理。無聲響時回報沒有聲音可停，維持原設定。 |
 
-Server 可把以下 `timer.start` 目錄項目交給模型，並用同一份欄位限制驗證輸出。`action` 是 WebClock 的動作 ID，模型供應商可透過結構化輸出或固定名稱的工具回傳它。
+Server 把 `timer.start` 等核准的目錄項目交給模型，並用同一份欄位限制驗證輸出。以下節錄送給模型的 `actions`。模型在 JSON 回應中用 `action` 指定 WebClock 的動作 ID。
 
 ```json
 {
-  "action": "timer.start",
-  "description": "開始本桌鐘的倒數計時。用秒表示時間，省略則用裝置預設。計時中或已暫停時不覆蓋。範例：倒數三分半是 210 秒。",
-  "parameters": {
-    "type": "object",
-    "properties": {"duration_seconds": {"type": "integer", "minimum": 1, "maximum": 5999}},
-    "additionalProperties": false
+  "timer.start": {
+    "description": "開始一組倒數計時。用秒表示時間，省略則用裝置預設。計時中或已暫停時保留原計時。",
+    "parameters": {
+      "duration_seconds": {"type": "integer", "minimum": 1, "maximum": 5999},
+      "target": {"type": "string", "maxLength": 100, "description": "僅在使用者明確指定另一台桌鐘時填寫名稱。"}
+    }
   }
 }
 ```
@@ -112,10 +131,12 @@ Server 完成參數及授權檢查後，沿用同一個 HTTP 回應加上 `comma
 
 ## 響鈴時收音與延遲
 
-舊韌體在聲響期間暫停麥克風。新的 RLCD 韌體由同一組 I²S 通道同時收音與播放，使用實際送往 DAC 的播放訊號做 ESP-SR 回音消除，喚醒後短暫降低鈴聲音量以便聽清楚。桌鐘在 USB 或手機設定期間仍暫停語音。[RLCD 雙工驅動](../../firmware/components/rlcd_audio/rlcd_audio.cpp)、[現有音訊配置](../../firmware/rlcd-clock/audio.yaml)、[ESP32-S3 I²S 全雙工](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/i2s.html#full-duplex)
+舊韌體在聲響期間暫停麥克風。新的 RLCD 韌體由同一組 I²S 通道同時收音與播放，使用實際送往 DAC 的播放訊號做 ESP-SR 回音消除。桌鐘在 USB 或手機設定期間仍暫停語音。[RLCD 雙工驅動](../../firmware/components/rlcd_audio/rlcd_audio.cpp)、[現有音訊配置](../../firmware/rlcd-clock/audio.yaml)、[ESP32-S3 I²S 全雙工](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/i2s.html#full-duplex)
+
+桌鐘在本機辨識到 **Hey Jarvis** 後，暫停取用這次聲響的待播音訊約 4 秒。日常說話不會觸發暫停。每日鬧鐘、Server 派送鬧鐘、倒數、番茄鐘及試響沿用各自原定的截止時間。若到期時仍在暫停，待播音訊直接清除。實機驗收需測暫停期間到期，以及自訂鈴聲是否會誤觸喚醒詞。
 
 1. 本機使用 `Stop` 關鍵詞。只有發聲且經 Hey Jarvis 喚醒後的短時間內可執行。喚醒當下保存聲響來源和開始時間，避免晚到的辨識停掉下一次鬧鐘。這個視窗獨立於背景的錄音上傳，即使舊請求尚在等待，仍能用英文 `Stop` 停聲。[OHF-Voice Stop 模型](https://github.com/OHF-Voice/micro-wake-word/releases/tag/stop)
-2. 已配對並啟用語音上傳時，響鈴中的中文指令會在短錄音轉錄後整句比對，命中即回 `sound.stop`。這條路徑依賴網路與 STT，使用者也可直接按鍵停鈴。裝置只處理喚醒當時那次聲響。
+2. 已配對並啟用語音上傳時，響鈴中的中英日停鈴指令會在短錄音轉錄後查固定用語表，命中即回 `sound.stop`。這條路徑依賴網路與 STT，使用者也可直接按鍵停鈴。裝置只處理喚醒當時那次聲響。
 3. 免喚醒的中文本機辨識還需另一個適合裝置的模型。加入前須能分辨真人指令與自訂鈴聲，也要確認模型大小及裝置即時處理能力。[Espressif MultiNet](https://docs.espressif.com/projects/esp-sr/en/latest/esp32s3/speech_command_recognition/README.html)
 
 優先驗收本機停鈴。暫定在 1 公尺、正常音量和最大音量測試，每個必要聲源在不同播放時點重複取樣，記錄句尾到喇叭停止的延遲，目標 p95 ≤ 0.8 秒。另記錄每種聲源的命中率與樣本數，初始目標 ≥ 95%。逐項涵蓋本機鬧鐘、App 鬧鐘、倒數、番茄鐘、試響，並測自訂 WAV、斷網、音訊起始重疊、同時發聲、背景人聲、「不要停止鬧鐘」和含停鈴詞的自訂錄音。負向樣本出現誤停即重調模型或音訊流程。Server 備援分開量測句尾、STT 完成、裝置收到指令及實際停聲。相容驗收包括新舊韌體與 Server 混搭、撤銷／移組、重送、裝置重啟及模型回傳越界參數。實機量測通過後才能標示支援響鈴中語音停鈴。

@@ -9,6 +9,9 @@ from .calendar_display_service import display_bounds, validate_display_targets
 from .storage import load_json, save_json, storage_lock
 
 SOURCE_ID = 'webclock'
+EVENTS_FILENAME = 'events.json'
+VOICE_EVENTS_FILENAME = 'voice-events.json'
+VOICE_CREATOR_PREFIX = 'voice:'
 FIELDS = {'id', 'title', 'start', 'end', 'timezone', 'all_day', 'enabled',
           'display_window', 'owner_id', 'creator_client_id'}
 
@@ -16,6 +19,11 @@ FIELDS = {'id', 'title', 'start', 'end', 'timezone', 'all_day', 'enabled',
 def event_target(row):
     return dict(source_id=SOURCE_ID, uid=row['id'], scope='occurrence', recurrence_id='',
                 title=row['title'], display_window=row['display_window'])
+
+
+def voice_event_target(row):
+    creator = row['creator_client_id']
+    return creator[len(VOICE_CREATOR_PREFIX):] if creator.startswith(VOICE_CREATOR_PREFIX) else None
 
 
 def validate_event(data):
@@ -36,6 +44,9 @@ def validate_event(data):
         if (not isinstance(row.get(field), str) or not 1 <= len(row[field]) <= 128
                 or any(ord(char) < 32 for char in row[field])):
             raise ValueError('Invalid event ownership')
+    voice_device = voice_event_target(row)
+    if voice_device is not None and not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', voice_device):
+        raise ValueError('Invalid voice calendar target')
     if type(row['all_day']) is not bool or type(row['enabled']) is not bool:
         raise ValueError('Invalid event flags')
     if not isinstance(row['timezone'], str) or len(row['timezone']) > 128:
@@ -88,15 +99,37 @@ def _validated_rows(rows):
     return result
 
 
+def _event_stores(directory):
+    regular = _validated_rows(load_json(directory / EVENTS_FILENAME, []))
+    voice = _validated_rows(load_json(directory / VOICE_EVENTS_FILENAME, []))
+    if (any(voice_event_target(row) is not None for row in regular)
+            or any(voice_event_target(row) is None for row in voice)):
+        raise ValueError('Calendar event is in the wrong store')
+    if len(regular) + len(voice) > 1000 or {row['id'] for row in regular} & {row['id'] for row in voice}:
+        raise ValueError('Invalid combined calendar events')
+    return regular, voice
+
+
 def read_events(directory):
     with storage_lock:
-        return _validated_rows(load_json(Path(directory) / 'events.json', []))
+        regular, voice = _event_stores(Path(directory))
+        return regular + voice
 
 
 def save_events(directory, rows):
     with storage_lock:
-        read_events(directory)  # Never overwrite malformed stored data.
-        save_json(Path(directory) / 'events.json', _validated_rows(rows))
+        directory = Path(directory)
+        old_regular, old_voice = _event_stores(directory)
+        regular, voice = [], []
+        for row in _validated_rows(rows):
+            (regular if voice_event_target(row) is None else voice).append(row)
+        if voice != old_voice:
+            # Each item edit commits one atomic file. Old servers only read the regular store.
+            if regular != old_regular:
+                raise ValueError('Save native and voice calendar changes separately')
+            save_json(directory / VOICE_EVENTS_FILENAME, voice)
+        elif regular != old_regular or not voice:
+            save_json(directory / EVENTS_FILENAME, regular)
 
 
 def project_event(row, query_start):

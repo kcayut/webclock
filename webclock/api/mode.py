@@ -7,6 +7,7 @@ from flask import Blueprint, g, jsonify, render_template, request, session
 
 from webclock.auth import management_transport_allowed
 from webclock.services.auth_service import AuthError, AuthStateError
+from webclock.services.event_service import read_events
 from webclock.services.storage import revision, storage_lock
 
 
@@ -71,7 +72,7 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
                 private_urls=sum(bool(row.get('url')) for row in sources) + int(bool(calendar.get('url'))),
                 reminders=len({row['id'] for row in load_json(notes, [])}),
                 schedules=len({row['id'] for row in load_json(directory / 'schedules.json', [])}),
-                events=len({row['id'] for row in load_json(directory / 'events.json', [])}),
+                events=len(read_events(directory)),
                 groups=sum(row['owner_id'] == owner for row in access['groups'].values()),
                 devices=sum(row['owner_id'] == owner for row in access['devices'].values())))
         return dict(mode=data['mode'], primary_owner_id=primary, generation=state['generation'], spaces=spaces,

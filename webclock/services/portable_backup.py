@@ -23,9 +23,10 @@ from .desk_operations import read_history
 from .device_access_service import DeviceAccessService
 from .device_service import DeviceService, _identifier
 from .display_settings import DEFAULT_NIGHT, migrate_clock_style, validate_owner_settings, validate_settings
-from .event_service import read_events
+from .event_service import EVENTS_FILENAME, VOICE_EVENTS_FILENAME, read_events
 from .schedule_service import read_schedules
 from .storage import save_json, storage_lock
+from .voice_items import REMINDER_REQUESTS_FILENAME, read_reminder_requests
 
 
 FORMAT = 'webclock-portable-backup'
@@ -36,8 +37,8 @@ MAX_FILE_SIZE = MAX_PLAINTEXT + len(MAGIC) + 16 + 12 + 16
 PENDING_DIR = '.portable-restore-pending'
 PREVIOUS_DIR = '.portable-restore-previous'
 SCOPED_FILES = frozenset(('settings.json', 'manual_notes.json', 'calendar.json',
-                          'schedules.json', 'events.json', 'control-requests.json', 'ringtones.json',
-                          'desk-operations.json', 'desk-operations-pending.json'))
+                          'schedules.json', EVENTS_FILENAME, VOICE_EVENTS_FILENAME, 'control-requests.json', 'ringtones.json',
+                          'desk-operations.json', 'desk-operations-pending.json', REMINDER_REQUESTS_FILENAME))
 ROOT_FILES = SCOPED_FILES | {'auth.json', 'auth-required', 'device-access.json',
                              'devices.json', 'control-clients.json'}
 MAX_INVENTORY_FILES = len(ROOT_FILES) + 100 * len(SCOPED_FILES)
@@ -214,6 +215,7 @@ def validate(payload, validate_content=None):
                     raise BackupError('invalid_owner_data')
                 if any(row['owner_id'] != owner for row in read_control_requests(directory).values()):
                     raise BackupError('invalid_owner_data')
+                read_reminder_requests(directory)
                 if any(row['owner_id'] != owner for row in read_history(directory).values()):
                     raise BackupError('invalid_owner_data')
             access = DeviceAccessService(root / 'device-access.json', lambda: '', validate_settings,
@@ -352,7 +354,8 @@ def preview(payload, state_dir, notes_file, validate_content=None, *, target_cal
                                   for name, value in files.items() if name.endswith('calendar.json')),
                     notes=sum(len(value) for name, value in files.items() if name.endswith('manual_notes.json')),
                     alarms=sum(len(value) for name, value in files.items() if name.endswith('schedules.json')),
-                    events=sum(len(value) for name, value in files.items() if name.endswith('events.json')),
+                    events=sum(len(value) for name, value in files.items()
+                               if name.rsplit('/', 1)[-1] in (EVENTS_FILENAME, VOICE_EVENTS_FILENAME)),
                     groups=len(access.get('groups', {})), devices=len(access.get('devices', {})),
                     preserve_devices=_fresh(current['files']),
                     program_credentials_revoked=(0 if _fresh(current['files']) else

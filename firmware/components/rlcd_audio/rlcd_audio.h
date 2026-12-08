@@ -38,7 +38,7 @@ class RlcdSpeaker final : public speaker::Speaker, public Component {
   void stop() override;
   void loop() override;
   bool has_buffered_data() const override;
-  void set_ducking(bool ducking);
+  void set_paused(bool paused);
 
  private:
   DuplexAudio *duplex_;
@@ -77,7 +77,7 @@ class DuplexAudio final : public Component {
   aec_handle_t *aec_{nullptr};
   Frame tx_frame_{}, rx_frame_{};
   int16_t next_playback_[SAMPLES];
-  std::atomic<bool> listening_{false}, ducking_{false};
+  std::atomic<bool> listening_{false}, paused_{false};
 };
 
 }  // namespace esphome::rlcd_duplex
