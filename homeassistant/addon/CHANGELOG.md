@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.12
+
+- Server、Home Assistant 附加元件、HACS 整合與卡片版號同步至 1.8.12。
+- 自行架設的 Linux WebClock 可為手機 App 與 USB 工具提供自動建立憑證的區網 HTTPS 配對入口。
+
 ## 1.8.11
 
 - 修正網頁時鐘切換 12／24 小時制後無法更新，以及配對後的純顯示頁收不到鬧鐘。

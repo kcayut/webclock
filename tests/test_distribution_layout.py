@@ -74,9 +74,12 @@ class DistributionLayoutTest(unittest.TestCase):
                          'scripts/webclock_mcp.py', 'scripts/control_clock.py',
                          'scripts/skills/webclock/SKILL.md'):
                 self.assertTrue((installed / name).is_file(), name)
-            for name in ('tools', 'tests', 'homeassistant/tests', 'firmware', 'hardware',
+            for name in ('tools', 'tests', 'homeassistant/tests', 'hardware',
                          'AGENTS.md', '.env', 'webclock_state', 'tls'):
                 self.assertFalse((installed / name).exists(), name)
+            self.assertEqual([path.relative_to(installed).as_posix()
+                              for path in (installed / 'firmware').rglob('*') if path.is_file()],
+                             ['firmware/setup/pair.py'])
             local_app = work / 'local-app'
             run('bash', str(installed / 'homeassistant/prepare_local_app.sh'), str(local_app))
             self.assertNotIn('\nimage:', (local_app / 'config.yaml').read_text())
