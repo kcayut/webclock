@@ -16,6 +16,7 @@ from webclock.auth import register_auth
 from webclock.csrf import register_csrf
 from webclock.api.managed_device import DEVICE_COOKIE, managed_device_api
 from webclock.services.auth_service import AuthService
+from webclock.services.control_access_service import ControlAccessService
 from webclock.services.device_access_service import (
     AccessError, DeviceAccessService, GLOBAL_LIMIT, SOURCE_LIMIT,
 )
@@ -94,6 +95,14 @@ class EnrollmentServiceTest(unittest.TestCase):
         self.assert_error('device_unpaired', lambda: self.service.authenticate(token, self.owner))
         self.service.unpair_token(token, self.owner)
         self.assertEqual(self.service.list_unpaired(self.owner), [])
+
+    def test_unpair_persists_registry_used_by_older_update_rollback(self):
+        registry = self.path.with_name('control-clients.json')
+        device_id = self.join(self.prepare())['identity']['device_id']
+        self.assertFalse(registry.exists())
+        self.service.unpair(self.owner, device_id)
+        self.assertEqual(ControlAccessService(registry, None)._load(), {'version': 1, 'clients': {}})
+        self.assertTrue(registry.is_file())
 
     def test_prepare_is_bounded_pending_identity_and_reuses_cookie_without_authority(self):
         prepared = self.prepare()

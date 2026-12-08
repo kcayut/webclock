@@ -44,7 +44,7 @@ inline bool valid(JsonDocument &doc) {
   const bool display = doc["display"].as<JsonString>().size() != 0;
   const bool local_http = control && !display && doc["local_http"].is<bool>() && doc["local_http"].as<bool>();
   if ((!control && !display) || !valid_url(doc["url"].as<std::string>(), local_http)) return false;
-  if (doc.containsKey("ca") && (!display || !text_field(doc["ca"], esphome::webclock::max_pairing_ca) ||
+  if (doc.containsKey("ca") && (!text_field(doc["ca"], esphome::webclock::max_pairing_ca) ||
       !esphome::webclock::local_pairing_url(doc["url"].as<std::string>()) ||
       !esphome::webclock::valid_pairing_ca(doc["ca"].as<std::string>()))) return false;
   return doc["control_url"].isNull() ||

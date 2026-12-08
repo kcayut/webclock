@@ -98,6 +98,11 @@ class ControlAccessService:
         except (OSError, ValueError, TypeError) as exc:
             raise ControlAccessStateError('Unreadable program credentials; host recovery is required.') from exc
 
+    def ensure_state_file(self):
+        with storage_lock:
+            if not self.path.exists() and not self.path.is_symlink():
+                save_json(self.path, self._load())
+
     @staticmethod
     def _public(row):
         return {field: copy.deepcopy(row[field]) for field in PUBLIC_FIELDS}

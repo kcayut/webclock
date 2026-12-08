@@ -491,23 +491,35 @@ void WebClock::start_server_unpair(bool local_only) {
 PhonePairState WebClock::unpair_server_(bool remote, bool local_only) {
   nvs_handle_t store;
   if (nvs_open("desk_usb", NVS_READWRITE, &store) != ESP_OK) return PhonePairState::Storage;
-  if (!local_only) {
-    const auto response = request(server_url_ + "/api/v2/device/token/unpair", display_token_, server_ca_, "{}",
-                                  "", HTTP_METHOD_POST, false, true);
+  const auto notify = [&]() {
+    return request(server_url_ + "/api/v2/device/token/unpair", display_token_, server_ca_, "{}",
+                   "", HTTP_METHOD_POST, false, true);
+  };
+  if (!local_only && !remote) {
+    const auto response = notify();
     if (response.status != 200 || parse(response)["status"] != "unpaired") {
       nvs_close(store);
       return response.status == 404 ? PhonePairState::Server : PhonePairState::Network;
     }
   }
-  publish_(nullptr, false);
   auto error = nvs_erase_key(store, "phone_attempt");
   if (error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND) {
-    if (!control_token_.empty() && !control_url_.empty()) {
+    if (!control_token_.empty()) {
+      const auto &url = control_server_();
+      unsigned char encoded_ca[max_pairing_ca + 1]{};
+      size_t encoded_size = 0;
+      if (url == server_url_ && !server_ca_.empty() &&
+          mbedtls_base64_encode(encoded_ca, sizeof(encoded_ca), &encoded_size,
+              reinterpret_cast<const unsigned char *>(server_ca_.data()), server_ca_.size()) != 0) {
+        nvs_close(store);
+        return PhonePairState::Storage;
+      }
       const auto control_profile = json::build_json([&](JsonObject root) {
-        root["url"] = control_url_;
+        root["url"] = url;
         root["control"] = control_token_;
         root["display"] = "";
-        root["local_http"] = control_url_.starts_with("http://");
+        root["local_http"] = url.starts_with("http://");
+        if (encoded_size) root["ca"] = std::string(reinterpret_cast<const char *>(encoded_ca), encoded_size);
       });
       error = nvs_set_str(store, "profile", control_profile.c_str());
     } else {
@@ -517,6 +529,8 @@ PhonePairState WebClock::unpair_server_(bool remote, bool local_only) {
   const bool saved = (error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(store) == ESP_OK;
   nvs_close(store);
   if (!saved) return PhonePairState::Storage;
+  publish_(nullptr, false);
+  if (remote) notify();
   if (local_only) return PhonePairState::UnpairedLocally;
   return remote ? PhonePairState::UnpairedByServer : PhonePairState::Unpaired;
 }

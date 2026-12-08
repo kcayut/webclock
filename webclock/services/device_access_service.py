@@ -10,6 +10,7 @@ import secrets
 import time
 from uuid import uuid4
 
+from .control_access_service import ControlAccessService
 from .device_service import DeviceService, _identifier
 from .display_settings import migrate_display_overrides
 from .storage import load_json, revision, save_json, storage_lock
@@ -991,6 +992,8 @@ class DeviceAccessService:
                       at=_stamp(self.clock()), source=source)
         history[device_id] = dict(id=device_id, owner_id=row['owner_id'], record=record, acknowledged=source == 'device',
                                   credential_digest=row['credential_digest'])
+        # Older Linux updaters preserve credential state on rollback when this registry exists.
+        ControlAccessService(self.path.with_name('control-clients.json'), None).ensure_state_file()
         save_json(self.unpaired_path, history)
         self._remove_device(state, device_id)
 

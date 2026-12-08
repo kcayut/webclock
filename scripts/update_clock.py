@@ -464,7 +464,7 @@ def has_control_data(state):
     return any((scope / name).exists() or (scope / name).is_symlink()
                for scope in [state, *(state / 'owners').glob('*')]
                for name in ('control-clients.json', 'control-requests.json', 'events.json', 'voice-events.json',
-                            'voice-reminder-requests.json'))
+                            'voice-reminder-requests.json', 'unpaired-devices.json'))
 
 
 def owner_state_directories(state, auth):
