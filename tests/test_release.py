@@ -123,6 +123,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertFalse(any('secret' in name or 'auth.json' in name or '__pycache__' in name for name in names), names)
             self.assertNotIn(prefix + '.env', names)
             self.assertNotIn(prefix + 'manual_notes.json', names)
+            self.assertNotIn(prefix + 'update_clock.sh', names)
             for name in ('portable_update_clock.sh', 'portable_docker_update.sh'):
                 self.assertEqual(server.extractfile(prefix + name).read(),
                                  server.extractfile(prefix + 'scripts/update/' + name).read())

@@ -89,7 +89,8 @@ ES5 解析涵蓋 `static/clock.js`、`time-format.js`、`time-inputs.js`、`offl
 ```bash
 venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 for test in tests/test_*.js; do node "$test" || exit; done
-bash -n setup.sh scripts/setup.sh update_clock.sh
+bash -n setup.sh scripts/setup.sh
+python3 update_clock.py --help
 git diff --check
 ```
 

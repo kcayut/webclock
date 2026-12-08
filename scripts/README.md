@@ -1,8 +1,8 @@
 # 安裝與維護程式
 
-此目錄只放安裝後需要的 helper 與管理指令。一般使用者從根目錄的 `install.sh`、`setup.sh`、`update_clock.sh`、`docker_update.sh` 操作；完整指令見[安裝指南](../doc/installation.md)與[更新維護](../doc/operations/update-operations.md)。
+此目錄包含安裝後使用的工具與管理指令。透過根目錄的 `install.sh` 安裝，啟用更新服務後可在 WebClock 的 `/updates` 更新。詳見[安裝指南](../doc/installation.md)與[更新維護](../doc/operations/update-operations.md)。
 
-平常在安裝目錄執行 `bash update_clock.sh` 或 `bash docker_update.sh`。從安裝目錄外升級或救援時，請使用[可攜式更新工具](update/README.md)。
+主機端可使用 `sudo python3 update_clock.py` 或 `sudo bash docker_update.sh`。從安裝目錄外升級或救援時，可使用[可攜式更新工具](update/README.md)。
 
 | 用途 | 檔案 |
 | --- | --- |

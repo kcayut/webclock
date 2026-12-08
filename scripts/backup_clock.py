@@ -63,9 +63,11 @@ def data_roots(project, values):
         raise ValueError('Unsupported overlapping data paths.')
     reserved = [project / name for name in (
         'webclock', 'scripts', 'static', 'templates', 'tests', 'doc', 'docs', 'firmware', '.agents', '.codex', '.venv',
-        'app.py', 'index.html', 'sw.js', 'setup.sh', 'update_clock.py', 'update_clock.sh', 'requirements.txt',
+        'app.py', 'index.html', 'sw.js', 'setup.sh', 'update_clock.py', 'requirements.txt',
         'Dockerfile', 'docker-compose.yml', '.gitignore', '.dockerignore', 'TODO.md',
         'README.md', 'README_en.md', 'README_jp.md')]
+    # An older release can still have this entry point alongside the live data.
+    reserved.append(project / 'update_clock.sh')
     if (project / '.git').exists():
         reserved.extend(project / name for name in updater.run(['git', 'ls-files', '-z'], cwd=project).split('\0') if name)
     if any(path == source or source in path.parents or path in source.parents for path in roots.values() for source in reserved):

@@ -22,7 +22,6 @@ on:
       - install.sh
       - docker_update.sh
       - update_clock.py
-      - update_clock.sh
       - index.html
       - VERSION
       - Dockerfile
@@ -49,7 +48,6 @@ on:
       - install.sh
       - docker_update.sh
       - update_clock.py
-      - update_clock.sh
       - index.html
       - VERSION
       - Dockerfile

@@ -1,10 +1,10 @@
 # 主機手動與可攜式更新工具
 
-根目錄保留日常就地執行的更新入口，這裡保留可單獨複製使用的可攜式更新腳本。預設的 Linux 手動更新與網頁更新服務（`webclock-updater`）皆走官方 GitHub Releases（預設 `stable`、保留既有 `beta` 設定，並維持交易鎖、冷備份、健康檢查與降版防護）；若要從已設定的 Gitea tracking branch 更新，必須明確加上 `--upstream`。
+已啟用主機更新服務的安裝可使用 WebClock 的 `/updates`。本頁列出主機手動更新與可攜式救援工具。Linux 手動更新與網頁更新服務皆使用官方 GitHub Releases，並沿用既有更新管道。從已設定的 Gitea tracking branch 更新時，使用主機工具並指定 `--upstream`。
 
 | 工具 | 位置 | 用途 | 能否單獨複製 |
 | --- | --- | --- | --- |
-| [`update_clock.sh`](../../update_clock.sh) | 根目錄 | 裸機 Git 安裝的手動更新，預設走官方 GitHub Releases（未設 `webclock.releaseChannel` 時預設 `stable`，保留既有 `beta`）；加 `--upstream` 才改抓已設 Gitea／Git tracking branch | 否，需留在安裝目錄內 |
+| [`update_clock.py`](../../update_clock.py) | 根目錄 | 裸機 Git 安裝的手動更新。預設走官方 GitHub Releases，加 `--upstream` 使用已設定的 Git tracking branch | 平常在安裝目錄執行，亦支援舊版獨立更新流程 |
 | [`docker_update.sh`](../../docker_update.sh) | 根目錄 | Docker 宿主機的更新、診斷及復原入口；走官方 GitHub Releases 與 `ghcr.io/kcayut/webclock` | 否，需留在安裝目錄內 |
 | [`portable_update_clock.sh`](portable_update_clock.sh) | `scripts/update/` | 可攜式裸機工具：預設 `/opt/webclock` 與官方 GitHub Releases（明確傳入 `--channel stable` 或既有 `beta`，不回退無參數舊版抓 Gitea；遇不支援 `--channel` 的更早版本直接中止提示），加 `--upstream` 時當代安裝直接呼叫已安裝更新器，僅舊版相容時才經 fast-forward 祖先與共用版本檢查後執行 bootstrap，並支援既有的私人內網 HTTP Gitea tracking branch | 是，root 直接執行，一般帳號由腳本使用 sudo |
 | [`portable_docker_update.sh`](portable_docker_update.sh) | `scripts/update/` | Docker 獨立更新／救援工具；下載並驗證指定 GitHub Release 的工具，支援既有版本缺少更新器的情況 | 是，正式版仍以同名 Release 資產提供 |
@@ -15,7 +15,7 @@
 
 ```bash
 # 裸機 Linux/systemd（預設走官方 stable，保留既有 beta）
-sudo bash update_clock.sh
+sudo python3 update_clock.py
 
 # Docker 宿主機：先檢查，再更新
 sudo bash docker_update.sh --check
@@ -38,7 +38,7 @@ Docker 的獨立工具、離線救援、worker 啟用與遷移操作見[更新�
 
 ```bash
 # 在安裝根目錄
-sudo bash update_clock.sh --upstream
+sudo python3 update_clock.py --upstream
 
 # 或使用單獨複製的 portable 工具
 bash /root/bin/portable_update_clock.sh --upstream /opt/webclock
@@ -48,7 +48,6 @@ bash /root/bin/portable_update_clock.sh --upstream /opt/webclock
 
 ## 相容入口與實作分工
 
-- 原本重複的 `scripts/update/update_clock.sh` 與 `scripts/update/docker_update.sh` 已整併回根目錄 `update_clock.sh` 與 `docker_update.sh`，保留公開與舊版命令。
 - 根目錄 `update_clock.py` 必須保留：舊版與 `--upstream` 獨立更新流程會透過 `git show upstream:update_clock.py` 取得它，且會單獨複製到 `/tmp` 執行。它載入共用的 `scripts/update_clock.py`，不是另一套更新器。
 - 原始碼根目錄不再放兩支 portable 腳本。正式 Server 壓縮檔仍會由同一份來源產生根目錄同名檔案，保留舊檔案布局與離線復原契約；公開 `portable_docker_update.sh` 資產與 checksum 名稱也不變。
 - `scripts/update_clock.py`、`scripts/docker_update.py`、`scripts/updater_service.py` 等是安裝後共用的更新邏輯與系統服務，保留原路徑。未在此資料夾加入私人主機位址或帳密。

@@ -56,7 +56,6 @@ class UpdateEntrypointTest(unittest.TestCase):
         (self.remote / 'scripts').mkdir()
         (self.remote / 'scripts/update_clock.py').write_text(SAMPLE_UPDATER)
         shutil.copy2(ROOT / 'update_clock.py', self.remote / 'update_clock.py')
-        shutil.copy2(ROOT / 'update_clock.sh', self.remote / 'update_clock.sh')
         self.commit()
         self.git('fetch', cwd=self.project)
         self.standalone = self.root / 'downloaded-updater.py'
@@ -120,18 +119,18 @@ class UpdateEntrypointTest(unittest.TestCase):
             self.bootstrap(self.project)
         self.assertEqual(self.git('rev-parse', 'HEAD', cwd=self.project), self.old_head)
 
-    def test_normal_shell_entrypoint_forwards_project_argument(self):
-        result = subprocess.run(['bash', str(self.remote / 'update_clock.sh'), str(self.project)],
+    def test_normal_entrypoint_forwards_project_argument(self):
+        result = subprocess.run([sys.executable, str(self.remote / 'update_clock.py'), str(self.project)],
                                 cwd=self.root, check=True, text=True, stdout=subprocess.PIPE)
         output = json.loads(result.stdout)
         self.assertEqual(output['argv'][1:], [str(self.project)])
         self.assertEqual(output['file'], str(self.remote / 'scripts/update_clock.py'))
 
-    def test_shell_help_does_not_enable_or_restart_the_updater(self):
+    def test_help_does_not_enable_or_restart_the_updater(self):
         (self.remote / 'scripts/update_clock.py').write_text(
             'import argparse\ndef main():\n    argparse.ArgumentParser().parse_args()\n')
         (self.remote / 'scripts/enable_updates.sh').write_text('echo unexpected-service-change; exit 91\n')
-        result = subprocess.run(['bash', str(self.remote / 'update_clock.sh'), '--help'], cwd=self.root,
+        result = subprocess.run([sys.executable, str(self.remote / 'update_clock.py'), '--help'], cwd=self.root,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('unexpected-service-change', result.stdout)

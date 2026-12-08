@@ -210,10 +210,10 @@ docker compose pull
 docker compose up -d --no-build
 ```
 
-For a service created by the Linux installer, run:
+For a Linux service with the host updater enabled, open **Version updates** (`/updates`) in WebClock. Managed installations require an administrator. Self mode requires the host update key to install. For an older installation or host-side recovery, run this from the installation directory:
 
 ```bash
-sudo bash update_clock.sh
+sudo python3 update_clock.py
 ```
 
 The updater requires a clean Git worktree and a fast-forward update. Before stopping the service, it validates data paths and backs up the Python environment and state. It attempts rollback on failure. If recovery is incomplete, preserve `.webclock-update-*` and its `manifest.json`, `failed-data/`, and `failed-venv/`. Do not edit admin data during an update, and do not treat local tests as proof of Raspberry Pi deployment.

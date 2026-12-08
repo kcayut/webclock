@@ -893,7 +893,7 @@ def main():
                        help='update from the checkout\'s already-configured Git upstream (for example Gitea) without changing releaseChannel')
     args = parser.parse_args()
     if os.geteuid() != 0:
-        sys.exit('Please run: sudo bash update_clock.sh')
+        sys.exit('Please run: sudo python3 update_clock.py')
     def interrupted(signum, frame):
         raise KeyboardInterrupt('Update interrupted')
     signal.signal(signal.SIGTERM, interrupted)

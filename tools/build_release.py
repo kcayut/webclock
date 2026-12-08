@@ -21,7 +21,7 @@ from scripts.release_versions import release_version
 SERVER_FILES = frozenset((
     'VERSION', '.env.example', '.dockerignore', '.gitignore', 'Dockerfile', 'docker-compose.yml', 'requirements.txt',
     'app.py', 'index.html', 'sw.js', 'setup.sh', 'install.sh', 'update_clock.py',
-    'update_clock.sh', 'docker_update.sh', 'README.md', 'README_en.md',
+    'docker_update.sh', 'README.md', 'README_en.md',
     'README_jp.md', 'CHANGELOG.md', 'repository.yaml', 'hacs.json',
     'homeassistant/README.md', 'homeassistant/prepare_local_app.sh',
     'firmware/setup/pair.py',
@@ -106,7 +106,7 @@ def build_release(output, version=None, root=ROOT):
     actual = check_versions(lambda name: files[name][1].decode(), 'v' + version if version else None)
     for required in ('install.sh', 'setup.sh', 'scripts/setup.sh', 'app.py', 'webclock/app.py',
                      'homeassistant/prepare_local_app.sh',
-                     'update_clock.sh', 'update_clock.py', 'docker_update.sh',
+                     'update_clock.py', 'docker_update.sh',
                      'scripts/update/portable_update_clock.sh', 'scripts/update/portable_docker_update.sh',
                      'portable_update_clock.sh', 'portable_docker_update.sh',
                      'scripts/docker_update.py', 'scripts/docker_update_install.py',

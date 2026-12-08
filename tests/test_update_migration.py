@@ -69,7 +69,7 @@ class MigrationTest(unittest.TestCase):
         self.commit('Legacy single-file server')
         self.real_run(['git', 'clone', str(self.remote), str(self.project)])
         self.old_head = self.real_run(['git', 'rev-parse', 'HEAD'], cwd=self.project)
-        for name in ('app.py', 'requirements.txt', 'sw.js', 'update_clock.py', 'update_clock.sh'):
+        for name in ('app.py', 'requirements.txt', 'sw.js', 'update_clock.py'):
             shutil.copy2(ROOT / name, self.remote / name)
         for name in ('webclock', 'templates', 'static', 'scripts'):
             shutil.copytree(ROOT / name, self.remote / name,

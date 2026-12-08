@@ -113,7 +113,7 @@ else
     SERVICE_USER="${SUDO_USER:-root}"
     SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
     if systemctl cat webclock.service >/dev/null 2>&1; then
-        [ -f "$PROJECT_DIR/.webclock-install.json" ] || fail "WebClock is already installed. Use update_clock.sh; see doc/installation.md for mode changes."
+        [ -f "$PROJECT_DIR/.webclock-install.json" ] || fail "WebClock is already installed. Use /updates or sudo python3 update_clock.py from the installation directory; see doc/installation.md for mode changes."
         [ "$(systemctl show webclock --property=WorkingDirectory --value)" = "$PROJECT_DIR" ] || fail "Existing service uses another installation directory."
         EXISTING=(--existing)
     fi

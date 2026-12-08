@@ -13,7 +13,6 @@ on:
       - static/**
       - app.py
       - update_clock.py
-      - update_clock.sh
       - requirements.txt
   workflow_dispatch:
 

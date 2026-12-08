@@ -11,7 +11,7 @@ WebClock/
 ├── README*.md、CHANGELOG.md、VERSION
 ├── install.sh、setup.sh                  # 新安裝的固定入口
 ├── update_clock.py                      # 可獨立下載的 bootstrap 相容入口
-├── update_clock.sh、docker_update.sh     # 舊命令的薄轉接入口
+├── docker_update.sh                    # Docker 主機更新與復原入口
 ├── Dockerfile、docker-compose.yml、.dockerignore
 ├── repository.yaml、hacs.json            # HA 商店／HACS 識別
 ├── app.py、requirements.txt、.env.example
@@ -37,7 +37,7 @@ WebClock/
 
 | 部署 | 安裝／升級 | 程式與持久資料 |
 | --- | --- | --- |
-| 裸機 Linux/systemd | `install.sh` → `setup.sh` → `scripts/setup.sh`；既有安裝由 `update_clock.sh`／獨立入口升級 | 服務仍以安裝目錄為 `WorkingDirectory`，使用 `venv/bin/python app.py`。保留 `.env`、`webclock_state/`、舊 `manual_notes.json`、`tls/` 與自訂資料路徑 |
+| 裸機 Linux/systemd | `install.sh` → `setup.sh` → `scripts/setup.sh`。日常更新使用 `/updates`，主機工具為 `update_clock.py` | 服務仍以安裝目錄為 `WorkingDirectory`，使用 `venv/bin/python app.py`。保留 `.env`、`webclock_state/`、舊 `manual_notes.json`、`tls/` 與自訂資料路徑 |
 | Docker Compose | `install.sh --docker`；開發建置為 `setup.sh --docker --build`；更新使用宿主機入口 | Compose 與 build context 保留在根目錄。既有 bind mounts、備份與 `webclock_updater_run/` 保留；更新替換映像，不移動私人資料 |
 | HA App | 商店依 `homeassistant/addon/config.yaml` 取版本化映像；Local App 由 `homeassistant/prepare_local_app.sh` 打包 | 容器程式在 `/app`，私人資料在 `/data`；管理入口仍為 Ingress 8099，LAN 8100 只供顯示／裝置。App 升級由 Supervisor 管理 |
 | HA 整合／卡片 | HACS 管理 `custom_components/webclock/`，卡片隨整合安裝 | 與 App 分開升級；保留標準根目錄 `custom_components/` 及 `hacs.json` |

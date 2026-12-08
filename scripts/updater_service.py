@@ -259,7 +259,7 @@ class Updater:
             return ''
 
     def _sync_channel(self, channel):
-        """Keep the host command (update_clock.sh) on the channel chosen in the web page."""
+        """Keep the host updater on the channel chosen in the web page."""
         repository = self.project / '.git'
         try:
             if repository.is_symlink() or not repository.is_dir():

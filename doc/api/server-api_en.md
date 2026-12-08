@@ -96,7 +96,7 @@ Forms reject missing or foreign-owner targets. Version 1 `/api/backup` `notes` r
 Use `python app.py`, Docker Compose, or the existing systemd service. Open alarm management from `/admin` or go directly to `/schedules`.
 
 ```text
-app.py / setup.sh / update_clock.py / update_clock.sh  compatible deployment entry points
+app.py / setup.sh / update_clock.py  compatible deployment entry points
 webclock/
   app.py                     clock, settings, calendars, and startup
   api/
@@ -353,7 +353,8 @@ node tests/test_management_navigation.js
 node tests/test_management_theme.js
 node tests/test_group_ui.js
 node tests/test_device_enrollment.js
-bash -n setup.sh scripts/setup.sh update_clock.sh
+bash -n setup.sh scripts/setup.sh
+python3 update_clock.py --help
 ```
 
 Tests cover management CRUD, workdays, make-up workdays, skips, revisions, access checks, device reporting, acknowledgements, and legacy-data preservation. Update integration tests exercise real old/new server processes and Git/data rollback, but systemd, pip, and Linux service queries are mocked. They do not prove deployment on a target host or physical hardware acceptance.

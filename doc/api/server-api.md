@@ -110,7 +110,7 @@ EE04 電子紙桌鐘支援本機每日鬧鐘、RTC 保時、配對後同步鬧�
 沿用 `python app.py`、Docker Compose 或既有 systemd 服務。在 `/admin` 進入鬧鐘管理，或直接開啟 `/schedules`。
 
 ```text
-app.py / setup.sh / update_clock.py / update_clock.sh  部署相容入口
+app.py / setup.sh / update_clock.py  部署相容入口
 webclock/
   app.py                     既有網頁時鐘、設定、行事曆與啟動
   api/
@@ -583,7 +583,8 @@ node tests/test_management_navigation.js
 node tests/test_management_theme.js
 node tests/test_group_ui.js
 node tests/test_device_enrollment.js
-bash -n setup.sh scripts/setup.sh update_clock.sh
+bash -n setup.sh scripts/setup.sh
+python3 update_clock.py --help
 ```
 
 測試涵蓋管理 CRUD、工作日／補班日、跳過、同步版本、存取檢查、裝置回報／確認及舊資料保存。更新整合測試會啟動真實舊版／新版 Server，驗證 Git 升級、外部資料路徑及新版寫入後的失敗還原；需完整 Git 歷史與舊版使用的 `holidays` 套件，缺少時會明確略過。systemd、pip 與 Linux 服務環境查詢使用替身，不代表目標主機部署或硬體驗收。

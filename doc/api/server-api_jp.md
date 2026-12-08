@@ -96,7 +96,7 @@ EE04 電子ペーパー時計は単体で毎日のアラームを設定でき、
 `python app.py`、Docker Compose、または既存の systemd サービスを使用します。`/admin` からアラーム管理に進むか、`/schedules` を直接開きます。
 
 ```text
-app.py / setup.sh / update_clock.py / update_clock.sh  互換デプロイ入口
+app.py / setup.sh / update_clock.py  互換デプロイ入口
 webclock/
   app.py                     時計、設定、カレンダー、起動
   api/
@@ -353,7 +353,8 @@ node tests/test_management_navigation.js
 node tests/test_management_theme.js
 node tests/test_group_ui.js
 node tests/test_device_enrollment.js
-bash -n setup.sh scripts/setup.sh update_clock.sh
+bash -n setup.sh scripts/setup.sh
+python3 update_clock.py --help
 ```
 
 テストは管理 CRUD、勤務日、振替出勤日、スキップ、revision、アクセス検査、端末報告・確認、旧データ保持を対象にします。更新統合テストは実際の旧／新 Server process と Git・データの復元を検査しますが、systemd、pip、Linux サービス照会は模擬です。対象ホストへの導入や実機ハードウェアの検収を証明するものではありません。

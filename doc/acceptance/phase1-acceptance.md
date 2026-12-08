@@ -48,7 +48,8 @@ node tests/test_alarms.js
 node tests/test_calendar_ui.js
 node tests/test_management_navigation.js
 node tests/test_management_theme.js
-bash -n setup.sh scripts/setup.sh update_clock.sh
+bash -n setup.sh scripts/setup.sh
+python3 update_clock.py --help
 git diff --check
 ```
 

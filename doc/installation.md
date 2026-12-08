@@ -175,7 +175,9 @@ Docker 加 `--docker`；私人 CA 加 `--tls-ca /absolute/path/ca.pem`，並在�
 <a id="update"></a>
 ## 更新與維護
 
-[日常更新指令](operations/update-operations.md#日常更新) · [舊 Docker 首次升級](operations/update-operations.md#舊-docker-第一次升級) · [備份搬家](guides/guide.md#完整備份與搬家) · [故障復原](operations/update-operations.md#docker-復原)
+已啟用主機更新服務的 Linux 與 Docker 安裝，可從管理頁「版本更新」（`/updates`）檢查並安裝新版。Home Assistant App 在 Home Assistant 更新。
+
+[各平台更新方式](operations/update-operations.md#日常更新) · [舊 Docker 首次升級](operations/update-operations.md#舊-docker-第一次升級) · [備份搬家](guides/guide.md#完整備份與搬家) · [故障復原](operations/update-operations.md#docker-復原)
 
 <a id="enable-managed"></a>
 <a id="web-setup"></a>

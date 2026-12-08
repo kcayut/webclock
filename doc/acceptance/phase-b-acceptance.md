@@ -98,6 +98,7 @@ webclock_test_state="$(mktemp -d "${TMPDIR:-/tmp}/webclock-tests.XXXXXX")"
 WEBCLOCK_STATE_DIR="$webclock_test_state" NOTES_FILE="$webclock_test_state/manual_notes.json" ICAL_URL='' \
   PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m unittest discover -s tests
 for test in tests/*.js; do node "$test" || exit 1; done
-bash -n setup.sh scripts/setup.sh update_clock.sh
+bash -n setup.sh scripts/setup.sh
+python3 update_clock.py --help
 git diff --check
 ```

@@ -208,10 +208,10 @@ docker compose pull
 docker compose up -d --no-build
 ```
 
-Linux インストーラーで作成したサービスは次を実行します。
+Linux でホストの更新サービスが有効な場合は、WebClock の「バージョン更新」（`/updates`）を開きます。管理モードでは管理者、自用モードでのインストールには更新キーが必要です。旧版やホストからの復旧では、インストール先で次を実行します。
 
 ```bash
-sudo bash update_clock.sh
+sudo python3 update_clock.py
 ```
 
 更新には変更のない Git ワークツリーと fast-forward が必要です。サービスを停止する前にデータパスを検証し、Python 環境と状態データをバックアップします。失敗時は復元を試みます。完全に復元できない場合は、`.webclock-update-*` とその中の `manifest.json`、`failed-data/`、`failed-venv/` を残してください。更新中は管理画面のデータを編集しないでください。また、ローカルテストは Raspberry Pi 実機への導入確認ではありません。

@@ -2,16 +2,16 @@
 
 本文件適用於 **v1.2.0 起**的更新入口與選項；v1.1.0 安裝需先使用下方的獨立 Docker 入口。各環境的 CI、公開下載及實機證據見[發行驗證](../ha-release.md)。
 
-日常更新使用安裝根目錄的 `update_clock.sh` 或 `docker_update.sh`。可單獨下載或帶到其他主機的工具見[可攜式更新腳本](../../scripts/update/README.md)。
+已啟用主機更新服務的 Linux 與 Docker 安裝，可從 WebClock 管理頁的「版本更新」開啟 `/updates`。舊安裝與故障復原可使用[主機與可攜式更新工具](../../scripts/update/README.md)。
 
 ## 日常更新
 
-更新前先下載完整備份。以下指令在安裝目錄執行；更新失敗且要求人工復原時，保留資料與交易紀錄，依[復原流程](#docker-復原)處理。
+更新前先下載完整備份。主機指令請在安裝目錄執行。更新失敗且要求人工復原時，保留資料與交易紀錄，依[復原流程](#docker-復原)處理。
 
 | 環境 | 操作 |
 | --- | --- |
-| Linux | `sudo bash update_clock.sh && [ -f scripts/enable_updates.sh ] && sudo bash scripts/enable_updates.sh`；已啟用更新服務的安裝也可使用 `/updates` |
-| Docker v1.2.0 起 | `sudo bash docker_update.sh --check`，確認後執行 `sudo bash docker_update.sh`；僅支援官方單一 Compose、本機系統 Docker |
+| Linux/systemd | 在 `/updates` 檢查版本並安裝。網頁更新服務尚未啟用時，可用 `sudo bash scripts/enable_updates.sh` 啟用，舊安裝也可用 `sudo python3 update_clock.py` 更新 |
+| 官方 Docker Compose | 已安裝宿主機更新服務時，可從 `/updates` 更新。需要用主機操作時，先執行 `sudo bash docker_update.sh --check`，確認後執行 `sudo bash docker_update.sh` |
 | HA 商店 App | App 頁建立備份後按「更新」，再更新 HACS 整合並重啟 HA |
 | HA 本機 App | 備份後用新版原始碼產生至新暫存目錄，核對後替換 `/addons/webclock` 程式檔，再重建／啟動；保留 `/data` |
 
@@ -203,16 +203,12 @@ sudo bash scripts/enable_docker_updates.sh
 
 ### Linux 更新與發行管道
 
-`webclock-updater.service` 每日檢查版本，自動安裝預設關閉。managed 管理員可在 `/updates` 設定；自用模式可在網頁檢查及安裝，並以[宿主機設定指令](#self-模式與宿主機設定)設定自動安裝。升級流程包含備份、套件更新、重啟及健康檢查；失敗時嘗試回復原版本並暫停自動安裝。成功後背景服務會重新載入新版程式。
+`webclock-updater.service` 每日檢查版本，自動安裝預設關閉。managed 管理員可在 `/updates` 設定。自用模式可在網頁檢查新版，安裝時需輸入更新金鑰，自動安裝由[主機設定指令](#self-模式與宿主機設定)管理。升級流程包含備份、套件更新、重啟及健康檢查。失敗時嘗試回復原版本並暫停自動安裝。成功後背景服務會重新載入新版程式。
 
 - `stable`：正式 Release，忽略預先發行版。
 - `beta`：正式版與測試版；切回 stable 不降版，等待更高版號的正式版。
 
-```bash
-sudo bash update_clock.sh --channel stable && [ -f scripts/enable_updates.sh ] && sudo bash scripts/enable_updates.sh
-```
-
-測試管道將 `stable` 換成 `beta`。1.5.1 起，預設來源為 GitHub Release，已有的 `webclock.releaseChannel` 會繼續生效。若這份安裝已追蹤 Gitea 分支，可以執行 `sudo bash update_clock.sh --upstream` 進行一次 Gitea 更新。可先用 `git branch -vv` 與 `git remote -v` 核對追蹤分支和主機。網頁更新仍使用 GitHub Release。
+網頁更新使用官方 GitHub Releases。既有的 `webclock.releaseChannel` 設定會繼續生效。如果這份安裝已追蹤自己的 Gitea 分支，可在主機執行 `sudo python3 update_clock.py --upstream` 進行一次上游更新。可先用 `git branch -vv` 與 `git remote -v` 核對追蹤分支和主機。
 
 原生 HTTPS 的健康檢查在 `.env` 設定 `WEBCLOCK_UPDATE_HOST=clock.example`（憑證名稱）；私人 CA 另設 `WEBCLOCK_UPDATE_CA=/絕對路徑/ca.pem`。檢查連至本機服務，仍驗證憑證且不跟隨重新導向。
 

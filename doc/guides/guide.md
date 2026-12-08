@@ -249,13 +249,13 @@ docker compose up -d --no-build
 
 啟用更新服務後，可在「版本更新」（`/updates`）檢查新版。自用模式免登入，檢查時可留空「自用更新金鑰」欄位。按「立即升級」時才需要金鑰，以免其他能開啟更新頁的人誤觸升級。受管模式則由已登入的管理員安裝。[自用更新金鑰設定方式](../operations/update-operations.md#self-模式與宿主機設定)
 
-若要從 Linux 主機的終端機更新，可執行以下指令。
+舊安裝或需要在主機操作時，可在 Linux 安裝目錄執行以下指令。
 
 ```bash
-sudo bash update_clock.sh && [ -f scripts/enable_updates.sh ] && sudo bash scripts/enable_updates.sh
+sudo python3 update_clock.py
 ```
 
-亦可指定管道切換至測試版或正式版：`sudo bash update_clock.sh --channel beta && [ -f scripts/enable_updates.sh ] && sudo bash scripts/enable_updates.sh` 或 `sudo bash update_clock.sh --channel stable && [ -f scripts/enable_updates.sh ] && sudo bash scripts/enable_updates.sh`。
+更新管道可在管理頁切換。從主機切換可加上 `--channel beta` 或 `--channel stable`。
 
 更新器要求 Git 工作目錄乾淨且可 fast-forward，並會在停止服務前檢查資料路徑、備份程式環境與狀態資料。更新失敗時會嘗試還原；若無法完整還原，請保留 `.webclock-update-*` 目錄及其中的 `manifest.json`、`failed-data/`、`failed-venv/`。更新期間不要修改管理頁資料，也不要把本機測試視為 Raspberry Pi 實機部署已驗證。
 
