@@ -58,7 +58,8 @@ def register_csrf(app):
             return None
         if request.blueprint == 'mobile' and getattr(g, 'mobile_authenticated', False) and same_origin():
             return None
-        if (request.endpoint in ('managed_device.status', 'managed_device.alarm_sync', 'managed_device.voice_upload') and same_origin()
+        if (request.endpoint in ('managed_device.status', 'managed_device.alarm_sync',
+                                 'managed_device.voice_upload', 'managed_device.voice_result') and same_origin()
                 and getattr(g, 'device_bearer_authenticated', False)):
             return None
         if (request.endpoint in {'managed_device.token_prepare', 'managed_device.token_join',

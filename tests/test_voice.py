@@ -1,4 +1,5 @@
 import io
+import json
 from pathlib import Path
 import socket
 import tempfile
@@ -9,7 +10,7 @@ import wave
 from flask import Request
 
 import app as clock
-from webclock.services import voice
+from webclock.services import voice, voice_actions
 from webclock.services.auth_service import AuthService
 from webclock.services.storage import revision, save_json
 
@@ -139,6 +140,128 @@ class VoiceSettingsTest(unittest.TestCase):
         prepared = access.prepare(owner, 'test')
         identity = access.join(owner, prepared['token'], prepared['attempt_id'], invite['code'], 'test')['identity']
         return identity['device_id'], prepared['token']
+
+    @patch.object(voice_actions, 'model_decision')
+    @patch.object(voice, 'wyoming', return_value='停止鬧鐘。')
+    def test_active_sound_uses_fixed_phrase_and_deduplicates(self, backend, model):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        owner = clock.auth_service().owner_id()
+        _, token = self.pair(owner)
+        _, other = self.pair(owner)
+        path = '/api/v2/device/voice'
+        headers = {'Authorization': 'Bearer ' + token, 'X-WebClock-Actions': '1 timer.start@1,sound.stop@1',
+                   'X-WebClock-Voice-Id': '1' * 32, 'X-WebClock-Sound': 'alarm,timer'}
+        client = clock.app.test_client()
+        self.assertEqual(client.get(path, base_url=self.base, headers=headers).json['action_protocol'], 1)
+        args = {'base_url': self.base, 'data': wav(), 'content_type': 'audio/wav'}
+        response = client.post(path, headers=headers, **args)
+        command = response.json['command']
+        self.assertEqual((command['action'], command['arguments'], command['voice_id']),
+                         ('sound.stop', {'source': 'alarm'}, '1' * 32))
+        self.assertEqual(client.post(path, headers=headers, **args).json['code'], 'voice_request_replayed')
+        acknowledgement = {'id': command['id'], 'status': 'applied'}
+        self.assertEqual(client.post(path + '/result', json=acknowledgement, base_url=self.base,
+                                     headers={'Authorization': 'Bearer ' + other}).status_code, 404)
+        self.assertEqual(client.post(path + '/result', json=acknowledgement, base_url=self.base).status_code, 401)
+        self.assertEqual(client.post(path + '/result', json=acknowledgement, base_url=self.base,
+                                     headers=dict(headers, Origin='https://other.invalid')).status_code, 403)
+        self.assertEqual(client.post(path + '/result', json=acknowledgement, base_url=self.base,
+                                     headers=headers).json, {'status': 'received'})
+        self.assertEqual(client.post(path + '/result', json=dict(acknowledgement, status='invalid_state'),
+                                     base_url=self.base, headers=headers).status_code, 409)
+        item = self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'][0]
+        self.assertEqual(item['command'], {'action': 'sound.stop', 'status': 'applied'})
+        backend.return_value = '不要停止鬧鐘'
+        headers['X-WebClock-Voice-Id'] = '2' * 32
+        self.assertNotIn('command', client.post(path, headers=headers, **args).json)
+        backend.return_value = '停止鬧鐘'
+        headers['X-WebClock-Voice-Id'] = '3' * 32
+        headers['X-WebClock-Sound'] = 'timer'
+        self.assertEqual(client.post(path, headers=headers, **args).json['intent'], 'no_sound')
+        model.assert_not_called()
+
+    @patch.object(voice_actions.requests, 'post')
+    @patch.object(voice, 'wyoming', return_value='幫我倒數三分半')
+    def test_model_sees_only_advertised_actions_and_arguments_are_validated(self, backend, model):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        path = '/api/v2/device/voice'
+        headers = {'Authorization': 'Bearer ' + token, 'X-WebClock-Actions': '1 timer.start@1,pomodoro.start@7',
+                   'X-WebClock-Voice-Id': '1' * 32}
+        reply = model.return_value.__enter__.return_value
+        reply.status_code = 200
+        def response_for(seconds):
+            decision = json.dumps({'kind': 'call', 'action': 'timer.start', 'arguments': {'duration_seconds': seconds}})
+            return iter([json.dumps({'choices': [{'message': {'content': decision}}]}).encode()])
+
+        reply.iter_content.return_value = response_for(210)
+        client = clock.app.test_client()
+        args = {'base_url': self.base, 'data': wav(), 'content_type': 'audio/wav'}
+        with patch.dict('os.environ', {'WEBCLOCK_VOICE_LLM_URL': 'https://model.invalid/v1/chat/completions',
+                                      'WEBCLOCK_VOICE_LLM_MODEL': 'test-model'}):
+            result = client.post(path, headers=headers, **args)
+            self.assertEqual(result.json['command']['arguments'], {'duration_seconds': 210})
+            request_body = model.call_args.kwargs['json']
+            self.assertEqual(set(json.loads(request_body['messages'][1]['content'])['actions']), {'timer.start'})
+            headers['X-WebClock-Voice-Id'] = '2' * 32
+            reply.iter_content.return_value = response_for(6000)
+            rejected = client.post(path, headers=headers, **args).json
+            self.assertNotIn('command', rejected)
+            self.assertEqual(rejected['intent'], 'model_unavailable')
+
+    @patch.object(voice_actions, 'model_decision')
+    @patch.object(voice, 'wyoming', return_value='請幫我開始一輪專注')
+    def test_revocation_during_model_resolution_discards_the_action(self, backend, model):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        owner = clock.auth_service().owner_id()
+        for fail in (False, True):
+            with self.subTest(model_error=fail):
+                device, token = self.pair(owner)
+
+                def resolve(*_args):
+                    clock.group_service().revoke(owner, device)
+                    if fail:
+                        raise ValueError('model unavailable')
+                    return {'kind': 'call', 'action': 'pomodoro.start', 'arguments': {}}
+
+                model.side_effect = resolve
+                headers = {'Authorization': 'Bearer ' + token, 'X-WebClock-Actions': '1 pomodoro.start@1',
+                           'X-WebClock-Voice-Id': '4' * 32}
+                response = clock.app.test_client().post('/api/v2/device/voice', base_url=self.base, data=wav(),
+                                                        content_type='audio/wav', headers=headers)
+                self.assertEqual((response.status_code, response.json['code']), (401, 'device_authentication_required'))
+        self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+
+    @patch.object(voice, 'wyoming', return_value='開始番茄鐘')
+    def test_basic_commands_can_run_without_an_llm(self, backend):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        headers = {'Authorization': 'Bearer ' + token, 'X-WebClock-Actions': '1 pomodoro.start@1',
+                   'X-WebClock-Voice-Id': '5' * 32}
+        with patch.object(voice_actions, 'model_decision', side_effect=AssertionError('should bypass model')):
+            response = clock.app.test_client().post('/api/v2/device/voice', base_url=self.base, data=wav(),
+                                                    content_type='audio/wav', headers=headers)
+        self.assertEqual(response.json['command']['action'], 'pomodoro.start')
+
+    @patch.object(voice_actions, 'model_decision')
+    @patch.object(voice, 'wyoming', return_value='請幫我專注一下')
+    def test_reenabled_settings_do_not_revive_an_in_flight_command(self, backend, model):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        path = self.root / voice.SETTINGS_FILENAME
+
+        def resolve(*_args):
+            save_json(path, {'provider': 'off'})
+            save_json(path, self.external())
+            return {'kind': 'call', 'action': 'pomodoro.start', 'arguments': {}}
+
+        model.side_effect = resolve
+        headers = {'Authorization': 'Bearer ' + token, 'X-WebClock-Actions': '1 pomodoro.start@1',
+                   'X-WebClock-Voice-Id': '6' * 32}
+        response = self.anonymous.post('/api/v2/device/voice', base_url=self.base, data=wav(),
+                                       content_type='audio/wav', headers=headers)
+        self.assertEqual((response.status_code, response.json['code']), (409, 'settings_changed'))
+        self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
 
     @patch.object(voice, 'wyoming', return_value='測試錄音')
     def test_only_paired_device_can_submit_and_only_its_admin_can_replay(self, backend):

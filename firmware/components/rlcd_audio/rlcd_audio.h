@@ -1,0 +1,83 @@
+#pragma once
+
+#include "esphome/components/microphone/microphone.h"
+#include "esphome/components/speaker/speaker.h"
+#include "esphome/core/component.h"
+
+#include <atomic>
+#include <driver/i2s_std.h>
+#include <esp_aec.h>
+#include <esp_attr.h>
+#include <freertos/queue.h>
+#include <freertos/stream_buffer.h>
+
+namespace esphome::rlcd_duplex {
+
+inline constexpr uint32_t SAMPLE_RATE = 16000;
+
+class DuplexAudio;
+
+class RlcdMicrophone final : public microphone::Microphone, public Component {
+ public:
+  explicit RlcdMicrophone(DuplexAudio *duplex);
+  void start() override;
+  void stop() override;
+  void loop() override;
+
+ private:
+  friend class DuplexAudio;
+  DuplexAudio *duplex_;
+};
+
+class RlcdSpeaker final : public speaker::Speaker, public Component {
+ public:
+  explicit RlcdSpeaker(DuplexAudio *duplex);
+  size_t play(const uint8_t *data, size_t length) override { return this->play(data, length, 0); }
+  size_t play(const uint8_t *data, size_t length, TickType_t ticks_to_wait) override;
+  void start() override;
+  void stop() override;
+  void loop() override;
+  bool has_buffered_data() const override;
+  void set_ducking(bool ducking);
+
+ private:
+  DuplexAudio *duplex_;
+  uint32_t stopped_at_{0};
+};
+
+class DuplexAudio final : public Component {
+ public:
+  void setup() override;
+  void set_microphone(RlcdMicrophone *microphone) { this->microphone_ = microphone; }
+
+ private:
+  friend class RlcdMicrophone;
+  friend class RlcdSpeaker;
+
+  static constexpr size_t SAMPLES = 512;  // ESP-SR full-duplex AEC uses 32 ms frames.
+  static constexpr uint32_t DMA_BUFFERS = 3;
+
+  struct Frame {
+    alignas(16) int16_t samples[SAMPLES];
+    int64_t timestamp;
+    bool audible;
+  };
+
+  esp_err_t init_i2s_();
+  void cleanup_();
+  void capture_();
+  static bool IRAM_ATTR on_received_(i2s_chan_handle_t, i2s_event_data_t *event, void *arg);
+  static bool IRAM_ATTR on_sent_(i2s_chan_handle_t, i2s_event_data_t *event, void *arg);
+
+  i2s_chan_handle_t tx_{nullptr}, rx_{nullptr};
+  QueueHandle_t reference_queue_{nullptr}, mic_queue_{nullptr};
+  StreamBufferHandle_t playback_{nullptr};
+  portMUX_TYPE playback_reset_lock_ = portMUX_INITIALIZER_UNLOCKED;
+  RlcdMicrophone *microphone_{nullptr};
+  aec_handle_t *aec_{nullptr};
+  Frame tx_frame_{}, rx_frame_{};
+  int16_t next_playback_[SAMPLES];
+  std::atomic<bool> listening_{false}, ducking_{false};
+};
+
+}  // namespace esphome::rlcd_duplex

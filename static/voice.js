@@ -61,6 +61,16 @@
         testForm.hidden = !matches || !['ready', 'external'].includes(saved.status);
     }
 
+    function renderCommand(item, clip) {
+        const output = item.querySelector('[data-voice-command]');
+        const command = clip.command;
+        output.hidden = !command && !clip.intent;
+        const status = labels['command_' + (command ? command.status : clip.intent)] || '';
+        const seconds = command?.seconds;
+        output.textContent = [command?.action, status, Number.isInteger(seconds) ? seconds + ' s' : '']
+            .filter(Boolean).join(' · ');
+    }
+
     function renderHistory() {
         byId('voice-history-status').textContent = clips.length ? '' : labels.history_empty;
         const existing = new Map(Array.from(history.children, item => [item.dataset.clipId, item]));
@@ -69,7 +79,10 @@
             if (!visible.has(id)) item.remove();
         }
         for (const clip of clips.slice().reverse()) {
-            if (existing.has(clip.id)) continue;
+            if (existing.has(clip.id)) {
+                renderCommand(existing.get(clip.id), clip);
+                continue;
+            }
             const item = document.createElement('li');
             item.dataset.clipId = clip.id;
             const heading = document.createElement('p');
@@ -83,13 +96,16 @@
             const text = document.createElement('p');
             text.textContent = clip.code ? labels[clip.code] || labels.failed : clip.text || labels.no_speech;
             text.style.overflowWrap = 'anywhere';
+            const command = document.createElement('p');
+            command.dataset.voiceCommand = '';
             const audio = document.createElement('audio');
             audio.controls = true;
             audio.preload = 'none';
             audio.src = history.dataset.url + '/' + encodeURIComponent(clip.id);
             audio.setAttribute('aria-label', labels.history_play);
             audio.style.maxWidth = '100%';
-            item.append(heading, text, audio);
+            item.append(heading, text, command, audio);
+            renderCommand(item, clip);
             history.prepend(item);
         }
     }
@@ -100,10 +116,8 @@
         readingHistory = true;
         try {
             const data = await request(history.dataset.url);
-            if (data.recordings.map(clip => clip.id).join() !== clips.map(clip => clip.id).join()) {
-                clips = data.recordings;
-                renderHistory();
-            }
+            clips = data.recordings;
+            renderHistory();
             byId('voice-history-status').textContent = clips.length ? '' : labels.history_empty;
         } catch (error) {
             clips = [];

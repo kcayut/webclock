@@ -2,6 +2,11 @@
 
 #include "local_alarm.h"
 #include "menu.h"
+#if __has_include("esphome/components/webclock/voice_protocol.h")
+#include "esphome/components/webclock/voice_protocol.h"
+#else
+#include "voice_protocol.h"
+#endif
 #include <array>
 #include <chrono>
 #include <optional>
@@ -55,7 +60,7 @@ inline constexpr std::array cities{
     City{"UTC", "UTC", "UTC", 0}};
 
 struct Prefs {
-  static constexpr int MaxDuration = 5999;
+  static constexpr int MaxDuration = esphome::webclock::voice_timer_max_seconds;
   std::array<uint8_t, 3> city_indices{1, 4, 6};
   uint16_t duration_seconds = 300;
 
@@ -69,12 +74,12 @@ struct Prefs {
 
 struct Stopwatch {
   uint64_t saved = 0, started = 0;
-  bool running = false;
+  bool running = false, begun = false;
 
   uint64_t elapsed(uint64_t now) const { return saved + (running ? now - started : 0); }
   void toggle(uint64_t now) {
     if (running) saved = elapsed(now);
-    else started = now;
+    else { started = now; begun = true; }
     running = !running;
   }
 };
@@ -193,6 +198,44 @@ struct Tools {
   Stopwatch stopwatch;
   Countdown timer;
   Pomodoro pomodoro;
+
+  esphome::webclock::VoiceResult voice_action(const esphome::webclock::VoiceCommand &command, uint64_t now,
+                                             const Prefs &prefs) {
+    using namespace esphome::webclock;
+    VoiceResult result{VoiceStatus::Applied};
+    const auto verb = command.verb;
+    if (command.tool == VoiceTool::Stopwatch) {
+      if (verb == VoiceVerb::Reset) stopwatch = {};
+      else if ((verb == VoiceVerb::Start && !stopwatch.begun) || (verb == VoiceVerb::Pause && stopwatch.running) ||
+               (verb == VoiceVerb::Resume && stopwatch.begun && !stopwatch.running)) stopwatch.toggle(now);
+      else if (verb != VoiceVerb::Status) result.status = VoiceStatus::InvalidState;
+      result.phase = stopwatch.running ? "running" : stopwatch.begun ? "paused" : "ready";
+      result.seconds = std::min<uint64_t>(stopwatch.elapsed(now) / 1000, UINT32_MAX);
+      return result;
+    }
+    const bool focus = command.tool == VoiceTool::Pomodoro;
+    auto &countdown = focus ? pomodoro.countdown : timer;
+    const int duration = focus ? pomodoro.duration() : prefs.duration();
+    if (verb == VoiceVerb::Reset) {
+      if (focus) pomodoro = {};
+      else timer = {};
+    } else if ((verb == VoiceVerb::Start && (countdown.phase == Countdown::Ready || countdown.phase == Countdown::Finished)) ||
+               (verb == VoiceVerb::Pause && countdown.phase == Countdown::Running && countdown.left(now)) ||
+               (verb == VoiceVerb::Resume && countdown.phase == Countdown::Paused)) {
+      countdown.toggle(now, command.seconds ? command.seconds : duration);
+    } else if (verb != VoiceVerb::Status) {
+      result.status = VoiceStatus::InvalidState;
+    }
+    constexpr const char *phases[] = {"ready", "running", "paused", "finished"};
+    result.phase = phases[countdown.phase];
+    result.seconds = countdown.seconds(now, focus ? pomodoro.duration() : prefs.duration());
+    if (focus) {
+      constexpr const char *stages[] = {"focus", "short_break", "long_break"};
+      result.stage = stages[pomodoro.stage];
+      result.round = pomodoro.round;
+    }
+    return result;
+  }
   Menu::Page drawn_timer_page = Menu::Clock;
   uint64_t drawn_timer_seconds = 0;
 

@@ -12,14 +12,18 @@ esp32:
   framework:
     components:
       - espressif/esp-nn==1.1.2
+      - espressif/esp-sr==2.4.7
     advanced:
       include_builtin_idf_components: [fatfs, esp_driver_sdmmc]
 
-i2s_audio:
-  - id: rlcd_alarm_i2s
-    i2s_bclk_pin: GPIO9
-    i2s_mclk_pin: GPIO16
-    i2s_lrclk_pin: GPIO45
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [rlcd_audio]
+
+rlcd_audio:
+  id: rlcd_alarm_i2s
 
 audio_adc:
   - platform: es7210
@@ -29,15 +33,9 @@ audio_adc:
     mic_gain: 24dB
 
 microphone:
-  - platform: i2s_audio
+  - platform: rlcd_audio
     id: rlcd_voice_mic
-    i2s_audio_id: rlcd_alarm_i2s
-    adc_type: external
-    i2s_din_pin: GPIO10
-    pdm: false
-    channel: right
-    bits_per_sample: 16bit
-    sample_rate: 16000
+    duplex_id: rlcd_alarm_i2s
     on_data:
       - lambda: rlcd_voice::capture.data(x);
 
@@ -49,10 +47,18 @@ micro_wake_word:
     gain_factor: 4
   models:
     - model: hey_jarvis
+    - model: https://github.com/OHF-Voice/micro-wake-word/releases/download/stop/stop.json
+      id: rlcd_stop_word
+      internal: true
   stop_after_detection: false
   on_wake_word_detected:
     - lambda: |-
-        rlcd_voice::capture.wake(id(wifi_enabled) && id(desk_wifi).is_connected(), esp_timer_get_time() / 1000);
+        const uint64_t now = esp_timer_get_time() / 1000;
+        if (wake_word == "Stop") {
+          rlcd_voice::capture.local_stop(now);
+        } else {
+          rlcd_voice::capture.wake(id(wifi_enabled) && id(desk_wifi).is_connected(), now);
+        }
         id(dirty) = true;
 
 audio_dac:
@@ -64,16 +70,10 @@ audio_dac:
     use_mclk: true
 
 speaker:
-  - platform: i2s_audio
+  - platform: rlcd_audio
     id: rlcd_alarm_speaker
-    i2s_audio_id: rlcd_alarm_i2s
-    i2s_dout_pin: GPIO8
-    dac_type: external
+    duplex_id: rlcd_alarm_i2s
     audio_dac: rlcd_alarm_dac
-    channel: left
-    bits_per_sample: 16bit
-    sample_rate: 16000
-    buffer_duration: 120ms
 
 switch:
   - platform: gpio
@@ -92,11 +92,6 @@ script:
               const bool preview = !id(ringing) && !id(service_clock).is_ringing() &&
                                    rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview;
               const float level = std::max((id(ringing) || preview) ? 0.25f : 0.0f, id(service_clock).ring_volume());
-              if (level > 0.0f) {
-                rlcd_voice::capture.suspend(true);
-                if (id(rlcd_wake_word).is_running()) id(rlcd_wake_word).stop();
-                if (!id(rlcd_voice_mic).is_stopped() && !id(rlcd_voice_mic).is_failed()) return true;
-              }
               return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview);
           then:
             - delay: 20ms
@@ -105,18 +100,22 @@ interval:
   - interval: 120ms
     then:
       - lambda: |-
-          const bool blocked = id(ringing) || id(service_clock).is_ringing() ||
-              rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview ||
-              !id(rlcd_alarm_speaker).is_stopped() || deskusb::active() || deskphone::portal.active();
+          const bool blocked = deskusb::active() || deskphone::portal.active() || id(rlcd_alarm_i2s).is_failed();
+          const bool sounding = id(ringing) || id(service_clock).is_ringing() ||
+              rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview;
           rlcd_voice::capture.suspend(blocked);
           if (blocked && id(rlcd_wake_word).is_running()) id(rlcd_wake_word).stop();
           if (!blocked && !id(rlcd_wake_word).is_running() && !id(rlcd_wake_word).is_failed())
             id(rlcd_wake_word).start();
+          const bool stop_enabled = !blocked && sounding;
+          if (stop_enabled && !id(rlcd_stop_word).is_enabled()) id(rlcd_stop_word).enable();
+          if (!stop_enabled && id(rlcd_stop_word).is_enabled()) id(rlcd_stop_word).disable();
           const uint64_t now = esp_timer_get_time() / 1000;
           rlcd_voice::capture.send(id(wifi_enabled) && id(desk_wifi).is_connected(), now);
           static rlcd_voice::Capture::View previous;
           static bool previous_mic_running = false;
           const auto current = rlcd_voice::capture.view(now);
+          id(rlcd_alarm_speaker).set_ducking(sounding && current.listening);
           const bool mic_running = id(rlcd_voice_mic).is_running();
           if (current.listening != previous.listening || (deskclock::menu.page == deskclock::Menu::VoiceDebug &&
               (current != previous || mic_running != previous_mic_running))) id(dirty) = true;

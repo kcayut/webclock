@@ -12,6 +12,7 @@
 #include <nvs.h>
 #include <nvs_flash.h>
 #include <algorithm>
+#include <cinttypes>
 #include <cstring>
 #include <set>
 
@@ -33,6 +34,11 @@ struct Response {
   bool overflow{false};
   std::string etag, content_type;
 };
+struct VoiceHeaders {
+  const char *actions;
+  const char *id;
+  const char *sounds;
+};
 esp_err_t receive(esp_http_client_event_t *event) {
   auto &r = *static_cast<Response *>(event->user_data);
   if (event->event_id == HTTP_EVENT_ON_HEADER) {
@@ -50,7 +56,8 @@ esp_err_t receive(esp_http_client_event_t *event) {
 Response request(const std::string &url, const std::string &token,
                  std::string_view body = "", const std::string &etag = "",
                  esp_http_client_method_t method = HTTP_METHOD_POST, bool event_kinds = false,
-                 bool native_pairing = false, const char *content_type = "application/json", int timeout_ms = 5000) {
+                 bool native_pairing = false, const char *content_type = "application/json", int timeout_ms = 5000,
+                 const VoiceHeaders *voice = nullptr) {
   Response response;
   if (!response.body) return response;
   esp_http_client_config_t config{};
@@ -68,6 +75,11 @@ Response request(const std::string &url, const std::string &token,
   if (event_kinds) esp_http_client_set_header(client, "X-WebClock-Event-Kinds", "1");
   if (native_pairing) esp_http_client_set_header(client, "X-WebClock-Client", "native-v1");
   if (!etag.empty()) esp_http_client_set_header(client, "If-None-Match", etag.c_str());
+  if (voice) {
+    esp_http_client_set_header(client, "X-WebClock-Actions", voice->actions);
+    esp_http_client_set_header(client, "X-WebClock-Voice-Id", voice->id);
+    if (*voice->sounds) esp_http_client_set_header(client, "X-WebClock-Sound", voice->sounds);
+  }
   if (!body.empty()) {
     esp_http_client_set_method(client, method);
     esp_http_client_set_header(client, "Content-Type", content_type);
@@ -254,13 +266,79 @@ void WebClock::loop() {
 }
 
 #ifdef USE_WEBCLOCK_DESK
-int WebClock::upload_voice(std::string_view wav) const {
-  if (!voice_paired()) return 401;
+VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds) const {
+  if (!voice_paired()) return {.status = 401};
   const auto url = server_url_ + "/api/v2/device/voice";
-  const int ready = request(url, display_token_, "", "", HTTP_METHOD_GET).status;
-  if (ready != 200) return ready;
-  return request(url, display_token_, wav, "", HTTP_METHOD_POST,
-                 false, false, "audio/wav", 50'000).status;
+  char voice_id[33];
+  uint32_t random[4];
+  esp_fill_random(random, sizeof(random));
+  snprintf(voice_id, sizeof(voice_id), "%08" PRIx32 "%08" PRIx32 "%08" PRIx32 "%08" PRIx32,
+           random[0], random[1], random[2], random[3]);
+  static const auto actions = voice_manifest();
+  const VoiceHeaders headers{actions.c_str(), voice_id, sounds};
+  const auto ready = request(url, display_token_, "", "", HTTP_METHOD_GET, false, false, "application/json", 2500, &headers);
+  if (ready.status != 200) return {.status = ready.status};
+  const bool supports_actions = parse(ready)["action_protocol"] == 1;
+  const auto response = request(url, display_token_, wav, "", HTTP_METHOD_POST,
+                                false, false, "audio/wav", *sounds ? 8000 : 50'000,
+                                supports_actions ? &headers : nullptr);
+  VoiceReply reply{.status = response.status};
+  if (reply.status != 200 || !supports_actions) return reply;
+  const auto doc = parse(response);
+  const std::string_view intent = doc["intent"] | "";
+  if (intent == "clarify") reply.intent = VoiceIntent::Clarify;
+  else if (intent == "unsupported") reply.intent = VoiceIntent::Unsupported;
+  else if (intent == "no_sound") reply.intent = VoiceIntent::NoSound;
+  else if (intent == "model_unavailable") reply.intent = VoiceIntent::ModelUnavailable;
+  else if (intent == "expired") reply.intent = VoiceIntent::Expired;
+  const auto wire = doc["command"].as<JsonObjectConst>();
+  const std::string_view id = wire["id"] | "";
+  if (wire.isNull() || wire["voice_id"] != voice_id || !wire["version"].is<int>() || wire["version"] != 1 ||
+      id.size() != 32 || id.find_first_not_of("0123456789abcdef") != std::string_view::npos) return reply;
+  const std::string_view name = wire["action"] | "";
+  const size_t dot = name.find('.');
+  if (dot == std::string_view::npos) return reply;
+  const auto tool = std::find(voice_tools.begin(), voice_tools.end(), name.substr(0, dot));
+  const auto verb = std::find(voice_verbs.begin(), voice_verbs.end(), name.substr(dot + 1));
+  if (tool == voice_tools.end() || verb == voice_verbs.end()) return reply;
+  VoiceCommand command;
+  command.tool = static_cast<VoiceTool>(tool - voice_tools.begin());
+  command.verb = static_cast<VoiceVerb>(verb - voice_verbs.begin());
+  const auto arguments = wire["arguments"].as<JsonObjectConst>();
+  if (arguments.isNull() || !voice_supported(command.tool, command.verb)) return reply;
+  if (command.tool == VoiceTool::Sound) {
+    const std::string_view source = arguments["source"] | "";
+    const auto sound = std::find(voice_sounds.begin(), voice_sounds.end(), source);
+    if (arguments.size() != 1 || sound == voice_sounds.end() || !*sounds) return reply;
+    command.sound = static_cast<VoiceSound>(sound - voice_sounds.begin());
+  } else if (arguments.size()) {
+    const auto seconds = arguments["duration_seconds"];
+    if (command.tool != VoiceTool::Timer || command.verb != VoiceVerb::Start || arguments.size() != 1 ||
+        !seconds.is<int>() || seconds.as<int>() < 1 || seconds.as<int>() > voice_timer_max_seconds) return reply;
+    command.seconds = seconds.as<uint16_t>();
+  }
+  std::copy(id.begin(), id.end(), command.id.begin());
+  reply.command = command;
+  return reply;
+}
+
+void WebClock::report_voice_result(const VoiceCommand &command, const VoiceResult &result) const {
+  if (!voice_paired()) return;
+  const auto body = json::build_json([&](JsonObject root) {
+    root["id"] = command.id.data();
+    root["status"] = result.status == VoiceStatus::Applied ? "applied" :
+                     result.status == VoiceStatus::Expired ? "expired" : "invalid_state";
+    if (result.phase) {
+      root["phase"] = result.phase;
+      root["seconds"] = result.seconds;
+    }
+    if (result.stage) {
+      root["stage"] = result.stage;
+      root["round"] = result.round;
+    }
+  });
+  request(server_url_ + "/api/v2/device/voice/result", display_token_, std::string_view(body.data(), body.size()), "", HTTP_METHOD_POST,
+          false, false, "application/json", 2000);
 }
 
 void WebClock::start_phone_pairing(PhonePairing pairing) {

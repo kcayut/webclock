@@ -634,12 +634,25 @@
       case Capture::Queued:
       case Capture::Sending: status = language("Sending to WebClock", "傳送至 WebClock", "WebClock へ送信中"); break;
       case Capture::Received: status = language("WebClock received audio", "WebClock 已收到錄音", "WebClock が音声を受信"); break;
+      case Capture::Applied: status = language("Command applied", "指令已執行", "指示を実行しました"); break;
+      case Capture::Rejected: status = language("Command not applied", "指令未執行", "指示を実行できません"); break;
       case Capture::Failed: status = language("Upload failed", "上傳失敗", "送信失敗"); break;
       case Capture::Offline: status = language("Wi-Fi disconnected", "Wi-Fi 未連線", "Wi-Fi 未接続"); break;
       case Capture::Unpaired: status = language("Pair with WebClock", "請先配對 WebClock", "WebClock とペアリング"); break;
       case Capture::Interrupted: status = language("Recording stopped", "錄音已停止", "録音停止"); break;
       case Capture::Unavailable: status = language("Microphone unavailable", "麥克風無法使用", "マイク使用不可"); break;
       default: status = language("Waiting for wake word", "等待喚醒詞", "呼びかけ待機"); break;
+    }
+    if (voice.state == Capture::Received) {
+      using esphome::webclock::VoiceIntent;
+      switch (voice.intent) {
+        case VoiceIntent::Clarify: status = language("Say which timer", "請說明要操作哪個計時器", "タイマーを指定してください"); break;
+        case VoiceIntent::Unsupported: status = language("Command unavailable", "不支援此指令", "未対応の指示です"); break;
+        case VoiceIntent::NoSound: status = language("No matching sound", "目前沒有對應的聲音", "該当する音はありません"); break;
+        case VoiceIntent::ModelUnavailable: status = language("Parser unavailable", "語音指令解析暫停", "指示を解析できません"); break;
+        case VoiceIntent::Expired: status = language("Command timed out", "指令已逾時", "指示が時間切れです"); break;
+        default: break;
+      }
     }
     if (id(rlcd_voice_mic).is_failed() || id(rlcd_wake_word).is_failed())
       status = language("Microphone unavailable", "麥克風無法使用", "マイク使用不可");

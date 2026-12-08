@@ -5,6 +5,7 @@
 #ifdef USE_WEBCLOCK_DESK
 #include "desk_sync.h"
 #include "phone_pairing.h"
+#include "voice_protocol.h"
 #include <atomic>
 #endif
 #include "esphome/core/component.h"
@@ -63,7 +64,9 @@ class WebClock : public Component {
   void set_desk_time_handler(void (*handler)(int64_t, uint32_t)) { desk_time_handler_ = handler; }
   void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
   bool voice_paired() const { return !display_token_.empty() && server_url_.starts_with("https://"); }
-  int upload_voice(std::string_view wav) const;
+  uint32_t server_ring_start() const { return ring_started_; }
+  VoiceReply upload_voice(std::string_view wav, const char *sounds) const;
+  void report_voice_result(const VoiceCommand &command, const VoiceResult &result) const;
   bool has_phone_alarms() const {
     return phone_alarm_sync_ && !display_token_.empty() && server_url_.starts_with("https://");
   }

@@ -251,6 +251,47 @@ esphome:
             id(mix_audio).execute();
             id(dirty) = true;
           }
+          using namespace esphome::webclock;
+          VoiceSoundState sound;
+          if (id(ringing)) {
+            sound.local = tools.alert_page == Menu::Timer ? VoiceSound::Timer :
+                          tools.alert_page == Menu::Pomodoro ? VoiceSound::Pomodoro : VoiceSound::Alarm;
+            sound.local_start = id(ring_start);
+          }
+          sound.server = id(service_clock).is_ringing();
+          sound.server_start = id(service_clock).server_ring_start();
+          sound.preview = tools.screen == rlcd_tools::Tools::AlarmPreview;
+          sound.preview_start = tools.preview_started;
+          rlcd_voice::capture.process(now, id(wifi_enabled) && id(desk_wifi).is_connected(), sound,
+              [&](const VoiceCommand &command, const VoiceSoundState &heard) -> VoiceResult {
+            if (deskusb::active() || deskphone::portal.active()) return {VoiceStatus::Expired};
+            if (command.tool == VoiceTool::Sound) {
+              const bool local = VoiceSoundState::match(command.sound, sound.local) &&
+                  sound.local == heard.local && sound.local_start == heard.local_start;
+              const bool server = VoiceSoundState::match(command.sound, VoiceSound::Alarm) &&
+                  sound.server && heard.server && sound.server_start == heard.server_start;
+              const bool preview = VoiceSoundState::match(command.sound, VoiceSound::Preview) &&
+                  sound.preview && heard.preview && sound.preview_start == heard.preview_start;
+              if (!local && !server && !preview) return {VoiceStatus::InvalidState};
+              if (local) id(ringing) = false;
+              if (server) id(service_clock).stop();
+              if (preview) tools.screen = rlcd_tools::Tools::AlarmActions;
+              deskclock::ring_cancel.reset();
+              id(remote_level) = id(service_clock).ring_volume();
+              id(mix_audio).execute();
+              id(dirty) = true;
+              return {VoiceStatus::Applied};
+            }
+            if (sound.active() || heard.active()) return {VoiceStatus::InvalidState};
+            auto result = tools.voice_action(command, now, id(tool_prefs));
+            auto &menu = deskclock::menu;
+            const Menu::Page target = command.tool == VoiceTool::Timer ? Menu::Timer :
+                                      command.tool == VoiceTool::Pomodoro ? Menu::Pomodoro : Menu::Stopwatch;
+            if (result.status == VoiceStatus::Applied && menu.page_visible(target) &&
+                rlcd_buttons::in_page(rlcd_buttons::context())) menu.page = target;
+            id(dirty) = true;
+            return result;
+          });
           if (alert == Menu::Clock) {
             const auto page = deskclock::menu.page;
             const auto seconds = tools.timer_page_seconds(page, now, id(tool_prefs));
