@@ -21,6 +21,13 @@ final class DeskPairingProtocol {
         return match.matches() ? match.group(1) : null;
     }
 
+    static byte[] payload(String url, String group, String code, String ca) {
+        // The desk expects compact JSON. The caller validates all fields before encoding.
+        String root = ca.isEmpty() ? "" : ",\"ca\":\"" + ca + "\"";
+        return ("{\"url\":\"" + url + "\",\"group\":\"" + group + "\",\"code\":\"" + code + "\"" + root + "}")
+            .getBytes(StandardCharsets.UTF_8);
+    }
+
     record Packet(byte[] body, byte[] ack) {
         boolean accepts(byte[] response) {
             return MessageDigest.isEqual(ack, response);

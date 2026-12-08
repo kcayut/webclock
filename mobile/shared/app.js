@@ -21,6 +21,7 @@
     let editor = null;
     let deviceDetail = null;
     let tool = null;
+    let localServer = null;
     let notice = '';
     let syncNotice = '';
     let phone = {};
@@ -97,9 +98,11 @@
         scope: t('這個伺服器或帳號與目前連結不同。'),
         transport: t('請輸入有效的 HTTPS 伺服器網址。'),
         invalid_login: t('帳號、密碼或手機憑證無法驗證。'),
-        desk_scan_unavailable: t('目前無法使用相機掃碼。請允許相機權限，或使用瀏覽器配對。'),
+        desk_scan_unavailable: t(state?.profile?.local_https ? '目前無法使用相機掃碼。請允許相機權限，或改用電腦和 USB 配對。' :
+            '目前無法使用相機掃碼。請允許相機權限，或使用瀏覽器配對。'),
         desk_hotspot_failed: t('無法加入桌鐘 Wi-Fi。請重新開啟桌鐘的手機配對再掃碼。'),
-        desk_portal_failed: t('無法確認桌鐘收到資料。請查看桌鐘畫面，或使用瀏覽器配對。'),
+        desk_portal_failed: t(state?.profile?.local_https ? '無法確認桌鐘收到資料。請查看桌鐘畫面，或改用電腦和 USB 配對。' :
+            '無法確認桌鐘收到資料。請查看桌鐘畫面，或使用瀏覽器配對。'),
         desk_invite_expired: t('邀請已過期，請重新準備配對資料。'),
         device_not_reported: t('裝置尚未向伺服器回報。'),
         permission: t('請允許手機鬧鐘權限，才能在鎖定時響鈴。'),
@@ -593,10 +596,10 @@
         }
         if (!groups.length) return '<p>' + t('請先建立一個群組，再配對桌鐘。') + '</p>' + back;
         if (available) return '<section class="panel"><h2>' + t('配對桌鐘') + '</h2><p>' +
-            t(deskPairSent ? '已送到桌鐘。請核對伺服器網址，再按桌鐘的確認鍵。' :
+            t(deskPairSent ? '已送到桌鐘。請核對伺服器網址並在桌鐘確認，再返回裝置頁查看是否已加入群組。' :
                 '桌鐘連上家中 Wi-Fi 後，開啟「手機配對」，掃描畫面上的 QR Code。') + '</p>' +
             button(t(deskPairSent ? '重新掃描' : '掃描桌鐘 QR Code'), 'scan-desk-pair', '', deskPairSent ? 'link' : 'primary') +
-            (deskPairManual ? '<ol class="desk-pair-steps"><li>' +
+            (state.profile.local_https ? '<p class="meta">' + t('無法掃碼時，可用電腦透過 USB 配對。') + '</p>' : deskPairManual ? '<ol class="desk-pair-steps"><li>' +
                 button(t('複製配對資料'), 'copy-desk-pair') + '</li><li>' +
                 t('桌鐘連上家中 Wi-Fi 後，選「手機配對」。用手機加入桌鐘顯示的網路。若手機詢問是否保持連線，請選擇保持連線。') +
                 '</li><li>' + t('貼上並送出資料，再到桌鐘核對伺服器網址。RLCD 短按 BOOT，EE04 按中鍵確認。') +
@@ -613,9 +616,11 @@
             (existingDeskInvite ? '<label>' + t('邀請碼') + '<input name="invite" required maxlength="6" autocomplete="off" ' +
                 'autocapitalize="characters" pattern="[A-HJ-KM-NP-Z2-9a-hj-km-np-z]{6}"></label>' : '') +
             '<p class="meta">' + t('桌鐘連上家中 Wi-Fi 後，開啟「手機配對」，掃描畫面上的 QR Code。') + '</p>' +
-            '<p class="meta">' + t('EE04 或畫面沒有 QR Code 時，請使用瀏覽器配對。') + '</p>' +
+            '<p class="meta">' + t(state.profile.local_https ? '無法掃碼時，可用電腦透過 USB 配對。' :
+                'EE04 或畫面沒有 QR Code 時，請使用瀏覽器配對。') + '</p>' +
             '<button type="submit" class="primary">' + t('掃描桌鐘 QR Code') + '</button>' +
-            '<button type="submit" name="manual" value="1" class="link">' + t('使用瀏覽器配對') + '</button>' +
+            (state.profile.local_https ? '' : '<button type="submit" name="manual" value="1" class="link">' +
+                t('使用瀏覽器配對') + '</button>') +
             (existingDeskInvite ? button(t('忘了邀請碼'), 'check-desk-invite') : button(t('使用現有邀請碼'), 'use-desk-invite')) +
             back + '</form>';
     }
@@ -671,7 +676,10 @@
                 button(t('取消'), 'cancel-unlink') + '</div></div>' : '') +
             (!connected() || tool === 'show-link' ? '<form data-form="link">' +
                 '<label>' + t('網址') + '<input name="url" type="url" placeholder="https://clock.example.com" required value="' +
-                safe(state.profile?.url) + '"' + (state.profile ? ' readonly' : '') + '></label>' +
+                safe(state.profile?.url || localServer?.url) + '"' + (state.profile || localServer ? ' readonly' : '') + '></label>' +
+                (state.profile ? '' : localServer ? button(t('清除掃碼的伺服器'), 'clear-local-server') :
+                    button(t('掃描伺服器 QR Code'), 'scan-local-server') + '<p class="meta">' +
+                    t('區網伺服器請掃描從安裝主機取得的 pairing.html。') + '</p>') +
                 '<label>' + t('帳號') + '<input name="username" autocomplete="username"></label><label>' + t('密碼') + '<input name="password" type="password" autocomplete="current-password"></label>' +
                 '<p class="meta">' + t('自用模式可留空帳號與密碼。') + '</p><button type="submit" class="primary">' + t('連結伺服器') + '</button></form>' +
                 '<div class="server-download"><div><p class="meta">' + t('還沒有管理伺服器？請從 GitHub 安裝 WebClock Server 1.8.2 以上版本。') + '</p>' +
@@ -1131,6 +1139,13 @@
             void sync(true);
         }
         else if (task === 'scan-desk-pair') await scanDeskPairing();
+        else if (task === 'scan-local-server') {
+            try { localServer = await call('scanLocalServer'); }
+            catch (error) {
+                if (error.code !== 'desk_scan_cancelled') notice = t('無法讀取伺服器 QR Code。請掃描安裝主機上的配對頁。');
+            }
+        }
+        else if (task === 'clear-local-server') localServer = null;
         else if (task === 'manual-desk-pair') deskPairManual = true;
         else if (task === 'use-desk-invite') {
             deskPairingGroup = buttonElement.form.elements.group_id.value;
@@ -1257,7 +1272,8 @@
         } else if (kind === 'link') {
             if (refreshWork) throw new Error(t('正在同步，請稍後重新連結。'));
             const profile = await call('link', { url: data.get('url'), username: data.get('username'),
-                password: data.get('password'), expected: state.profile || null });
+                password: data.get('password'), expected: state.profile || null, localProfile: localServer?.value });
+            localServer = null;
             await persist(next => { next.profile = profile; });
             tool = null;
             void sync(true);

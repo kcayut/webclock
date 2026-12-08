@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import socket
+import ssl
 import sys
 import tempfile
 import unittest
@@ -50,6 +51,99 @@ class InstallCheckTest(unittest.TestCase):
         with redirect_stdout(self.output):
             install_check.prepare(self.root, kwargs.pop('kind', 'docker'), kwargs.pop('mode', 'self'),
                                   str(self.root), kwargs.pop('existing', False), **kwargs)
+
+    def test_pairing_tls_keeps_primary_http_and_uses_distinct_profile(self):
+        vendor = self.root / 'static/vendor'
+        vendor.mkdir(parents=True)
+        (vendor / 'qrcode.js').write_text('')
+        (self.root / '.env').write_text('PORT=49123\nWEBCLOCK_ALLOW_HTTP=1\n')
+        with patch.object(install_check.socket, 'socket') as probe:
+            install_check.configure_pairing_https(self.root, '192.168.50.20', 8443)
+            probe.return_value.__enter__.return_value.bind.assert_called_once_with(('192.168.50.20', 8443))
+        config = install_check.configuration(self.root)
+        self.assertEqual(config['port'], 49123)
+        self.assertEqual(config['WEBCLOCK_ALLOW_HTTP'], '1')
+        self.assertNotIn('WEBCLOCK_TLS_CERT', config)
+        self.assertEqual(config['pairing']['port'], 8443)
+        profile = self.root / 'tls/pairing/pairing.json'
+        saved = profile.read_bytes()
+        leaf = profile.with_name('cert.pem').read_bytes()
+        self.assertEqual(json.loads(saved)['url'], 'https://192.168.50.20:8443')
+        page = profile.with_name('pairing.html')
+        self.assertIn('WEBCLOCK-SERVER:', page.read_text())
+        self.assertIn(json.loads(saved)['ca'], page.read_text())
+        page.unlink()  # Upgrade a pairing-only install that predated the phone QR page.
+        install_check.configure_pairing_https(self.root, '192.168.50.20', 8443)
+        self.assertEqual(profile.read_bytes(), saved)
+        self.assertEqual(profile.with_name('cert.pem').read_bytes(), leaf)
+        self.assertIn(json.loads(saved)['ca'], page.read_text())
+        page.unlink()
+        page.symlink_to(profile)
+        with self.assertRaisesRegex(ValueError, 'QR page'):
+            install_check.configure_pairing_https(self.root, '192.168.50.20', 8443)
+        with self.assertRaisesRegex(ValueError, 'port must differ'):
+            install_check.configure_pairing_https(self.root, '192.168.50.20', 49123)
+
+    def test_unavailable_pairing_port_does_not_change_existing_configuration(self):
+        env = self.root / '.env'
+        original = env.read_bytes()
+        with patch.object(install_check.socket, 'socket') as probe:
+            probe.return_value.__enter__.return_value.bind.side_effect = OSError('unavailable')
+            with self.assertRaisesRegex(ValueError, 'Cannot bind pairing HTTPS'):
+                install_check.configure_pairing_https(self.root, '192.168.50.20', 8443)
+        self.assertEqual(env.read_bytes(), original)
+        self.assertFalse((self.root / 'tls/pairing').exists())
+
+    def test_local_https_keeps_identity_and_rejects_wrong_server(self):
+        vendor = self.root / 'static/vendor'
+        vendor.mkdir(parents=True)
+        (vendor / 'qrcode.js').write_bytes((ROOT / 'static/vendor/qrcode.js').read_bytes())
+        install_check.configure_local_https(self.root, False, '192.168.50.20')
+        tls = self.root / 'tls/local'
+        pairing = (tls / 'pairing.json').read_bytes()
+        self.assertEqual(json.loads(pairing)['url'], 'https://192.168.50.20:49123')
+        self.assertLessEqual(len(json.loads(pairing)['ca']), 640)
+        self.assertEqual((tls / 'key.pem').stat().st_mode & 0o777, 0o600)
+        config = install_check.configuration(self.root)
+        install_check.validate_tls(config, True)
+        install_check.configure_local_https(self.root, False, '192.168.50.20')
+        self.assertEqual((tls / 'pairing.json').read_bytes(), pairing)
+        with self.assertRaises(ssl.SSLError):
+            install_check.validate_tls(dict(config, WEBCLOCK_UPDATE_HOST='192.168.50.21'), True)
+        with self.assertRaises(ssl.SSLError):
+            install_check.validate_tls(dict(config, WEBCLOCK_UPDATE_CA=None), True)
+        with self.assertRaisesRegex(ValueError, 'hostname'):
+            install_check.configure_local_https(self.root, False, '192.168.50.21')
+        (tls / 'key.pem').chmod(0o644)
+        with self.assertRaisesRegex(ValueError, 'private'):
+            install_check.configure_local_https(self.root, False, '192.168.50.20')
+        (tls / 'key.pem').chmod(0o600)
+        record = dict(json.loads(pairing), ca='wrong')
+        (tls / 'pairing.json').write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, 'pairing file'):
+            install_check.configure_local_https(self.root, False, '192.168.50.20')
+        (tls / 'pairing.json').write_bytes(pairing)
+        (tls / 'pairing.html').write_text('Old QR page')
+        with self.assertRaisesRegex(ValueError, 'QR page'):
+            install_check.configure_local_https(self.root, False, '192.168.50.20')
+        tls.parent.chmod(0o770)
+        with self.assertRaisesRegex(ValueError, 'parent directory'):
+            install_check.configure_local_https(self.root, False, '192.168.50.20')
+
+    def test_existing_docker_local_https_preserves_host_settings_and_data(self):
+        vendor = self.root / 'static/vendor'
+        vendor.mkdir(parents=True)
+        (vendor / 'qrcode.js').write_text('')
+        env = self.root / '.env'
+        env.write_text('WEBCLOCK_HTTP_PORT=8443\nWEBCLOCK_ALLOW_HTTP=1\nWEBCLOCK_VERSION=1.8.9\n')
+        data = self.root / 'webclock_state'
+        data.mkdir()
+        (data / 'manual_notes.json').write_text('[{"text":"保留"}]')
+        install_check.configure_local_https(self.root, True, 'webclock.local')
+        self.assertIn('WEBCLOCK_TLS_CERT=/app/tls/local/cert.pem', env.read_text())
+        self.assertIn('WEBCLOCK_VERSION=1.8.9', env.read_text())
+        self.assertEqual(install_check.configuration(self.root, True)['WEBCLOCK_ALLOW_HTTP'], '0')
+        self.assertEqual((data / 'manual_notes.json').read_text(), '[{"text":"保留"}]')
 
     def test_retry_allows_port_fix_but_preserves_identity_and_protection(self):
         self.prepare()

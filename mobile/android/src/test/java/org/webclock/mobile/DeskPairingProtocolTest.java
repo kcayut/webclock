@@ -28,8 +28,7 @@ public class DeskPairingProtocolTest {
     @Test public void matchesTheBinaryPacketAndExactAck() throws Exception {
         var hex = HexFormat.of();
         byte[] nonce = hex.parseHex("000102030405060708090a0b");
-        byte[] payload = ("{\"url\":\"https://clock.example\",\"group\":\"0123456789abcdef0123456789abcdef\",\"code\":\"ABC234\"}")
-            .getBytes(StandardCharsets.UTF_8);
+        byte[] payload = DeskPairingProtocol.payload("https://clock.example", "0123456789abcdef0123456789abcdef", "ABC234", "");
         var packet = DeskPairingProtocol.seal(payload, "ABCDEF234567", nonce);
         assertArrayEquals(hex.parseHex("000102030405060708090a0b576c1742b6943c1bb4c4aef02bebc40b4c212c461ba65aef9b93d3bc"
             + "126164c1f29a0f11e39dc9377591991e65810b1eb45bf7590567efb47ab5e58f2392071fdb0dccfdef76bb6ecd37d6c7e7817b"
@@ -41,5 +40,13 @@ public class DeskPairingProtocolTest {
         assertFalse(packet.accepts(("0" + ack.substring(1)).getBytes(StandardCharsets.US_ASCII)));
         nonce[0]++;
         assertFalse(DeskPairingProtocol.seal(payload, "ABCDEF234567", nonce).accepts(ack.getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    @Test public void sendsTheLocalCaOnlyWhenPresent() {
+        String url = "https://clock.local:8443", group = "0123456789abcdef0123456789abcdef", code = "ABC234";
+        String ca = "AA+/".repeat(110);
+        String publicPayload = new String(DeskPairingProtocol.payload(url, group, code, ""), StandardCharsets.UTF_8);
+        String privatePayload = new String(DeskPairingProtocol.payload(url, group, code, ca), StandardCharsets.UTF_8);
+        assertEquals(publicPayload.substring(0, publicPayload.length() - 1) + ",\"ca\":\"" + ca + "\"}", privatePayload);
     }
 }

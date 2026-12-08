@@ -15,7 +15,7 @@ while (( $# )); do
         --docker) DOCKER=true; SETUP_ARGS+=(--docker); shift ;;
         --enable-updates) ENABLE_UPDATES=true; SETUP_ARGS+=(--enable-updates); shift ;;
         --managed) SETUP_ARGS+=(--managed); shift ;;
-        --dir|--version|--tls-cert|--tls-key|--tls-host|--tls-ca|--auto-update)
+        --dir|--version|--tls-cert|--tls-key|--tls-host|--tls-ca|--local-https|--pairing-https|--auto-update)
             (( $# >= 2 )) || fail "Missing value for $1"
             case "$1" in
                 --dir) DESTINATION="$2"; EXPLICIT_DIR=true ;;
@@ -27,6 +27,8 @@ while (( $# )); do
             echo 'Usage: bash install.sh [--docker] [--dir DIRECTORY] [--version X.Y.Z[-beta.N]]'
             echo 'Managed: add --managed; without TLS certificates, confirm HTTP twice for trusted LAN use.'
             echo 'HTTPS: add --tls-cert FILE --tls-key FILE --tls-host HOST [--tls-ca FILE]'
+            echo 'Local HTTPS for WebClock clients: add --local-https LAN_ADDRESS'
+            echo 'Keep the HTTP page and add local HTTPS for pairing on Linux: --pairing-https LAN_ADDRESS'
             echo 'Docker host worker: sudo bash install.sh --docker --enable-updates (defaults to /opt/webclock; requires Python 3.9+ and systemd).'
             echo 'Automatic installation is off by default; explicitly select --auto-update on|off.'
             echo 'Installs an official GitHub release; existing installations are never replaced.'

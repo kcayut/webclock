@@ -24,6 +24,7 @@ SERVER_FILES = frozenset((
     'update_clock.sh', 'docker_update.sh', 'README.md', 'README_en.md',
     'README_jp.md', 'CHANGELOG.md', 'repository.yaml', 'hacs.json',
     'homeassistant/README.md', 'homeassistant/prepare_local_app.sh',
+    'firmware/setup/pair.py',
 ))
 SERVER_DIRS = ('webclock/', 'templates/', 'static/', 'scripts/', 'doc/',
                'custom_components/webclock/', 'homeassistant/addon/')
@@ -37,6 +38,7 @@ PRIVATE_NAMES = frozenset(('manual_notes.json', 'auth.json', 'auth-required',
                            'device-access.json', 'webclock_state', 'tls', 'venv',
                            '__pycache__', '.git'))
 DEVELOPMENT_DIRS = ('doc/development/',)
+PAIRING_TOOL_SOURCES = ('firmware/setup/pair.py', 'firmware/setup/WebClock-Pairing.pyw', 'firmware/setup/pairing-tool.txt')
 
 
 def check_versions(read_text, tag=None):
@@ -71,6 +73,14 @@ def is_public(path):
                for part in PurePosixPath(path).parts)
 
 
+def build_pairing_tool(destination, read_bytes, stamp):
+    with zipfile.ZipFile(destination, 'w') as bundle:
+        for name in PAIRING_TOOL_SOURCES:
+            entry = zipfile.ZipInfo(PurePosixPath(name).name, time.gmtime(stamp)[:6])
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            bundle.writestr(entry, read_bytes(name))
+
+
 def build_release(output, version=None, root=ROOT):
     # git archive reads committed blobs, never local .env files or modified state.
     archive = subprocess.check_output(['git', 'archive', '--format=tar', 'HEAD'], cwd=root)
@@ -79,7 +89,7 @@ def build_release(output, version=None, root=ROOT):
         for member in source:
             name = member.name
             if (not is_public(name) or name.startswith(DEVELOPMENT_DIRS)
-                    or not (name in SERVER_FILES or name.startswith(SERVER_DIRS))):
+                    or not (name in SERVER_FILES or name.startswith(SERVER_DIRS) or name in PAIRING_TOOL_SOURCES)):
                 continue
             if member.isdir():
                 continue
@@ -100,7 +110,7 @@ def build_release(output, version=None, root=ROOT):
                      'scripts/update/portable_update_clock.sh', 'scripts/update/portable_docker_update.sh',
                      'portable_update_clock.sh', 'portable_docker_update.sh',
                      'scripts/docker_update.py', 'scripts/docker_update_install.py',
-                     'scripts/docker_update_migrate.py', 'scripts/update_settings.py', *CLOCK_FILES):
+                     'scripts/docker_update_migrate.py', 'scripts/update_settings.py', *CLOCK_FILES, *PAIRING_TOOL_SOURCES):
         if required not in files:
             raise ValueError('Missing release file: ' + required)
     output = Path(output)
@@ -110,6 +120,8 @@ def build_release(output, version=None, root=ROOT):
     with server_path.open('wb') as stream, gzip.GzipFile(filename='', mode='wb', fileobj=stream, mtime=stamp) as compressed:
         with tarfile.open(mode='w', fileobj=compressed) as server:
             for name, (member, data) in sorted(files.items()):
+                if name in PAIRING_TOOL_SOURCES and name not in SERVER_FILES:
+                    continue
                 entry = tarfile.TarInfo('webclock-' + actual + '/' + name)
                 entry.size, entry.mode, entry.mtime = len(data), member.mode, stamp
                 server.addfile(entry, io.BytesIO(data))
@@ -137,7 +149,9 @@ def build_release(output, version=None, root=ROOT):
         raise ValueError('portable_docker_update.sh must declare RELEASE_VERSION exactly once')
     docker_bootstrap.write_bytes(bootstrap_source)
     docker_bootstrap.chmod(0o755)
-    artifacts = (installer, docker_bootstrap, server_path, clock_path)
+    pairing_path = output / 'webclock-pairing.zip'
+    build_pairing_tool(pairing_path, lambda name: files[name][1], stamp)
+    artifacts = (installer, docker_bootstrap, server_path, clock_path, pairing_path)
     (output / 'SHA256SUMS').write_text(''.join(
         hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name + '\n' for path in artifacts))
     return actual
@@ -149,13 +163,16 @@ def main():
     parser.add_argument('--tag', help='expected Git tag, for example v1.1.0')
     parser.add_argument('--version', help='expected package version, for example 1.1.0')
     parser.add_argument('--output', type=Path, help='directory for release assets built from Git HEAD')
+    parser.add_argument('--pairing-tool', type=Path, help='write only the desktop pairing tool from the current checkout')
     args = parser.parse_args()
     if args.check:
         print(check_versions(lambda name: (ROOT / name).read_text(), args.tag))
     elif args.output:
         print(build_release(args.output, args.version or (args.tag.removeprefix('v') if args.tag else None)))
+    elif args.pairing_tool:
+        build_pairing_tool(args.pairing_tool, lambda name: (ROOT / name).read_bytes(), int(time.time()))
     else:
-        parser.error('specify --check or --output')
+        parser.error('specify --check, --output or --pairing-tool')
 
 
 if __name__ == '__main__':

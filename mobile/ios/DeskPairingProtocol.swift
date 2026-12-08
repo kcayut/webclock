@@ -15,7 +15,7 @@ struct DeskPairingInvite {
     let url: String
     let expires: Date
 
-    init(value: Any?, expires: Any?, now: Date = Date()) throws {
+    init(value: Any?, expires: Any?, now: Date = Date(), ca: String? = nil) throws {
         guard let number = expires as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
               number.doubleValue.isFinite, number.doubleValue.rounded(.towardZero) == number.doubleValue else {
             throw DeskPairingFailure.expired
@@ -37,7 +37,8 @@ struct DeskPairingInvite {
             throw DeskPairingFailure.unavailable
         }
         // The desk portal requires compact JSON and these fields are restricted to unescaped ASCII.
-        self.payload = Data("{\"url\":\"\(url)\",\"group\":\"\(group)\",\"code\":\"\(code)\"}".utf8)
+        let root = ca.map { ",\"ca\":\"\($0)\"" } ?? ""
+        self.payload = Data("{\"url\":\"\(url)\",\"group\":\"\(group)\",\"code\":\"\(code)\"\(root)}".utf8)
         self.url = url
         self.expires = deadline
     }

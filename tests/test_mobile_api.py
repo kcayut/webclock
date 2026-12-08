@@ -7,6 +7,9 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID
 
+from werkzeug.test import Client
+from werkzeug.wrappers import Response
+
 import app as clock
 from webclock.services.device_access_service import _RATE_WINDOWS
 
@@ -93,6 +96,30 @@ class MobileApiTest(unittest.TestCase):
         self.assertEqual(self.call(path, headers={'Origin': 'https://other.invalid'}).status_code, 403)
         self.assertEqual(self.call(self.mobile + '/auth/revoke', 'POST', {}).status_code, 200)
         self.assertEqual(self.call(path).status_code, 401)
+
+    def test_pairing_listener_allows_mobile_enrollment_and_keeps_existing_access_checks(self):
+        client = Client(clock.pairing_application, Response)
+        base = 'https://192.168.50.20:8443'
+        self.assertEqual(client.get('/admin', base_url=base).status_code, 404)
+        self.assertEqual(client.get(self.mobile + '/targets', base_url=base).status_code, 401)
+        self.assertEqual(client.post(self.mobile + '/auth/token', base_url=base,
+                                     json={'name': 'Phone'}).status_code, 403)
+        csrf = client.get('/api/csrf', base_url=base).json['csrf_token']
+        linked = client.post(self.mobile + '/auth/token', base_url=base, json={'name': 'Phone'},
+                             headers={'X-CSRF-Token': csrf})
+        self.assertEqual(linked.status_code, 201, linked.json)
+        bearer = {'Authorization': 'Bearer ' + linked.json['client']['token']}
+        targets = client.get(self.mobile + '/targets', base_url=base, headers=bearer)
+        self.assertIs(targets.json['desk_pairing'], True)
+        group = client.post(self.mobile + '/groups', base_url=base, headers=bearer, json={'name': 'Phone group'}).json
+        invite = client.post(f"{self.mobile}/groups/{group['id']}/invite", base_url=base, headers=bearer,
+                             json={'capacity': 1})
+        self.assertEqual(invite.status_code, 201, invite.json)
+        device, _ = self.join(group['id'], invite_code=invite.json['code'])
+        listed = client.get(self.mobile + '/devices/' + device, base_url=base, headers=bearer)
+        self.assertEqual(listed.json['device']['group_id'], group['id'])
+        insecure = client.get(self.mobile + '/targets', base_url=base.replace('https:', 'http:'), headers=bearer)
+        self.assertEqual(insecure.json['code'], 'tls_required')
 
     def test_managed_token_is_bound_to_the_signed_in_owner(self):
         auth = clock.auth_service()

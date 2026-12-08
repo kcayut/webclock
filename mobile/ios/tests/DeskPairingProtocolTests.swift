@@ -16,6 +16,10 @@ enum DeskPairingProtocolTests {
         let value = #"{"url":"https://clock.example:8443/server","group":"0123456789abcdef0123456789abcdef","code":"ABCD23"}"#
         let invite = try DeskPairingInvite(value: value, expires: expiry, now: now)
         precondition(invite.payload == Data(value.utf8))
+        let localValue = value.replacingOccurrences(of: "clock.example:8443/server", with: "clock.local:8443")
+        let ca = String(repeating: "AA+/", count: 110)
+        let localInvite = try DeskPairingInvite(value: localValue, expires: expiry, now: now, ca: ca)
+        precondition(localInvite.payload == Data((localValue.dropLast() + ",\"ca\":\"\(ca)\"}").utf8))
         rejects(.expired) { try DeskPairingInvite(value: value, expires: expiry + 1, now: now) }
         rejects(.expired) { try DeskPairingInvite(value: value, expires: 1_800_000_000_000, now: now) }
         rejects(.expired) { try DeskPairingInvite(value: value, expires: true, now: now) }

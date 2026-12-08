@@ -6,4 +6,5 @@
 "restore_weekly" = "恢復每週鬧鐘";
 "alarm_id" = "鬧鐘識別碼";
 "desk_scan_title" = "掃描桌鐘 QR Code";
+"server_scan_title" = "掃描伺服器 QR Code";
 "desk_scan_sending" = "正在傳送配對資料…";

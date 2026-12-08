@@ -9,9 +9,9 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
     private static weak var active: DeskPairing?
     private static var applyingHotspot = false
 
-    private let invite: DeskPairingInvite
+    private let invite: DeskPairingInvite?
     private let scopeIsCurrent: () -> Bool
-    private var reply: CheckedContinuation<Void, Error>?
+    private var reply: CheckedContinuation<String, Error>?
     private var timer: Task<Void, Never>?
     private var worker: Task<Void, Never>?
     private var scanner: DataScannerViewController?
@@ -22,20 +22,20 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
     private var selected: NWConnection?
     private var response = Data()
 
-    init(invite: DeskPairingInvite, scopeIsCurrent: @escaping () -> Bool) {
+    init(invite: DeskPairingInvite? = nil, scopeIsCurrent: @escaping () -> Bool = { true }) {
         self.invite = invite
         self.scopeIsCurrent = scopeIsCurrent
     }
 
-    func run(from presenter: UIViewController) async throws {
-        guard invite.expires > Date() else { throw DeskPairingFailure.expired }
+    func run(from presenter: UIViewController) async throws -> String {
+        guard invite.map({ $0.expires > Date() }) ?? true else { throw DeskPairingFailure.expired }
         guard Self.active == nil, !Self.applyingHotspot, DataScannerViewController.isSupported,
               presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil,
               UIApplication.shared.applicationState == .active else { throw DeskPairingFailure.unavailable }
         Self.active = self
-        try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation { continuation in
             reply = continuation
-            setTimeout(.infinity, failure: .expired)
+            setTimeout(invite == nil ? 120 : .infinity, failure: .unavailable)
             worker = Task { [weak self, weak presenter] in
                 let allowed = await AVCaptureDevice.requestAccess(for: .video)
                 guard let self, self.reply != nil else { return }
@@ -55,7 +55,7 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
         let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
             recognizesMultipleItems: true, isGuidanceEnabled: true, isHighlightingEnabled: true)
         scanner.delegate = self
-        scanner.title = MobileLanguage.text("desk_scan_title")
+        scanner.title = MobileLanguage.text(invite == nil ? "server_scan_title" : "desk_scan_title")
         addCancel(to: scanner)
         let modal = UINavigationController(rootViewController: scanner)
         modal.modalPresentationStyle = .fullScreen
@@ -91,8 +91,13 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
     private func acceptScan(_ items: [RecognizedItem], from source: DataScannerViewController) {
         guard scanner === source else { return }
         for item in items {
-            guard case .barcode(let barcode) = item, let qr = barcode.payloadStringValue,
-                  let password = DeskPairingPacket.password(in: qr) else { continue }
+            guard case .barcode(let barcode) = item, let qr = barcode.payloadStringValue else { continue }
+            if invite == nil {
+                guard (try? ClockServer.localProfile(qr)) != nil else { continue }
+                finish(.success(qr))
+                return
+            }
+            guard let password = DeskPairingPacket.password(in: qr) else { continue }
             guard checkInvite() else { return }
             scanner = nil
             source.stopScanning()
@@ -106,6 +111,7 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
     }
 
     private func joinHotspot(password: String) {
+        guard let invite else { finish(.failure(.unavailable)); return }
         do { packet = try DeskPairingPacket(payload: invite.payload, password: password) }
         catch { finish(.failure(.portal)); return }
         let configuration = NEHotspotConfiguration(ssid: DeskPairingPacket.ssid, passphrase: password, isWEP: false)
@@ -225,7 +231,7 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
                 if let data { self.response.append(data) }
                 do {
                     if try packet.verifiedResponse(self.response, complete: complete) {
-                        self.finish(.success(()))
+                        self.finish(.success(""))
                     } else if error == nil {
                         self.receive(from: connection)
                     } else {
@@ -238,14 +244,14 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
 
     private func checkInvite() -> Bool {
         guard reply != nil else { return false }
-        guard invite.expires > Date() else { finish(.failure(.expired)); return false }
+        guard let invite, invite.expires > Date() else { finish(.failure(.expired)); return false }
         guard scopeIsCurrent() else { finish(.failure(.unavailable)); return false }
         return true
     }
 
     private func setTimeout(_ limit: TimeInterval, failure: DeskPairingFailure) {
         timer?.cancel()
-        let remaining = max(0, invite.expires.timeIntervalSinceNow)
+        let remaining = invite.map { max(0, $0.expires.timeIntervalSinceNow) } ?? .infinity
         let error = remaining <= limit ? .expired : failure
         timer = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(min(remaining, limit))) }
@@ -258,7 +264,7 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
         NEHotspotConfigurationManager.shared.removeConfiguration(forSSID: DeskPairingPacket.ssid)
     }
 
-    private func finish(_ result: Result<Void, DeskPairingFailure>) {
+    private func finish(_ result: Result<String, DeskPairingFailure>) {
         guard let reply else { return }
         let mayHaveSent = selected != nil
         self.reply = nil

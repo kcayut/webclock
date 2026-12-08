@@ -5,9 +5,10 @@
 #include <nvs.h>
 #include <lwip/inet.h>
 #include "esphome/core/helpers.h"
+#include "esphome/components/webclock/phone_pairing.h"
 
 namespace deskusb {
-constexpr size_t max_frame = 1800;
+constexpr size_t max_frame = 2480;
 inline std::string frame;
 inline bool discard = false;
 inline bool reviewing = false;
@@ -43,6 +44,9 @@ inline bool valid(JsonDocument &doc) {
   const bool display = doc["display"].as<JsonString>().size() != 0;
   const bool local_http = control && !display && doc["local_http"].is<bool>() && doc["local_http"].as<bool>();
   if ((!control && !display) || !valid_url(doc["url"].as<std::string>(), local_http)) return false;
+  if (doc.containsKey("ca") && (!display || !text_field(doc["ca"], esphome::webclock::max_pairing_ca) ||
+      !esphome::webclock::local_pairing_url(doc["url"].as<std::string>()) ||
+      !esphome::webclock::valid_pairing_ca(doc["ca"].as<std::string>()))) return false;
   return doc["control_url"].isNull() ||
          (control && display && text_field(doc["control_url"], 320) && valid_url(doc["control_url"].as<std::string>(), true));
 }
@@ -59,7 +63,7 @@ template<class Service> void restore(Service *service) {
   JsonDocument doc;
   if (!saved.empty() && !deserializeJson(doc,saved.c_str()) && valid(doc)) {
     service->set_usb_desk_profile(doc["url"].as<std::string>(), doc["control"].as<std::string>(),
-                                  doc["display"].as<std::string>(), doc["control_url"] | "");
+                                  doc["display"].as<std::string>(), doc["control_url"] | "", doc["ca"] | "");
   }
 }
 inline void reply(const std::string &message) {
@@ -102,7 +106,7 @@ template<class Review, class Cancel, class Confirm> bool poll(uint32_t now, Revi
     }
     if (!message.starts_with("WCD1 SET ")) continue;
     JsonDocument doc;
-    if (deserializeJson(doc,message.c_str()+9) || !valid(doc) || !doc["control_url"].isNull() ||
+    if (deserializeJson(doc,message.c_str()+9) || !valid(doc) || !doc["control_url"].isNull() || doc.containsKey("ca") ||
         doc["control"].as<JsonString>().size() == 0) {
       reply("INVALID");
       continue;

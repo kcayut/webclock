@@ -1,9 +1,12 @@
 """USB handshake and native group invitation against a disposable WebClock."""
 from io import BytesIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 import sys
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -11,9 +14,53 @@ sys.path[:0] = [str(ROOT), str(ROOT/'tests'), str(HERE.parent/'setup')]
 import app as clock
 import pair
 import test_managed_display as managed
+from scripts.local_tls import create
 
 
 class PairingTest(unittest.TestCase):
+    def test_local_usb_uses_existing_groups_and_waits_for_physical_confirmation(self):
+        server = managed.ManagedDisplayTest()
+        self.addCleanup(server.doCleanups)
+        server.setUp()
+        group = server.group("桌鐘")
+        browser = clock.app.test_client()
+        replies = {
+            b"WCD1 DESK_PAIR?\n": [b"WCD1 DESK_PAIR_READY\n"],
+            b"WCD1 PAIR_CONFIRM\n": [b"WCD1 PAIRED\n"],
+        }
+        requests = []
+
+        class Port:
+            def write(self, message):
+                requests.append(message)
+                self.pending = replies.get(message, [b"WCD1 PAIR_REVIEW\n", b"WCD1 PAIR_CONFIRM?\n"])
+
+            def readline(self, limit):
+                return self.pending.pop(0) if self.pending else b""
+
+        class Opener:
+            def open(self, request, timeout):
+                self_url = urlsplit(request.full_url)
+                res = browser.open(self_url.path, base_url="https://clock.local",
+                                   method=request.get_method(), data=request.data, headers=request.headers)
+                if res.status_code >= 400:
+                    raise pair.HTTPError(request.full_url, res.status_code, "test", {}, BytesIO())
+                return BytesIO(res.data)
+
+        vendor = server.root / 'static/vendor'
+        vendor.mkdir(parents=True)
+        (vendor / 'qrcode.js').write_text('')
+        create(server.root, 'clock.local', 443)
+        profile = server.root / 'tls/local/pairing.json'
+        with patch.object(pair, 'build_opener', return_value=Opener()), \
+             patch('builtins.input', side_effect=['owner', '1']), \
+             patch.object(pair, 'getpass', return_value='a-long-test-password'):
+            pair.local_pairing(Port(), profile)
+        sent = json.loads(requests[1][len(b"WCD1 PAIR "):])
+        self.assertEqual(sent["group"], group["id"])
+        self.assertEqual(sent["ca"], json.loads(profile.read_text())["ca"])
+        self.assertEqual(requests[2], b"WCD1 PAIR_CONFIRM\n")
+
     def test_service_addresses_and_usb_ack(self):
         self.assertEqual(pair.server_url(" https://clock.example/proxy/ "), "https://clock.example/proxy")
         self.assertEqual(pair.server_url("http://192.168.2.1:8080"), "http://192.168.2.1:8080")

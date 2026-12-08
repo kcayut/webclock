@@ -3,6 +3,7 @@
 SCHEDULE_TRANSLATIONS = {
     "zh-TW": {
         'desk_usb_add': "USB 新增桌鐘",
+        'desk_usb_download': "下載配對工具",
         'desk_usb_close': "關閉",
         'desk_usb_prepare': "將已連上家用 Wi-Fi 的桌鐘用 USB 資料線接到這台電腦，再到桌鐘選「裝置設定 → 連線 → 配對 → USB 配對」。",
         'desk_usb_existing_code': "現有邀請碼",
@@ -294,6 +295,7 @@ SCHEDULE_TRANSLATIONS = {
     },
     "en": {
         'desk_usb_add': "Add clock via USB",
+        'desk_usb_download': "Download pairing tool",
         'desk_usb_close': "Close",
         'desk_usb_prepare': "Connect the clock to home Wi-Fi. Plug it into this computer with a USB data cable, then open Device settings → Connection → Pairing → USB pairing on the clock.",
         'desk_usb_existing_code': "Existing invitation code",
@@ -585,6 +587,7 @@ SCHEDULE_TRANSLATIONS = {
     },
     "ja": {
         'desk_usb_add': "USB で時計を追加",
+        'desk_usb_download': "ペアリングツールをダウンロード",
         'desk_usb_close': "閉じる",
         'desk_usb_prepare': "時計を自宅の Wi-Fi に接続し、USB データケーブルでこのパソコンにつなぎます。時計で「端末設定 → 接続 → ペアリング → USB ペアリング」を開いてください。",
         'desk_usb_existing_code': "既存の招待コード",

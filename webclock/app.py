@@ -1,4 +1,5 @@
-from flask import Flask, render_template, jsonify, request, redirect, url_for, abort, send_from_directory, g, session, has_request_context
+from flask import Flask, Response, render_template, jsonify, request, redirect, url_for, abort, send_from_directory, g, session, has_request_context
+from contextlib import contextmanager
 from datetime import date, datetime, timezone, timedelta
 import requests
 from icalendar import Calendar
@@ -13,7 +14,7 @@ from uuid import uuid4
 from functools import lru_cache, partial
 from math import ceil
 from concurrent.futures import ThreadPoolExecutor
-from threading import RLock
+from threading import Event, RLock, Thread
 from dotenv import load_dotenv
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -1987,6 +1988,62 @@ def collect_api_history():
     raise RuntimeError('Could not choose an API history path separate from NOTES_FILE.')
 
 
+def pairing_application(environ, start_response):
+    path = environ['PATH_INFO']
+    method = environ['REQUEST_METHOD']
+    if (path.startswith(('/api/v2/device/', '/api/v1/mobile/'))
+            or (method == 'GET' and path in ('/api/csrf', '/api/health', '/api/v1/groups'))
+            or (method == 'POST' and path in ('/login', '/api/v1/groups'))
+            or (method in ('POST', 'DELETE') and re.fullmatch(r'/api/v1/groups/[a-f0-9]{32}/invite', path))):
+        return app(environ, start_response)
+    return Response(status=404)(environ, start_response)
+
+
+class PairingRequestHandler(DiagnosticsRequestHandler):
+    timeout = 8
+
+
+@contextmanager
+def pairing_listener(host, port, cert, key):
+    if port is None:
+        yield
+        return
+    from werkzeug.serving import make_server
+    stop = Event()
+
+    def serve():
+        deadline = time.monotonic() + 30
+        while not stop.is_set():
+            try:
+                server = make_server(host, port, pairing_application, threaded=True, ssl_context=(cert, key),
+                                     request_handler=PairingRequestHandler)
+            except SystemExit as error:
+                # Werkzeug exits on bind failures, including a LAN address that is still coming up at boot.
+                if time.monotonic() < deadline and not stop.wait(3):
+                    continue
+                if not stop.is_set():
+                    app.logger.error('Cannot bind pairing HTTPS on %s:%s: %s', host, port, error)
+                return
+            except (OSError, ValueError) as error:
+                app.logger.error('Cannot start pairing HTTPS on %s:%s: %s', host, port, error)
+                return
+            with server:
+                # Perform the handshake in the request thread under its socket timeout.
+                server.socket.do_handshake_on_connect = False
+                server.timeout = .5
+                while not stop.is_set():
+                    server.handle_request()
+            return
+
+    worker = Thread(target=serve, daemon=True, name='webclock-pairing-https')
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
+
+
 def main():
     port = int(os.getenv('PORT', 5000))
     host = os.getenv('HOST', '0.0.0.0')
@@ -1994,6 +2051,22 @@ def main():
     key = os.getenv('WEBCLOCK_TLS_KEY')
     if bool(cert) != bool(key):
         raise ValueError('Set both WEBCLOCK_TLS_CERT and WEBCLOCK_TLS_KEY for HTTPS.')
-    with collect_api_history():
+    pairing_port = os.getenv('WEBCLOCK_PAIRING_PORT')
+    pairing_cert = os.getenv('WEBCLOCK_PAIRING_CERT')
+    pairing_key = os.getenv('WEBCLOCK_PAIRING_KEY')
+    pairing_host = os.getenv('WEBCLOCK_PAIRING_HOST')
+    if any((pairing_port, pairing_cert, pairing_key, pairing_host)):
+        try:
+            if not all((pairing_port, pairing_cert, pairing_key, pairing_host)):
+                raise ValueError()
+            pairing_port = int(pairing_port)
+            if not 1 <= pairing_port <= 65535 or pairing_port == port:
+                raise ValueError()
+        except ValueError:
+            app.logger.error('Set WEBCLOCK_PAIRING_HOST, a separate WEBCLOCK_PAIRING_PORT and both pairing TLS files.')
+            pairing_port = None
+    else:
+        pairing_port = None
+    with collect_api_history(), pairing_listener(pairing_host, pairing_port, pairing_cert, pairing_key):
         app.run(host=host, port=port, ssl_context=(cert, key) if cert else None, use_reloader=False,
                 request_handler=DiagnosticsRequestHandler)

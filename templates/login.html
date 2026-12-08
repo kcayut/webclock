@@ -32,6 +32,9 @@
       <input id="password" name="password" type="password" maxlength="1024" {% if setup %}minlength="12"{% endif %} autocomplete="{{ 'new-password' if setup else 'current-password' }}" required>
       <button type="submit">{{ login_text.submit }}</button>
     </form>
+    {% if not setup %}
+    <p><a href="https://github.com/kcayut/webclock/releases/latest" target="_blank" rel="noopener noreferrer">{{ login_text.pairing_download }}</a></p>
+    {% endif %}
     <a href="{{ back_url }}">{{ login_text.back }}</a>
   </main>
 </body>

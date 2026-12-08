@@ -22,6 +22,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import org.json.JSONObject;
+import com.google.zxing.client.android.Intents;
+import com.journeyapps.barcodescanner.ScanOptions;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -33,6 +35,8 @@ public final class ClockActivity extends Activity {
     private static final String DESK_SETUP = "http://192.168.4.1/webclock-pair";
     private static final String DESK_PAIRING_EXPIRY = "org.webclock.mobile.desk_pairing_expiry";
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private static final int LOCAL_SERVER_QR = 58010;
+    private Integer serverScan;
     private WebView web;
     private ClockServer server;
     private DeskPairing deskPairing;
@@ -121,6 +125,19 @@ public final class ClockActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == LOCAL_SERVER_QR && serverScan != null) {
+            int id = serverScan;
+            serverScan = null;
+            try {
+                if (result == RESULT_FIRST_USER) throw new ClockServer.Failure("desk_scan_cancelled");
+                if (result != RESULT_OK || data == null || !ScanOptions.QR_CODE.equals(data.getStringExtra(Intents.Scan.RESULT_FORMAT)))
+                    throw new ClockServer.Failure("desk_scan_unavailable");
+                String raw = data.getStringExtra(Intents.Scan.RESULT);
+                var profile = ClockServer.localProfile(raw);
+                reply(id, new JSONObject().put("url", profile.getString("url")).put("value", raw));
+            } catch (Exception invalid) { failure(id, invalid); }
+            return;
+        }
         deskPairing.scanResult(request, result, data);
     }
 
@@ -140,6 +157,20 @@ public final class ClockActivity extends Activity {
                 JSONObject args = new JSONObject(raw);
                 int id = args.getInt("id");
                 switch (args.getString("op")) {
+                    case "scanLocalServer" -> runOnUiThread(() -> {
+                        try {
+                            if (serverScan != null || web == null) throw new ClockServer.Failure("desk_scan_unavailable");
+                            deskPairing.cancel();
+                            var options = new ScanOptions().setCaptureActivity(DeskQrActivity.class)
+                                .setDesiredBarcodeFormats(ScanOptions.QR_CODE).setOrientationLocked(false).setBeepEnabled(false)
+                                .setPrompt(MobileLanguage.localized(ClockActivity.this).getString(R.string.server_qr_prompt));
+                            serverScan = id;
+                            startActivityForResult(options.createScanIntent(ClockActivity.this), LOCAL_SERVER_QR);
+                        } catch (Exception error) {
+                            if (serverScan != null && serverScan == id) serverScan = null;
+                            failure(id, error);
+                        }
+                    });
                     case "scanDeskPairing" -> runOnUiThread(() -> {
                         if (web != null) deskPairing.start(args, code -> {
                             try {

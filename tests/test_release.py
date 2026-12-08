@@ -46,6 +46,8 @@ class ReleaseTest(unittest.TestCase):
             'webclock/app.py': '# committed server\n', '.env.example': 'EXAMPLE=1\n',
             '.dockerignore': '.env\n', '.gitignore': '.env\n', 'CHANGELOG.md': '# Release history\n',
             'static/brand/logo.svg': '<svg/>', 'webclock/data/taiwan_calendar.json': '{}',
+            'firmware/setup/WebClock-Pairing.pyw': '# GUI pairing tool\n',
+            'firmware/setup/pairing-tool.txt': 'USB instructions\n',
             '.env': 'secret', 'webclock_state/auth.json': 'secret',
             'webclock/auth.json': 'secret', 'static/tls/private.key': 'secret',
             'scripts/__pycache__/private.pyc': 'secret', 'doc/.webclock-backup-secret/data': 'secret',
@@ -53,6 +55,8 @@ class ReleaseTest(unittest.TestCase):
             'tools/build_release.py': '# development only\n',
             'tests/rehearsal/rehearse_linux.py': '# disposable host only\n',
             'homeassistant/tests/check_container.py': '# CI only\n',
+            'firmware/setup/pair.py': '# USB pairing tool\n',
+            'firmware/rlcd-clock/clock.yaml': '# firmware build source\n',
             'homeassistant/prepare_local_app.sh': '#!/bin/bash\n',
             'doc/README.md': '# Documentation\n',
             'doc/operations/update-operations.md': '# Upgrade and recovery\n',
@@ -124,12 +128,18 @@ class ReleaseTest(unittest.TestCase):
                                  server.extractfile(prefix + 'scripts/update/' + name).read())
             self.assertIn(prefix + 'homeassistant/prepare_local_app.sh', names)
             self.assertIn(prefix + 'doc/operations/update-operations.md', names)
+            self.assertIn(prefix + 'firmware/setup/pair.py', names)
+            self.assertNotIn(prefix + 'firmware/setup/WebClock-Pairing.pyw', names)
+            self.assertNotIn(prefix + 'firmware/rlcd-clock/clock.yaml', names)
             self.assertFalse(any(name.startswith(prefix + 'doc/development/') for name in names), names)
             self.assertFalse(any(name.startswith(prefix + folder) for name in names
                                  for folder in ('tools/', 'tests/', 'homeassistant/tests/')), names)
         with zipfile.ZipFile(output / 'webclock-clock-1.1.0.zip') as clock:
             names = {name.removeprefix('webclock-clock-1.1.0/') for name in clock.namelist()}
             self.assertEqual(names, CLOCK_FILES | {'static/brand/logo.svg'})
+        with zipfile.ZipFile(output / 'webclock-pairing.zip') as pairing:
+            self.assertEqual(set(pairing.namelist()), {'pair.py', 'WebClock-Pairing.pyw', 'pairing-tool.txt'})
+            self.assertEqual(pairing.read('pair.py'), b'# USB pairing tool\n')
         for row in (output / 'SHA256SUMS').read_text().splitlines():
             digest, name = row.split('  ')
             self.assertEqual(hashlib.sha256((output / name).read_bytes()).hexdigest(), digest)

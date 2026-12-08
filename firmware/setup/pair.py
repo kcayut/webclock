@@ -3,25 +3,37 @@
 # dependencies = ["pyserial>=3.5,<4"]
 # ///
 """Pair an already-flashed desk clock over its physical USB port."""
+import argparse
+import base64
 from getpass import getpass
 from hashlib import sha256
+from http.cookiejar import CookieJar
 from ipaddress import IPv4Address, IPv4Network
 import json
 import os
 from pathlib import Path
 import re
+import ssl
 import sys
 import tempfile
 from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import build_opener, HTTPRedirectHandler, Request
+from urllib.request import build_opener, HTTPCookieProcessor, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request
 
 
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
+
+
+def private_ipv4(host):
+    try:
+        address = IPv4Address(host)
+    except ValueError:
+        return False
+    return any(address in IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
 def server_url(raw):
@@ -32,10 +44,8 @@ def server_url(raw):
             or any(ord(c) <= 32 or ord(c) == 127 or c in "@?#\\" for c in url)
             or len(url.encode()) > 320):
         raise ValueError("請輸入桌鐘可連到的 WebClock 服務根網址，可包含反向代理路徑。")
-    if parts.scheme == "http":
-        ip = IPv4Address(parts.hostname)
-        if not any(ip in IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
-            raise ValueError("個人區網 HTTP 請用路由器分配的私人 IPv4；其他位址請用 HTTPS。")
+    if parts.scheme == "http" and not private_ipv4(parts.hostname):
+        raise ValueError("個人區網 HTTP 請用路由器分配的私人 IPv4；其他位址請用 HTTPS。")
     return url
 
 
@@ -112,8 +122,14 @@ def group_token(url, owner, statefile, invite, call=api):
 
 def command(port, message, expected):
     port.write(message + b"\n")
-    end = monotonic() + 6
+    return wait_reply(port, expected, 6)
+
+
+def wait_reply(port, expected, timeout, cancelled=lambda: False):
+    end = monotonic() + timeout
     while monotonic() < end:
+        if cancelled():
+            raise InterruptedError("已取消等候桌鐘。")
         line = port.readline(4096).strip()
         if line.startswith(b"WCD1 "):
             value = line[5:].decode("ascii", errors="replace")
@@ -123,7 +139,111 @@ def command(port, message, expected):
     raise ValueError("桌鐘未回應。請關閉其他序列工具，在桌鐘選單開啟「USB 配對」後重試。")
 
 
-def run():
+def local_group(path, prompt, secret, report, choose):
+    prompt = prompt or input
+    secret = secret or getpass
+    profile = json.loads(path.read_text())
+    url = server_url(profile["url"])
+    ca = profile["ca"]
+    endpoint = urlsplit(url)
+    host = endpoint.hostname
+    authority = host + (f":{endpoint.port}" if endpoint.port else "")
+    if (url != f"https://{authority}" or not (host.endswith(".local") or private_ipv4(host))
+            or not re.fullmatch(r"[A-Za-z0-9+/]{128,640}={0,2}", ca) or len(ca) > 640):
+        raise ValueError("請使用從 WebClock 主機取得的配對檔。")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cadata=base64.b64decode(ca, validate=True))
+    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context),
+                          HTTPCookieProcessor(CookieJar()), NoRedirect())
+    csrf = None
+
+    def call(path, body=None, method=None, **headers):
+        headers["Accept"] = "application/json"
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+            headers["X-CSRF-Token"] = csrf
+        with opener.open(Request(url + path, data=data, method=method, headers=headers), timeout=12) as response:
+            return json.load(response)
+
+    report("WebClock：" + url)
+    csrf = call("/api/csrf")["csrf_token"]
+    username = prompt("WebClock 帳號（自用模式留空）：").strip()
+    if username:
+        csrf = call("/login", {"username": username, "password": secret("WebClock 密碼：")})["csrf_token"]
+    groups = [group for group in call("/api/v1/groups")["groups"] if group["enabled"]]
+    if not groups:
+        groups = [call("/api/v1/groups", {"name": prompt("建立群組，請輸入名稱：").strip()})]
+    if choose:
+        group = choose(groups)["id"]
+    else:
+        for index, group in enumerate(groups, 1):
+            report(f'{index}. {group["name"]}')
+        choice = prompt("選擇桌鐘群組 [1]：").strip() or "1"
+        if not choice.isdecimal() or not 1 <= int(choice) <= len(groups):
+            raise ValueError("請選擇清單上的群組。")
+        group = groups[int(choice) - 1]["id"]
+    if not re.fullmatch(r"[0-9a-f]{32}", group):
+        raise ValueError("群組格式錯誤。")
+    path = f"/api/v1/groups/{group}/invite"
+    return url, ca, group, path, call
+
+
+def local_pairing(port, profile, *, prompt=None, secret=None, report=print, choose=None,
+                  cancelled=lambda: False, on_confirm=None):
+    url, ca, group, path, call = local_group(profile, prompt, secret, report, choose)
+    if cancelled():
+        raise InterruptedError("已取消配對。")
+    command(port, b"WCD1 DESK_PAIR?", "DESK_PAIR_READY")
+    revision = None
+    sent = False
+    confirmed = False
+    paired = False
+    try:
+        try:
+            invite = call(path, {"capacity": 1}, **{"If-None-Match": "*"})
+            code, revision = invite["code"], invite["revision"]
+        except HTTPError as error:
+            if error.code != 409:
+                raise
+            error.close()
+            code = (secret or getpass)("群組已有邀請，請輸入原邀請碼：").strip().upper()
+        if not re.fullmatch(r"[A-HJKM-NP-Z2-9]{6}", code):
+            raise ValueError("群組或邀請碼格式錯誤。")
+        if cancelled():
+            raise InterruptedError("已取消配對。")
+        payload = json.dumps(dict(url=url, group=group, code=code, ca=ca), separators=(",", ":")).encode()
+        sent = True
+        command(port, b"WCD1 PAIR " + payload, "PAIR_REVIEW")
+        report("請在桌鐘核對網址。RLCD 按 BOOT，EE04 按中鍵。")
+        wait_reply(port, "PAIR_CONFIRM?", 310, cancelled)
+        if on_confirm:
+            on_confirm()
+        if cancelled():
+            raise InterruptedError("已取消配對。")
+        confirmed = True
+        port.write(b"WCD1 PAIR_CONFIRM\n")
+        report("桌鐘正在加入群組。若中途離開，請到裝置清單確認。")
+        wait_reply(port, "PAIRED", 60)
+        paired = True
+        report("桌鐘已加入群組。")
+    finally:
+        if sent and not confirmed:
+            try:
+                port.write(b"WCD1 PAIR_CANCEL\n")
+            except OSError:
+                pass
+        if revision and (not confirmed or paired):
+            try:
+                call(path, {}, "DELETE", **{"If-Match": '"' + revision + '"'})
+            except (URLError, OSError, ValueError):
+                pass
+
+
+
+
+def run(local_profile=None):
     import serial
     from serial.tools.list_ports import comports
 
@@ -139,6 +259,11 @@ def run():
         port.port = choice
         port.dtr = port.rts = False
         port.open()
+        if local_profile:
+            input("請在桌鐘開啟「USB 配對」。RLCD 選「裝置設定 → 連線 → 配對 → USB 配對」，"
+                  "EE04 從選單選「USB 配對」。桌鐘顯示等待畫面後，在電腦按 Enter。")
+            local_pairing(port, local_profile)
+            return
         input("在桌鐘按 ● 開啟選單（可翻頁的 RLCD 先到「全部設定」），選「USB 配對」並按 ●，再按 Enter。")
         ready = command(port, b"WCD1 HELLO", "READY")
         mac = ready.removeprefix("READY ")
@@ -170,7 +295,9 @@ def run():
 
 if __name__ == "__main__":
     try:
-        run()
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--local-profile", type=Path, help="pairing.json from the trusted WebClock host")
+        run(parser.parse_args().local_profile)
     except HTTPError as err:
         err.close()
         sys.exit(f"WebClock 回應 HTTP {err.code}。請確認網址、憑證權限及邀請碼，再重跑配對。")

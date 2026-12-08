@@ -11,7 +11,7 @@
 
 **HA App 可以在沒有 TLS 的內網 HA 使用**：它使用經驗證的 Ingress 管理入口與獨立裝置通道，不需要這個額外選項，也不會因它而放寬入口驗證。
 
-新安裝可把已有的憑證一起交給安裝器，驗證 HTTPS 成功後才完成安裝；**不會代為申請網域、取得憑證或讓裝置信任自簽憑證**。憑證缺少配對、過期或不受信任時會停止，不會自動退回 HTTP。
+新安裝可把已有的憑證一起交給安裝器，或讓 WebClock [自動建立區網憑證](../installation.md#local-https)。憑證缺少配對、過期或不受信任時會停止，不會自動退回 HTTP。
 
 先讓 `clock.example` 指向主機，換成實際名稱，準備名稱相符且所有顯示裝置信任的憑證與私鑰：
 
@@ -71,6 +71,68 @@ docker compose run --rm --no-deps -v "$PWD:/install" -w /install webclock python
 完成後重新啟動服務；Docker 使用 `docker compose up -d --force-recreate` 重新載入環境。未啟用 TLS 時以 `http://主機:連接埠/admin` 登入，帳號與資料不變。曾用 HTTPS 的瀏覽器可能保有 Secure Cookie，切換前請登出，必要時清除該網站 Cookie 後重新登入／加入裝置。一般內網 HTTP 網址也無法提供瀏覽器要求安全連線的離線快取功能（localhost 等瀏覽器允許的例外除外）。
 
 要恢復強制 HTTPS，配置有效憑證並將 `WEBCLOCK_ALLOW_HTTP=0`，再重新啟動／建立容器。上述 `transport` 命令在驗證有效 TLS 後，也會將 HTTP 選項關閉；驗證失敗則保留原設定。這個選擇屬於主機 `.env` 設定，不會隨網頁完整備份匯入而自動改變目的主機。
+
+<a id="enable-local-https"></a>
+### 既有 HTTP 安裝啟用區網 HTTPS
+
+使用已更新的 Server。先備份 `.env`，在安裝目錄以原安裝帳號執行以下指令，將範例 IP 換成 Server 的固定位址。指令沿用現有模式、帳號和資料，已有其他 TLS 設定時會停下。
+
+```bash
+./venv/bin/python scripts/install_check.py local-https --tls-host 192.168.1.20
+sudo systemctl restart webclock
+```
+
+Docker 請改用以下指令。
+
+```bash
+docker compose run --rm --no-deps --user "$(id -u):$(id -g)" -v "$PWD:/install" -w /install webclock python scripts/install_check.py local-https --kind docker --tls-host 192.168.1.20
+docker compose up -d --force-recreate webclock
+```
+
+原本用 HTTP 同步的用戶端需要改用新的 HTTPS 位址重新連結。App 掃描 `tls/local/pairing.html`，USB 使用同目錄的 `pairing.json`。原先組態若需復原，可還原備份的 `.env` 再重新啟動 Server。
+
+<a id="desktop-pairing-https"></a>
+### 保留 HTTP 管理頁，用手機或桌面工具配對
+
+Linux／systemd 安裝可保留原本的 HTTP 位址，並另外使用預設 8443 埠，提供桌面工具、手機 App 與桌鐘的加密連線。WebClock 自動產生這個入口的憑證。此設定沿用目前的 self／managed 模式和 HTTP 存取政策。隨附的 Docker Compose 設定沒有對外映射這個額外埠。
+
+全新安裝時，在專案原始碼根目錄執行以下指令。將範例 IP 改成 Server 固定的私人 IPv4，或填入電腦和桌鐘都可解析的 `.local` 名稱。正式發行版包含此功能後，下載安裝指令也可加上相同參數。
+
+```bash
+bash setup.sh --pairing-https 192.168.1.20
+```
+
+既有 Linux 安裝先更新到支援此工具的版本。在 Server 安裝目錄，以原安裝帳號執行以下指令。
+
+```bash
+./venv/bin/python scripts/install_check.py pairing-https --tls-host 192.168.1.20
+sudo systemctl restart webclock
+```
+
+如果 8443 已在使用，第一次啟用時可在第一行加上 `--pairing-port 9443`。重新啟動後可用 `curl --cacert tls/pairing/ca.pem https://192.168.1.20:8443/api/health` 檢查配對入口，請換成實際位址和連接埠。備份主機時，請妥善保存 `tls/pairing/`，其中包含主機私鑰。給桌面工具的公開配對資料只有 `tls/pairing/pairing.json`。
+
+要用 iOS 或 Android 配對，請從安裝主機開啟 `tls/pairing/pairing.html`，在 App 的「設定」選「掃描伺服器 QR Code」。較早只建立 USB 配對檔的安裝，可用原本的位址和連接埠重新執行 `pairing-https` 以產生 QR 頁面，既有憑證與桌鐘配對仍可沿用。完整步驟見[用手機配對桌鐘](../../mobile/README.md#用手機配對桌鐘)。
+
+1. 在原管理頁的「裝置」或登入畫面按「下載配對工具」。在新分頁確認網址開頭是 `https://github.com/kcayut/webclock/releases/`，再下載並解壓縮 `webclock-pairing.zip`。官方發行頁也提供 `SHA256SUMS` 可核對下載內容。
+2. 在有 Python 3.10 以上、Tk 與 PySerial 的電腦開啟 `WebClock-Pairing.pyw`。Windows 的 Python Launcher 可直接開啟，macOS 可使用 Python Launcher。從 Server 主機本機或已驗證的管理連線取得 `tls/pairing/pairing.json`，在工具中選取它。
+3. 桌鐘先連上家用 Wi-Fi。用 USB 資料線接到電腦，再在桌鐘開啟「USB 配對」。工具驗證 Server 身分後才會要求 managed 帳密。選群組並在桌鐘核對網址，再確認配對。
+
+工具和桌鐘的連線會驗證專用憑證。原本的 HTTP 管理頁仍是明文連線，尤其在輸入 managed 帳密時要留意使用的入口。
+
+<a id="local-https-usb"></a>
+### 沒有 App 時用 USB 加入群組
+
+先讓桌鐘連上家用 Wi-Fi。用 USB-C 資料線把桌鐘接到電腦，在桌鐘開啟「裝置設定 → 連線 → 配對 → USB 配對」。若 USB 接在另一台電腦，透過已驗證的管理連線，從安裝目錄複製 `firmware/setup/pair.py` 和 `tls/local/pairing.json`。
+
+在接 USB 的電腦用 Python 3.10 以上執行。以下以檔案仍在安裝目錄為例。若已將檔案複製到其他位置，請換成實際路徑。
+
+```bash
+python3 -m venv .venv-pair
+.venv-pair/bin/python -m pip install 'pyserial>=3.5,<4'
+.venv-pair/bin/python firmware/setup/pair.py --local-profile tls/local/pairing.json
+```
+
+選擇序列埠及群組，在桌鐘核對 Server 網址後確認。RLCD 短按 BOOT，EE04 按中鍵。終端機顯示「桌鐘已加入群組」後即可拔線。
 
 <a id="enable-managed"></a>
 ## 既有 self 安裝啟用 managed

@@ -57,7 +57,7 @@ esp_err_t receive(esp_http_client_event_t *event) {
   }
   return ESP_OK;
 }
-Response request(const std::string &url, const std::string &token,
+Response request(const std::string &url, const std::string &token, std::string_view ca,
                  std::string_view body = "", const std::string &etag = "",
                  esp_http_client_method_t method = HTTP_METHOD_POST, bool event_kinds = false,
                  bool native_pairing = false, const char *content_type = "application/json", int timeout_ms = 5000,
@@ -70,7 +70,13 @@ Response request(const std::string &url, const std::string &token,
   config.event_handler = receive;
   config.user_data = &response;
   config.disable_auto_redirect = true;  // Never forward the token to a redirect target.
-  config.crt_bundle_attach = esp_crt_bundle_attach;
+  if (ca.empty()) {
+    config.crt_bundle_attach = esp_crt_bundle_attach;
+  } else {
+    if (!url.starts_with("https://")) return response;
+    config.cert_der = ca.data();
+    config.cert_len = ca.size();
+  }
   auto client = esp_http_client_init(&config);
   if (!client) return response;
   const std::string authorization = "Bearer " + token;
@@ -378,11 +384,11 @@ VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, cons
            random[0], random[1], random[2], random[3]);
   static const auto actions = voice_manifest();
   const VoiceHeaders headers{actions.c_str(), voice_id, sounds, language};
-  const auto ready = request(url, display_token_, "", "", HTTP_METHOD_GET, false, false, "application/json", 2500, &headers, 2048);
+  const auto ready = request(url, display_token_, server_ca_, "", "", HTTP_METHOD_GET, false, false, "application/json", 2500, &headers, 2048);
   if (ready.status != 200) return {.status = ready.status};
   const bool supports_actions = parse(ready)["action_protocol"] == 1;
   const VoiceHeaders language_header{.language = language};
-  const auto response = request(url, display_token_, wav, "", HTTP_METHOD_POST,
+  const auto response = request(url, display_token_, server_ca_, wav, "", HTTP_METHOD_POST,
                                 false, false, "audio/wav", *sounds ? 8000 : 50'000,
                                 supports_actions ? &headers : &language_header);
   return supports_actions ? decode_voice_reply(response, voice_id, *sounds) : VoiceReply{.status = response.status};
@@ -391,14 +397,14 @@ VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, cons
 VoiceReply WebClock::poll_voice() const {
   if (!voice_paired()) return {.status = 401};
   const VoiceHeaders headers{remote_voice_manifest};
-  const auto response = request(server_url_ + "/api/v2/device/voice/pending", display_token_, "", "",
+  const auto response = request(server_url_ + "/api/v2/device/voice/pending", display_token_, server_ca_, "", "",
                                 HTTP_METHOD_GET, false, false, "application/json", 15'000, &headers, 2048);
   return decode_voice_reply(response, {}, false);
 }
 
 VoiceFeedback WebClock::fetch_voice_feedback(std::string_view id) const {
   if (!voice_paired() || !valid_voice_id(id)) return {.status = 401};
-  const auto response = request(server_url_ + "/api/v2/device/voice/feedback/" + std::string(id), display_token_, "", "",
+  const auto response = request(server_url_ + "/api/v2/device/voice/feedback/" + std::string(id), display_token_, server_ca_, "", "",
                                 HTTP_METHOD_GET, false, false, "application/json", 11'000);
   VoiceFeedback feedback{.status = response.status};
   if (feedback.status != 200) return feedback;
@@ -423,8 +429,32 @@ void WebClock::report_voice_result(const VoiceCommand &command, const VoiceResul
       root["round"] = result.round;
     }
   });
-  request(server_url_ + "/api/v2/device/voice/result", display_token_, std::string_view(body.data(), body.size()), "", HTTP_METHOD_POST,
+  request(server_url_ + "/api/v2/device/voice/result", display_token_, server_ca_, std::string_view(body.data(), body.size()), "", HTTP_METHOD_POST,
           false, false, "application/json", 2000);
+}
+
+static bool decode_local_ca(const std::string &encoded, std::string &der) {
+  if (!valid_pairing_ca(encoded)) return false;
+  if (encoded.empty()) { der.clear(); return true; }
+  der.resize(encoded.size() / 4 * 3);
+  size_t size = 0;
+  if (mbedtls_base64_decode(reinterpret_cast<unsigned char *>(der.data()), der.size(), &size,
+      reinterpret_cast<const unsigned char *>(encoded.data()), encoded.size()) != 0 || !size) return false;
+  der.resize(size);
+  return true;
+}
+
+void WebClock::set_usb_desk_profile(const std::string &url, const std::string &control, const std::string &display,
+                                   const std::string &control_url, const std::string &ca) {
+  std::string root;
+  if (!decode_local_ca(ca, root)) return;
+  server_url_ = url;
+  control_url_ = control_url;
+  server_ca_ = std::move(root);
+  api_token_.clear();
+  set_desk_tokens(control, display);
+  usb_desk_only_ = true;
+  if (!display.empty() && (control.empty() || !control_url.empty())) phone_alarm_sync_ = true;
 }
 
 void WebClock::start_phone_pairing(PhonePairing pairing) {
@@ -448,20 +478,23 @@ void WebClock::phone_pair_entry_(void *arg) {
 PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
   if (!valid_phone_pairing(pairing)) return PhonePairState::Invitation;
   if (!clock_->utcnow().is_valid()) return PhonePairState::Clock;
+  std::string ca;
+  if (!decode_local_ca(pairing.ca, ca)) return PhonePairState::Invitation;
   const auto base = pairing.url + "/api/v2/device";
   const auto post = [&](const char *path, const std::string &token, const std::string &body) {
-    return request(base + path, token, body, "", HTTP_METHOD_POST, false, true);
+    return request(base + path, token, ca, body, "", HTTP_METHOD_POST, false, true);
   };
   if (!display_token_.empty()) {
-    if (pairing.url != server_url_) return PhonePairState::Existing;
-    const auto response = request(base + "/identity", display_token_);
+    if (pairing.url != server_url_ || ca != server_ca_) return PhonePairState::Existing;
+    const auto response = request(base + "/identity", display_token_, server_ca_);
     if (response.status == 200)
       return has_phone_alarms() && pairing.group == (parse(response)["identity"]["group_id"] | "")
           ? PhonePairState::Saved : PhonePairState::Existing;
     if (response.status == 403) return PhonePairState::Existing;
     if (response.status != 401) return PhonePairState::Network;
   }
-  if (!api_token_.empty() || (!control_token_.empty() && !usb_desk_only_)) return PhonePairState::Existing;
+  if (!api_token_.empty() || (!control_token_.empty() &&
+      (!usb_desk_only_ || (control_server_() == pairing.url && ca != server_ca_)))) return PhonePairState::Existing;
   nvs_handle_t store;
   if (nvs_open("desk_usb", NVS_READWRITE, &store) != ESP_OK) return PhonePairState::Storage;
   const auto save = [&](const char *key, const JsonDocument &doc) {
@@ -488,20 +521,21 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
       if (!control_token_.empty()) profile["control_url"] = control_server_();
       profile["display"] = attempt.token;
       profile["local_http"] = false;
+      if (!pairing.ca.empty()) profile["ca"] = pairing.ca;
       if (!save("profile", profile)) return PhonePairState::Storage;
       forget_attempt();
       return PhonePairState::Saved;
     };
-    char saved[1000];
+    char saved[1600];
     size_t size = sizeof(saved);
     const auto stored = nvs_get_str(store, "phone_attempt", saved, &size);
     if (stored == ESP_OK) {
       JsonDocument doc;
       if (deserializeJson(doc, saved)) return PhonePairState::Storage;
-      if (pairing.url != (doc["url"] | "")) return PhonePairState::Pending;
+      if (pairing.url != (doc["url"] | "") || pairing.ca != (doc["ca"] | "")) return PhonePairState::Pending;
       attempt = {doc["attempt"].as<std::string>(), doc["token"].as<std::string>()};
       if (!valid_attempt()) return PhonePairState::Storage;
-      const auto response = request(base + "/identity", attempt.token);
+      const auto response = request(base + "/identity", attempt.token, ca);
       const auto identity = parse(response);
       if (response.status == 403) return PhonePairState::Existing;
       if (response.status == 200 && identity["status"] == "active") return save_identity(identity["identity"]);
@@ -522,6 +556,7 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
         doc["url"] = pairing.url;
         doc["attempt"] = attempt.id;
         doc["token"] = attempt.token;
+        if (!pairing.ca.empty()) doc["ca"] = pairing.ca;
         if (!save("phone_attempt", doc)) return PhonePairState::Storage;
       }
       auto body = json::build_json([&](JsonObject root) {
@@ -685,7 +720,7 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
   const auto url = server_url_ + "/api/v2/device/alarm-sync";
   AlarmLease lease;
   lease.started = millis();
-  auto response = request(url, display_token_);
+  auto response = request(url, display_token_, server_ca_);
   lease.received = millis();
   if (response.status == 401 || response.status == 403 || response.status == 404 || response.status == 409) {
     publish_(nullptr, false);
@@ -723,7 +758,7 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
     root["sequence"] = sequence;
     root["clock_ready"] = ready;
   });
-  response = request(url, display_token_, std::string_view(body.data(), body.size()));
+  response = request(url, display_token_, server_ca_, std::string_view(body.data(), body.size()));
   reported = response.status == 200;
   if (response.status == 401 || response.status == 403 || response.status == 409) publish_(nullptr, false);
   return reported && ready;
@@ -735,7 +770,7 @@ void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool
     root["device_type"] = rlcd_display_ ? "rlcd" : "ee04";
     if (synced && !pending_sync.empty()) root["acknowledged_commands"].to<JsonArray>().add(pending_sync);
   });
-  auto response = request(server_url_ + "/api/v2/device/status", display_token_,
+  auto response = request(server_url_ + "/api/v2/device/status", display_token_, server_ca_,
                           std::string_view(body.data(), body.size()));
   if (response.status == 401 || response.status == 403 || response.status == 409) {
     publish_(nullptr, false);
@@ -769,7 +804,8 @@ void WebClock::sync_desk_() {
     auto call = [&](const char *method, const std::string &path, const JsonDocument &data, JsonDocument &doc) {
       std::string body;
       if (strcmp(method, "GET") != 0) serializeJson(data, body);
-      auto response = request(control_server_() + "/api/v1/control" + path, control_token_, body, "",
+      auto response = request(control_server_() + "/api/v1/control" + path, control_token_,
+                              control_server_() == server_url_ ? std::string_view(server_ca_) : std::string_view(), body, "",
                               strcmp(method, "PATCH") == 0 ? HTTP_METHOD_PATCH : HTTP_METHOD_POST);
       doc = parse(response);
       return response.status;
@@ -788,7 +824,7 @@ void WebClock::sync_desk_() {
   const uint32_t started = millis();
   const auto url = server_url_ + (managed ? "/api/v2/device/display" : "/api/status");
   auto response = request(url + (rlcd_display_ ? "?week=1&month=1" : ""),
-                          display_token_, "", "", HTTP_METHOD_GET, /*event_kinds=*/true);
+                          display_token_, server_ca_, "", "", HTTP_METHOD_GET, /*event_kinds=*/true);
   const uint32_t received_at = millis();
   auto doc = parse(response);
   auto content = std::make_unique<DeskTicker>();
@@ -814,7 +850,7 @@ void WebClock::sync_task_() {
   std::vector<std::string> pending;
   uint32_t retry_ms = 5000;
   auto call = [&](const char *path, const std::string &body = "", const std::string &etag = "") {
-    return request(server_url_ + "/api/v1/device/" + path, api_token_, body, etag);
+    return request(server_url_ + "/api/v1/device/" + path, api_token_, {}, body, etag);
   };
   auto revoke = [&]() {
     bool flag = true;

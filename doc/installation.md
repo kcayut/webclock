@@ -85,9 +85,34 @@ WEBCLOCK_HTTP_PORT=8080 bash /tmp/webclock-install.sh --docker
 | 固定正式版本 | `--version 1.2.0`（範例） |
 | Linux 改用 8080 | `PORT=8080 bash /tmp/webclock-install.sh` |
 | Docker 改用 8080 | `WEBCLOCK_HTTP_PORT=8080 bash /tmp/webclock-install.sh --docker` |
+| 手機與桌鐘的區網 HTTPS | [`--local-https 192.168.1.20`](#local-https) |
+| 保留 HTTP 管理頁與桌面配對工具 | [`--pairing-https 192.168.1.20`](operations/accounts-and-https.md#desktop-pairing-https) |
 | 管理員登入 | `--managed`；提供 HTTPS 憑證或互動確認內網 HTTP |
 | 自動更新／網頁更新 | [啟用更新服務](operations/update-operations.md#新安裝)（v1.2.0 起） |
 | 查看版本支援的參數 | `bash /tmp/webclock-install.sh --help` |
+
+<a id="local-https"></a>
+### 免手動憑證的區網 HTTPS
+
+請在支援 systemd 的 Linux 主機或 Docker Compose 主機安裝。將範例 IP 換成 Server 固定的區網 IPv4，或使用手機與桌鐘都能解析的 `.local` 主機名稱。需要帳號的場合加 `--managed`。
+
+在專案原始碼根目錄執行下列指令。由原始碼建置 Docker 映像時，可加 `--docker --build`。Docker 預設使用主機的 80 埠，想使用標準 HTTPS 埠，可在建立配對資料前加上 `WEBCLOCK_HTTP_PORT=443`。
+
+```bash
+bash setup.sh --local-https 192.168.1.20
+```
+
+有正式發行版包含此功能時，也可用下載安裝方式。
+
+```bash
+curl -fsSL https://github.com/kcayut/webclock/releases/latest/download/install.sh -o /tmp/webclock-install.sh && bash /tmp/webclock-install.sh --local-https 192.168.1.20
+```
+
+WebClock 自動建立每台 Server 專用的 TLS 憑證。用電腦本機開啟安裝目錄的 `tls/local/pairing.html`，在手機 App 的「設定 → 掃描伺服器 QR Code」掃碼。Server 若沒有桌面，可透過既有的 SSH 管理連線取回這個檔案再開啟。
+
+沒有 App 時可使用安裝目錄的 `firmware/setup/pair.py`。在接 USB 的電腦執行它，指定 `--local-profile` 與安裝主機的 `tls/local/pairing.json` 路徑，再選群組並在桌鐘確認。手機 App 與桌鐘會驗證該 Server 的身分。瀏覽器管理頁與 Chrome USB 仍依瀏覽器信任的憑證運作。[USB 工具的操作步驟](operations/accounts-and-https.md#local-https-usb)
+
+配對檔請從安裝主機的本機或已驗證的管理連線取得。備份或遷移主機時，請另外妥善保存整個 `tls/local/` 目錄，其中含有 Server 私鑰。主機改用其他位址或另建 TLS 身分時，需要重新建立信任。[既有安裝啟用區網 HTTPS](operations/accounts-and-https.md#enable-local-https)
 
 <a id="https"></a>
 ### managed：HTTPS 或內網 HTTP

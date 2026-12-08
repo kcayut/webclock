@@ -6,11 +6,13 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.CookieManager;
 import java.net.URI;
+import java.net.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Arrays;
@@ -21,7 +23,11 @@ import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
 
 final class ClockServer {
     static final class Failure extends Exception {
@@ -106,42 +112,98 @@ final class ClockServer {
         return matchesScope(profile, scope) && !profile.optBoolean("paused") && matchesScope(credentials(), scope);
     }
 
+    static JSONObject localProfile(String raw) throws Exception {
+        String prefix = "WEBCLOCK-SERVER:";
+        if (raw == null || raw.length() > 1280 || !raw.startsWith(prefix)) throw new Failure("invalid");
+        JSONObject profile = new JSONObject(raw.substring(prefix.length()));
+        String url = profile.getString("url");
+        if (profile.length() != 2 || !baseURL(url).equals(url)) throw new Failure("invalid");
+        URI address = URI.create(url);
+        if (!address.getRawPath().isEmpty() || address.getPort() == 0 || !localHost(address.getHost()))
+            throw new Failure("invalid");
+        localTrust(profile.getString("ca"));
+        return profile;
+    }
+
+    private static boolean localHost(String host) {
+        if (host.endsWith(".local")) return true;
+        if (!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) return false;
+        String[] label = host.split("\\.");
+        int first = Integer.parseInt(label[0]), second = Integer.parseInt(label[1]);
+        return first == 10 || (first == 172 && second >= 16 && second <= 31) || (first == 192 && second == 168);
+    }
+
+    private static SSLContext localTrust(String ca) throws Exception {
+        if (!ca.matches("[A-Za-z0-9+/]{128,640}={0,2}") || ca.length() > 640) throw new Failure("invalid");
+        byte[] bytes = java.util.Base64.getDecoder().decode(ca);
+        if (!java.util.Base64.getEncoder().encodeToString(bytes).equals(ca)) throw new Failure("invalid");
+        X509Certificate certificate = (X509Certificate) CertificateFactory.getInstance("X.509")
+            .generateCertificate(new ByteArrayInputStream(bytes));
+        if (certificate.getBasicConstraints() != 0 || !Arrays.equals(bytes, certificate.getEncoded()))
+            throw new Failure("invalid");
+        certificate.checkValidity();
+        KeyStore anchors = KeyStore.getInstance(KeyStore.getDefaultType());
+        anchors.load(null);
+        anchors.setCertificateEntry("webclock", certificate);
+        TrustManagerFactory manager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        manager.init(anchors);
+        SSLContext tls = SSLContext.getInstance("TLS");
+        tls.init(null, manager.getTrustManagers(), null);
+        return tls;
+    }
+
+    String deskPairingCA(String url, JSONObject scope) throws Exception {
+        JSONObject saved = credentials();
+        if (!matchesScope(saved, scope) || !url.equals(saved.optString("url"))) throw new Failure("scope");
+        return saved.optString("ca");
+    }
+
     JSONObject link(JSONObject args) throws Exception {
         String base = baseURL(args.getString("url"));
         JSONObject expected = args.optJSONObject("expected");
         if (expected != null && !base.equals(expected.optString("url"))) throw new Failure("scope");
         JSONObject saved = credentials();
+        String ca = "";
+        if (saved != null && base.equals(saved.getString("url"))) ca = saved.optString("ca");
+        String qr = args.optString("localProfile");
+        if (!qr.isEmpty()) {
+            JSONObject local = localProfile(qr);
+            if (!base.equals(local.getString("url")) || (saved != null && !ca.equals(local.getString("ca"))))
+                throw new Failure("scope");
+            ca = local.getString("ca");
+        }
         String user = args.optString("username").trim();
         String pass = args.optString("password");
         if (user.isEmpty() != pass.isEmpty() || user.length() > 255 || pass.length() > 1024) throw new Failure("invalid_login");
         if (user.isEmpty() && saved != null && base.equals(saved.getString("url"))) {
             try {
-                JSONObject client = send("GET", base + MOBILE + "/me", saved.getString("token"), null, null, null, null)
+                JSONObject client = send("GET", base + MOBILE + "/me", saved.getString("token"), null, null, null, null, ca)
                     .getJSONObject("client");
                 if (!saved.getString("owner").equals(client.getString("owner_id")) ||
                     (expected != null && !saved.getString("owner").equals(expected.optString("owner")))) throw new Failure("scope");
                 saved.remove("token");
+                saved.remove("ca");
                 return saved.put("paused", false);
             } catch (Failure invalid) { if (invalid.status != 401) throw invalid; }
         }
         CookieManager cookies = new CookieManager();
-        String csrf = send("GET", base + "/api/csrf", null, null, null, null, cookies).getString("csrf_token");
+        String csrf = send("GET", base + "/api/csrf", null, null, null, null, cookies, ca).getString("csrf_token");
         if (!user.isEmpty()) {
             csrf = send("POST", base + "/login", null, new JSONObject().put("username", user).put("password", pass),
-                null, csrf, cookies).getString("csrf_token");
+                null, csrf, cookies, ca).getString("csrf_token");
         }
         JSONObject client = send("POST", base + MOBILE + "/auth/token", null,
-            new JSONObject().put("name", "WebClock Android"), null, csrf, cookies).getJSONObject("client");
+            new JSONObject().put("name", "WebClock Android"), null, csrf, cookies, ca).getJSONObject("client");
         String owner = client.getString("owner_id");
         String token = client.getString("token");
         if (expected != null && !owner.equals(expected.optString("owner"))) {
-            try { send("POST", base + MOBILE + "/auth/revoke", token, new JSONObject(), null, null, null); }
+            try { send("POST", base + MOBILE + "/auth/revoke", token, new JSONObject(), null, null, null, ca); }
             catch (Exception ignored) { }
             throw new Failure("scope");
         }
         JSONObject profile = new JSONObject().put("url", base).put("owner", owner)
-            .put("client", client.getString("id")).put("paused", false);
-        store(profile, token);
+            .put("client", client.getString("id")).put("paused", false).put("local_https", !ca.isEmpty());
+        store(new JSONObject(profile.toString()).put("ca", ca), token);
         return profile;
     }
 
@@ -156,7 +218,7 @@ final class ClockServer {
             throw new Failure("invalid");
         }
         return send(method, saved.getString("url") + MOBILE + route, saved.getString("token"),
-            input.optJSONObject("body"), input.optString("match"), null, null);
+            input.optJSONObject("body"), input.optString("match"), null, null, saved.optString("ca"));
     }
 
     void unlink() throws Failure {
@@ -166,11 +228,13 @@ final class ClockServer {
     }
 
     private JSONObject send(String method, String url, String token, JSONObject body, String match,
-                            String csrf, CookieManager cookies) throws Exception {
+                            String csrf, CookieManager cookies, String ca) throws Exception {
         HttpsURLConnection connection = null;
         try {
             URI uri = URI.create(url);
-            connection = (HttpsURLConnection) uri.toURL().openConnection();
+            connection = (HttpsURLConnection) (ca.isEmpty() ? uri.toURL().openConnection() :
+                uri.toURL().openConnection(Proxy.NO_PROXY));
+            if (!ca.isEmpty()) connection.setSSLSocketFactory(localTrust(ca).getSocketFactory());
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(12000);
             connection.setReadTimeout(12000);

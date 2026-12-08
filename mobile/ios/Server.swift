@@ -11,10 +11,31 @@ private struct Link: Codable {
     let owner: String
     let client: String
     let token: String
-    var publicProfile: [String: Any] { ["url": url, "owner": owner, "client": client, "paused": false] }
+    let ca: String?
+    var publicProfile: [String: Any] { ["url": url, "owner": owner, "client": client, "paused": false, "local_https": ca != nil] }
 }
 
 final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    private let anchor: SecCertificate?
+
+    init(anchor: SecCertificate? = nil) { self.anchor = anchor }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let anchor, challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        guard let trust = challenge.protectionSpace.serverTrust,
+              SecTrustSetAnchorCertificates(trust, [anchor] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+              SecTrustEvaluateWithError(trust, nil) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
@@ -76,11 +97,54 @@ enum ClockServer {
         return String(url.absoluteString.reversed().drop(while: { $0 == "/" }).reversed())
     }
 
+    static func localProfile(_ raw: String) throws -> [String: String] {
+        let prefix = "WEBCLOCK-SERVER:"
+        guard raw.utf8.count <= 1280, raw.hasPrefix(prefix),
+              let profile = (try? JSONSerialization.jsonObject(with: Data(raw.dropFirst(prefix.count).utf8))) as? [String: String],
+              profile.count == 2, let url = profile["url"], url == (try? baseURL(url)),
+              let address = URLComponents(string: url), let host = address.host, localHost(host),
+              address.path.isEmpty, (1...65535).contains(address.port ?? 443),
+              let ca = profile["ca"] else { throw ClockFailure(code: "invalid") }
+        _ = try certificate(ca)
+        return profile
+    }
+
+    private static func localHost(_ host: String) -> Bool {
+        if host.hasSuffix(".local") { return true }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        let address = labels.compactMap { UInt8($0) }
+        guard labels.count == 4, address.count == 4 else { return false }
+        return address[0] == 10 || (address[0] == 172 && (16...31).contains(address[1])) ||
+            (address[0] == 192 && address[1] == 168)
+    }
+
+    private static func certificate(_ value: String) throws -> SecCertificate {
+        guard value.utf8.count <= 640,
+              value.range(of: #"\A[A-Za-z0-9+/]{128,640}={0,2}\z"#, options: .regularExpression) != nil,
+              let bytes = Data(base64Encoded: value), bytes.base64EncodedString() == value,
+              let result = SecCertificateCreateWithData(nil, bytes as CFData), SecCertificateCopyData(result) as Data == bytes else {
+            throw ClockFailure(code: "invalid")
+        }
+        return result
+    }
+
+    static func deskPairingCA(_ scope: [String: Any], url: String) throws -> String? {
+        guard matchesPairingProfile(scope, url: url) else { throw DeskPairingFailure.unavailable }
+        return try credential()?.ca
+    }
+
     static func connect(_ args: [String: Any]) async throws -> [String: Any] {
         let base = try baseURL(args["url"] as? String ?? "")
         let expected = args["expected"] as? [String: Any]
         let existing = try credential()
         if let expected, expected["url"] as? String != base { throw ClockFailure(code: "scope") }
+        var ca = existing?.url == base ? existing?.ca : nil
+        if let qr = args["localProfile"] as? String, !qr.isEmpty {
+            let local = try localProfile(qr)
+            guard local["url"] == base, existing == nil || local["ca"] == ca else { throw ClockFailure(code: "scope") }
+            ca = local["ca"]
+        }
+        let anchor = try ca.map(certificate)
         let username = (args["username"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let password = args["password"] as? String ?? ""
         guard username.isEmpty == password.isEmpty, username.count <= 255, password.count <= 1024 else {
@@ -88,7 +152,7 @@ enum ClockServer {
         }
         if username.isEmpty, let existing, existing.url == base {
             do {
-                let profile = try await send(method: "GET", url: base + mobile + "/me", token: existing.token)
+                let profile = try await send(method: "GET", url: base + mobile + "/me", token: existing.token, anchor: anchor)
                 guard (profile["client"] as? [String: Any])?["owner_id"] as? String == existing.owner,
                       expected == nil || expected?["owner"] as? String == existing.owner else {
                     throw ClockFailure(code: "scope")
@@ -99,7 +163,7 @@ enum ClockServer {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 12
         config.timeoutIntervalForResource = 20
-        let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+        let session = URLSession(configuration: config, delegate: NoRedirects(anchor: anchor), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let csrfResponse = try await send(method: "GET", url: base + "/api/csrf", session: session)
         guard var csrf = csrfResponse["csrf_token"] as? String else { throw ClockFailure(code: "invalid_login") }
@@ -116,10 +180,10 @@ enum ClockServer {
             throw ClockFailure(code: "invalid_login")
         }
         if let expected, expected["owner"] as? String != owner {
-            _ = try? await send(method: "POST", url: base + mobile + "/auth/revoke", token: token, body: [:])
+            _ = try? await send(method: "POST", url: base + mobile + "/auth/revoke", token: token, body: [:], anchor: anchor)
             throw ClockFailure(code: "scope")
         }
-        let linked = Link(url: base, owner: owner, client: id, token: token)
+        let linked = Link(url: base, owner: owner, client: id, token: token, ca: ca)
         try store(linked)
         return linked.publicProfile
     }
@@ -133,17 +197,19 @@ enum ClockServer {
               let method = args["method"] as? String, ["GET", "POST", "PATCH", "DELETE"].contains(method)
         else { throw ClockFailure(code: "invalid") }
         return try await send(method: method, url: link.url + mobile + route, token: link.token,
-                              body: args["body"] as? [String: Any], match: args["match"] as? String)
+                              body: args["body"] as? [String: Any], match: args["match"] as? String,
+                              anchor: try link.ca.map(certificate))
     }
 
     private static func send(method: String, url: String, token: String? = nil, body: [String: Any]? = nil,
-                             match: String? = nil, csrf: String? = nil, session: URLSession? = nil) async throws -> [String: Any] {
+                             match: String? = nil, csrf: String? = nil, session: URLSession? = nil,
+                             anchor: SecCertificate? = nil) async throws -> [String: Any] {
         guard let endpoint = URL(string: url) else { throw ClockFailure(code: "transport") }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 12
         config.timeoutIntervalForResource = 20
         config.httpShouldSetCookies = false
-        let active = session ?? URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+        let active = session ?? URLSession(configuration: config, delegate: NoRedirects(anchor: anchor), delegateQueue: nil)
         defer { if session == nil { active.finishTasksAndInvalidate() } }
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method

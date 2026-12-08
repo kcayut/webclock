@@ -36,7 +36,6 @@ import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.net.URI;
 import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
@@ -215,9 +214,8 @@ final class DeskPairing {
                 uri.getPort() == 0 || !group.matches("[0-9a-f]{32}") || !code.matches("[A-HJKM-NP-Z2-9]{6}")) {
                 throw new IllegalArgumentException();
             }
-            // The desk expects compact JSON. The validated fields contain no JSON escape characters.
-            byte[] payload = ("{\"url\":\"" + url + "\",\"group\":\"" + group + "\",\"code\":\"" + code + "\"}")
-                .getBytes(StandardCharsets.UTF_8);
+            String ca = server.deskPairingCA(url, args.optJSONObject("scope"));
+            byte[] payload = DeskPairingProtocol.payload(url, group, code, ca);
             session = new Session(nextRequest++, url, args.optJSONObject("scope"), payload, expires, expires - now, reply);
             activity.registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
         } catch (Exception invalid) {

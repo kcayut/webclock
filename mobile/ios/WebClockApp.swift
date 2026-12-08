@@ -126,16 +126,27 @@ struct ClockView: UIViewRepresentable {
                 return try await PhoneWake.status(ask: true)
             case "clock":
                 return ClockStamp.now().reply
+            case "scanLocalServer":
+                guard deskPairing == nil, let presenter = web?.window?.rootViewController else {
+                    throw DeskPairingFailure.unavailable
+                }
+                let scanner = DeskPairing()
+                deskPairing = scanner
+                defer { deskPairing = nil }
+                let raw = try await scanner.run(from: presenter)
+                return ["url": try ClockServer.localProfile(raw)["url"] ?? "", "value": raw]
             case "scanDeskPairing":
-                let invite = try DeskPairingInvite(value: input["value"], expires: input["expires"])
+                let details = try DeskPairingInvite(value: input["value"], expires: input["expires"])
                 guard deskPairing == nil, let scope = input["scope"] as? [String: Any],
                       let presenter = web?.window?.rootViewController else { throw DeskPairingFailure.unavailable }
+                let ca = try ClockServer.deskPairingCA(scope, url: details.url)
+                let invite = try DeskPairingInvite(value: input["value"], expires: input["expires"], ca: ca)
                 let scopeIsCurrent = { ClockServer.matchesPairingProfile(scope, url: invite.url) }
                 guard scopeIsCurrent() else { throw DeskPairingFailure.unavailable }
                 let pairing = DeskPairing(invite: invite, scopeIsCurrent: scopeIsCurrent)
                 deskPairing = pairing
                 defer { deskPairing = nil }
-                try await pairing.run(from: presenter)
+                _ = try await pairing.run(from: presenter)
                 return [String: Any]()
             case "copyDeskPairing":
                 guard let value = input["value"] as? String, !value.isEmpty, value.utf8.count <= 600,

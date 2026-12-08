@@ -47,6 +47,17 @@ def configuration(project, docker=False):
                 else:
                     value = str((project / value).absolute())
             result[key] = value
+    pairing_port = values.get('WEBCLOCK_PAIRING_PORT')
+    if pairing_port:
+        if docker or not 1 <= int(pairing_port) <= 65535 or int(pairing_port) == port:
+            raise ValueError('The local pairing entry requires a separate Linux port.')
+        pairing = {'port': int(pairing_port)}
+        for key in ('CERT', 'KEY', 'CA', 'HOST'):
+            value = values.get('WEBCLOCK_PAIRING_' + key)
+            if not value:
+                raise ValueError('The local pairing TLS configuration is incomplete.')
+            pairing[key] = value if key == 'HOST' else str((project / value).absolute())
+        result['pairing'] = pairing
     return result
 
 
@@ -104,20 +115,75 @@ def configure_transport(project, docker=False):
         except EOFError as error:
             raise ValueError('需要互動確認或有效 HTTPS 憑證；未啟用 HTTP。 / Interactive confirmation or valid HTTPS is required.') from error
         choice = '1'
+    save_tls_environment(project, {'WEBCLOCK_ALLOW_HTTP': choice})
+
+
+def save_tls_environment(project, values):
     path = project / '.env'
     if path.is_symlink() or not path.is_file():
         raise ValueError('.env must be a regular file.')
     contents = path.read_text()
-    contents = re.sub(r'^(?:export[ \t]+)?WEBCLOCK_ALLOW_HTTP[ \t]*=.*(?:\n|$)', '', contents, flags=re.MULTILINE)
+    for key, value in values.items():
+        if any(char.isspace() or char in '\"\'\\' for char in value):
+            raise ValueError('TLS settings must not contain whitespace, quotes or backslashes.')
+        contents = re.sub(r'^(?:export[ \t]+)?' + key + r'[ \t]*=.*(?:\n|$)', '', contents, flags=re.MULTILINE)
+        contents = contents.rstrip('\n') + f'\n{key}={value}\n'
+    if contents == path.read_text():
+        return
     with tempfile.NamedTemporaryFile(mode='w', dir=project, prefix='.env.transport.', delete=False) as stream:
         temporary = Path(stream.name)
         try:
-            stream.write(contents.rstrip('\n') + '\nWEBCLOCK_ALLOW_HTTP=' + choice + '\n')
+            stream.write(contents)
             stream.flush()
-            temporary.replace(path)
+            os.fsync(stream.fileno())
+            os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
-    print('已儲存連線設定。 / Transport setting saved.')
+
+
+def configure_local_https(project, docker, hostname):
+    from scripts.local_tls import create, lan_host
+
+    host, _ = lan_host(hostname)
+    config = configuration(project, docker)
+    relative = {'WEBCLOCK_TLS_CERT': 'cert.pem', 'WEBCLOCK_TLS_KEY': 'key.pem', 'WEBCLOCK_UPDATE_CA': 'ca.pem'}
+    files = {key: str(project / 'tls/local' / name) for key, name in relative.items()}
+    if any(config.get(key) not in (None, filename) for key, filename in files.items()):
+        raise ValueError('Local HTTPS cannot replace an existing TLS identity.')
+    if config.get('WEBCLOCK_UPDATE_HOST') not in (None, host):
+        raise ValueError('Local HTTPS cannot change an existing TLS hostname.')
+    create(project, host, config['port'])
+    values = dict(WEBCLOCK_ALLOW_HTTP='0', WEBCLOCK_UPDATE_HOST=host)
+    validate_tls(dict(config, **files, **values), True)
+    prefix = '/app/tls/local' if docker else str(project / 'tls/local')
+    save_tls_environment(project, dict(values, **{key: f'{prefix}/{name}' for key, name in relative.items()}))
+
+
+def configure_pairing_https(project, hostname, port):
+    from scripts.local_tls import create, lan_host
+
+    host, _ = lan_host(hostname)
+    config = configuration(project)
+    if not 1 <= port <= 65535 or port == config['port']:
+        raise ValueError('The pairing HTTPS port must differ from the existing web port.')
+    if 'pairing' not in config:
+        try:
+            with socket.socket() as probe:
+                probe.bind((host, port))
+        except OSError as error:
+            raise ValueError(f'Cannot bind pairing HTTPS to {host}:{port}. Check the LAN address and port.') from error
+    create(project, host, port, 'pairing')
+    folder = project / 'tls/pairing'
+    validate_tls(dict(config, WEBCLOCK_TLS_CERT=str(folder / 'cert.pem'),
+                      WEBCLOCK_TLS_KEY=str(folder / 'key.pem'), WEBCLOCK_UPDATE_CA=str(folder / 'ca.pem'),
+                      WEBCLOCK_UPDATE_HOST=host), True)
+    save_tls_environment(project, {'WEBCLOCK_PAIRING_PORT': str(port),
+                                   'WEBCLOCK_PAIRING_CERT': str(folder / 'cert.pem'),
+                                   'WEBCLOCK_PAIRING_KEY': str(folder / 'key.pem'),
+                                   'WEBCLOCK_PAIRING_CA': str(folder / 'ca.pem'),
+                                   'WEBCLOCK_PAIRING_HOST': host})
+    print('Desktop pairing profile: ' + str(folder / 'pairing.json'))
+    print('Mobile pairing QR page: ' + str(folder / 'pairing.html'))
 
 
 def local_host(host):
@@ -184,13 +250,20 @@ def wait_ready(project, record, timeout=60):
     if ':' in host:
         host = '[' + host + ']'
     url = '{}://{}:{}'.format('https' if config.get('WEBCLOCK_TLS_CERT') else 'http', host, config['port'])
-    tls = update_tls_handler(project, config)
+    targets = [(url, update_tls_handler(project, config))]
+    pairing = config.get('pairing')
+    if pairing:
+        pairing_tls = update_tls_handler(project, dict(WEBCLOCK_TLS_CERT=pairing['CERT'],
+                                                        WEBCLOCK_UPDATE_CA=pairing['CA'],
+                                                        WEBCLOCK_UPDATE_HOST=pairing['HOST']))
+        targets.append((f"https://{pairing['HOST']}:{pairing['port']}", pairing_tls))
     deadline, last_error = time.monotonic() + timeout, 'No response'
     while time.monotonic() < deadline:
         try:
-            health = check_public_health(url, deployment_mode=record['mode'], tls_handler=tls)
-            if health.get('version') != version:
-                raise RuntimeError('Running version does not match the installed release.')
+            for url, tls in targets:
+                health = check_public_health(url, deployment_mode=record['mode'], tls_handler=tls)
+                if health.get('version') != version:
+                    raise RuntimeError('Running version does not match the installed release.')
             return
         except (OSError, ValueError, RuntimeError) as error:
             last_error = str(error)
@@ -229,14 +302,25 @@ def print_urls(record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('guard', 'prepare', 'transport', 'auth-needed', 'wait', 'complete', 'port', 'tls-files'))
+    parser.add_argument('action', choices=('guard', 'prepare', 'transport', 'auth-needed', 'wait', 'complete', 'port',
+                                           'tls-files', 'local-https', 'pairing-https'))
     parser.add_argument('--project', type=Path, default=Path.cwd())
     parser.add_argument('--kind', choices=('docker', 'systemd'), default='systemd')
     parser.add_argument('--mode', choices=('self', 'managed'), default='self')
     parser.add_argument('--project-id')
     parser.add_argument('--existing', action='store_true')
+    parser.add_argument('--tls-host')
+    parser.add_argument('--pairing-port', type=int, default=8443)
     args = parser.parse_args()
     project = args.project.resolve()
+    if args.action == 'pairing-https':
+        if args.kind != 'systemd':
+            raise ValueError('The bundled Docker setup does not publish a separate pairing port.')
+        configure_pairing_https(project, args.tls_host or '', args.pairing_port)
+        return
+    if args.action == 'local-https':
+        configure_local_https(project, args.kind == 'docker', args.tls_host or '')
+        return
     if args.action == 'transport':
         configure_transport(project, args.kind == 'docker')
         return
@@ -250,6 +334,9 @@ def main():
         for key in ('WEBCLOCK_TLS_CERT', 'WEBCLOCK_TLS_KEY'):
             if record['config'].get(key):
                 print(record['config'][key])
+        if 'pairing' in record['config']:
+            for key in ('CERT', 'KEY', 'CA'):
+                print(record['config']['pairing'][key])
     elif args.action == 'auth-needed':
         auth = authorization_state(Path(record['config']['state']))
         if auth and auth['mode'] == 'managed':

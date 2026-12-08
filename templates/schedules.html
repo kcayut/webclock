@@ -212,7 +212,11 @@
             </section>
             </div>
             <div id="devices-panel-devices" class="management-tab-panel is-current" role="tabpanel" aria-labelledby="devices-tab-devices" data-tab-group="devices" data-management-tab-panel="devices">
-            <button id="desk-usb-open" type="button" class="primary" data-schedule-i18n="desk_usb_add">{{ t.desk_usb_add }}</button>
+            <div class="actions">
+                <button id="desk-usb-open" type="button" class="primary" data-schedule-i18n="desk_usb_add">{{ t.desk_usb_add }}</button>
+                <a class="button" href="https://github.com/kcayut/webclock/releases/latest"
+                   target="_blank" rel="noopener noreferrer" data-schedule-i18n="desk_usb_download">{{ t.desk_usb_download }}</a>
+            </div>
             <p id="device-refresh-status" class="help" role="status" aria-live="polite"></p>
             <ul id="device-list" class="device-list"><li class="empty" data-schedule-i18n="loading">{{ t.loading }}</li></ul>
             <details id="shared-key-devices" class="panel device-record-section" hidden>

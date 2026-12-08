@@ -1,0 +1,13 @@
+WebClock USB 配對工具
+
+1. 解壓縮整個檔案，將 pair.py 與 WebClock-Pairing.pyw 放在同一個目錄。
+2. 用包含 Tk 和 PySerial 的 Python 3.10 以上開啟 WebClock-Pairing.pyw。
+   Windows 可按兩下 .pyw。macOS 可用 Python Launcher 開啟。
+   若已準備 WebClock 韌體開發環境，可使用同一套 Python。
+3. 請管理者從 Server 主機或已驗證的管理連線取得 tls/pairing/pairing.json。
+   這份公開配對檔讓工具辨識正確的 Server，請勿從未驗證的 HTTP 網頁取得。
+4. 桌鐘連上家用 Wi-Fi 後，使用 USB 資料線接到電腦並開啟「USB 配對」。
+5. 在工具選擇配對檔、USB 序列埠和群組。核對桌鐘畫面後，RLCD 按 BOOT、EE04 按中鍵。
+   工具顯示完成後，可在 WebClock 的裝置清單確認。
+
+HTTP 管理頁可保留原位址。工具會用配對檔核對 WebClock 自動建立的加密入口。

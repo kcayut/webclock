@@ -184,9 +184,9 @@ if [ "$1" = cat ]; then exit "${UNIT_MISSING:-1}"; fi
 if [ "$1" = show ]; then echo "$TEST_PROJECT"; fi
 ''')
         self.command('apt-get', 'printf "apt-get %s\\n" "$*" >> "$INSTALL_LOG"\n')
-        self.command('chown', ':\n')
+        self.command('chown', 'printf "chown %s\\n" "$*" >> "$INSTALL_LOG"\n')
         self.command('install', 'mkdir -p "${@: -1}"\n')
-        self.command('runuser', 'shift 3; exec "$@"\n')
+        self.command('runuser', 'printf "runuser %s\\n" "$*" >> "$INSTALL_LOG"; shift 3; exec "$@"\n')
         venv = self.project / 'venv/bin'
         venv.mkdir(parents=True)
         python = self.command('python-wrapper', '''if [ "$1" = -m ]; then exit 0; fi
@@ -207,6 +207,16 @@ exec "$REAL_PYTHON" "$@"
         self.assertNotEqual(self.run_setup().returncode, 0)
         self.assertNotIn('apt-get', self.log())
         self.assertEqual((self.root / 'webclock.service').read_text(), unit)
+        self.env['UNIT_MISSING'] = '1'
+        vendor = self.project / 'static/vendor'
+        vendor.mkdir(parents=True)
+        shutil.copy2(ROOT / 'static/vendor/qrcode.js', vendor / 'qrcode.js')
+        result = self.run_setup('--pairing-https', '192.168.1.20')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.log()
+        self.assertIn('tls/pairing/pairing.html tls/pairing/pairing.json', log)
+        self.assertIn('runuser -u installer-test -- test -r tls/pairing/pairing.html', log)
+        self.assertIn(f'App pairing: open {self.project}/tls/pairing/pairing.html', result.stdout)
 
     def test_ha_package_is_complete_and_does_not_replace_or_include_private_state(self):
         destination = self.root / 'local-app'
@@ -257,6 +267,70 @@ exec "$REAL_PYTHON" "$@"
                     clock.main()
                 run.assert_not_called()
 
+    def test_pairing_listener_keeps_primary_listener_on_http(self):
+        from threading import Event
+
+        values = {'HOST': '127.0.0.1', 'WEBCLOCK_PAIRING_HOST': '192.168.1.20',
+                  'WEBCLOCK_PAIRING_PORT': '8443', 'WEBCLOCK_PAIRING_CERT': 'pairing-cert.pem',
+                  'WEBCLOCK_PAIRING_KEY': 'pairing-key.pem'}
+        ready = Event()
+        with (patch.dict(os.environ, values, clear=True),
+              patch.object(clock.app, 'run', side_effect=lambda **kwargs: self.assertTrue(ready.wait(2))) as run,
+              patch.object(clock, 'collect_api_history'), patch('werkzeug.serving.make_server') as make_server):
+            make_server.return_value.handle_request.side_effect = ready.set
+            clock.main()
+        make_server.assert_called_once_with('192.168.1.20', 8443, clock.pairing_application, threaded=True,
+                                           ssl_context=('pairing-cert.pem', 'pairing-key.pem'),
+                                           request_handler=clock.PairingRequestHandler)
+        self.assertFalse(make_server.return_value.socket.do_handshake_on_connect)
+        self.assertEqual(clock.PairingRequestHandler.timeout, 8)
+        run.assert_called_once_with(host='127.0.0.1', port=5000, ssl_context=None, use_reloader=False,
+                                    request_handler=clock.DiagnosticsRequestHandler)
+        make_server.return_value.__exit__.assert_called_once()
+
+    def test_pairing_tls_failure_preserves_primary_listener(self):
+        from threading import Event
+
+        values = {'WEBCLOCK_PAIRING_HOST': '192.168.1.20', 'WEBCLOCK_PAIRING_PORT': '8443',
+                  'WEBCLOCK_PAIRING_CERT': 'pairing-cert.pem',
+                  'WEBCLOCK_PAIRING_KEY': 'pairing-key.pem'}
+        tried = Event()
+
+        def fail(*args, **kwargs):
+            tried.set()
+            raise OSError('not available')
+
+        with (patch.dict(os.environ, values, clear=True),
+              patch.object(clock.app, 'run', side_effect=lambda **kwargs: self.assertTrue(tried.wait(2))) as run,
+              patch.object(clock, 'collect_api_history'), patch('werkzeug.serving.make_server', side_effect=fail),
+              self.assertLogs(clock.app.logger, 'ERROR') as logs):
+            clock.main()
+        self.assertIn('Cannot start pairing HTTPS on 192.168.1.20:8443', logs.output[0])
+        run.assert_called_once_with(host='0.0.0.0', port=5000, ssl_context=None, use_reloader=False,
+                                    request_handler=clock.DiagnosticsRequestHandler)
+
+    def test_invalid_pairing_port_does_not_prevent_management_start(self):
+        with (patch.dict(os.environ, {'WEBCLOCK_PAIRING_PORT': '5000'}, clear=True),
+              patch.object(clock.app, 'run') as run, patch.object(clock, 'collect_api_history'),
+              patch('werkzeug.serving.make_server') as make_server, self.assertLogs(clock.app.logger, 'ERROR')):
+            clock.main()
+        run.assert_called_once()
+        make_server.assert_not_called()
+
+    def test_pairing_listener_retries_when_lan_bind_is_not_ready(self):
+        from threading import Event
+        from unittest.mock import MagicMock
+
+        stop = Event()
+        ready = Event()
+        server = MagicMock()
+        server.handle_request.side_effect = ready.set
+        with (patch.object(clock, 'Event', return_value=stop), patch.object(stop, 'wait', return_value=False) as delay,
+              patch('werkzeug.serving.make_server', side_effect=[SystemExit(1), server]) as bind):
+            with clock.pairing_listener('192.168.1.20', 8443, 'cert.pem', 'key.pem'):
+                self.assertTrue(ready.wait(2))
+        delay.assert_called_once_with(3)
+        self.assertEqual(bind.call_count, 2)
 
 if __name__ == '__main__':
     unittest.main()

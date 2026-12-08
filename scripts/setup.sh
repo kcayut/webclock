@@ -11,6 +11,8 @@ TLS_CERT=""
 TLS_KEY=""
 TLS_HOST=""
 TLS_CA=""
+LOCAL_HTTPS=""
+PAIRING_HTTPS=""
 ORIGINAL_ARGS=("$@")
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -21,18 +23,22 @@ while [ "$#" -gt 0 ]; do
         --auto-update)
             [ "$#" -ge 2 ] || { echo 'Missing on/off value' >&2; exit 1; }
             AUTO_UPDATE="$2"; shift ;;
-        --tls-cert|--tls-key|--tls-host|--tls-ca)
+        --tls-cert|--tls-key|--tls-host|--tls-ca|--local-https|--pairing-https)
             [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; exit 1; }
             case "$1" in
                 --tls-cert) TLS_CERT="$2" ;;
                 --tls-key) TLS_KEY="$2" ;;
                 --tls-host) TLS_HOST="$2" ;;
                 --tls-ca) TLS_CA="$2" ;;
+                --local-https) LOCAL_HTTPS="${2:?Missing LAN address}" ;;
+                --pairing-https) PAIRING_HTTPS="${2:?Missing LAN address}" ;;
             esac
             shift ;;
         -h|--help)
             echo "Usage: bash setup.sh [--docker [--build]] [--managed] [--tls-cert FILE --tls-key FILE --tls-host NAME [--tls-ca FILE]]"
             echo "Fresh install: Linux/systemd by default; Docker pulls the release image. --build is for development."
+            echo "Local HTTPS: add --local-https LAN_ADDRESS to generate the server identity and pairing files."
+            echo "Keep the HTTP page and add local HTTPS for pairing on Linux: --pairing-https LAN_ADDRESS"
             echo "Self mode is the default. Managed prefers HTTPS; without a certificate, two prompts let you explicitly choose HTTP for a trusted LAN."
             echo "Updates: --enable-updates opts Docker into a Linux host worker; --auto-update on|off explicitly sets automatic installation (default off)."
             echo "Failed new installs: correct the reported problem and repeat the same command; existing credentials are preserved."
@@ -72,6 +78,11 @@ PY
 fi
 [ -n "$TLS_CERT" ] && [ -z "$TLS_KEY" ] && fail "Use --tls-cert and --tls-key together."
 [ -n "$TLS_KEY" ] && [ -z "$TLS_CERT" ] && fail "Use --tls-cert and --tls-key together."
+[ -z "$LOCAL_HTTPS" ] || [ -z "$TLS_CERT$TLS_KEY$TLS_HOST$TLS_CA" ] || fail "--local-https cannot be combined with external TLS settings."
+if [ -n "$PAIRING_HTTPS" ]; then
+    $DOCKER && fail "The bundled Docker setup does not publish a separate pairing port."
+    [ -z "$LOCAL_HTTPS$TLS_CERT$TLS_KEY$TLS_HOST$TLS_CA" ] || fail "--pairing-https keeps the main listener on HTTP."
+fi
 for file in "$TLS_CERT" "$TLS_KEY" "$TLS_CA"; do
     [ -z "$file" ] || [ -r "$file" ] || fail "TLS file is not readable: $file"
 done
@@ -148,6 +159,14 @@ else
 fi
 "${CHECK[@]}" guard --kind "$KIND" --mode "$MODE" --project-id "$PROJECT_DIR" ${EXISTING[@]+"${EXISTING[@]}"}
 
+if [ -n "$LOCAL_HTTPS" ]; then
+    LOCAL_CHECK=("${CHECK[@]}")
+    if $DOCKER; then LOCAL_CHECK=(docker run --user "$(id -u):$(id -g)" "${CHECK[@]:2}"); fi
+    "${LOCAL_CHECK[@]}" local-https --kind "$KIND" --tls-host "$LOCAL_HTTPS"
+fi
+if [ -n "$PAIRING_HTTPS" ]; then
+    "${CHECK[@]}" pairing-https --tls-host "$PAIRING_HTTPS"
+fi
 if [ -n "$TLS_CERT" ]; then
     [ ! -L tls ] || fail "tls must not be a symlink."
     (umask 077; mkdir -p tls)
@@ -172,7 +191,7 @@ if [ -n "$TLS_CA" ]; then
     set_env WEBCLOCK_UPDATE_CA "$TLS_PREFIX/install-ca.pem"
 fi
 [ -z "$TLS_HOST" ] || set_env WEBCLOCK_UPDATE_HOST "$TLS_HOST"
-if $MANAGED; then
+if $MANAGED || [ -n "$LOCAL_HTTPS" ]; then
     "${TRANSPORT_CHECK[@]}" transport --kind "$KIND"
 fi
 state_dir="$("${CHECK[@]}" prepare --kind "$KIND" --mode "$MODE" --project-id "$PROJECT_DIR" ${EXISTING[@]+"${EXISTING[@]}"})"
@@ -197,6 +216,13 @@ else
         chown "$SERVICE_USER:$SERVICE_GROUP" tls tls/install-*.pem
         chmod 700 tls
         chmod 600 tls/install-*.pem
+    fi
+    if [ -n "$LOCAL_HTTPS" ]; then
+        chown "$SERVICE_USER:$SERVICE_GROUP" tls tls/local tls/local/{ca,cert,key}.pem tls/local/pairing.{html,json}
+    fi
+    if [ -n "$PAIRING_HTTPS" ]; then
+        chown "$SERVICE_USER:$SERVICE_GROUP" tls tls/pairing tls/pairing/{ca,cert,key}.pem tls/pairing/pairing.{html,json}
+        runuser -u "$SERVICE_USER" -- test -r tls/pairing/pairing.html || fail "Service user cannot read the phone pairing QR page."
     fi
     while IFS= read -r tls_file; do
         runuser -u "$SERVICE_USER" -- test -r "$tls_file" || fail "Service user cannot read TLS file: $tls_file"
@@ -242,3 +268,11 @@ fi
 "${CHECK[@]}" complete
 trap - ERR
 echo "WebClock is ready ($MODE mode)."
+if [ -n "$LOCAL_HTTPS" ]; then
+    echo "App pairing: open $PROJECT_DIR/tls/local/pairing.html on the computer that installed WebClock."
+    echo "USB pairing: use $PROJECT_DIR/tls/local/pairing.json with the WebClock USB tool."
+fi
+if [ -n "$PAIRING_HTTPS" ]; then
+    echo "App pairing: open $PROJECT_DIR/tls/pairing/pairing.html on the computer that installed WebClock."
+    echo "USB pairing: use $PROJECT_DIR/tls/pairing/pairing.json with the WebClock USB tool."
+fi

@@ -143,7 +143,7 @@ class Portal {
     const auto dhcp = esp_netif_dhcps_start(ap_);
     if (dhcp != ESP_OK && dhcp != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) { stop_network_(error); return; }
     httpd_config_t settings = HTTPD_DEFAULT_CONFIG();
-    if (!setting_wifi()) settings.stack_size = 6144;
+    if (!setting_wifi()) settings.stack_size = 8192;
     settings.max_open_sockets = captive_ ? 3 : 2;
     settings.recv_wait_timeout = 1;
     settings.send_wait_timeout = 1;
@@ -256,7 +256,7 @@ class Portal {
         stop_network_(WifiApply);
         return true;
       }
-      pairing_ = {message.url, message.group, message.code};
+      pairing_ = {message.url, message.group, message.code, message.ca};
       review_offset_ = 0;
       deadline_ = now + 300000;
       stop_network_(Review);
@@ -335,7 +335,10 @@ class Portal {
   }
 
  private:
-  struct Message { char url[321], group[33], code[7], ssid[33], psk[65]; };
+  struct Message {
+    char url[321], group[33], code[7], ssid[33], psk[65];
+    char ca[esphome::webclock::max_pairing_ca + 1];
+  };
   class CaptiveDns : public esphome::captive_portal::DNSServer {
    public:
     bool listening() const { return socket_ != nullptr; }
@@ -570,27 +573,30 @@ class Portal {
   }
 
   static bool decode_pairing_(std::string_view payload, PhonePairing &pairing) {
-    if (payload.empty() || payload.size() > 600) return false;
+    if (payload.empty() || payload.size() > esphome::webclock::max_pairing_payload) return false;
     JsonDocument doc;
-    if (deserializeJson(doc, payload.data(), payload.size()) || doc.size() != 3 || !doc["url"].is<std::string>() ||
+    if (deserializeJson(doc, payload.data(), payload.size()) ||
+        doc.size() != (doc["ca"].is<std::string>() ? 4 : 3) || !doc["url"].is<std::string>() ||
         !doc["group"].is<std::string>() || !doc["code"].is<std::string>()) return false;
     std::string normalized;
     serializeJson(doc, normalized);
     if (normalized != payload) return false;
-    PhonePairing draft{doc["url"].as<std::string>(), doc["group"].as<std::string>(), doc["code"].as<std::string>()};
+    PhonePairing draft{doc["url"].as<std::string>(), doc["group"].as<std::string>(), doc["code"].as<std::string>(), doc["ca"] | ""};
     if (!esphome::webclock::valid_phone_pairing(draft)) return false;
     pairing = std::move(draft);
     return true;
   }
 
-  static esp_err_t submit_pairing_(httpd_req_t *req, Portal &portal, std::string_view payload, const char *status) {
+  static esp_err_t submit_pairing_(httpd_req_t *req, Portal &portal, std::string_view payload, const char *status,
+                                   bool allow_local_ca = false) {
     PhonePairing pairing;
-    if (!decode_pairing_(payload, pairing))
+    if (!decode_pairing_(payload, pairing) || (!allow_local_ca && !pairing.ca.empty()))
       return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing details");
     Message message{};
     memcpy(message.url, pairing.url.data(), pairing.url.size());
     memcpy(message.group, pairing.group.data(), pairing.group.size());
     memcpy(message.code, pairing.code.data(), pairing.code.size());
+    memcpy(message.ca, pairing.ca.data(), pairing.ca.size());
     return acknowledge_(req, portal, message, status);
   }
 
@@ -618,13 +624,13 @@ class Portal {
     if (!portal.active_station_(httpd_req_to_sockfd(req)) || !header_(req, "Host", portal.address_) ||
         !header_(req, "Content-Type", "application/octet-stream")) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
     constexpr size_t nonce_size = 12, tag_size = 16, overhead = nonce_size + tag_size;
-    char data[600 + overhead];
+    char data[esphome::webclock::max_pairing_payload + overhead];
     if (req->content_len <= overhead || req->content_len > sizeof(data))
       return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, nullptr);
     if (!read_body_(req, data)) return ESP_FAIL;
     const auto *bytes = reinterpret_cast<const uint8_t *>(data);
     const size_t size = req->content_len - overhead;
-    uint8_t plain[600];
+    uint8_t plain[esphome::webclock::max_pairing_payload];
     mbedtls_gcm_context gcm;
     mbedtls_gcm_init(&gcm);
     const bool authenticated = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, portal.native_key_.data(), 256) == 0 &&
@@ -643,7 +649,7 @@ class Portal {
       ack[2 * i] = hex[digest[i] >> 4];
       ack[2 * i + 1] = hex[digest[i] & 15];
     }
-    return submit_pairing_(req, portal, {reinterpret_cast<const char *>(plain), size}, ack);
+    return submit_pairing_(req, portal, {reinterpret_cast<const char *>(plain), size}, ack, true);
   }
 };
 
