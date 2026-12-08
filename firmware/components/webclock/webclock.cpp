@@ -281,6 +281,15 @@ bool valid_voice_id(std::string_view id) {
   return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string_view::npos;
 }
 
+VoiceText decode_voice_text(JsonVariantConst value) {
+  const auto text = voice_string(value);
+  VoiceText decoded{};
+  if (text.size() < decoded.size() &&
+      std::none_of(text.begin(), text.end(), [](unsigned char ch) { return ch < 32 || ch == 127; }))
+    std::copy(text.begin(), text.end(), decoded.begin());
+  return decoded;
+}
+
 VoicePcm decode_voice_pcm(JsonString encoded) {
   constexpr size_t max_encoded = (voice_pcm_max_bytes + 2) / 3 * 4;
   if (encoded.isNull() || encoded.size() == 0 || encoded.size() > max_encoded || encoded.size() % 4) return {};
@@ -308,6 +317,12 @@ VoiceReply decode_voice_reply(const Response &response, std::string_view voice_i
   else if (intent == "saved") reply.intent = VoiceIntent::Saved;
   else if (intent == "queued") reply.intent = VoiceIntent::Queued;
   else if (intent == "tts_unavailable") reply.intent = VoiceIntent::TtsUnavailable;
+  else if (intent == "answered") reply.intent = VoiceIntent::Answered;
+  const auto feedback_id = voice_string(doc["feedback_id"]);
+  if (!remote && valid_voice_id(feedback_id)) {
+    std::copy(feedback_id.begin(), feedback_id.end(), reply.feedback_id.begin());
+    if (reply.intent == VoiceIntent::Answered) reply.answer = decode_voice_text(doc["answer"]);
+  }
   const auto wire = doc["command"].as<JsonObjectConst>();
   const auto id = voice_string(wire["id"]);
   const auto received_voice_id = voice_string(wire["voice_id"]);
@@ -379,6 +394,18 @@ VoiceReply WebClock::poll_voice() const {
   const auto response = request(server_url_ + "/api/v2/device/voice/pending", display_token_, "", "",
                                 HTTP_METHOD_GET, false, false, "application/json", 15'000, &headers, 2048);
   return decode_voice_reply(response, {}, false);
+}
+
+VoiceFeedback WebClock::fetch_voice_feedback(std::string_view id) const {
+  if (!voice_paired() || !valid_voice_id(id)) return {.status = 401};
+  const auto response = request(server_url_ + "/api/v2/device/voice/feedback/" + std::string(id), display_token_, "", "",
+                                HTTP_METHOD_GET, false, false, "application/json", 11'000);
+  VoiceFeedback feedback{.status = response.status};
+  if (feedback.status != 200) return feedback;
+  const auto doc = parse(response);
+  feedback.text = decode_voice_text(doc["text"]);
+  if (feedback.text.front()) feedback.pcm = decode_voice_pcm(doc["pcm_b64"].as<JsonString>());
+  return feedback;
 }
 
 void WebClock::report_voice_result(const VoiceCommand &command, const VoiceResult &result) const {

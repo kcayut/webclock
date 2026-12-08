@@ -120,7 +120,8 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             g.device_identity = access_provider().authenticate(token, owner())
             g.device_bearer_authenticated = True
         g.device_token = token
-        if request.endpoint in ('managed_device.voice_upload', 'managed_device.voice_result', 'managed_device.voice_pending'):
+        if request.endpoint in ('managed_device.voice_upload', 'managed_device.voice_result',
+                                'managed_device.voice_pending', 'managed_device.voice_feedback'):
             if not g.device_bearer_authenticated:
                 raise AccessError('A device Bearer credential is required', 401, 'device_authentication_required')
             if not request.is_secure:
@@ -296,6 +297,12 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
     @api.get('/voice/pending')
     def voice_pending():
         response = current_app.make_response(current_app.extensions['webclock_device_voice_pending']())
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @api.get('/voice/feedback/<clip_id>')
+    def voice_feedback(clip_id):
+        response = current_app.make_response(current_app.extensions['webclock_device_voice_feedback'](clip_id))
         response.headers['Cache-Control'] = 'no-store'
         return response
 

@@ -1,10 +1,11 @@
 """Manage speech recognition and inspect recent device recordings in memory."""
 from base64 import b64encode
 from collections import OrderedDict, deque
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
 import subprocess
-from threading import Event, Lock, Thread
+from threading import BoundedSemaphore, Event, Lock, Thread
 import time
 from uuid import uuid4
 
@@ -46,9 +47,31 @@ class VoiceSettingsChanged(Exception):
     pass
 
 
+@dataclass
+class FeedbackReceipt:
+    revision: str
+    language: str
+    stamp: tuple | None
+    expires: float
+    time_text: str = ''
+    generating: bool = False
+    response: dict | None = None
+
+
+_FEEDBACK_LABELS = {
+    'alarm.create': ('Alarm set.', '已設定鬧鐘。', 'アラームを設定しました。'),
+    'calendar.create': ('Event saved.', '已新增行事曆。', '予定を追加しました。'),
+    'reminder.create': ('Reminder saved.', '已新增提醒。', 'メモを追加しました。'),
+    'sound.stop': ('Sound stopped.', '已停止聲響。', '音を止めました。'),
+    'timer.start': ('Timer started.', '倒數已開始。', 'タイマーを開始しました。'),
+}
+_FEEDBACK_DEFAULT = ('Done.', '已執行。', '完了しました。')
+
+
 def register_voice(app, auth, context, upload_window, owner_directory, *, item_execute=None, targets_provider=None):
     api = Blueprint('voice', __name__)
     test_lock = Lock()
+    feedback_slots = BoundedSemaphore(2)
     preparations = {}
     recordings = deque(maxlen=8)
     turns = OrderedDict()
@@ -140,7 +163,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
             waiting[key].set()
         return 'queued'
 
-    def dispatch_action(decision, device, text, turn_id, clip_id, spoken_at, language, verify_current):
+    def dispatch_action(decision, device, text, turn_id, clip_id, spoken_at, language, deferred_feedback, verify_current):
         action = decision['action']
         arguments = dict(decision['arguments'])
         target = voice_target(device, arguments.pop('target', None), text,
@@ -181,9 +204,12 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
         def speak_time():
             if not local:
                 return {'intent': 'unsupported'}
+            time_text = voice_tts.time_text(datetime.now(TAIPEI), language)
+            if deferred_feedback:
+                return {'intent': 'answered', 'time_text': time_text}
             with upload_window():
                 try:
-                    speech = voice_tts.speak_time(datetime.now(TAIPEI), language)
+                    speech = voice_tts.synthesize(time_text, language)
                 except (RequestException, OSError, ValueError) as exc:
                     app.logger.warning('Voice time synthesis failed (%s)', type(exc).__name__)
                     speech = None
@@ -276,11 +302,11 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
 
     @api.get('/api/voice/recordings')
     def history():
-        return jsonify(recordings=[metadata for _, metadata, _, _ in recent_recordings()])
+        return jsonify(recordings=[metadata for _, metadata, _, _, _ in recent_recordings()])
 
     @api.get('/api/voice/recordings/<clip_id>')
     def playback(clip_id):
-        for _, metadata, wav, _ in recent_recordings():
+        for _, metadata, wav, _, _ in recent_recordings():
             if metadata['id'] == clip_id:
                 response = Response(wav, mimetype='audio/wav', headers={'X-Content-Type-Options': 'nosniff'})
                 return response.make_conditional(request, accept_ranges=True, complete_length=len(wav))
@@ -345,6 +371,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
                 sources = voice_actions.sound_context(request.headers.get('X-WebClock-Sound'))
             except ValueError:
                 return error('invalid_actions', 400)
+        deferred_feedback = manifest is not None and 'feedback.show@1' in manifest[2:].split(',')
         if device is not None and request.method == 'GET':
             return jsonify(status='ready', action_protocol=1) if manifest is not None else jsonify(status='ready')
         if manifest is not None and not voice_actions.VOICE_ID.fullmatch(turn_id or ''):
@@ -403,7 +430,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
                     failure = 'recognizer_unavailable'
             verify_current()
 
-        command = intent = result_item = None
+        command = intent = result_item = feedback_id = answer = None
         if device is not None:
             text = text[:2000]
             clip_id = uuid4().hex
@@ -420,7 +447,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
                     elif time.monotonic() - started >= 12:
                         outcome = {'intent': 'expired'}
                     else:
-                        outcome = dispatch_action(decision, device, text, turn_id, clip_id, spoken_at, language_out, verify_current)
+                        outcome = dispatch_action(decision, device, text, turn_id, clip_id, spoken_at, language_out,
+                                                  deferred_feedback, verify_current)
             command, intent = outcome.get('command'), outcome.get('intent')
             result_item, remote = outcome.get('item'), outcome.get('remote')
             execution_identity = outcome.get('execution_identity', device['identity_revision'])
@@ -437,7 +465,13 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
                 metadata['item'] = result_item
             if intent:
                 metadata['intent'] = intent
-            recordings.append((recording_scope(), metadata, recording, execution_identity))
+            answer = outcome.get('time_text')
+            receipt = None
+            if deferred_feedback and (command or remote or result_item or answer):
+                receipt = FeedbackReceipt(device['identity_revision'], language_out, initial_settings_stamp,
+                                          time.monotonic() + 30, answer or '')
+                feedback_id = clip_id
+            recordings.append((recording_scope(), metadata, recording, execution_identity, receipt))
         if failure:
             return error(failure, 502)
         result = dict(text=text, elapsed_ms=round((time.monotonic() - started) * 1000), provider=provider)
@@ -447,6 +481,10 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
             result['intent'] = intent
         if result_item:
             result['item'] = result_item
+        if feedback_id:
+            result['feedback_id'] = feedback_id
+        if answer:
+            result['answer'] = answer
         return jsonify(result)
 
     def pending():
@@ -500,7 +538,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
                 or 'phase' in value and value['phase'] not in ('ready', 'running', 'paused', 'finished')):
             return error('invalid_result', 400)
         device = g.device_identity
-        for _, metadata, _, identity_revision in recent_recordings():
+        for _, metadata, _, identity_revision, _ in recent_recordings():
             command = metadata.get('command')
             if (metadata['id'] == value['id'] and command and identity_revision == device['identity_revision']
                     and command.get('target_id', metadata['device_id']) == device['device_id']):
@@ -512,6 +550,70 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
                 return jsonify(status='received')
         return error('not_found', 404)
 
+    def receive_feedback(clip_id):
+        authorize_owner()
+        if request.method == 'HEAD':
+            return '', 204
+        if not voice_actions.VOICE_ID.fullmatch(clip_id):
+            return error('not_found', 404)
+        record = next((row for row in recent_recordings() if row[1]['id'] == clip_id), None)
+        if record is None:
+            return error('not_found', 404)
+        _, metadata, _, _, receipt = record
+        device = g.device_identity
+        if (receipt is None or metadata['device_id'] != device['device_id']
+                or receipt.revision != device['identity_revision']):
+            return error('not_found', 404)
+
+        def current():
+            authorize_owner()
+            return (g.device_identity == device and settings_stamp() == receipt.stamp
+                    and time.monotonic() < receipt.expires and record in recordings)
+
+        if not current():
+            return error('not_found', 404)
+        command, item = metadata.get('command'), metadata.get('item')
+        if command and command['status'] == 'pending':
+            return '', 202
+        if command and command['status'] != 'applied':
+            return error('not_found', 404)
+        if receipt.response is not None:
+            return jsonify(receipt.response)
+        if receipt.generating:
+            return '', 202
+
+        facts = {key: value for key, value in (command or item or {}).items()
+                 if key in ('action', 'phase', 'stage', 'round', 'seconds', 'starts_at', 'ends_at', 'due_date', 'repeat')}
+        fallback = receipt.time_text or _FEEDBACK_LABELS.get(facts['action'], _FEEDBACK_DEFAULT)[
+            ('en', 'zh', 'ja').index(receipt.language)]
+        phrase, pcm = fallback, None
+        if not feedback_slots.acquire(blocking=False):
+            return '', 202
+        receipt.generating = True
+        try:
+            if not receipt.time_text:
+                with upload_window():
+                    try:
+                        phrase = voice_actions.model_feedback(facts, receipt.language, fallback)
+                    except (RequestException, OSError, ValueError, RecursionError) as exc:
+                        app.logger.warning('Voice feedback text unavailable (%s)', type(exc).__name__)
+                if not current():
+                    return error('not_found', 404)
+            with upload_window():
+                try:
+                    pcm = voice_tts.synthesize(phrase, receipt.language)
+                except (RequestException, OSError, ValueError) as exc:
+                    app.logger.warning('Voice feedback audio unavailable (%s)', type(exc).__name__)
+            if not current():
+                return error('not_found', 404)
+            receipt.response = {'text': phrase}
+            if pcm:
+                receipt.response['pcm_b64'] = b64encode(pcm).decode('ascii')
+            return jsonify(receipt.response)
+        finally:
+            receipt.generating = False
+            feedback_slots.release()
+
     @api.post('/api/voice/test')
     def transcribe():
         return receive_recording()
@@ -520,3 +622,4 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
     app.extensions['webclock_device_voice'] = receive_recording
     app.extensions['webclock_device_voice_result'] = receive_result
     app.extensions['webclock_device_voice_pending'] = pending
+    app.extensions['webclock_device_voice_feedback'] = receive_feedback

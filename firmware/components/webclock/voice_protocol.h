@@ -13,7 +13,7 @@ enum class VoiceTool { Timer, Pomodoro, Stopwatch, Sound, Display, Clock };
 enum class VoiceVerb { Start, Pause, Resume, Reset, Status, Stop, Next, Confirm, ShowPage, SpeakTime };
 enum class VoiceSound { All, Alarm, Timer, Pomodoro, Preview, Prompt };
 enum class VoicePage { Clock, World, Alarm, Calendar, Timer, Pomodoro, Stopwatch, Voice, Settings };
-enum class VoiceIntent { None, Clarify, Unsupported, NoSound, ModelUnavailable, Expired, Saved, Queued, TtsUnavailable };
+enum class VoiceIntent { None, Clarify, Unsupported, NoSound, ModelUnavailable, Expired, Saved, Queued, TtsUnavailable, Answered };
 enum class VoiceStatus { Applied, InvalidState, Expired, Playing };
 
 struct VoiceSoundState {
@@ -65,12 +65,22 @@ struct VoicePcm {
   size_t size{0};
 };
 
+using VoiceText = std::array<char, 193>;
+
 struct VoiceReply {
   int status{0};
   VoiceCommand command;
   VoiceIntent intent{};
   VoicePcm pcm;
   int64_t expires_at_ms{0};
+  std::array<char, 33> feedback_id{};
+  VoiceText answer{};
+};
+
+struct VoiceFeedback {
+  int status{0};
+  VoiceText text{};
+  VoicePcm pcm;
 };
 
 struct VoiceResult {
@@ -90,6 +100,33 @@ inline constexpr std::array<std::string_view, 9> voice_pages{
 inline constexpr uint16_t voice_timer_max_seconds = 5999;
 inline constexpr size_t voice_pcm_max_bytes = 128'000;
 inline constexpr char remote_voice_manifest[] = "1 timer.start@1";
+
+inline constexpr size_t voice_min_active_bytes = 3840;  // 120 ms of active post-wake samples at 16 kHz.
+
+inline size_t voice_activity_bytes(const uint8_t *pcm, size_t size) {
+  size_t active = 0, crossings = 0;
+  int64_t sum = 0, level = 0;
+  int sign = 0;
+  for (size_t i = 1; i < size; i += 2) {
+    const int16_t sample = uint16_t(pcm[i - 1]) | (uint16_t(pcm[i]) << 8);
+    const auto magnitude = std::abs(int(sample));
+    sum += sample;
+    level += magnitude;
+    if (magnitude >= 250) active += 2;
+    if (sample) {
+      const int next = sample < 0 ? -1 : 1;
+      if (sign && sign != next) ++crossings;
+      sign = next;
+    }
+  }
+  const size_t samples = size / 2;
+  // Reject quiet, DC-heavy and fast-alternating frames before accumulating duration.
+  return level < int64_t(250 * samples) || std::abs(sum) * 4 > level * 3 || crossings * 5 > samples * 2 ? 0 : active;
+}
+
+inline bool voice_feedback_current(uint32_t reply_turn, uint32_t wake_turn, uint64_t now, uint64_t expires) {
+  return reply_turn == wake_turn && now < expires;
+}
 
 inline bool remote_voice_fresh(uint64_t now, uint64_t received, int64_t wall_ms, int64_t expires_ms) {
   return (now < received || now - received < 1500) && expires_ms > wall_ms && expires_ms <= wall_ms + 15'000;
@@ -116,7 +153,7 @@ inline std::string voice_manifest() {
       value += "@1";
     }
   }
-  value += ",alarm.create@1,calendar.create@1,reminder.create@1";
+  value += ",alarm.create@1,calendar.create@1,reminder.create@1,feedback.show@1";
   return value;
 }
 

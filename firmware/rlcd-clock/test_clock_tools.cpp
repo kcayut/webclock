@@ -52,7 +52,7 @@ int main() {
   assert(voice_manifest().find("sound.stop@1") != std::string::npos);
   const auto manifest = voice_manifest();
   for (const auto action : {"display.next@1", "display.confirm@1", "display.show_page@1", "clock.speak_time@1",
-                            "alarm.create@1", "calendar.create@1", "reminder.create@1"})
+                            "alarm.create@1", "calendar.create@1", "reminder.create@1", "feedback.show@1"})
     assert(manifest.find(action) != std::string::npos);
   assert(!voice_supported(VoiceTool::Display, VoiceVerb::Start));
   assert(!voice_supported(VoiceTool::Clock, VoiceVerb::Stop));
@@ -61,6 +61,18 @@ int main() {
   assert(!remote_voice_fresh(2000, 500, 1'800'000'000'000, 1'800'000'010'000));
   assert(!remote_voice_fresh(2000, 501, 1'800'000'010'000, 1'800'000'010'000));
   assert(!remote_voice_fresh(2000, 501, 0, 1'800'000'010'000));
+  assert(voice_feedback_current(1, 1, 1000, 1001));
+  assert(!voice_feedback_current(1, 2, 1000, 1001));
+  assert(!voice_feedback_current(1, 1, 1001, 1001));
+  std::array<uint8_t, 3200> signal{};
+  assert(voice_activity_bytes(signal.data(), signal.size()) == 0);
+  for (size_t i = 0; i < signal.size(); i += 2) { signal[i] = 0x00; signal[i + 1] = 0x08; }
+  assert(voice_activity_bytes(signal.data(), signal.size()) == 0);
+  for (size_t i = 1; i < signal.size(); i += 2) signal[i] = i % 4 < 2 ? 0x08 : 0xf8;
+  assert(voice_activity_bytes(signal.data(), signal.size()) == 0);
+  for (size_t i = 1; i < signal.size(); i += 2) signal[i] = i % 64 < 32 ? 0x08 : 0xf8;
+  assert(voice_activity_bytes(signal.data(), signal.size()) == signal.size());
+  assert(signal.size() < voice_min_active_bytes);
   Menu voice_menu;
   assert(rlcd_voice::show_page(voice_menu, VoicePage::Calendar) && voice_menu.page == Menu::Week);
   assert(rlcd_voice::show_page(voice_menu, VoicePage::Alarm) && voice_menu.page == Menu::NextAlarms);
@@ -104,6 +116,8 @@ int main() {
   memo_scroll.begin(true, 2, 8000);
   assert(memo_scroll.offset(76, 64, 8000) == 0);
   assert(rlcd_home::message_width<16>("產品評審") == 64);
+  assert(rlcd_home::fit_message<20>("語音回覆", 80) == "語音回覆");
+  assert(rlcd_home::fit_message<20>("語音回覆", 60) == "語音…");
   DeskTicker marked;
   JsonDocument month;
   assert(!deserializeJson(month, R"({"events":[],"calendar_month":{"date":"2026-12-01","mask":1073741829}})"));

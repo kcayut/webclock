@@ -14,10 +14,12 @@
 #include <cstring>
 #include <mutex>
 #include <sys/time.h>
+#include <utility>
 #include <vector>
 
 namespace rlcd_voice {
 using esphome::webclock::VoiceCommand;
+using esphome::webclock::VoiceFeedback;
 using esphome::webclock::VoiceIntent;
 using esphome::webclock::VoicePcm;
 using esphome::webclock::VoiceResult;
@@ -32,6 +34,7 @@ class Capture {
   enum State {
     Waiting, Recording, Queued, Sending, Received, Failed, Offline, Unpaired, Interrupted, Unavailable, Applied, Rejected
   };
+  enum Confirmation { NoConfirmation, CommandApplied, ItemSaved, CommandQueued };
   struct View {
     State state = Waiting;
     uint32_t wakes = 0;
@@ -39,6 +42,8 @@ class Capture {
     bool listening = false;
     bool pause_alarm = false;
     VoiceIntent intent{};
+    Confirmation confirmation = NoConfirmation;
+    esphome::webclock::VoiceText feedback{};
     bool operator==(const View &) const = default;
   };
 
@@ -55,8 +60,12 @@ class Capture {
     std::lock_guard guard(lock_);
     View current = view_;
     current.pause_alarm = !suspended_ && sound_.pause_after_wake(local_sound_, now, local_stop_until_);
-    current.listening = !suspended_ && (current.state == Recording || now < local_stop_until_ ||
+    current.listening = !suspended_ && (current.state == Recording || current.pause_alarm ||
         ((current.state == Offline || current.state == Unpaired) && now - started_ < 2000));
+    if (now >= feedback_until_) {
+      current.confirmation = NoConfirmation;
+      current.feedback = {};
+    }
     return current;
   }
 
@@ -71,6 +80,7 @@ class Capture {
       return;
     }
     ++view_.wakes;
+    clear_feedback_();
     if (busy) return;
     view_.status = 0;
     view_.intent = VoiceIntent::None;
@@ -87,7 +97,7 @@ class Capture {
     std::memcpy(buffer_ + header_size, preroll + start, tail);
     std::memcpy(buffer_ + header_size + tail, preroll, preroll_size_ - tail);
     clip_size_ = preroll_size_;
-    recorded_ = last_voice_ = 0;
+    recorded_ = last_voice_ = active_bytes_ = 0;
     preroll_size_ = 0;
     view_.state = Recording;
   }
@@ -121,23 +131,22 @@ class Capture {
     std::memcpy(buffer_ + header_size + clip_size_, bytes.data(), count);
     clip_size_ += count;
     recorded_ += count;
-    uint32_t level = 0;
-    for (size_t i = 0; i < count; i += 2) {
-      const int16_t sample = uint16_t(bytes[i]) | (uint16_t(bytes[i + 1]) << 8);
-      level += std::abs(int(sample));
+    if (const size_t active = esphome::webclock::voice_activity_bytes(bytes.data(), count)) {
+      last_voice_ = recorded_;
+      active_bytes_ += active;
     }
-    if (level / (count / 2) >= 250) last_voice_ = recorded_;
     const bool stop_only = captured_sound_.active();
     const size_t minimum = stop_only ? bytes_per_second * 7 / 10 : 2 * bytes_per_second;
     const size_t quiet = stop_only ? bytes_per_second * 3 / 10 : bytes_per_second * 7 / 10;
     if (clip_size_ == clip_capacity || (stop_only && recorded_ >= 3 * bytes_per_second) ||
         (recorded_ >= minimum && recorded_ - last_voice_ >= quiet)) {
-      view_.state = Queued;
+      view_.state = active_bytes_ >= esphome::webclock::voice_min_active_bytes ? Queued : Waiting;
     }
   }
 
   void suspend(bool suspended) {
     std::lock_guard guard(lock_);
+    if (suspended && !suspended_) clear_feedback_();
     suspended_ = suspended;
     if (!suspended) return;
     local_stop_until_ = 0;
@@ -169,6 +178,7 @@ class Capture {
     write_size_(buffer_ + 40, clip_size_);
     view_.state = Sending;
     sent_ = now;
+    upload_turn_ = feedback_turn_;
     language_ = language;
     if (xTaskCreate(upload_, "voice_upload", 8192, this, 2, nullptr) != pdPASS) view_.state = Failed;
   }
@@ -202,7 +212,15 @@ class Capture {
     if (local) {
       std::lock_guard guard(lock_);
       if (view_.state != Sending) view_.state = result.status == VoiceStatus::Applied ? Applied : Rejected;
+      if (result.status == VoiceStatus::Applied) {
+        cue_until_ = now + 1500;
+        confirm_(CommandApplied, now);
+      }
     } else if (result.status != VoiceStatus::Playing) {
+      if (command.tool == VoiceTool::Sound && result.status == VoiceStatus::Applied) {
+        std::lock_guard guard(lock_);
+        if (local_sound_ == captured) local_stop_until_ = 0;
+      }
       xQueueSend(result_, &result, 0);
     }
   }
@@ -210,6 +228,17 @@ class Capture {
   void complete_playback(VoiceStatus status) {
     const VoiceResult result{status};
     xQueueSend(result_, &result, 0);
+  }
+
+  VoicePcm take_feedback_audio(uint64_t now) {
+    std::lock_guard guard(lock_);
+    if (now >= feedback_until_) feedback_pcm_ = {};
+    if (suspended_ || sound_.active() || pending_.id.front() || view_.state == Recording || view_.state == Queued) return {};
+    if (now < cue_until_) {
+      cue_until_ = 0;
+      return chime_();
+    }
+    return std::move(feedback_pcm_);
   }
 
   template<typename Execute>
@@ -239,7 +268,7 @@ class Capture {
   std::mutex lock_;
   View view_;
   uint8_t *buffer_ = nullptr;
-  size_t clip_size_ = 0, recorded_ = 0, last_voice_ = 0, preroll_head_ = 0, preroll_size_ = 0;
+  size_t clip_size_ = 0, recorded_ = 0, last_voice_ = 0, active_bytes_ = 0, preroll_head_ = 0, preroll_size_ = 0;
   uint64_t started_ = 0, sent_ = 0, local_stop_until_ = 0;
   bool suspended_ = false, local_stop_pending_ = false;
   VoiceSoundState sound_, captured_sound_, local_sound_;
@@ -254,6 +283,91 @@ class Capture {
   uint64_t remote_arrived_ = 0, remote_retry_ = 0;
   int64_t remote_expires_ = 0;
   bool remote_started_ = false;
+  struct FeedbackRequest {
+    std::array<char, 33> id{};
+    uint32_t turn = 0;
+    uint64_t expires = 0;
+  };
+  FeedbackRequest feedback_request_;
+  VoicePcm feedback_pcm_;
+  uint32_t feedback_turn_ = 0, upload_turn_ = 0;
+  uint64_t feedback_until_ = 0, cue_until_ = 0;
+  bool feedback_running_ = false;
+
+  void clear_feedback_() {
+    ++feedback_turn_;
+    feedback_request_ = {};
+    feedback_pcm_ = {};
+    feedback_until_ = cue_until_ = 0;
+    view_.feedback = {};
+  }
+
+  void confirm_(Confirmation confirmation, uint64_t now) {
+    view_.confirmation = confirmation;
+    feedback_until_ = now + 5000;
+  }
+
+  static VoicePcm chime_() {
+    constexpr int samples = 1280;
+    constexpr int16_t wave[] = {0, 392, 694, 854, 896, 854, 694, 392, 0, -392, -694, -854, -896, -854, -694, -392};
+    VoicePcm pcm;
+    pcm.data.reset(static_cast<uint8_t *>(heap_caps_malloc(samples * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+    if (!pcm.data) return pcm;
+    pcm.size = samples * 2;
+    auto *output = reinterpret_cast<int16_t *>(pcm.data.get());
+    for (int i = 0; i < samples; ++i) {
+      const int envelope = std::min(i * 20, samples - i);
+      output[i] = wave[i % std::size(wave)] * envelope / (samples / 2);
+    }
+    return pcm;
+  }
+
+  bool feedback_current_(const FeedbackRequest &request) const {
+    return !suspended_ && esphome::webclock::voice_feedback_current(request.turn, feedback_turn_,
+                                                                   esp_timer_get_time() / 1000, request.expires);
+  }
+
+  void queue_feedback_(const std::array<char, 33> &id, uint32_t turn, uint64_t now) {
+    std::lock_guard guard(lock_);
+    FeedbackRequest request{id, turn, now + 15'000};
+    if (!id.front() || !feedback_current_(request)) return;
+    feedback_request_ = request;
+    if (!feedback_running_) feedback_running_ = xTaskCreate(feedback_, "voice_feedback", 8192, this, 1, nullptr) == pdPASS;
+  }
+
+  static void feedback_(void *argument) {
+    auto &self = *static_cast<Capture *>(argument);
+    for (;;) {
+      FeedbackRequest request;
+      {
+        std::lock_guard guard(self.lock_);
+        request = std::exchange(self.feedback_request_, {});
+        if (!request.id.front()) {
+          self.feedback_running_ = false;
+          break;
+        }
+      }
+      for (;;) {
+        {
+          std::lock_guard guard(self.lock_);
+          if (!self.feedback_current_(request)) break;
+        }
+        auto reply = self.clock_->fetch_voice_feedback(request.id.data());
+        if (reply.status == 202 || reply.status == 204) {
+          vTaskDelay(pdMS_TO_TICKS(500));
+          continue;
+        }
+        std::lock_guard guard(self.lock_);
+        if (reply.status == 200 && reply.text.front() && self.feedback_current_(request)) {
+          self.view_.feedback = reply.text;
+          self.feedback_pcm_ = std::move(reply.pcm);
+          self.feedback_until_ = esp_timer_get_time() / 1000 + 5000;
+        }
+        break;
+      }
+    }
+    vTaskDelete(nullptr);
+  }
 
   static void write_size_(uint8_t *target, uint32_t size) {
     for (size_t i = 0; i < 4; ++i) target[i] = (size >> (8 * i)) & 0xff;
@@ -261,6 +375,7 @@ class Capture {
 
   static void upload_(void *argument) {
     auto &self = *static_cast<Capture *>(argument);
+    const auto turn = self.upload_turn_;
     const std::string_view wav(reinterpret_cast<const char *>(self.buffer_), header_size + self.clip_size_);
     const auto sounds = self.captured_sound_.sources();
     auto reply = self.clock_->upload_voice(wav, sounds.c_str(), self.language_);
@@ -269,10 +384,21 @@ class Capture {
       {
         std::lock_guard guard(self.lock_);
         self.pending_ = reply.command;
-        if (self.last_voice_ != 0) self.pending_pcm_ = std::move(reply.pcm);
+        self.pending_pcm_ = std::move(reply.pcm);
+        if (turn == self.feedback_turn_ && !self.suspended_) self.cue_until_ = esp_timer_get_time() / 1000 + 1500;
       }
       xQueueReceive(self.result_, &result, portMAX_DELAY);
-      self.clock_->report_voice_result(reply.command, result);
+    }
+    Confirmation confirmation = NoConfirmation;
+    switch (reply.intent) {
+      case VoiceIntent::Saved: confirmation = ItemSaved; break;
+      case VoiceIntent::Queued: confirmation = CommandQueued; break;
+      case VoiceIntent::Answered:
+        if (reply.feedback_id.front()) confirmation = CommandApplied;
+        break;
+      default:
+        if (result.status == VoiceStatus::Applied) confirmation = CommandApplied;
+        break;
     }
     {
       std::lock_guard guard(self.lock_);
@@ -280,7 +406,15 @@ class Capture {
       self.view_.intent = reply.intent;
       self.view_.state = reply.command.id[0] ? (result.status == VoiceStatus::Applied ? Applied : Rejected) :
                          reply.status == 200 ? Received : Failed;
+      if (confirmation != NoConfirmation && turn == self.feedback_turn_ && !self.suspended_) {
+        const auto now = esp_timer_get_time() / 1000;
+        if (!reply.command.id.front()) self.cue_until_ = now + 1500;
+        self.confirm_(confirmation, now);
+        self.view_.feedback = reply.answer;
+      }
     }
+    if (reply.command.id.front()) self.clock_->report_voice_result(reply.command, result);
+    if (confirmation != NoConfirmation) self.queue_feedback_(reply.feedback_id, turn, esp_timer_get_time() / 1000);
     vTaskDelete(nullptr);
   }
 
@@ -318,12 +452,13 @@ class SpeechPlayback {
  public:
   bool active() const { return bool(pcm_.data); }
 
-  bool begin(VoicePcm pcm, uint32_t now, esphome::speaker::Speaker &speaker) {
+  bool begin(VoicePcm pcm, uint32_t now, esphome::speaker::Speaker &speaker, bool report = true) {
     if (active() || !pcm.data || !pcm.size) return false;
     pcm_ = std::move(pcm);
     started_ = now;
     offset_ = 0;
     draining_ = false;
+    report_ = report;
     if (!lock_) esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "voice_speech", &lock_);
     locked_ = lock_ && esp_pm_lock_acquire(lock_) == ESP_OK;
     speaker.set_audio_stream_info(esphome::audio::AudioStreamInfo(16, 1, 16000));
@@ -369,13 +504,13 @@ class SpeechPlayback {
       esp_pm_lock_release(lock_);
       locked_ = false;
     }
-    capture.complete_playback(status);
+    if (report_) capture.complete_playback(status);
   }
 
   VoicePcm pcm_;
   size_t offset_ = 0;
   uint32_t started_ = 0, drain_started_ = 0;
-  bool draining_ = false, locked_ = false;
+  bool draining_ = false, locked_ = false, report_ = false;
   esp_pm_lock_handle_t lock_ = nullptr;
 };
 

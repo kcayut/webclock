@@ -291,6 +291,7 @@ esphome:
             if (command.tool == VoiceTool::Clock) {
               if (id(rlcd_alarm_i2s).is_failed() || !pcm.data) return {VoiceStatus::InvalidState};
               const auto started = millis();
+              rlcd_voice::speech.update(true, started, *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
               rlcd_audio::alarm.update(0.0f, started, *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), false);
               if (!rlcd_voice::speech.begin(std::move(pcm), started, *id(rlcd_alarm_speaker)))
                 return {VoiceStatus::InvalidState};
@@ -327,6 +328,14 @@ esphome:
           };
           rlcd_voice::capture.process(now, connected, sound, execute);
           rlcd_voice::capture.process_remote(now, connected, execute);
+          if (!sound.active() && !blocked && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active()) {
+            auto pcm = rlcd_voice::capture.take_feedback_audio(now);
+            if (pcm.data) {
+              const auto started = millis();
+              rlcd_audio::alarm.update(0.0f, started, *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), false);
+              if (rlcd_voice::speech.begin(std::move(pcm), started, *id(rlcd_alarm_speaker), false)) id(mix_audio).execute();
+            }
+          }
           if (alert == Menu::Clock) {
             const auto page = deskclock::menu.page;
             const auto seconds = tools.timer_page_seconds(page, now, id(tool_prefs));

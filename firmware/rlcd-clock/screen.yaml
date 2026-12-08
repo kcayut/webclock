@@ -32,9 +32,10 @@
   const bool hold_key = rlcd_buttons::action(controls, Gesture::KeyHold) != Action::None;
   const bool tap_boot = rlcd_buttons::action(controls, Gesture::BootTap) != Action::None;
   const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
+  const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation;
   const bool show_button_hints = rlcd_buttons::hints_visible && controls != Context::Unavailable;
   const int button_hint_height = show_button_hints ? (tap_key && hold_key ? 38 : 24) : 0;
-  const int hint_height = std::max(button_hint_height, voice.listening ? 28 : 0);
+  const int hint_height = voice_response ? button_hint_height + 28 : std::max(button_hint_height, voice.listening ? 28 : 0);
   const bool home_clock = rlcd_buttons::in_page(controls) && menu.page == Menu::Clock;
   const bool memo_list = tools.screen == Tools::CalendarMemos;
   const bool calendar_face = menu.page == Menu::Week &&
@@ -103,11 +104,19 @@
       hint(boot_x, 14, tap, label);
     }
   }
-  if (voice.listening) {
-    const std::string status = language("Listening", "聆聽中", "聴取中");
+  if (voice.listening || voice_response) {
+    using Capture = rlcd_voice::Capture;
+    const char *status = voice.listening ? language("Listening", "聆聽中", "聴取中") : voice.feedback.data();
+    if (!*status) {
+      status = voice.confirmation == Capture::ItemSaved ? language("Saved", "已儲存", "保存しました") :
+          voice.confirmation == Capture::CommandQueued ? language("Sent", "已送出", "送信しました") :
+          language("Done", "已完成", "完了");
+    }
     constexpr int voice_size = 20;
-    const int x = (400 - rlcd_home::message_width<voice_size>(status)) / 2;
-    rlcd_home::draw_clipped<voice_size>(it, *id(ticker_atlas), status, x, (hint_height - voice_size) / 2, paper);
+    const auto line = rlcd_home::fit_message<voice_size>(status, 376);
+    const int x = (400 - rlcd_home::message_width<voice_size>(line)) / 2;
+    const int y = voice_response ? button_hint_height + 4 : (hint_height - voice_size) / 2;
+    rlcd_home::draw_clipped<voice_size>(it, *id(ticker_atlas), line, x, y, paper);
   }
   // Fit the existing content between the displaced header and the fixed footer.
   auto body_y = [body_inset](int y) { return y + body_inset * std::clamp(276 - y, 0, 235) / 235; };
@@ -654,6 +663,7 @@
         case VoiceIntent::Saved: status = language("Saved", "已儲存", "保存しました"); break;
         case VoiceIntent::Queued: status = language("Sent to device", "已送出", "機器に送信しました"); break;
         case VoiceIntent::TtsUnavailable: status = language("Spoken time unavailable", "暫時無法語音報時", "音声時刻は使用できません"); break;
+        case VoiceIntent::Answered: status = language("Answered", "已回覆", "応答しました"); break;
         default: break;
       }
     }

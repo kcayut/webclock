@@ -124,7 +124,8 @@ interval:
           const auto current = rlcd_voice::capture.view(now);
           id(rlcd_alarm_speaker).set_paused(sounding && current.pause_alarm);
           const bool mic_running = id(rlcd_voice_mic).is_running();
-          if (current.listening != previous.listening || (deskclock::menu.page == deskclock::Menu::VoiceDebug &&
+          if (current.listening != previous.listening || current.confirmation != previous.confirmation ||
+              current.feedback != previous.feedback || (deskclock::menu.page == deskclock::Menu::VoiceDebug &&
               (current != previous || mic_running != previous_mic_running))) id(dirty) = true;
           previous = current;
           previous_mic_running = mic_running;

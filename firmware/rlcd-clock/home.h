@@ -85,6 +85,19 @@ inline int message_width(const std::string &text) {
   return width;
 }
 
+template<int Size>
+std::string fit_message(const std::string &text, int width) {
+  if (message_width<Size>(text) <= width) return text;
+  size_t pos = 0, end = 0;
+  width -= advance_width<Size>(0x2026);
+  while (pos < text.size()) {
+    width -= advance_width<Size>(deskclock::next_char(text, pos));
+    if (width < 0) break;
+    end = pos;
+  }
+  return text.substr(0, end) + "…";
+}
+
 struct Carousel {
   static constexpr int width = 376;
   std::vector<size_t> visible;

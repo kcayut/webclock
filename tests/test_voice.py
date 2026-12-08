@@ -1,15 +1,18 @@
 import io
 import json
 from base64 import b64decode
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 import socket
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 import wave
 
 from flask import Request
+from requests import RequestException
 
 import app as clock
 from webclock.services import voice, voice_actions, voice_tts
@@ -213,6 +216,136 @@ class VoiceSettingsTest(unittest.TestCase):
                          ('ただいま、午後4時5分です。', 'japanese-voice', 'wav'))
         stt.assert_called_with(self.url, voice.wav_pcm(wav()), None)
 
+    @patch.object(voice_tts, 'synthesize', return_value=b'\x01\x00')
+    @patch.object(voice_actions, 'model_json', return_value={'text': 'タイマーを開始しました。'})
+    @patch.object(voice, 'wyoming', return_value='開始倒數')
+    def test_feedback_waits_for_application_and_is_scoped_to_source(self, stt, model, synthesize):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        owner = clock.auth_service().owner_id()
+        _, token = self.pair(owner)
+        _, other = self.pair(owner)
+        headers = {'Authorization': 'Bearer ' + token}
+        data = self.device_voice(token, 'timer.start@1,feedback.show@1', 80,
+                                 **{'X-WebClock-Voice-Language': 'ja'}).json
+        identifier = data['feedback_id']
+        self.assertEqual(data['command']['action'], 'timer.start')
+        self.assertEqual(data['command']['id'], identifier)
+        path = '/api/v2/device/voice/feedback/' + identifier
+        self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).status_code, 202)
+        self.assertEqual(self.anonymous.get(path, base_url=self.base).status_code, 401)
+        self.assertEqual(self.anonymous.get(path, base_url=self.base,
+                                            headers={'Authorization': 'Bearer ' + other}).status_code, 404)
+        model.assert_not_called()
+        synthesize.assert_not_called()
+
+        ack = dict(id=identifier, status='applied', phase='running', seconds=300)
+        self.assertEqual(self.anonymous.post('/api/v2/device/voice/result', json=ack, base_url=self.base,
+                                             headers=headers).status_code, 200)
+        self.assertEqual(self.anonymous.head(path, base_url=self.base, headers=headers).status_code, 204)
+        model.assert_not_called()
+        response = self.anonymous.get(path, base_url=self.base, headers=headers)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.assertEqual(response.json, {'text': 'タイマーを開始しました。', 'pcm_b64': 'AQA='})
+        self.assertEqual(model.call_args.args[1]['result'], {'action': 'timer.start', 'phase': 'running', 'seconds': 300})
+        self.assertEqual(model.call_args.args[1]['language'], 'ja')
+        synthesize.assert_called_once_with('タイマーを開始しました。', 'ja')
+        self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).json, response.json)
+        model.assert_called_once()
+
+    @patch.object(voice_tts, 'synthesize', side_effect=RequestException('offline'))
+    @patch.object(voice_actions, 'model_json', side_effect=RequestException('offline'))
+    @patch.object(voice, 'wyoming', return_value='幫我設定明天10:30的鬧鐘')
+    def test_server_write_does_not_depend_on_feedback_and_uses_text_fallback(self, stt, model, synthesize):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        headers = {'Authorization': 'Bearer ' + token}
+        data = self.device_voice(token, 'alarm.create@1,feedback.show@1', 81).json
+        self.assertEqual(data['intent'], 'saved', data)
+        self.assertEqual(len(read_schedules(self.root)), 1)
+        model.assert_not_called()
+        synthesize.assert_not_called()
+        path = '/api/v2/device/voice/feedback/' + data['feedback_id']
+        self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).json, {'text': '已設定鬧鐘。'})
+        self.assertEqual(len(read_schedules(self.root)), 1)
+        model.assert_called_once()
+        synthesize.assert_called_once_with('已設定鬧鐘。', 'zh')
+        stt.return_value = ''
+        silence = self.device_voice(token, 'alarm.create@1,feedback.show@1', 82).json
+        self.assertNotIn('feedback_id', silence)
+
+    @patch.object(voice_tts, 'synthesize', return_value=b'\x01\x00')
+    @patch.object(voice_actions, 'model_json', return_value={'text': 'It is 6:05 PM.'})
+    @patch.object(voice, 'wyoming', return_value='現在幾點？')
+    def test_deferred_time_returns_before_optional_speech(self, stt, model, synthesize):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        now = datetime(2030, 4, 2, 16, 5, tzinfo=TAIPEI)
+        with patch('webclock.api.voice.datetime', wraps=datetime) as clock_time:
+            clock_time.now.side_effect = now.astimezone
+            data = self.device_voice(token, 'clock.speak_time@1,feedback.show@1', 83,
+                                     **{'X-WebClock-Voice-Language': 'en'}).json
+        self.assertEqual(data['intent'], 'answered', data)
+        self.assertNotIn('command', data)
+        self.assertEqual(data['answer'], 'It is 4:05 PM.')
+        model.assert_not_called()
+        synthesize.assert_not_called()
+        returned = self.anonymous.get('/api/v2/device/voice/feedback/' + data['feedback_id'], base_url=self.base,
+                                      headers={'Authorization': 'Bearer ' + token})
+        self.assertEqual(returned.json, {'text': 'It is 4:05 PM.', 'pcm_b64': 'AQA='})
+        model.assert_not_called()
+        synthesize.assert_called_once_with('It is 4:05 PM.', 'en')
+
+    @patch.object(voice_tts, 'synthesize')
+    @patch.object(voice_actions, 'model_feedback')
+    @patch.object(voice, 'wyoming', return_value='幫我設定明天10:30的鬧鐘')
+    def test_feedback_rechecks_settings_before_audio_delivery(self, stt, model, synthesize):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        data = self.device_voice(token, 'alarm.create@1,feedback.show@1', 84).json
+        self.assertEqual(data['intent'], 'saved')
+
+        def disable(*_args):
+            save_json(self.root / voice.SETTINGS_FILENAME, {'provider': 'off'})
+            return '已設定。'
+
+        model.side_effect = disable
+        result = self.anonymous.get('/api/v2/device/voice/feedback/' + data['feedback_id'], base_url=self.base,
+                                    headers={'Authorization': 'Bearer ' + token})
+        self.assertEqual(result.status_code, 404)
+        synthesize.assert_not_called()
+
+    @patch.object(voice_tts, 'synthesize', return_value=None)
+    @patch.object(voice_actions, 'model_feedback')
+    @patch.object(voice, 'wyoming', return_value='幫我設定明天10:30的鬧鐘')
+    def test_slow_feedback_does_not_block_the_next_action(self, stt, model, synthesize):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        data = self.device_voice(token, 'alarm.create@1,feedback.show@1', 85).json
+        path = '/api/v2/device/voice/feedback/' + data['feedback_id']
+        headers = {'Authorization': 'Bearer ' + token}
+        started, release = Event(), Event()
+
+        def respond(*_args):
+            started.set()
+            release.wait(5)
+            return '已設定鬧鐘。'
+
+        model.side_effect = respond
+        other_client = clock.app.test_client()
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            pending = worker.submit(other_client.get, path, base_url=self.base, headers=headers)
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).status_code, 202)
+                stt.return_value = '幫我設定明天11:30的鬧鐘'
+                second = self.device_voice(token, 'alarm.create@1,feedback.show@1', 86).json
+                self.assertEqual(second['intent'], 'saved', second)
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+            self.assertEqual(pending.result(timeout=2).json, {'text': '已設定鬧鐘。'})
+        self.assertEqual(len(read_schedules(self.root)), 2)
+
     @patch.object(voice_actions, 'model_decision')
     @patch.object(voice, 'wyoming', return_value='start a 20-second countdown on the Lab, East clock')
     def test_remote_countdown_is_once_only_for_named_clock(self, stt, model):
@@ -320,6 +453,18 @@ class VoiceSettingsTest(unittest.TestCase):
         headers['X-WebClock-Voice-Id'] = '3' * 32
         headers['X-WebClock-Sound'] = 'timer'
         self.assertEqual(client.post(path, headers=headers, **args).json['intent'], 'no_sound')
+
+        for turn, text in enumerate(('停止。', '關掉！'), 4):
+            backend.return_value = text
+            result = self.device_voice(token, 'sound.stop@1', turn, **{'X-WebClock-Sound': 'timer'}).json
+            self.assertEqual((result['command']['action'], result['command']['arguments']),
+                             ('sound.stop', {'source': 'all'}))
+        for turn, text in enumerate(('不要停止', '關掉電視'), 6):
+            backend.return_value = text
+            result = self.device_voice(token, 'sound.stop@1', turn, **{'X-WebClock-Sound': 'alarm'}).json
+            self.assertNotIn('command', result)
+        backend.return_value = '關掉'
+        self.assertEqual(self.device_voice(token, 'sound.stop@1', 8).json['intent'], 'no_sound')
         model.assert_not_called()
 
     @patch.object(voice_actions.requests, 'post')

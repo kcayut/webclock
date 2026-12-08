@@ -56,7 +56,7 @@ def clock_pcm(recording):
     return output.tobytes()
 
 
-def speak_time(now, language):
+def synthesize(text, language):
     url = os.getenv('WEBCLOCK_VOICE_TTS_URL')
     model = os.getenv('WEBCLOCK_VOICE_TTS_MODEL')
     if not url or not model:
@@ -68,7 +68,7 @@ def speak_time(now, language):
         raise ValueError('Invalid speech synthesis endpoint')
     headers = {'Authorization': f'Bearer {key}'} if key else {}
     voice = os.getenv(f'WEBCLOCK_VOICE_TTS_VOICE_{language.upper()}') or 'alloy'
-    payload = {'model': model, 'voice': voice, 'input': time_text(now, language), 'response_format': 'wav'}
+    payload = {'model': model, 'voice': voice, 'input': text, 'response_format': 'wav'}
     data = bytearray()
     with requests.post(url, headers=headers, json=payload, stream=True, timeout=(2, 5), allow_redirects=False) as response:
         if response.status_code != 200:
