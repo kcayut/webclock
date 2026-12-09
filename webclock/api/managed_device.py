@@ -358,7 +358,8 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             if existing is None or 'name' in value:
                 authorized_ids = access_provider().device_ids() if auth_provider().mode() == 'managed' else None
                 devices.register({'id': device_id, 'name': value.get('name', 'Browser display')}, authorized_ids)
-            report = devices.report(dict({key: val for key, val in value.items() if key != 'name'}, id=device_id))
+            report = devices.report(dict({key: val for key, val in value.items() if key != 'name'}, id=device_id),
+                                    secure=request.is_secure)
             allowed = REPORT_FIELDS | {'id', 'reported_name', 'device_type', 'capabilities',
                                        'capabilities_reported_at', 'registered_at', 'last_seen', 'online', 'sync_status'}
             safe = {key: val for key, val in report['device'].items() if key in allowed}

@@ -36,6 +36,12 @@ def configuration(project, docker=False):
     if allow_http not in ('0', '1'):
         raise ValueError('WEBCLOCK_ALLOW_HTTP must be 0 or 1.')
     result['WEBCLOCK_ALLOW_HTTP'] = allow_http
+    management_port = values.get('WEBCLOCK_MANAGEMENT_HTTP_PORT')
+    if management_port:
+        management_port = int(management_port)
+        if docker or not 1 <= management_port <= 65535 or management_port == port:
+            raise ValueError('The HTTP management entry requires a separate Linux port.')
+        result['management_http_port'] = management_port
     for key in ('WEBCLOCK_TLS_CERT', 'WEBCLOCK_TLS_KEY', 'WEBCLOCK_UPDATE_HOST', 'WEBCLOCK_UPDATE_CA'):
         value = values.get(key)
         if value:
@@ -124,9 +130,11 @@ def save_tls_environment(project, values):
         raise ValueError('.env must be a regular file.')
     contents = path.read_text()
     for key, value in values.items():
+        contents = re.sub(r'^[ \t]*(?:export[ \t]+)?' + key + r'[ \t]*=.*(?:\n|$)', '', contents, flags=re.MULTILINE)
+        if value is None:
+            continue
         if any(char.isspace() or char in '\"\'\\' for char in value):
             raise ValueError('TLS settings must not contain whitespace, quotes or backslashes.')
-        contents = re.sub(r'^(?:export[ \t]+)?' + key + r'[ \t]*=.*(?:\n|$)', '', contents, flags=re.MULTILINE)
         contents = contents.rstrip('\n') + f'\n{key}={value}\n'
     if contents == path.read_text():
         return
@@ -141,22 +149,34 @@ def save_tls_environment(project, values):
             temporary.unlink(missing_ok=True)
 
 
-def configure_local_https(project, docker, hostname):
-    from scripts.local_tls import create, lan_host
+def configure_local_https(project, docker, hostname, *, dual=False):
+    from scripts.local_tls import create, lan_host, sync_directory, validate_lan_binding
 
     host, _ = lan_host(hostname)
     config = configuration(project, docker)
+    if dual and (docker or 'pairing' in config):
+        raise ValueError('Full dual mode needs a Linux setup without a separate pairing listener.')
     relative = {'WEBCLOCK_TLS_CERT': 'cert.pem', 'WEBCLOCK_TLS_KEY': 'key.pem', 'WEBCLOCK_UPDATE_CA': 'ca.pem'}
     files = {key: str(project / 'tls/local' / name) for key, name in relative.items()}
     if any(config.get(key) not in (None, filename) for key, filename in files.items()):
         raise ValueError('Local HTTPS cannot replace an existing TLS identity.')
     if config.get('WEBCLOCK_UPDATE_HOST') not in (None, host):
         raise ValueError('Local HTTPS cannot change an existing TLS hostname.')
-    create(project, host, config['port'])
     values = dict(WEBCLOCK_ALLOW_HTTP='0', WEBCLOCK_UPDATE_HOST=host)
+    if dual:
+        try:
+            validate_lan_binding(host, config['host'])
+        except OSError as error:
+            raise ValueError(f'Cannot serve {host} on this host. Use its LAN IP or a .local name that resolves to it.') from error
+        create(project, host, 443)
+        values.update(PORT='443', WEBCLOCK_MANAGEMENT_HTTP_PORT='80', WEBCLOCK_LAN_HTTP='1')
+    else:
+        create(project, host, config['port'])
     validate_tls(dict(config, **files, **values), True)
     prefix = '/app/tls/local' if docker else str(project / 'tls/local')
     save_tls_environment(project, dict(values, **{key: f'{prefix}/{name}' for key, name in relative.items()}))
+    if dual:
+        sync_directory(project)
 
 
 def configure_pairing_https(project, hostname, port):
@@ -229,12 +249,18 @@ def prepare(project, kind, mode, project_id, existing, guard_only=False):
     validate_tls(config, mode == 'managed')
     if not existing and kind == 'systemd':
         family = socket.AF_INET6 if ':' in config['host'] else socket.AF_INET
-        with socket.socket(family) as listener:
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                listener.bind((config['host'], config['port']))
-            except OSError as exc:
-                raise ValueError(f"Port {config['port']} is unavailable. Stop the conflicting service or change PORT in .env: {exc}") from exc
+        for setting, port in (('PORT', config['port']), ('WEBCLOCK_MANAGEMENT_HTTP_PORT', config.get('management_http_port'))):
+            if port is None:
+                continue
+            with socket.socket(family) as listener:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    listener.bind((config['host'], port))
+                except OSError as exc:
+                    advice = 'Stop the conflicting service'
+                    if not config.get('management_http_port'):
+                        advice += f' or change {setting} in .env'
+                    raise ValueError(f"Port {port} is unavailable. {advice}: {exc}") from exc
     if not marker.exists() or saved != expected:
         # Port/TLS corrections may resume an incomplete install; identity and data stay fixed.
         with tempfile.NamedTemporaryFile(mode='w', dir=project, prefix=MARKER + '.', delete=False) as stream:
@@ -243,14 +269,18 @@ def prepare(project, kind, mode, project_id, existing, guard_only=False):
     print(config['state'])
 
 
-def wait_ready(project, record, timeout=60):
+def wait_ready(project, record, timeout=60, *, verify_advertised_host=False):
     config = record['config']
     version = (project / 'VERSION').read_text().strip()
     host = 'host.docker.internal' if record['kind'] == 'docker' else local_host(config['host'])
+    if verify_advertised_host and config.get('management_http_port'):
+        host = config.get('WEBCLOCK_UPDATE_HOST') or host
     if ':' in host:
         host = '[' + host + ']'
     url = '{}://{}:{}'.format('https' if config.get('WEBCLOCK_TLS_CERT') else 'http', host, config['port'])
     targets = [(url, update_tls_handler(project, config))]
+    if config.get('management_http_port'):
+        targets.append((f"http://{host}:{config['management_http_port']}", None))
     pairing = config.get('pairing')
     if pairing:
         pairing_tls = update_tls_handler(project, dict(WEBCLOCK_TLS_CERT=pairing['CERT'],
@@ -296,6 +326,8 @@ def print_urls(record):
         base = '{}://{}:{}'.format('https' if tls else 'http', host, config['port'])
         print('Clock: ' + base + '/')
         print('Management: ' + base + '/admin')
+        if config.get('management_http_port'):
+            print("LAN management: http://{}:{}/admin".format(host, config['management_http_port']))
     if record['kind'] == 'docker' and hosts == ['localhost']:
         print('Other devices: replace localhost with this Docker host\'s LAN IP address.')
 
@@ -310,6 +342,7 @@ def main():
     parser.add_argument('--project-id')
     parser.add_argument('--existing', action='store_true')
     parser.add_argument('--tls-host')
+    parser.add_argument('--dual', action='store_true', help='enable full HTTP and HTTPS during local HTTPS setup')
     parser.add_argument('--pairing-port', type=int, default=8443)
     args = parser.parse_args()
     project = args.project.resolve()
@@ -319,7 +352,7 @@ def main():
         configure_pairing_https(project, args.tls_host or '', args.pairing_port)
         return
     if args.action == 'local-https':
-        configure_local_https(project, args.kind == 'docker', args.tls_host or '')
+        configure_local_https(project, args.kind == 'docker', args.tls_host or '', dual=args.dual)
         return
     if args.action == 'transport':
         configure_transport(project, args.kind == 'docker')
@@ -346,7 +379,7 @@ def main():
         else:
             print('yes')
     elif args.action == 'wait':
-        wait_ready(project, record)
+        wait_ready(project, record, verify_advertised_host=True)
     else:
         print_urls(record)
         (project / MARKER).unlink()

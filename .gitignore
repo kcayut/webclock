@@ -14,6 +14,7 @@ webclock_state/
 tls/
 .webclock-update-*/
 .webclock-update.lock
+.webclock-security-rollback.env
 .webclock-backup*/
 .webclock-restore-*/
 .playwright-cli/

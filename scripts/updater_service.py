@@ -29,6 +29,8 @@ except ModuleNotFoundError as error:
 CHECK_INTERVAL = 24 * 60 * 60
 RETRY_INTERVAL = 60 * 60
 STARTUP_DELAY = 60
+SECURITY_CONFIRM_SECONDS = 120
+MAX_CONTROL_REQUEST = 65536
 SOCKET_PATH = Path('/run/webclock-updater/control.sock')
 STATE_PATH = Path('/var/lib/webclock-updater/state.json')
 
@@ -46,6 +48,10 @@ class Updater:
             auto_update = False
         self.lock = threading.RLock()
         self.worker = None
+        self.security_deadline = None
+        self.security_result = None
+        self.security_rollbacks = 0
+        self.security_journal = self.project / update_clock.SECURITY_ROLLBACK
         self.stopped = threading.Event()
         self.data = {
             'supported': True, 'state': 'idle', 'channel': channel,
@@ -137,6 +143,8 @@ class Updater:
         if not isinstance(request, dict):
             return {'ok': False, 'error': 'invalid_request', 'status': self.status()}
         action = request.get('action')
+        if isinstance(action, str) and action.startswith('security_'):
+            return self.security_dispatch(action.removeprefix('security_'), request)
         allowed = {
             'status': {'action'}, 'check': {'action'},
             'configure': {'action', 'channel', 'auto_update'},
@@ -149,6 +157,8 @@ class Updater:
                 return {'ok': True, 'status': self.status()}
             if self._busy():
                 return {'ok': False, 'error': 'update_busy', 'status': self.status()}
+            if self.security_journal.exists():
+                return {'ok': False, 'error': 'security_change_pending', 'status': self.status()}
             if action == 'configure':
                 try:
                     self._validate_settings(request.get('channel'), request.get('auto_update'))
@@ -185,6 +195,70 @@ class Updater:
         self._change(state='updating' if target == self._install else 'checking', phase='checking')
         self.worker = threading.Thread(target=target, args=args, daemon=True, name='webclock-update')
         self.worker.start()
+
+    def security_command(self, action, payload):
+        command = [str(self.project / 'venv/bin/python3'), '-m', 'scripts.security_settings',
+                   action, '--worker', str(self.project), str(self.security_journal)]
+        result = subprocess.run(command, cwd=self.project, input=json.dumps(payload), text=True,
+                                capture_output=True, timeout=2 if action in ('status', 'ca') else 145)
+        response = json.loads(result.stdout)
+        if result.returncode != 0:
+            raise ValueError(response.get('error', 'security_change_failed'))
+        return response
+
+    def security_change(self, action, payload):
+        try:
+            self.security_command(action, payload)
+            with self.lock:
+                self.security_result = {'apply': 'awaiting_confirmation', 'confirm': 'saved', 'revert': 'reverted'}[action]
+                self.security_deadline = time.monotonic() + SECURITY_CONFIRM_SECONDS if action == 'apply' else None
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            with self.lock:
+                self.security_result = str(error) if type(error) is ValueError and str(error).isidentifier() else 'security_change_failed'
+                self.security_deadline = time.monotonic() + 5 if self.security_journal.exists() and self.security_rollbacks < 3 else None
+
+    def start_security_change(self, action, payload):
+        if action == 'apply':
+            self.security_rollbacks = 0
+        elif action == 'revert':
+            self.security_rollbacks += 1
+        self.security_result = 'changing'
+        self.worker = threading.Thread(target=self.security_change, args=(action, payload),
+                                       daemon=True, name='webclock-security')
+        self.worker.start()
+
+    def security_dispatch(self, action, request):
+        allowed = {'status': set(), 'ca': set(), 'confirm': {'revision'}, 'revert': {'revision'},
+                   'apply': {'mode', 'revision', 'http_port', 'hostname', 'source', 'material',
+                             'confirm_http', 'confirm_identity'}}
+        if self.kind != 'systemd' or action not in allowed or set(request) != allowed[action] | {'action'}:
+            return {'ok': False, 'error': 'unsupported', 'status': {}}
+        with self.lock:
+            if action in ('ca', 'status'):
+                try:
+                    state = self.security_command(action, {})
+                except (ValueError, OSError, subprocess.SubprocessError):
+                    return {'ok': False, 'error': 'ca_unavailable' if action == 'ca' else 'security_change_failed', 'status': {}}
+                if action == 'status':
+                    state.update(result=self.security_result, pending=self.security_result == 'awaiting_confirmation',
+                                 remaining=max(0, round(self.security_deadline - time.monotonic())) if self.security_deadline else 0,
+                                 will_retry=self.security_deadline is not None and self.security_result != 'awaiting_confirmation',
+                                 recovery_required=self.security_result != 'awaiting_confirmation' and self.security_journal.exists()
+                                                   and self.security_result != 'changing')
+                return {'ok': True, 'status': state}
+            if self._busy():
+                return {'ok': False, 'error': 'update_busy', 'status': {}}
+            if (action == 'apply') == self.security_journal.exists():
+                return {'ok': False, 'error': 'change_pending' if action == 'apply' else 'no_pending_change', 'status': {}}
+            if action == 'confirm' and (self.security_result != 'awaiting_confirmation'
+                                        or not self.security_deadline or self.security_deadline <= time.monotonic()):
+                return {'ok': False, 'error': 'confirmation_expired', 'status': {}}
+            if action == 'confirm' or (action == 'revert' and request['revision'] is not None):
+                current = self.security_command('status', {})
+                if request['revision'] != current['revision']:
+                    return {'ok': False, 'error': 'configuration_changed', 'status': {}}
+            self.start_security_change(action, {key: request[key] for key in allowed[action]})
+            return {'ok': True, 'status': {'result': 'changing'}}
 
     def _discover(self):
         if self.kind == 'docker':
@@ -280,7 +354,9 @@ class Updater:
     def scheduler(self):
         while not self.stopped.is_set():
             with self.lock:
-                if not self._busy() and time.time() >= self.data['next_check']:
+                if not self._busy() and self.security_deadline is not None and time.monotonic() >= self.security_deadline:
+                    self.start_security_change('revert', {})
+                elif not self._busy() and not self.security_journal.exists() and time.time() >= self.data['next_check']:
                     try:
                         self._start(self._check, True)
                     except Exception as error:
@@ -298,8 +374,8 @@ class ControlHandler(socketserver.StreamRequestHandler):
     def handle(self):
         self.connection.settimeout(5)
         try:
-            line = self.rfile.readline(4097)
-            if len(line) > 4096 or not line.endswith(b'\n'):
+            line = self.rfile.readline(MAX_CONTROL_REQUEST + 1)
+            if len(line) > MAX_CONTROL_REQUEST or not line.endswith(b'\n'):
                 raise ValueError('invalid_request')
             request = json.loads(line)
             result = self.server.updater.dispatch(request)
@@ -345,6 +421,9 @@ def main():
                       auto_update=config.get('auto_update', False), on_updated=reload_after_update,
                       kind=kind)
     os.umask(0o077)
+    if kind == 'systemd' and updater.security_journal.exists():
+        # After a host or worker restart there is no confirmed browser transaction.
+        updater.security_change('revert', {})
     socket_path.parent.mkdir(mode=0o700, exist_ok=True)
     if socket_path.is_symlink():
         raise RuntimeError('Updater socket must not be a symlink.')

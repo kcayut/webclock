@@ -4,6 +4,22 @@
 
 新安裝需要管理員登入時，使用下方 managed 安裝指令；既有安裝依對應章節設定。
 
+<a id="security-settings"></a>
+## 安全設定
+
+Linux／systemd 安裝可在管理頁的「系統 → 安全設定」查看 HTTP 與 HTTPS 網址、憑證期限及配對裝置的 HTTPS 回報狀態。已有可信任的 HTTPS 管理入口時，可由該頁選擇「僅 HTTPS」、「僅 HTTP」或「HTTP 與 HTTPS」。HTTP 僅應開放給可信任的內網，請同時確認防火牆及反向代理的存取範圍。
+
+關閉 HTTPS 前，頁面會提示曾使用 HTTPS 或尚無連線紀錄的裝置。套用後，主機會驗證新入口，並保留兩分鐘供確認。驗證失敗或逾時會回復上一組設定。切成僅 HTTP 時，請在安裝目錄以 WebClock 服務帳號確認；從僅 HTTP 恢復雙開也由同一帳號操作：
+
+```bash
+./venv/bin/python -m scripts.security_settings confirm
+./venv/bin/python -m scripts.security_settings apply --mode dual --confirm-http
+```
+
+恢復雙開後，請在 HTTPS 管理頁確認，或再次在主機執行 `confirm`。切換模式保留 HTTPS 網址、憑證與裝置配對資料；HTTPS 恢復後，原裝置可用舊配對重新連線。首次從 HTTP 啟用區網 HTTPS 時，可在 `apply` 加上 `--local-https 192.168.1.20` 自動建立憑證。
+
+憑證區可沿用原憑證、建立區網憑證，或匯入 PEM 憑證及私鑰。瀏覽器若對區網憑證提出警告，請從主機以可信管道取得公開 CA，再依自己的信任政策安裝。更新憑證前若變更了 CA 或主機名稱，部分裝置需要重新建立信任。備份主機時請另外安全保存 `tls/` 與 `.env`。
+
 <a id="https"></a>
 ## managed 的 HTTPS／內網 HTTP 設定
 

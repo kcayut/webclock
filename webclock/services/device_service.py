@@ -36,6 +36,10 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _online(last_seen, now):
+    return bool(last_seen) and 0 <= (now - datetime.fromisoformat(last_seen)).total_seconds() < 120
+
+
 def _capabilities(value):
     if not isinstance(value, dict) or not value or set(value) - CAPABILITY_FIELDS:
         raise ValueError("capabilities must be a non-empty object with known fields")
@@ -96,9 +100,7 @@ class DeviceService:
         result["sync_status"] = _sync_status(device)
         if "alarm_sync" in device:
             result["alarm_sync"] = deepcopy(device["alarm_sync"])
-        last_seen = result.get("last_seen")
-        age = (datetime.now(timezone.utc) - datetime.fromisoformat(last_seen)).total_seconds() if last_seen else None
-        result["online"] = age is not None and 0 <= age < 120
+        result["online"] = _online(result.get("last_seen"), datetime.now(timezone.utc))
         return result
 
     def register(self, data, authorized_ids=None, *, used_shared_key=None):
@@ -132,7 +134,7 @@ class DeviceService:
             save_json(self.path, devices)
             return self._public(device)
 
-    def report(self, data, *, used_shared_key=None):
+    def report(self, data, *, used_shared_key=None, secure=None):
         fields = {"id", "acknowledged_commands", "device_type", "capabilities"} | REPORT_FIELDS
         if not isinstance(data, dict) or set(data) - fields:
             raise ValueError("Invalid device status fields")
@@ -149,6 +151,10 @@ class DeviceService:
         for command_id in acknowledgements:
             _identifier(command_id)
         report["last_seen"] = _now()
+        if secure is not None:
+            report["last_transport"] = "https" if secure else "http"
+        if secure:
+            report["last_https_seen"] = report["last_seen"]
         if used_shared_key is not None:
             report["used_shared_key"] = used_shared_key
         with storage_lock:
@@ -198,6 +204,15 @@ class DeviceService:
                     row["used_shared_key"] = used_shared_key
                 rows.append(row)
             return rows
+
+    def transport_summary(self, paired):
+        with storage_lock:
+            devices = self._load()
+        https = [device["last_https_seen"] for device in devices.values() if device.get("last_https_seen")]
+        observed = {device_id for device_id, device in devices.items() if device.get("last_transport")}
+        now = datetime.now(timezone.utc)
+        return {"https_online": sum(_online(seen, now) for seen in https),
+                "https_known": len(https), "unknown_devices": len((paired | devices.keys()) - observed)}
 
     def ids(self):
         with storage_lock:

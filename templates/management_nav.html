@@ -44,7 +44,7 @@
         {% for panel, path, key in [('calendar', url_for('admin', _anchor='calendar-title'), 'management_calendar'), ('alarms', url_for('server_api.management.management', _anchor='alarms'), 'management_alarms'), ('devices', url_for('server_api.management.management', _anchor='devices'), 'management_devices')] %}
         <a href="{{ path }}" data-management-link="{{ panel }}">{{ nav_icon(panel) }}<span data-i18n="{{ key }}">{{ m[key] }}</span></a>
         {% endfor %}
-        {% set system_current = request.endpoint in ('admin', 'updates.page', 'control_management.integrations', 'mode.page', 'diagnostics.page', 'voice.page') %}
+        {% set system_current = request.endpoint in ('admin', 'updates.page', 'security.page', 'control_management.integrations', 'mode.page', 'diagnostics.page', 'voice.page') %}
         <details class="management-nav-group"{% if system_current %} open{% endif %}>
             <summary>{{ nav_icon('system') }}<span data-i18n="management_system">{{ m.management_system }}</span><svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
             <div class="management-nav-children">
@@ -54,6 +54,9 @@
                 {% if mode_management_available or g.deployment_mode == 'self' %}<a href="{{ url_for('voice.page') }}" data-management-link="voice">{{ nav_icon('voice') }}<span data-i18n="management_voice">{{ m.management_voice }}</span></a>{% endif %}
                 <a href="{{ url_for('admin', _anchor='backup') }}" data-management-link="backup">{{ nav_icon('backup') }}<span data-i18n="management_backup">{{ m.management_backup }}</span></a>
                 <a href="{{ url_for('updates.page') }}" data-management-link="updates">{{ nav_icon('updates') }}<span data-i18n="management_updates">{{ m.management_updates }}</span></a>
+                {% if g.deployment_mode == 'self' or mode_management_available %}
+                <a href="{{ url_for('security.page') }}" data-management-link="security">{{ nav_icon('mode') }}<span data-i18n="management_security">{{ m.management_security }}</span></a>
+                {% endif %}
                 {% if g.deployment_mode == 'self' or mode_management_available %}
                 {% for view in ('logs', 'api') %}
                 <a href="{{ url_for('diagnostics.page', view=view) }}" data-management-link="diagnostic-{{ view }}">{{ nav_icon('diagnostic-' + view) }}<span data-i18n="diagnostic_{{ view }}">{{ m['diagnostic_' + view] }}</span></a>

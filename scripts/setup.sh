@@ -12,6 +12,7 @@ TLS_KEY=""
 TLS_HOST=""
 TLS_CA=""
 LOCAL_HTTPS=""
+DUAL_HTTPS=false
 PAIRING_HTTPS=""
 ORIGINAL_ARGS=("$@")
 while [ "$#" -gt 0 ]; do
@@ -23,14 +24,17 @@ while [ "$#" -gt 0 ]; do
         --auto-update)
             [ "$#" -ge 2 ] || { echo 'Missing on/off value' >&2; exit 1; }
             AUTO_UPDATE="$2"; shift ;;
-        --tls-cert|--tls-key|--tls-host|--tls-ca|--local-https|--pairing-https)
+        --tls-cert|--tls-key|--tls-host|--tls-ca|--local-https|--dual-https|--pairing-https)
             [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; exit 1; }
             case "$1" in
                 --tls-cert) TLS_CERT="$2" ;;
                 --tls-key) TLS_KEY="$2" ;;
                 --tls-host) TLS_HOST="$2" ;;
                 --tls-ca) TLS_CA="$2" ;;
-                --local-https) LOCAL_HTTPS="${2:?Missing LAN address}" ;;
+                --local-https|--dual-https)
+                    [ -z "$LOCAL_HTTPS" ] || { echo 'Choose one local HTTPS install option.' >&2; exit 1; }
+                    LOCAL_HTTPS="${2:?Missing LAN address}"
+                    if [ "$1" = --dual-https ]; then DUAL_HTTPS=true; fi ;;
                 --pairing-https) PAIRING_HTTPS="${2:?Missing LAN address}" ;;
             esac
             shift ;;
@@ -38,6 +42,7 @@ while [ "$#" -gt 0 ]; do
             echo "Usage: bash setup.sh [--docker [--build]] [--managed] [--tls-cert FILE --tls-key FILE --tls-host NAME [--tls-ca FILE]]"
             echo "Fresh install: Linux/systemd by default; Docker pulls the release image. --build is for development."
             echo "Local HTTPS: add --local-https LAN_ADDRESS to generate the server identity and pairing files."
+            echo "Full HTTP and HTTPS on Linux: add --dual-https LAN_ADDRESS."
             echo "Keep the HTTP page and add local HTTPS for pairing on Linux: --pairing-https LAN_ADDRESS"
             echo "Self mode is the default. Managed prefers HTTPS; without a certificate, two prompts let you explicitly choose HTTP for a trusted LAN."
             echo "Updates: --enable-updates opts Docker into a Linux host worker; --auto-update on|off explicitly sets automatic installation (default off)."
@@ -78,7 +83,8 @@ PY
 fi
 [ -n "$TLS_CERT" ] && [ -z "$TLS_KEY" ] && fail "Use --tls-cert and --tls-key together."
 [ -n "$TLS_KEY" ] && [ -z "$TLS_CERT" ] && fail "Use --tls-cert and --tls-key together."
-[ -z "$LOCAL_HTTPS" ] || [ -z "$TLS_CERT$TLS_KEY$TLS_HOST$TLS_CA" ] || fail "--local-https cannot be combined with external TLS settings."
+$DUAL_HTTPS && $DOCKER && fail "--dual-https requires a Linux/systemd installation."
+[ -z "$LOCAL_HTTPS" ] || [ -z "$TLS_CERT$TLS_KEY$TLS_HOST$TLS_CA" ] || fail "Local HTTPS cannot be combined with external TLS settings."
 if [ -n "$PAIRING_HTTPS" ]; then
     $DOCKER && fail "The bundled Docker setup does not publish a separate pairing port."
     [ -z "$LOCAL_HTTPS$TLS_CERT$TLS_KEY$TLS_HOST$TLS_CA" ] || fail "--pairing-https keeps the main listener on HTTP."
@@ -162,7 +168,9 @@ fi
 if [ -n "$LOCAL_HTTPS" ]; then
     LOCAL_CHECK=("${CHECK[@]}")
     if $DOCKER; then LOCAL_CHECK=(docker run --user "$(id -u):$(id -g)" "${CHECK[@]:2}"); fi
-    "${LOCAL_CHECK[@]}" local-https --kind "$KIND" --tls-host "$LOCAL_HTTPS"
+    LOCAL_MODE=()
+    if $DUAL_HTTPS; then LOCAL_MODE=(--dual); fi
+    "${LOCAL_CHECK[@]}" local-https --kind "$KIND" --tls-host "$LOCAL_HTTPS" ${LOCAL_MODE[@]+"${LOCAL_MODE[@]}"}
 fi
 if [ -n "$PAIRING_HTTPS" ]; then
     "${CHECK[@]}" pairing-https --tls-host "$PAIRING_HTTPS"

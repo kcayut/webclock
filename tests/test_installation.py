@@ -176,7 +176,7 @@ if [ "$*" = "${FAIL_DOCKER:-unused}" ]; then exit 1; fi
         for path, content in before.items():
             self.assertEqual(path.read_bytes(), content)
 
-    def test_bare_metal_defaults_and_existing_unit_guard(self):
+    def mock_bare_metal(self):
         self.command('uname', 'echo Linux\n')
         self.command('id', 'if [ "$1" = -u ]; then echo 0; else echo installer-test; fi\n')
         self.command('systemctl', '''printf 'systemctl %s\\n' "$*" >> "$INSTALL_LOG"
@@ -194,6 +194,9 @@ if [ "$1" = scripts/install_check.py ]; then shift; exec "$REAL_PYTHON" scripts/
 exec "$REAL_PYTHON" "$@"
 ''')
         shutil.copy2(python, venv / 'python')
+
+    def test_bare_metal_defaults_and_existing_unit_guard(self):
+        self.mock_bare_metal()
         result = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('5000', result.stdout)
@@ -217,6 +220,21 @@ exec "$REAL_PYTHON" "$@"
         self.assertIn('tls/pairing/pairing.html tls/pairing/pairing.json', log)
         self.assertIn('runuser -u installer-test -- test -r tls/pairing/pairing.html', log)
         self.assertIn(f'App pairing: open {self.project}/tls/pairing/pairing.html', result.stdout)
+
+    def test_bare_metal_full_dual_https_provisions_both_web_entries(self):
+        self.mock_bare_metal()
+        vendor = self.project / 'static/vendor'
+        vendor.mkdir(parents=True)
+        shutil.copy2(ROOT / 'static/vendor/qrcode.js', vendor / 'qrcode.js')
+        result = self.run_setup('--dual-https', '192.168.1.20')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Management: https://192.168.1.20:443/admin', result.stdout)
+        self.assertIn('LAN management: http://192.168.1.20:80/admin', result.stdout)
+        self.assertEqual(json.loads((self.project / 'tls/local/pairing.json').read_text())['url'],
+                         'https://192.168.1.20')
+        env = (self.project / '.env').read_text()
+        self.assertIn('WEBCLOCK_LAN_HTTP=1', env)
+        self.assertIn('WEBCLOCK_ALLOW_HTTP=0', env)
 
     def test_ha_package_is_complete_and_does_not_replace_or_include_private_state(self):
         destination = self.root / 'local-app'

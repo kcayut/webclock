@@ -1915,6 +1915,9 @@ register_mode(app, auth_service, lambda: ROOT, lambda: NOTES_FILE, content_direc
 from webclock.api.updates import register_updates
 register_updates(app, auth_service, template_context)
 
+from webclock.api.security import register_security
+register_security(app, auth_service, template_context, device_service, group_service)
+
 from webclock.api.control import register_control
 register_control(app, content_directory, auth_service, group_service, group_owner,
                  template_context, get_calendar_sources, lambda **query: get_calendar_events(**query), holiday_service,
@@ -2012,7 +2015,7 @@ class PairingRequestHandler(DiagnosticsRequestHandler):
 
 
 @contextmanager
-def pairing_listener(host, port, cert, key):
+def pairing_listener(host, port, cert, key, application=pairing_application):
     if port is None:
         yield
         return
@@ -2023,7 +2026,7 @@ def pairing_listener(host, port, cert, key):
         deadline = time.monotonic() + 30
         while not stop.is_set():
             try:
-                server = make_server(host, port, pairing_application, threaded=True, ssl_context=(cert, key),
+                server = make_server(host, port, application, threaded=True, ssl_context=(cert, key) if cert else None,
                                      request_handler=PairingRequestHandler)
             except SystemExit as error:
                 # Werkzeug exits on bind failures, including a LAN address that is still coming up at boot.
@@ -2037,13 +2040,14 @@ def pairing_listener(host, port, cert, key):
                 return
             with server:
                 # Perform the handshake in the request thread under its socket timeout.
-                server.socket.do_handshake_on_connect = False
+                if cert:
+                    server.socket.do_handshake_on_connect = False
                 server.timeout = .5
                 while not stop.is_set():
                     server.handle_request()
             return
 
-    worker = Thread(target=serve, daemon=True, name='webclock-pairing-https')
+    worker = Thread(target=serve, daemon=True, name='webclock-secondary-listener')
     worker.start()
     try:
         yield
@@ -2075,6 +2079,12 @@ def main():
             pairing_port = None
     else:
         pairing_port = None
-    with collect_api_history(), pairing_listener(pairing_host, pairing_port, pairing_cert, pairing_key):
+    management_port = os.getenv('WEBCLOCK_MANAGEMENT_HTTP_PORT')
+    if management_port:
+        management_port = int(management_port)
+        if not cert or not 1 <= management_port <= 65535 or management_port in (port, pairing_port):
+            raise ValueError('HTTP management requires a separate port and a primary HTTPS listener.')
+    with (collect_api_history(), pairing_listener(pairing_host, pairing_port, pairing_cert, pairing_key),
+          pairing_listener(host, management_port, None, None, application=app)):
         app.run(host=host, port=port, ssl_context=(cert, key) if cert else None, use_reloader=False,
                 request_handler=DiagnosticsRequestHandler)

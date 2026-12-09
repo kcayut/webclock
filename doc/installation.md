@@ -86,6 +86,7 @@ WEBCLOCK_HTTP_PORT=8080 bash /tmp/webclock-install.sh --docker
 | Linux 改用 8080 | `PORT=8080 bash /tmp/webclock-install.sh` |
 | Docker 改用 8080 | `WEBCLOCK_HTTP_PORT=8080 bash /tmp/webclock-install.sh --docker` |
 | 手機與桌鐘的區網 HTTPS | [`--local-https 192.168.1.20`](#local-https) |
+| HTTP 與 HTTPS 雙開（Linux／systemd） | [`--dual-https 192.168.1.20`](#dual-https) |
 | 保留 HTTP 管理頁與桌面配對工具 | [`--pairing-https 192.168.1.20`](operations/accounts-and-https.md#desktop-pairing-https) |
 | 管理員登入 | `--managed`；提供 HTTPS 憑證或互動確認內網 HTTP |
 | 自動更新／網頁更新 | [啟用更新服務](operations/update-operations.md#新安裝)（v1.2.0 起） |
@@ -113,6 +114,13 @@ WebClock 自動建立每台 Server 專用的 TLS 憑證。用電腦本機開啟�
 沒有 App 時可使用安裝目錄的 `firmware/setup/pair.py`。在接 USB 的電腦執行它，指定 `--local-profile` 與安裝主機的 `tls/local/pairing.json` 路徑，再選群組並在桌鐘確認。手機 App 與桌鐘會驗證該 Server 的身分。瀏覽器管理頁與 Chrome USB 仍依瀏覽器信任的憑證運作。[USB 工具的操作步驟](operations/accounts-and-https.md#local-https-usb)
 
 配對檔請從安裝主機的本機或已驗證的管理連線取得。備份或遷移主機時，請另外妥善保存整個 `tls/local/` 目錄，其中含有 Server 私鑰。主機改用其他位址或另建 TLS 身分時，需要重新建立信任。[既有安裝啟用區網 HTTPS](operations/accounts-and-https.md#enable-local-https)
+
+<a id="dual-https"></a>
+### 新安裝時雙開 HTTP 與 HTTPS
+
+在 Linux／systemd 的新安裝命令加上 `--dual-https 192.168.1.20`，並換成 Server 固定的區網 IP 或可解析的 `.local` 主機名稱。安裝器會建立本機憑證，開啟 HTTP 80 與 HTTPS 443，並印出兩個管理網址。手機及桌鐘使用同一組 `tls/local/pairing.html` 和 `tls/local/pairing.json`。
+
+雙開時 HTTP 僅供可信任的內網使用。以 `--managed` 安裝時，登入預設要求 HTTPS。安裝後可在[安全設定](operations/accounts-and-https.md#security-settings)切換模式。
 
 <a id="https"></a>
 ### managed：HTTPS 或內網 HTTP

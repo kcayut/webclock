@@ -40,12 +40,12 @@ def device_api(state_directory, holidays, device_directory=None, device_access=N
     def devices():
         return DeviceService(Path((device_directory or state_directory)()) / 'devices.json')
 
-    def legacy_report(data, write):
+    def legacy_report(data, write, **values):
         with storage_lock:
             device_id = data.get('id') if isinstance(data, dict) else None
             if device_access and isinstance(device_id, str) and device_id in device_access().device_ids():
                 raise AccessError('This ID is reserved for a paired device', 409, 'device_id_reserved')
-            return write(data, used_shared_key=g.legacy_device_used_shared_key)
+            return write(data, used_shared_key=g.legacy_device_used_shared_key, **values)
 
     @api.route('/config')
     def config():
@@ -75,6 +75,6 @@ def device_api(state_directory, holidays, device_directory=None, device_access=N
 
     @api.route('/status', methods=['POST'])
     def report():
-        return jsonify(legacy_report(request.get_json(), devices().report))
+        return jsonify(legacy_report(request.get_json(), devices().report, secure=request.is_secure))
 
     return api

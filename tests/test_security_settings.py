@@ -1,0 +1,234 @@
+"""Listener changes preserve credentials, require HTTPS authorization and roll back."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import tempfile
+import time
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from dotenv import dotenv_values
+from flask import Flask, g
+
+from scripts import install_check, local_tls, security_settings, update_clock
+from scripts.updater_service import Updater
+from webclock.api.security import register_security
+from webclock.csrf import register_csrf
+from webclock.services.device_service import DeviceService
+
+
+class SecuritySettingsTest(TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.project = Path(folder.name)
+        vendor = self.project / 'static/vendor'
+        vendor.mkdir(parents=True)
+        (vendor / 'qrcode.js').write_text('// test')
+        self.env = self.project / '.env'
+        self.journal = self.project / update_clock.SECURITY_ROLLBACK
+        self.ca = self.project / 'tls/local'
+        local_tls.create(self.project, '192.168.1.20', 443)
+        self.env.write_text(
+            'PORT=443\n  WEBCLOCK_TLS_CERT=tls/local/cert.pem\n'
+            '  WEBCLOCK_TLS_KEY=tls/local/key.pem\nWEBCLOCK_UPDATE_HOST=192.168.1.20\n'
+            'WEBCLOCK_UPDATE_CA=tls/local/ca.pem\nWEBCLOCK_ALLOW_HTTP=0\nDEVICE_API_TOKEN=example\n')
+
+    def payload(self, mode, **values):
+        return dict({'mode': mode, 'source': 'existing', 'http_port': 80, 'hostname': '',
+                     'confirm_http': True, 'confirm_identity': False, 'material': None,
+                     'revision': security_settings.status(self.project)['revision']}, **values)
+
+    def select(self, mode, **values):
+        changes = security_settings.plan(self.project, dotenv_values(self.env), self.payload(mode, **values))
+        install_check.save_tls_environment(self.project, changes)
+
+    def test_dual_http_https_preserve_identity_and_device_state(self):
+        state = self.project / 'webclock_state'
+        state.mkdir()
+        pairing = state / 'device-access.json'
+        pairing.write_bytes(b'paired-device-state')
+        before = {file.name: file.read_bytes() for file in self.ca.iterdir()}
+        url = security_settings.status(self.project)['https_url']
+        self.select('dual')
+        self.assertEqual(install_check.configuration(self.project)['management_http_port'], 80)
+        self.assertEqual(security_settings.status(self.project)['https_url'], url)
+        self.assertEqual(dotenv_values(self.env)['WEBCLOCK_ALLOW_HTTP'], '0')
+        self.select('http')
+        self.assertEqual(dotenv_values(self.env)['PORT'], '80')
+        self.assertEqual(dotenv_values(self.env)['WEBCLOCK_ALLOW_HTTP'], '1')
+        self.assertNotIn('WEBCLOCK_TLS_CERT', dotenv_values(self.env))
+        self.assertNotIn('WEBCLOCK_TLS_KEY', dotenv_values(self.env))
+        self.assertEqual(dotenv_values(self.env)['DEVICE_API_TOKEN'], 'example')
+        self.assertEqual(security_settings.status(self.project)['mode'], 'http')
+        self.assertIn('BEGIN CERTIFICATE', security_settings.public_ca(self.project))
+        self.select('dual')
+        self.assertEqual(dotenv_values(self.env)['WEBCLOCK_ALLOW_HTTP'], '0')
+        self.select('https')
+        self.assertEqual(security_settings.status(self.project)['https_url'], url)
+        self.assertEqual(dotenv_values(self.env)['WEBCLOCK_TLS_CERT'], 'tls/local/cert.pem')
+        self.assertEqual({file.name: file.read_bytes() for file in self.ca.iterdir()}, before)
+        self.assertEqual(pairing.read_bytes(), b'paired-device-state')
+
+    def test_pairing_port_promoted_without_changes_to_profile(self):
+        self.env.write_text('PORT=5000\nWEBCLOCK_PAIRING_PORT=8443\n'
+                            'WEBCLOCK_PAIRING_HOST=192.168.1.20\nWEBCLOCK_PAIRING_CERT=tls/local/cert.pem\n'
+                            'WEBCLOCK_PAIRING_KEY=tls/local/key.pem\nWEBCLOCK_PAIRING_CA=tls/local/ca.pem\n')
+        self.assertTrue(security_settings.status(self.project)['legacy_pairing'])
+        self.select('dual', http_port=5000)
+        current = dotenv_values(self.env)
+        self.assertEqual(current['PORT'], '8443')
+        self.assertEqual(current['WEBCLOCK_MANAGEMENT_HTTP_PORT'], '5000')
+        self.assertNotIn('WEBCLOCK_PAIRING_PORT', current)
+        self.assertEqual(security_settings.status(self.project)['https_url'], 'https://192.168.1.20:8443')
+
+    def test_cannot_promote_listener_updating_its_bind_address(self):
+        self.env.write_text('HOST=127.0.0.1\nPORT=5000\nWEBCLOCK_PAIRING_PORT=8443\n'
+                            'WEBCLOCK_PAIRING_HOST=192.168.1.20\nWEBCLOCK_PAIRING_CERT=tls/local/cert.pem\n'
+                            'WEBCLOCK_PAIRING_KEY=tls/local/key.pem\nWEBCLOCK_PAIRING_CA=tls/local/ca.pem\n')
+        with self.assertRaisesRegex(ValueError, 'listener_address_conflict'):
+            self.select('dual', http_port=5000)
+
+    def test_import_requires_confirmation_and_invalid_pem_leaves_no_key_files(self):
+        payload = self.payload('https', source='import', hostname='192.168.1.20',
+                               material={'certificate': 'junk', 'key': 'junk', 'ca': ''})
+        with self.assertRaisesRegex(ValueError, 'identity_confirmation_required'):
+            security_settings.plan(self.project, dotenv_values(self.env), payload)
+        payload['confirm_identity'] = True
+        with self.assertRaisesRegex(ValueError, 'invalid_tls'):
+            security_settings.plan(self.project, dotenv_values(self.env), payload)
+        self.assertEqual(list((self.project / 'tls').glob('security-*')), [])
+
+    def test_first_tls_identity_rejects_an_unavailable_local_address(self):
+        self.env.write_text('PORT=5000\n')
+        with patch.object(local_tls, 'validate_lan_binding', side_effect=OSError('address unavailable')):
+            with self.assertRaisesRegex(ValueError, 'invalid_local_address'):
+                self.select('dual', source='generate', hostname='192.168.1.20')
+        self.assertEqual(self.env.read_text(), 'PORT=5000\n')
+        self.assertEqual(list(self.ca.parent.glob('security-*')), [])
+
+    def test_failed_new_listener_restores_original_environment(self):
+        original = self.env.read_bytes()
+        with patch.object(security_settings, 'assert_service'), patch.object(security_settings, 'check_service_environment'), \
+             patch.object(update_clock, 'run') as run, \
+             patch.object(security_settings, 'verify', side_effect=[ValueError('port busy'), None]):
+            with self.assertRaisesRegex(ValueError, 'change_reverted'):
+                security_settings.apply(self.project, self.journal, self.payload('http'))
+        self.assertEqual(self.env.read_bytes(), original)
+        self.assertFalse(self.journal.exists())
+        self.assertEqual([call.args[0][1] for call in run.call_args_list], ['stop', 'start', 'stop', 'start'])
+
+    def test_confirmation_uses_candidate_revision_inside_lock(self):
+        original = self.env.read_bytes()
+        self.journal.write_bytes(original)
+        old = security_settings.status(self.project)['revision']
+        self.select('dual')
+        with patch.object(security_settings, 'assert_service'), patch.object(security_settings, 'verify') as verify:
+            with self.assertRaisesRegex(ValueError, 'configuration_changed'):
+                security_settings.worker(self.project, self.journal, 'confirm', {'revision': old})
+            verify.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, 'pending security settings'):
+                update_clock.update(self.project)
+            current = security_settings.status(self.project)['revision']
+            security_settings.worker(self.project, self.journal, 'confirm', {'revision': current})
+        self.assertFalse(self.journal.exists())
+
+    def test_worker_defers_release_checks_and_reverts_expired_change(self):
+        (self.project / 'VERSION').write_text('1.8.13')
+        worker = Updater(self.project, self.project / 'updater.json')
+        self.journal.write_bytes(self.env.read_bytes())
+        self.assertEqual(worker.dispatch({'action': 'check'})['error'], 'security_change_pending')
+        worker.security_deadline = time.monotonic() - 1
+        worker.security_result = 'awaiting_confirmation'
+        self.assertEqual(worker.dispatch({'action': 'security_confirm', 'revision': 'old'})['error'], 'confirmation_expired')
+        with patch.object(worker, 'start_security_change', side_effect=lambda *_: worker.stopped.set()) as schedule:
+            worker.scheduler()
+        schedule.assert_called_once_with('revert', {})
+
+
+class SecurityApiTest(TestCase):
+    def setUp(self):
+        app = Flask(__name__)
+        self.client = app.test_client()
+        self.mode = 'self'
+        self.user = 'admin'
+        self.auth = Mock()
+        self.auth.is_admin.side_effect = lambda owner: owner == 'admin'
+        self.auth.list_accounts.return_value = [{'owner_id': 'admin', 'username': 'tester'}]
+
+        @app.before_request
+        def scope():
+            g.deployment_mode = self.mode
+            g.owner_id = self.user
+
+        register_csrf(app)
+        devices = Mock()
+        devices.transport_summary.return_value = dict(https_online=1, https_known=2, unknown_devices=1)
+        access = Mock()
+        access.device_ids.return_value = {'online', 'offline', 'unobserved'}
+        register_security(app, lambda: self.auth, lambda: {}, lambda: devices, lambda **kwargs: access)
+        self.change = dict(mode='http', source='existing', hostname='', material=None, http_port=80,
+                           confirm_http=True, confirm_identity=False, revision='0' * 64,
+                           credential='test-only-configuration-key')
+        env = patch.dict('os.environ', WEBCLOCK_SELF_UPDATE_KEY_SHA256=sha256(self.change['credential'].encode()).hexdigest())
+        self.addCleanup(env.stop)
+        env.start()
+        host = patch('webclock.api.security.updater_request', return_value={'ok': True, 'status': {'mode': 'dual'}})
+        self.updater = host.start()
+        self.addCleanup(host.stop)
+
+    def post(self, action='apply', base='https://localhost', origin=None, data=None):
+        token = self.client.get('/api/csrf', base_url=base).json['csrf_token']
+        return self.client.post('/api/security/' + action, base_url=base, json=data or self.change,
+                                headers={'X-CSRF-Token': token, 'Origin': origin or base})
+
+    def test_http_and_cross_origin_cannot_apply(self):
+        self.assertEqual(self.post(base='http://localhost').status_code, 403)
+        self.assertEqual(self.post(origin='https://other.test').status_code, 403)
+        self.assertEqual(self.post(data=dict(self.change, credential='wrong')).status_code, 403)
+        self.updater.assert_not_called()
+
+    def test_secure_apply_strips_browser_key_before_forwarding(self):
+        self.assertEqual(self.post().status_code, 202)
+        self.updater.assert_called_once()
+        self.assertEqual(self.updater.call_args.args, ('security_apply',))
+        self.assertNotIn('credential', self.updater.call_args.kwargs)
+
+    def test_managed_requires_admin_reauthentication(self):
+        self.mode = 'managed'
+        self.user = 'member'
+        self.assertEqual(self.post().status_code, 403)
+        self.updater.assert_not_called()
+        self.user = 'admin'
+        self.assertEqual(self.post().status_code, 202)
+        self.auth.verify_admin.assert_called_once_with('tester', self.change['credential'], '127.0.0.1')
+
+    def test_status_counts_online_https_and_unknown_older_devices(self):
+        response = self.client.get('/api/security', base_url='http://localhost')
+        self.assertEqual((response.json['https_online'], response.json['https_known'],
+                          response.json['unknown_devices']), (1, 2, 1))
+        self.assertFalse(response.json['writable'])
+        self.assertEqual(self.client.get('/api/security/ca', base_url='http://localhost').status_code, 403)
+
+    def test_http_lan_rejects_public_and_forwarded_requests(self):
+        with patch.dict('os.environ', WEBCLOCK_LAN_HTTP='1'):
+            forwarded = self.client.get('/api/security', headers={'X-Forwarded-For': '192.168.1.30'})
+            public = self.client.get('/api/security', environ_overrides={'REMOTE_ADDR': '1.2.3.4'})
+        self.assertEqual((forwarded.status_code, public.status_code), (403, 403))
+        self.updater.assert_not_called()
+
+    def test_report_uses_server_observation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            service = DeviceService(Path(folder) / 'devices.json')
+            service.register({'id': 'clock1', 'name': 'Desk clock'})
+            service.report({'id': 'clock1'}, secure=True)
+            with self.assertRaisesRegex(ValueError, 'Invalid device status fields'):
+                service.report({'id': 'clock1', 'last_transport': 'https'})
+            service.report({'id': 'clock1'}, secure=False)
+            service.register({'id': 'clock2', 'name': 'Second clock'})
+            with patch('webclock.services.device_service._now', return_value='2020-01-01T00:00:00+00:00'):
+                service.report({'id': 'clock2'}, secure=True)
+            service.register({'id': 'clock3', 'name': 'Older clock'})
+            self.assertEqual(service.transport_summary({'clock1', 'clock2', 'clock3', 'unreported'}),
+                             dict(https_online=1, https_known=2, unknown_devices=2))
+            self.assertNotIn('last_transport', service.list()[0])

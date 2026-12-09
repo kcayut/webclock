@@ -2,6 +2,7 @@
 import fcntl
 import argparse
 import ast
+from contextlib import contextmanager
 from functools import partial
 from http.client import HTTPConnection
 from http.cookiejar import CookieJar
@@ -169,7 +170,10 @@ def service_url(project):
 def service_configuration(project):
     """Read only relevant settings, with the running service environment taking precedence."""
     keys = ('HOST', 'PORT', 'WEBCLOCK_STATE_DIR', 'NOTES_FILE', 'DEVICE_API_TOKEN',
-            'WEBCLOCK_TLS_CERT', 'WEBCLOCK_TLS_KEY', 'WEBCLOCK_UPDATE_HOST', 'WEBCLOCK_UPDATE_CA')
+            'WEBCLOCK_TLS_CERT', 'WEBCLOCK_TLS_KEY', 'WEBCLOCK_UPDATE_HOST', 'WEBCLOCK_UPDATE_CA',
+            'WEBCLOCK_MANAGEMENT_HTTP_PORT', 'WEBCLOCK_PAIRING_PORT', 'WEBCLOCK_PAIRING_HOST',
+            'WEBCLOCK_PAIRING_CERT', 'WEBCLOCK_PAIRING_KEY', 'WEBCLOCK_PAIRING_CA', 'WEBCLOCK_LAN_HTTP',
+            'WEBCLOCK_ALLOW_HTTP')
     pid = int(service_property('MainPID'))
     environment = dict(entry.split('=', 1) for entry in
                        (Path('/proc') / str(pid) / 'environ').read_bytes().decode().split('\0') if '=' in entry)
@@ -676,11 +680,23 @@ def verify_server(project, url, layout, expected_notes, configuration, tls_handl
             raise RuntimeError('Management/device API health check failed.')
 
 
-def update(project, channel=None, expected_version=None, progress=None, *, upstream=False):
-    project = project.resolve()
+@contextmanager
+def update_lock(project):
     fd = os.open(project / '.webclock-update.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+SECURITY_ROLLBACK = '.webclock-security-rollback.env'
+
+
+def update(project, channel=None, expected_version=None, progress=None, *, upstream=False):
+    project = project.resolve()
+    with update_lock(project):
+        pending = project / SECURITY_ROLLBACK
+        if pending.exists() or pending.is_symlink():
+            raise RuntimeError('Finish or restore the pending security settings before updating.')
         return perform_update(project, channel=channel, expected_version=expected_version,
                               progress=progress, upstream=upstream)
 

@@ -288,6 +288,30 @@ class InstallCheckTest(unittest.TestCase):
             install_check.print_urls(record)
         self.assertIn('https://clock.test:5000/admin', self.output.getvalue())
 
+    def test_dual_install_checks_both_advertised_urls(self):
+        config = {'host': '0.0.0.0', 'port': 443, 'management_http_port': 80,
+                  'WEBCLOCK_TLS_CERT': 'cert.pem', 'WEBCLOCK_UPDATE_HOST': 'clock.local'}
+        record = {'kind': 'systemd', 'mode': 'managed', 'config': config}
+        with patch.object(install_check, 'check_public_health', return_value={'version': '1.1.0'}) as health:
+            install_check.wait_ready(self.root, record, verify_advertised_host=True)
+        self.assertEqual([call.args[0] for call in health.call_args_list],
+                         ['https://clock.local:443', 'http://clock.local:80'])
+
+    def test_dual_install_checks_address_before_creating_tls_identity(self):
+        original = (self.root / '.env').read_bytes()
+        with patch.object(install_check.socket, 'socket') as factory:
+            factory.return_value.__enter__.return_value.bind.side_effect = OSError('address unavailable')
+            with self.assertRaisesRegex(ValueError, 'Cannot serve 192.168.1.20'):
+                install_check.configure_local_https(self.root, False, '192.168.1.20', dual=True)
+        for address in ('127.0.0.1', '0.0.0.0'):
+            with self.subTest(address=address), patch.object(socket, 'getaddrinfo', return_value=[
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (address, 0)),
+            ]):
+                with self.assertRaisesRegex(ValueError, 'Cannot serve clock.local'):
+                    install_check.configure_local_https(self.root, False, 'clock.local', dual=True)
+        self.assertEqual((self.root / '.env').read_bytes(), original)
+        self.assertFalse((self.root / 'tls').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

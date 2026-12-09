@@ -4,8 +4,10 @@ import base64
 from datetime import datetime, timedelta, timezone
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
+import socket
 import tempfile
 
 from cryptography import x509
@@ -25,6 +27,31 @@ def lan_host(value):
     if not any(address in ipaddress.ip_network(network) for network in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')):
         raise ValueError('Local HTTPS requires a private LAN address.')
     return value, x509.IPAddress(address)
+
+
+def validate_lan_binding(host, listener):
+    family = socket.AF_INET6 if ':' in listener else socket.AF_INET
+    flags = socket.AI_V4MAPPED if family == socket.AF_INET6 else 0
+    address = socket.getaddrinfo(host, 0, family, socket.SOCK_STREAM, flags=flags)[0][4]
+    ip = ipaddress.ip_address(address[0])
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback or ip.is_unspecified or ip.is_multicast:
+        raise OSError('The advertised address is not reachable from the LAN.')
+    with socket.socket(family) as probe:
+        probe.bind(address)
+        if listener not in ('0.0.0.0', '::'):
+            addresses = socket.getaddrinfo(listener, 0, family, socket.SOCK_STREAM)
+            if address[0] not in {entry[4][0] for entry in addresses}:
+                raise OSError('The service listens on a different address.')
+
+
+def sync_directory(directory):
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def create(project, hostname, port, directory='local'):
@@ -94,7 +121,12 @@ def create(project, hostname, port, directory='local'):
         write_qr_page(project, staging / 'pairing.html', profile)
         for path in staging.iterdir():
             path.chmod(0o600)
+            with path.open('rb') as stream:
+                os.fsync(stream.fileno())
+        sync_directory(staging)
         staging.rename(target)
+        sync_directory(tls)
+        sync_directory(project)
 
 
 def pairing_profile(url, root):
