@@ -9,6 +9,14 @@
     const dialog = get('dialog');
     const mode = get('mode');
     const source = get('source');
+    const activityFilter = get('activity-filter');
+    const hostCommand = 'venv/bin/python -m scripts.security_settings ';
+    const activityTypes = {
+        connection_apply: 'connection', connection_confirm: 'connection', connection_revert: 'connection',
+        certificate_import: 'connection', certificate_generate: 'connection',
+        invite_create: 'pairing', invite_close: 'pairing', device_join: 'pairing', device_unpair: 'pairing',
+        device_revoke: 'access', client_revoke: 'access'
+    };
     let state;
     let action = 'apply';
     let reconnecting = false;
@@ -93,7 +101,7 @@
                 .replace('{known}', next.https_known).replace('{unknown}', next.unknown_devices) : '—';
     }
 
-    function renderLists(next) {
+    function renderInvites(next) {
         const invites = next.invites || [];
         get('invite-status').textContent = next.invites ? (invites.length ? '' : text.no_invites) : text.invites_failed;
         get('invite-rows').replaceChildren(...invites.map((invite) => {
@@ -107,9 +115,15 @@
             item.append(button);
             return item;
         }));
+    }
+
+    function renderActivity(next) {
         const events = next.activity || [];
-        get('activity-status').textContent = next.activity ? (events.length ? '' : text.no_activity) : text.activity_failed;
-        get('activity-rows').replaceChildren(...events.map((event) => {
+        const category = activityFilter.value;
+        const matching = category === 'all' ? events : events.filter((event) => activityTypes[event.action] === category);
+        get('activity-status').textContent = !next.activity ? text.activity_failed : !events.length ? text.no_activity :
+            matching.length ? '' : text.activity_filter_empty;
+        get('activity-rows').replaceChildren(...matching.map((event) => {
             const target = event.target && (['http', 'https', 'dual'].includes(event.target) ?
                 text[event.target] : event.target);
             const actor = event.actor === 'admin' && next.administrator ? next.administrator : text['actor_' + event.actor];
@@ -120,6 +134,51 @@
             item.append(result);
             return item;
         }));
+    }
+
+    function renderHost(next, pending) {
+        const host = get('host');
+        host.hidden = !next.available || next.result === 'changing' || (next.writable && !next.recovery_required);
+        if (host.hidden) return;
+
+        const httpsEntry = !next.secure && next.https_enabled && !next.legacy_pairing && next.https_url;
+        let title = text.host_https_title;
+        let hint = text.host_https_hint;
+        let command = '';
+        let href = '';
+        let canRevert = false;
+        if (next.recovery_required) {
+            title = text.host_recovery_title;
+            hint = text.recovery;
+            command = hostCommand + 'revert';
+        } else if (httpsEntry) {
+            title = pending ? text.host_https_confirm_title : text.host_https_title;
+            hint = pending ? text.host_https_confirm : text.host_https_hint;
+            href = httpsEntry + '/security';
+        } else if (pending) {
+            title = text.host_confirm_title;
+            hint = text.host_confirm;
+            command = hostCommand + 'confirm';
+            canRevert = true;
+        } else if (next.secure && next.self_mode) {
+            title = text.self_key_title;
+            hint = text.self_key_missing;
+        } else if (!next.https_enabled || next.legacy_pairing) {
+            title = text.host_enable_title;
+            hint = next.certificate ? text.host_enable_saved : text.host_enable_new;
+            command = hostCommand + 'apply --mode dual --confirm-http' +
+                (next.certificate ? '' : ' --local-https LAN_IP');
+        } else {
+            hint = text.host_https_missing;
+        }
+        get('host-title').textContent = title;
+        get('host-hint').textContent = hint;
+        get('host-action').hidden = !href;
+        if (href) get('host-link').href = href;
+        else get('host-link').removeAttribute('href');
+        get('host-command').textContent = command;
+        get('host-command').hidden = !command;
+        get('host-revert').hidden = !canRevert;
     }
 
     function render(next) {
@@ -150,18 +209,13 @@
         });
         get('ca').hidden = !next.has_ca || !next.secure;
         renderOverview(next);
-        renderLists(next);
+        renderInvites(next);
+        renderActivity(next);
         source.querySelector('[value=generate]').disabled = !!cert;
         source.querySelector('[value=existing]').disabled = !cert;
         fields();
 
-        get('host').hidden = !next.available || (next.writable && !next.recovery_required);
-        get('host-hint').textContent = next.recovery_required ? text.recovery : pending ? text.host_confirm :
-            next.secure && next.self_mode ? text.self_key_missing : text.host_only;
-        get('host-command').textContent = pending ? 'venv/bin/python -m scripts.security_settings confirm' :
-            next.recovery_required ? '' : 'venv/bin/python -m scripts.security_settings apply --mode dual --confirm-http' +
-                (cert ? '' : ' --local-https LAN_IP');
-        get('revert-command').hidden = !pending && !next.recovery_required;
+        renderHost(next, pending);
         get('status').textContent = !next.available ?
             (next.reason === 'unsupported' ? text.unsupported : text.unavailable) : changing ? text.testing :
                 pending ? text.pending.replace('{seconds}', next.remaining) :
@@ -257,6 +311,7 @@
         if (!get('fields').disabled && state.revision === revision) review('apply');
     });
     mode.addEventListener('change', fields);
+    activityFilter.addEventListener('change', () => { if (state) renderActivity(state); });
     get('refresh').addEventListener('click', refresh);
     source.addEventListener('change', fields);
     get('confirm').addEventListener('click', () => review('confirm'));

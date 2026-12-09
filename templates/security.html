@@ -12,6 +12,7 @@
         .security-details dd { margin: 0; }
         #security-warning { padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
         #security-host code { display: block; margin-top: 8px; overflow-wrap: anywhere; }
+        #security-activity-filter { max-width: 18rem; }
         .security-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 16px; }
         .security-overview dt, .security-rows small { color: var(--muted); }
         .security-overview dd { margin: 3px 0 0; font-weight: 600; }
@@ -35,90 +36,112 @@
                 <div><h1 data-i18n="management_security">{{ labels.title }}</h1></div>
                 <button id="security-refresh" type="button">{{ labels.refresh }}</button>
             </div>
-            <section class="panel" aria-labelledby="security-overview-title">
-                <h2 id="security-overview-title">{{ labels.overview }}</h2>
-                <dl class="security-overview">
-                    <div><dt>{{ labels.browser_connection }}</dt><dd id="security-browser-connection">—</dd></div>
-                    <div><dt>{{ labels.http_access }}</dt><dd id="security-http-access">—</dd></div>
-                    <div><dt>{{ labels.certificate_validity }}</dt><dd id="security-cert-validity">—</dd></div>
-                    <div><dt>{{ labels.devices_online }}</dt><dd id="security-devices-online">—</dd></div>
-                </dl>
-                <div class="actions">
-                    <a href="#security-invitations">{{ labels.invitations }}</a>
-                    <a href="#security-activity">{{ labels.activity }}</a>
-                </div>
-            </section>
+            <div class="management-tabs" data-tab-group="security" role="tablist" aria-label="{{ labels.title }}">
+                <button type="button" id="security-tab-overview" role="tab" aria-controls="security-panel-overview"
+                        aria-selected="true" tabindex="0" data-tab-group="security" data-management-tab="overview">{{ labels.overview }}</button>
+                <button type="button" id="security-tab-invitations" role="tab" aria-controls="security-invitations"
+                        aria-selected="false" tabindex="-1" data-tab-group="security" data-management-tab="invitations">{{ labels.invitations }}</button>
+                <button type="button" id="security-tab-activity" role="tab" aria-controls="security-activity"
+                        aria-selected="false" tabindex="-1" data-tab-group="security" data-management-tab="activity">{{ labels.activity }}</button>
+            </div>
             <p id="security-status" role="status" aria-live="polite"></p>
-            <section id="security-host" class="panel" hidden>
-                <p id="security-host-hint"></p>
-                <code id="security-host-command"></code>
-                <code id="security-revert-command">venv/bin/python -m scripts.security_settings revert</code>
-            </section>
-            <section class="panel" aria-labelledby="security-connection-title">
-                <h2 id="security-connection-title">{{ labels.connection }}</h2>
-                <dl class="security-details">
-                    <dt>{{ labels.current }}</dt><dd id="security-current">—</dd>
-                    <dt>{{ labels.http_entry }}</dt><dd><a id="security-http-url"></a></dd>
-                    <dt>{{ labels.https_entry }}</dt><dd><a id="security-https-url"></a></dd>
-                </dl>
-                <p id="security-legacy" hidden>{{ labels.legacy_pairing }}</p>
-                <form id="security-form">
-                    <fieldset id="security-fields" disabled>
-                        <div class="field">
-                            <label for="security-mode">{{ labels.connection }}</label>
-                            <select id="security-mode">
-                                {% for mode in ('http', 'https', 'dual') %}<option value="{{ mode }}">{{ labels[mode] }}</option>{% endfor %}
-                            </select>
-                        </div>
-                        <div class="field">
-                            <label for="security-http-port">{{ labels.http_port }}</label>
-                            <input id="security-http-port" type="number" min="1" max="65535" required>
-                        </div>
-                        <div id="security-tls-fields">
+            <div id="security-panel-overview" class="management-tab-panel is-current" role="tabpanel"
+                 aria-labelledby="security-tab-overview" data-tab-group="security" data-management-tab-panel="overview">
+                <section class="panel" aria-labelledby="security-overview-title">
+                    <h2 id="security-overview-title">{{ labels.overview }}</h2>
+                    <dl class="security-overview">
+                        <div><dt>{{ labels.browser_connection }}</dt><dd id="security-browser-connection">—</dd></div>
+                        <div><dt>{{ labels.http_access }}</dt><dd id="security-http-access">—</dd></div>
+                        <div><dt>{{ labels.certificate_validity }}</dt><dd id="security-cert-validity">—</dd></div>
+                        <div><dt>{{ labels.devices_online }}</dt><dd id="security-devices-online">—</dd></div>
+                    </dl>
+                </section>
+                <section id="security-host" class="panel" aria-labelledby="security-host-title" hidden>
+                    <h2 id="security-host-title"></h2>
+                    <p id="security-host-hint"></p>
+                    <p id="security-host-action" hidden><a id="security-host-link" class="button">{{ labels.open_https }}</a></p>
+                    <code id="security-host-command" hidden></code>
+                    <div id="security-host-revert" hidden>
+                        <p class="help">{{ labels.host_revert_option }}</p>
+                        <code>venv/bin/python -m scripts.security_settings revert</code>
+                    </div>
+                </section>
+                <section class="panel" aria-labelledby="security-connection-title">
+                    <h2 id="security-connection-title">{{ labels.connection }}</h2>
+                    <dl class="security-details">
+                        <dt>{{ labels.current }}</dt><dd id="security-current">—</dd>
+                        <dt>{{ labels.http_entry }}</dt><dd><a id="security-http-url"></a></dd>
+                        <dt>{{ labels.https_entry }}</dt><dd><a id="security-https-url"></a></dd>
+                    </dl>
+                    <p id="security-legacy" hidden>{{ labels.legacy_pairing }}</p>
+                    <form id="security-form">
+                        <fieldset id="security-fields" disabled>
                             <div class="field">
-                                <label for="security-source">{{ labels.source }}</label>
-                                <select id="security-source">
-                                    <option value="existing">{{ labels.existing }}</option>
-                                    <option value="generate">{{ labels.generate }}</option>
-                                    <option value="import">{{ labels.import_pem }}</option>
+                                <label for="security-mode">{{ labels.connection }}</label>
+                                <select id="security-mode">
+                                    {% for mode in ('http', 'https', 'dual') %}<option value="{{ mode }}">{{ labels[mode] }}</option>{% endfor %}
                                 </select>
                             </div>
-                            <div class="field" id="security-hostname-field" hidden>
-                                <label for="security-hostname">{{ labels.hostname }}</label>
-                                <input id="security-hostname" type="text" maxlength="253" autocapitalize="none" spellcheck="false">
+                            <div class="field">
+                                <label for="security-http-port">{{ labels.http_port }}</label>
+                                <input id="security-http-port" type="number" min="1" max="65535" required>
                             </div>
-                            <div id="security-files" hidden>
-                                <div class="field"><label for="security-cert-file">{{ labels.cert_file }}</label><input id="security-cert-file" type="file" accept=".pem,.crt,.cer"></div>
-                                <div class="field"><label for="security-key-file">{{ labels.key_file }}</label><input id="security-key-file" type="file" accept=".pem,.key"></div>
-                                <div class="field"><label for="security-ca-file">{{ labels.ca_file }}</label><input id="security-ca-file" type="file" accept=".pem,.crt,.cer"></div>
+                            <div id="security-tls-fields">
+                                <div class="field">
+                                    <label for="security-source">{{ labels.source }}</label>
+                                    <select id="security-source">
+                                        <option value="existing">{{ labels.existing }}</option>
+                                        <option value="generate">{{ labels.generate }}</option>
+                                        <option value="import">{{ labels.import_pem }}</option>
+                                    </select>
+                                </div>
+                                <div class="field" id="security-hostname-field" hidden>
+                                    <label for="security-hostname">{{ labels.hostname }}</label>
+                                    <input id="security-hostname" type="text" maxlength="253" autocapitalize="none" spellcheck="false">
+                                </div>
+                                <div id="security-files" hidden>
+                                    <div class="field"><label for="security-cert-file">{{ labels.cert_file }}</label><input id="security-cert-file" type="file" accept=".pem,.crt,.cer"></div>
+                                    <div class="field"><label for="security-key-file">{{ labels.key_file }}</label><input id="security-key-file" type="file" accept=".pem,.key"></div>
+                                    <div class="field"><label for="security-ca-file">{{ labels.ca_file }}</label><input id="security-ca-file" type="file" accept=".pem,.crt,.cer"></div>
+                                </div>
                             </div>
-                        </div>
-                        <button type="submit" class="primary">{{ labels.review }}</button>
-                    </fieldset>
-                </form>
-                <div id="security-pending-actions" class="actions" hidden>
-                    <button id="security-confirm" type="button" class="primary">{{ labels.confirm }}</button>
-                    <button id="security-revert" type="button">{{ labels.revert }}</button>
-                </div>
-            </section>
-            <section class="panel" aria-labelledby="security-certificate-title">
-                <h2 id="security-certificate-title">{{ labels.certificate }}</h2>
-                <p id="security-cert-empty">{{ labels.no_certificate }}</p>
-                <dl id="security-cert-details" class="security-details" hidden>
-                    <dt>{{ labels.subject }}</dt><dd id="security-subject"></dd>
-                    <dt>{{ labels.issuer }}</dt><dd id="security-issuer"></dd>
-                    <dt>{{ labels.expiry }}</dt><dd id="security-expires"></dd>
-                    <dt>{{ labels.fingerprint }}</dt><dd><code id="security-fingerprint"></code></dd>
-                </dl>
-                <a class="button" id="security-ca" href="{{ url_for('security.ca') }}" hidden>{{ labels.download }}</a>
-            </section>
-            <section class="panel" id="security-invitations" aria-labelledby="security-invitations-title">
+                            <button type="submit" class="primary">{{ labels.review }}</button>
+                        </fieldset>
+                    </form>
+                    <div id="security-pending-actions" class="actions" hidden>
+                        <button id="security-confirm" type="button" class="primary">{{ labels.confirm }}</button>
+                        <button id="security-revert" type="button">{{ labels.revert }}</button>
+                    </div>
+                </section>
+                <section class="panel" aria-labelledby="security-certificate-title">
+                    <h2 id="security-certificate-title">{{ labels.certificate }}</h2>
+                    <p id="security-cert-empty">{{ labels.no_certificate }}</p>
+                    <dl id="security-cert-details" class="security-details" hidden>
+                        <dt>{{ labels.subject }}</dt><dd id="security-subject"></dd>
+                        <dt>{{ labels.issuer }}</dt><dd id="security-issuer"></dd>
+                        <dt>{{ labels.expiry }}</dt><dd id="security-expires"></dd>
+                        <dt>{{ labels.fingerprint }}</dt><dd><code id="security-fingerprint"></code></dd>
+                    </dl>
+                    <a class="button" id="security-ca" href="{{ url_for('security.ca') }}" hidden>{{ labels.download }}</a>
+                </section>
+            </div>
+            <section class="panel management-tab-panel" id="security-invitations" role="tabpanel" aria-labelledby="security-tab-invitations"
+                     data-tab-group="security" data-management-tab-panel="invitations" hidden>
                 <h2 id="security-invitations-title">{{ labels.invitations }}</h2>
                 <p id="security-invite-status" role="status">{{ labels.loading }}</p>
                 <ul class="security-rows" id="security-invite-rows"></ul>
             </section>
-            <section class="panel" id="security-activity" aria-labelledby="security-activity-title">
+            <section class="panel management-tab-panel" id="security-activity" role="tabpanel" aria-labelledby="security-tab-activity"
+                     data-tab-group="security" data-management-tab-panel="activity" hidden>
                 <h2 id="security-activity-title">{{ labels.activity }}</h2>
+                <div class="field">
+                    <label for="security-activity-filter">{{ labels.activity_filter }}</label>
+                    <select id="security-activity-filter">
+                        {% for category in ('all', 'connection', 'pairing', 'access') %}
+                        <option value="{{ category }}">{{ labels['activity_filter_' ~ category] }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
                 <p id="security-activity-status" role="status">{{ labels.loading }}</p>
                 <ul class="security-rows" id="security-activity-rows"></ul>
             </section>

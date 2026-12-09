@@ -160,6 +160,11 @@
             });
         }
         if (hash === 'calendar-list') activateTab('calendar', 'list');
+        if (initial === 'security') {
+            var securityTab = hash === 'security-invitations' ? 'invitations' :
+                hash === 'security-activity' ? 'activity' : 'overview';
+            activateTab('security', securityTab);
+        }
         var selected = aliases[hash] || hash || initial;
         var found = false;
         for (var i = 0; i < panels.length; i++) {
