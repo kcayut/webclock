@@ -1916,7 +1916,7 @@ from webclock.api.updates import register_updates
 register_updates(app, auth_service, template_context)
 
 from webclock.api.security import register_security
-register_security(app, auth_service, template_context, device_service, group_service)
+register_security(app, auth_service, template_context, device_service, group_service, lambda: NOTES_FILE)
 
 from webclock.api.control import register_control
 register_control(app, content_directory, auth_service, group_service, group_owner,

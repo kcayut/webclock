@@ -2,18 +2,23 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+from subprocess import TimeoutExpired
 import tempfile
 import time
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from dotenv import dotenv_values
-from flask import Flask, g
+from flask import Flask, g, jsonify
 
 from scripts import install_check, local_tls, security_settings, update_clock
 from scripts.updater_service import Updater
+from webclock.api.groups import groups_api
 from webclock.api.security import register_security
 from webclock.csrf import register_csrf
+from webclock.services import security_activity
+from webclock.services.auth_service import AuthService
+from webclock.services.device_access_service import DeviceAccessService
 from webclock.services.device_service import DeviceService
 
 
@@ -145,6 +150,75 @@ class SecuritySettingsTest(TestCase):
             worker.scheduler()
         schedule.assert_called_once_with('revert', {})
 
+    def test_worker_reports_interrupted_operations_without_retrying_the_change(self):
+        (self.project / 'VERSION').write_text('1.8.13')
+        worker = Updater(self.project, self.project / 'updater.json')
+        with patch.object(worker, 'security_command', side_effect=[TimeoutExpired('worker', 145), {}]) as command:
+            worker.security_change('apply', {'mode': 'dual', 'activity_scope': 'self:owner'})
+        self.assertEqual(worker.security_result, 'security_change_failed')
+        self.assertEqual(command.call_args.args, ('apply', {'mode': 'dual', 'activity_scope': 'self:owner',
+                                                            '_interrupted': True}))
+        self.assertEqual(command.call_count, 2)
+
+    def test_interrupted_confirmation_retains_scope_after_the_journal_is_removed(self):
+        (self.project / 'VERSION').write_text('1.8.13')
+        self.journal.write_bytes(update_clock.SECURITY_SCOPE_HEADER + b'managed:initiator\n' + self.env.read_bytes())
+        worker = Updater(self.project, self.project / 'updater.json')
+
+        def run(action, payload):
+            if not payload.get('_interrupted'):
+                self.journal.unlink()
+                raise TimeoutExpired('worker', 145)
+            return security_settings.worker(self.project, self.journal, action, payload)
+
+        with patch.object(worker, 'security_command', side_effect=run):
+            worker.security_change('confirm', {'revision': 'test'})
+        directory = self.project / 'webclock_state'
+        path = security_activity.database_path(directory, directory / 'manual_notes.json')
+        event, = security_activity.recent(path, 'managed:initiator')
+        self.assertEqual((event['action'], event['result']), ('connection_confirm', 'interrupted'))
+
+    def test_host_records_automatic_restore_and_failed_changes_without_private_payload(self):
+        directory = self.project / 'webclock_state'
+        scope = f'self:{AuthService(directory / "auth.json").owner_id()}'
+        self.journal.write_bytes(update_clock.SECURITY_SCOPE_HEADER + scope.encode() + b'\n' + self.env.read_bytes())
+        with patch.object(security_settings, 'change', side_effect=[None, ValueError('cert key data')]):
+            security_settings.worker(self.project, self.journal, 'revert', {})
+            with self.assertRaises(ValueError):
+                security_settings.worker(self.project, self.journal, 'apply',
+                                         {'mode': 'dual', 'source': 'import', 'material': {'key': 'secret'}})
+        path = security_activity.database_path(directory, directory / 'manual_notes.json')
+        first, second = security_activity.recent(path, scope)
+        self.assertEqual((first['action'], first['result'], first['target']), ('certificate_import', 'failed', 'dual'))
+        self.assertEqual((second['actor'], second['result']), ('automatic', 'reverted'))
+        self.assertNotIn('secret', json.dumps(first))
+        self.assertNotIn('cert key data', json.dumps(first))
+
+    def test_journal_restores_original_env_and_keeps_transaction_scope(self):
+        directory = self.project / 'webclock_state'
+        path = security_activity.database_path(directory, directory / 'manual_notes.json')
+        original = self.env.read_bytes()
+        scope = 'managed:initiator'
+        with patch.object(security_settings, 'assert_service'), patch.object(security_settings, 'verify'), \
+                patch.object(security_settings, 'check_service_environment'), patch.object(update_clock, 'run'):
+            security_settings.worker(self.project, self.journal, 'apply', self.payload('http', activity_scope=scope))
+            security_settings.worker(self.project, self.journal, 'revert', {})
+        self.assertEqual(self.env.read_bytes(), original)
+        self.assertEqual([record['result'] for record in security_activity.recent(path, scope)], ['reverted', 'pending'])
+        self.assertEqual(security_activity.recent(path, 'managed:someone-else'), [])
+
+    def test_activity_avoids_notes_and_caps_each_owner_independently(self):
+        notes = self.project / 'security-activity.sqlite3-journal'
+        notes.write_text('reminders')
+        path = security_activity.database_path(self.project, notes)
+        self.assertEqual(path.name, 'security-events.sqlite3')
+        with patch.object(security_activity, 'RETAIN_LIMIT', 2):
+            for owner, target in [('one', 'old'), ('two', 'retained'), ('one', 'new'), ('one', 'newest')]:
+                security_activity.record(path, 'managed:' + owner, 'admin', 'invite_close', 'succeeded', target)
+        self.assertEqual([row['target'] for row in security_activity.recent(path, 'managed:one')], ['newest', 'new'])
+        self.assertEqual([row['target'] for row in security_activity.recent(path, 'managed:two')], ['retained'])
+        self.assertEqual(notes.read_text(), 'reminders')
+
 
 class SecurityApiTest(TestCase):
     def setUp(self):
@@ -162,11 +236,24 @@ class SecurityApiTest(TestCase):
             g.owner_id = self.user
 
         register_csrf(app)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
         devices = Mock()
+        devices.path = self.directory / 'devices.json'
         devices.transport_summary.return_value = dict(https_online=1, https_known=2, unknown_devices=1)
-        access = Mock()
-        access.device_ids.return_value = {'online', 'offline', 'unobserved'}
-        register_security(app, lambda: self.auth, lambda: {}, lambda: devices, lambda **kwargs: access)
+        self.clock = 1000
+        self.access = DeviceAccessService(self.directory / 'device-access.json', 's' * 43,
+                                          lambda value: value, lambda: {}, lambda: {},
+                                          clock=lambda: self.clock)
+        app.register_blueprint(groups_api(lambda: self.access, lambda: g.owner_id))
+        self.devices = devices
+        register_security(app, lambda: self.auth, lambda: {}, lambda: self.devices, lambda **kwargs: self.access,
+                          lambda: self.directory / 'manual_notes.json')
+
+        @app.post('/api/v2/device/token/join')
+        def join():
+            return jsonify(identity={'device_id': 'paired-clock', 'owner_id': 'invitation-owner'}), 201
         self.change = dict(mode='http', source='existing', hostname='', material=None, http_port=80,
                            confirm_http=True, confirm_identity=False, revision='0' * 64,
                            credential='test-only-configuration-key')
@@ -229,6 +316,68 @@ class SecurityApiTest(TestCase):
             with patch('webclock.services.device_service._now', return_value='2020-01-01T00:00:00+00:00'):
                 service.report({'id': 'clock2'}, secure=True)
             service.register({'id': 'clock3', 'name': 'Older clock'})
-            self.assertEqual(service.transport_summary({'clock1', 'clock2', 'clock3', 'unreported'}),
+            self.assertEqual(service.transport_summary({'clock1', 'clock2', 'clock3', 'unreported'}, exclude=None),
                              dict(https_online=1, https_known=2, unknown_devices=2))
+            self.assertEqual(service.transport_summary({'clock1'}, exclude={'clock2'}),
+                             dict(https_online=1, https_known=1, unknown_devices=1))
             self.assertNotIn('last_transport', service.list()[0])
+
+    def test_invites_are_owner_scoped_cancel_with_revision_and_record_safe_activity(self):
+        base = 'https://localhost'
+        group = self.access.create_group('admin', {'name': 'Living room'})
+        other = self.access.create_group('other', {'name': 'Other room'})
+        self.access.create_invite('other', other['id'])
+        code = self.access.create_invite('admin', group['id'])['code']
+        security = self.client.get('/api/security', base_url=base).json
+        invite, = security['invites']
+        self.assertEqual((invite['group_name'], invite['remaining']), ('Living room', 5))
+        self.assertNotIn(code, json.dumps(security))
+        self.assertNotIn('code_digest', json.dumps(security))
+        self.access.create_invite('admin', group['id'])
+        csrf = self.client.get('/api/csrf', base_url=base).json['csrf_token']
+
+        def cancel(revision):
+            return self.client.delete(invite['cancel_url'], base_url=base,
+                                      headers={'X-CSRF-Token': csrf, 'If-Match': f'"{revision}"'})
+
+        self.assertEqual(cancel(invite['revision']).status_code, 412)
+        updated, = self.client.get('/api/security', base_url=base).json['invites']
+        self.assertEqual(cancel(updated['revision']).status_code, 200)
+        final = self.client.get('/api/security', base_url=base)
+        self.assertEqual(final.headers['Cache-Control'], 'no-store')
+        self.assertEqual(final.json['invites'], [])
+        self.assertEqual([(row['action'], row['result'], row['target_name']) for row in final.json['activity']],
+                         [('invite_close', 'succeeded', 'Living room'), ('invite_close', 'failed', 'Living room')])
+        self.user = 'other'
+        scoped = self.client.get('/api/security', base_url=base).json
+        self.assertEqual([row['group_name'] for row in scoped['invites']], ['Other room'])
+        self.assertEqual(scoped['activity'], [])
+        self.clock += 601
+        self.assertEqual(self.client.get('/api/security', base_url=base).json['invites'], [])
+
+    def test_overview_does_not_depend_on_the_host_worker(self):
+        self.updater.return_value = {'ok': False, 'error': 'unsupported', 'status': {}}
+        response = self.client.get('/api/security')
+        self.assertFalse(response.json['available'])
+        self.assertEqual(response.json['https_online'], 1)
+        self.assertEqual(response.json['invites'], [])
+        self.assertEqual(response.json['activity'], [])
+
+    def test_malformed_device_observations_do_not_hide_recovery_controls(self):
+        self.devices = DeviceService(self.directory / 'devices.json')
+        self.devices.path.write_text('{"clock":null}')
+        response = self.client.get('/api/security', base_url='https://localhost')
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json['https_online'])
+        self.assertTrue(response.json['writable'])
+
+    def test_pairing_activity_uses_the_owner_from_the_confirmed_invitation(self):
+        base = 'https://localhost'
+        csrf = self.client.get('/api/csrf', base_url=base).json['csrf_token']
+        response = self.client.post('/api/v2/device/token/join', base_url=base, json={},
+                                    headers={'X-CSRF-Token': csrf})
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(self.client.get('/api/security', base_url=base).json['activity'], [])
+        self.user = 'invitation-owner'
+        event, = self.client.get('/api/security', base_url=base).json['activity']
+        self.assertEqual((event['action'], event['target']), ('device_join', 'paired-clock'))

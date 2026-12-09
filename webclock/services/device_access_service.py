@@ -735,6 +735,20 @@ class DeviceAccessService:
             row = state['invites'].get(group_id)
             return self._invite_metadata(state, row) if row else None
 
+    def list_active_invites(self, owner_id):
+        self._owner(owner_id)
+        with storage_lock:
+            state = self._load()
+            active = []
+            for group_id, row in state['invites'].items():
+                if row['owner_id'] != owner_id:
+                    continue
+                invite = self._invite_metadata(state, row)
+                if invite['status'] == 'active':
+                    active.append(dict(invite, group_name=state['groups'][group_id]['name'],
+                                       revision=revision(invite)))
+            return sorted(active, key=lambda row: (row['expires_at'], row['group_id']))
+
     def close_invite(self, owner_id, group_id):
         with storage_lock:
             state = self._load()
@@ -916,6 +930,7 @@ class DeviceAccessService:
             state = self._load()
             row = self._leave_device(state, token, owner_id)
             self._remove_device(state, row['id'])
+            return row['id']
 
     def _owned_device(self, state, owner_id, device_id):
         self._owner(owner_id)
@@ -1025,7 +1040,9 @@ class DeviceAccessService:
                 return
             if acknowledge_only:
                 raise AccessError('A previously unpaired device credential is required', 401, 'device_authentication_required')
-            self._record_unpair(state, self._leave_device(state, token, owner_id), 'device')
+            row = self._leave_device(state, token, owner_id)
+            self._record_unpair(state, row, 'device')
+            return row['id']
 
     def list_unpaired(self, owner_id):
         with storage_lock:
@@ -1051,10 +1068,11 @@ class DeviceAccessService:
                 row['record'] = None
             save_json(self.unpaired_path, history)
 
-    def device_ids(self):
+    def device_ids(self, owner_id=None):
         """Internal snapshot for pruning observations; includes every owner."""
         with storage_lock:
-            return set(self._load()['devices'])
+            return {key for key, row in self._load()['devices'].items()
+                    if owner_id is None or row['owner_id'] == owner_id}
 
     def list_devices(self, owner_id, include_legacy=False):
         with storage_lock:

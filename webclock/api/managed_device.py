@@ -182,14 +182,14 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
     @api.route('/token/leave', methods=['POST'])
     def token_leave():
         body(())
-        access_provider().leave(g.device_token, owner())
+        g.security_target = access_provider().leave(g.device_token, owner())
         return jsonify(status='left')
 
     @api.route('/token/unpair', methods=['POST'])
     def token_unpair():
         body(())
         with storage_lock:
-            access_provider().unpair_token(g.device_token, owner())
+            g.security_target = access_provider().unpair_token(g.device_token, owner())
         return jsonify(status='unpaired')
 
     @api.route('/unpair/ack', methods=['POST'])
@@ -230,7 +230,7 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
     @api.route('/leave', methods=['POST'])
     def leave():
         body(())
-        access_provider().leave(g.device_token, owner())
+        g.security_target = access_provider().leave(g.device_token, owner())
         response = jsonify(status='left')
         response.delete_cookie(DEVICE_COOKIE, path=cookie_path(),
                               secure=request.is_secure, httponly=True, samesite='Lax')

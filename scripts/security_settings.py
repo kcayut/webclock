@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from dotenv import dotenv_values
 
 from scripts import install_check, local_tls, update_clock, update_settings
+from webclock.services import security_activity
 from webclock.services.auth_service import AuthService
 
 
@@ -257,7 +258,7 @@ def restore(project, journal):
     values = dotenv_values(project / '.env')
     old = dotenv_values(journal)
     update_clock.run(['systemctl', 'stop', 'webclock'])
-    write_private(project / '.env', journal.read_bytes())
+    write_private(project / '.env', update_clock.security_journal_snapshot(journal)[1])
     update_clock.run(['systemctl', 'start', 'webclock'])
     verify(project)
     restored = {str((project / value).resolve()) for key, value in old.items()
@@ -285,7 +286,9 @@ def apply(project, journal, payload):
         changes = plan(project, values, payload)
         if snapshot(project) != original:
             raise ValueError('configuration_changed')
-        write_private(journal, original)
+        scope = payload.get('activity_scope')
+        header = update_clock.SECURITY_SCOPE_HEADER + scope.encode('ascii') + b'\n' if scope else b''
+        write_private(journal, header + original)
         try:
             update_clock.run(['systemctl', 'stop', 'webclock'])
             install_check.save_tls_environment(project, changes)
@@ -300,14 +303,10 @@ def apply(project, journal, payload):
             raise ValueError('change_reverted') from error
 
 
-def worker(project, journal, action, payload):
-    if action == 'status':
-        return status(project)
-    if action == 'ca':
-        return {'ca': public_ca(project)}
+def change(project, journal, action, payload):
     if action == 'apply':
         apply(project, journal, payload)
-        return {}
+        return
     with update_clock.update_lock(project):
         if not journal.is_file() or journal.is_symlink():
             raise ValueError('no_pending_change')
@@ -319,6 +318,48 @@ def worker(project, journal, action, payload):
             clear_journal(journal)
         else:
             restore(project, journal)
+
+
+def worker(project, journal, action, payload):
+    if action == 'status':
+        return status(project)
+    if action == 'ca':
+        return {'ca': public_ca(project)}
+    audit_path = audit_scope = None
+    try:
+        values = dotenv_values(project / '.env')
+        directory = project / (values.get('WEBCLOCK_STATE_DIR') or 'webclock_state')
+        notes = project / (values.get('NOTES_FILE') or str(directory / 'manual_notes.json'))
+        audit_path = security_activity.database_path(directory, notes)
+        audit_scope = payload.get('activity_scope')
+        if not audit_scope and action != 'apply' and journal.is_file():
+            audit_scope = update_clock.security_journal_snapshot(journal)[0]
+        if not audit_scope:
+            auth = AuthService(directory / 'auth.json')
+            audit_scope = f'{auth.mode()}:{auth.owner_id()}'
+    except (OSError, ValueError, RuntimeError):
+        pass
+    if action == 'apply':
+        if audit_scope and (not isinstance(audit_scope, str) or not security_activity.SCOPE.fullmatch(audit_scope)):
+            raise ValueError('invalid_request')
+        if audit_scope:
+            payload = dict(payload, activity_scope=audit_scope)
+    event, result = {'apply': ('connection_apply', 'pending'), 'confirm': ('connection_confirm', 'succeeded'),
+                     'revert': ('connection_revert', 'reverted')}[action]
+    if action == 'apply':
+        event = {'import': 'certificate_import', 'generate': 'certificate_generate'}.get(payload.get('source'), event)
+    target = payload.get('mode') if payload.get('mode') in MODES else None
+    actor = 'automatic' if action == 'revert' and 'revision' not in payload else 'host'
+    if payload.get('_interrupted') is True:
+        security_activity.record(audit_path, audit_scope, actor, event, 'interrupted', target)
+        return {}
+    try:
+        change(project, journal, action, payload)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        security_activity.record(audit_path, audit_scope, actor, event,
+                                 'reverted' if str(error) == 'change_reverted' else 'failed', target)
+        raise
+    security_activity.record(audit_path, audit_scope, actor, event, result, target)
     return {}
 
 

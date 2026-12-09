@@ -199,20 +199,35 @@ class Updater:
     def security_command(self, action, payload):
         command = [str(self.project / 'venv/bin/python3'), '-m', 'scripts.security_settings',
                    action, '--worker', str(self.project), str(self.security_journal)]
+        timeout = 2 if action in ('status', 'ca') or payload.get('_interrupted') else 145
         result = subprocess.run(command, cwd=self.project, input=json.dumps(payload), text=True,
-                                capture_output=True, timeout=2 if action in ('status', 'ca') else 145)
+                                capture_output=True, timeout=timeout)
         response = json.loads(result.stdout)
         if result.returncode != 0:
             raise ValueError(response.get('error', 'security_change_failed'))
         return response
 
     def security_change(self, action, payload):
+        audit_scope = payload.get('activity_scope')
+        if action != 'apply' and self.security_journal.is_file():
+            try:
+                audit_scope, _ = update_clock.security_journal_snapshot(self.security_journal)
+            except OSError:
+                pass
         try:
             self.security_command(action, payload)
             with self.lock:
                 self.security_result = {'apply': 'awaiting_confirmation', 'confirm': 'saved', 'revert': 'reverted'}[action]
                 self.security_deadline = time.monotonic() + SECURITY_CONFIRM_SECONDS if action == 'apply' else None
         except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if isinstance(error, (OSError, json.JSONDecodeError, subprocess.SubprocessError)):
+                try:
+                    interrupted = dict(payload, _interrupted=True)
+                    if audit_scope:
+                        interrupted['activity_scope'] = audit_scope
+                    self.security_command(action, interrupted)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    print('WebClock could not record an interrupted security operation.', flush=True)
             with self.lock:
                 self.security_result = str(error) if type(error) is ValueError and str(error).isidentifier() else 'security_change_failed'
                 self.security_deadline = time.monotonic() + 5 if self.security_journal.exists() and self.security_rollbacks < 3 else None
@@ -231,8 +246,11 @@ class Updater:
         allowed = {'status': set(), 'ca': set(), 'confirm': {'revision'}, 'revert': {'revision'},
                    'apply': {'mode', 'revision', 'http_port', 'hostname', 'source', 'material',
                              'confirm_http', 'confirm_identity'}}
-        if self.kind != 'systemd' or action not in allowed or set(request) != allowed[action] | {'action'}:
+        fields = set(request) - ({'activity_scope'} if action == 'apply' else set())
+        if self.kind != 'systemd' or action not in allowed or fields != allowed[action] | {'action'}:
             return {'ok': False, 'error': 'unsupported', 'status': {}}
+        if 'activity_scope' in request and not isinstance(request['activity_scope'], str):
+            return {'ok': False, 'error': 'invalid_request', 'status': {}}
         with self.lock:
             if action in ('ca', 'status'):
                 try:
@@ -257,7 +275,7 @@ class Updater:
                 current = self.security_command('status', {})
                 if request['revision'] != current['revision']:
                     return {'ok': False, 'error': 'configuration_changed', 'status': {}}
-            self.start_security_change(action, {key: request[key] for key in allowed[action]})
+            self.start_security_change(action, {key: value for key, value in request.items() if key != 'action'})
             return {'ok': True, 'status': {'result': 'changing'}}
 
     def _discover(self):

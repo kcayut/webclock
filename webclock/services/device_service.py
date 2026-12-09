@@ -205,13 +205,18 @@ class DeviceService:
                 rows.append(row)
             return rows
 
-    def transport_summary(self, paired):
+    def transport_summary(self, paired, *, exclude):
         with storage_lock:
             devices = self._load()
-        https = [device["last_https_seen"] for device in devices.values() if device.get("last_https_seen")]
-        observed = {device_id for device_id, device in devices.items() if device.get("last_transport")}
-        now = datetime.now(timezone.utc)
-        return {"https_online": sum(_online(seen, now) for seen in https),
+        devices = {key: row for key, row in devices.items() if key in paired or (exclude is not None and key not in exclude)}
+        try:
+            https = [device["last_https_seen"] for device in devices.values() if device.get("last_https_seen")]
+            observed = {device_id for device_id, device in devices.items() if device.get("last_transport")}
+            now = datetime.now(timezone.utc)
+            online = sum(_online(seen, now) for seen in https)
+        except (AttributeError, TypeError) as error:
+            raise ValueError("Invalid device transport observations") from error
+        return {"https_online": online,
                 "https_known": len(https), "unknown_devices": len((paired | devices.keys()) - observed)}
 
     def ids(self):

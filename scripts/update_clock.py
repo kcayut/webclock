@@ -689,6 +689,15 @@ def update_lock(project):
 
 
 SECURITY_ROLLBACK = '.webclock-security-rollback.env'
+SECURITY_SCOPE_HEADER = b'# WebClock security operation scope '
+
+
+def security_journal_snapshot(journal):
+    raw = journal.read_bytes()
+    header, _, original = raw.partition(b'\n')
+    if header.startswith(SECURITY_SCOPE_HEADER):
+        return header[len(SECURITY_SCOPE_HEADER):].decode('ascii', errors='replace'), original
+    return None, raw
 
 
 def update(project, channel=None, expected_version=None, progress=None, *, upstream=False):

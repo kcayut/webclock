@@ -13,6 +13,10 @@
     let action = 'apply';
     let reconnecting = false;
     let timer;
+    let requestNumber = 0;
+    const dateFormat = new Intl.DateTimeFormat(document.documentElement.lang, {
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+    });
 
     function link(node, href, management = true) {
         node.textContent = href || '—';
@@ -31,6 +35,91 @@
         get('hostname').required = !get('hostname-field').hidden;
         get('files').hidden = !usesTls || source.value !== 'import';
         get('cert-file').required = get('key-file').required = !get('files').hidden;
+    }
+
+    function formatDate(value) {
+        const stamp = Date.parse(value);
+        return Number.isFinite(stamp) ? dateFormat.format(stamp) : '—';
+    }
+
+    function row(title, details) {
+        const item = document.createElement('li');
+        const main = document.createElement('div');
+        const heading = document.createElement('strong');
+        const caption = document.createElement('small');
+        heading.textContent = title;
+        caption.textContent = details;
+        main.append(heading, caption);
+        item.append(main);
+        return item;
+    }
+
+    async function cancelInvite(invite, button) {
+        if (!window.confirm(text.close_invite_confirm.replace('{name}', () => invite.group_name))) return;
+        button.disabled = true;
+        let result = text.close_invite_failed;
+        try {
+            const response = await fetch(invite.cancel_url, {
+                method: 'DELETE', credentials: 'same-origin', cache: 'no-store',
+                headers: {'If-Match': '"' + invite.revision + '"',
+                          'X-CSRF-Token': document.getElementById('csrf-token').content}
+            });
+            if (response.ok) result = text.invite_closed;
+            else if (response.status === 412) result = text.invite_changed;
+        } catch (_) {
+            // Reload to show the authoritative state if the response was lost.
+        }
+        if (await refresh()) get('invite-status').textContent = result;
+        button.disabled = false;
+    }
+
+    function renderOverview(next) {
+        const tls = window.location.protocol === 'https:';
+        get('browser-connection').textContent = tls ? 'HTTPS' : text.browser_http;
+        const httpAccess = next.http_login ? text.http_login_allowed : next.self_mode ? text.http_self : text.http_login_required;
+        get('http-access').textContent = next.available && !next.http_enabled ? text.http_off :
+            !next.available && tls ? '—' : [httpAccess, next.lan_http && text.lan_only].filter(Boolean).join(' · ');
+        const deadline = Date.parse(next.certificate && next.certificate.expires);
+        const remaining = deadline - next.server_time;
+        const validity = get('cert-validity');
+        validity.textContent = Number.isFinite(remaining) ?
+            (remaining <= 0 ? text.certificate_expired :
+                (remaining <= 30 * 86400000 ? text.certificate_due : text.certificate_remaining)
+                    .replace('{days}', Math.ceil(remaining / 86400000))) :
+            (next.certificate ? text.unreadable : next.available ? text.no_certificate : '—');
+        validity.classList.toggle('security-attention', remaining <= 30 * 86400000);
+        get('devices-online').textContent = Number.isInteger(next.https_online) ?
+            text.device_summary.replace('{online}', next.https_online)
+                .replace('{known}', next.https_known).replace('{unknown}', next.unknown_devices) : '—';
+    }
+
+    function renderLists(next) {
+        const invites = next.invites || [];
+        get('invite-status').textContent = next.invites ? (invites.length ? '' : text.no_invites) : text.invites_failed;
+        get('invite-rows').replaceChildren(...invites.map((invite) => {
+            const item = row(invite.group_name, text.invite_details.replace('{expires}', formatDate(invite.expires_at))
+                .replace('{remaining}', invite.remaining));
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = text.close_invite;
+            button.setAttribute('aria-label', text.close_invite_named.replace('{name}', () => invite.group_name));
+            button.addEventListener('click', () => cancelInvite(invite, button));
+            item.append(button);
+            return item;
+        }));
+        const events = next.activity || [];
+        get('activity-status').textContent = next.activity ? (events.length ? '' : text.no_activity) : text.activity_failed;
+        get('activity-rows').replaceChildren(...events.map((event) => {
+            const target = event.target && (['http', 'https', 'dual'].includes(event.target) ?
+                text[event.target] : event.target);
+            const actor = event.actor === 'admin' && next.administrator ? next.administrator : text['actor_' + event.actor];
+            const item = row(text['event_' + event.action] || text.activity,
+                [formatDate(event.stamp), actor, event.target_name || target].filter(Boolean).join(' · '));
+            const result = document.createElement('span');
+            result.textContent = text['result_' + event.result] || '—';
+            item.append(result);
+            return item;
+        }));
     }
 
     function render(next) {
@@ -60,6 +149,8 @@
             get(name).textContent = cert && cert[name] || '';
         });
         get('ca').hidden = !next.has_ca || !next.secure;
+        renderOverview(next);
+        renderLists(next);
         source.querySelector('[value=generate]').disabled = !!cert;
         source.querySelector('[value=existing]').disabled = !cert;
         fields();
@@ -80,15 +171,30 @@
 
     async function refresh() {
         clearTimeout(timer);
+        const sequence = ++requestNumber;
         try {
             const response = await fetch(api, {cache: 'no-store'});
             if (!response.ok) throw Error();
-            render(await response.json());
+            const next = await response.json();
+            if (sequence !== requestNumber) return false;
+            render(next);
+            const firstInvite = next.invites && next.invites[0];
+            if (reconnecting) timer = setTimeout(refresh, 2000);
+            else if (firstInvite) {
+                timer = setTimeout(refresh, Math.max(1000, Date.parse(firstInvite.expires_at) - next.server_time + 200));
+            }
+            return true;
         } catch (_) {
+            if (sequence !== requestNumber) return false;
             get('status').textContent = reconnecting ? text.reconnect : text.unavailable;
+            if (!state) {
+                get('invite-status').textContent = text.invites_failed;
+                get('activity-status').textContent = text.activity_failed;
+            }
             get('fields').disabled = true;
+            if (reconnecting) timer = setTimeout(refresh, 2000);
+            return false;
         }
-        if (reconnecting) timer = setTimeout(refresh, 2000);
     }
 
     function review(operation) {
@@ -151,6 +257,7 @@
         if (!get('fields').disabled && state.revision === revision) review('apply');
     });
     mode.addEventListener('change', fields);
+    get('refresh').addEventListener('click', refresh);
     source.addEventListener('change', fields);
     get('confirm').addEventListener('click', () => review('confirm'));
     get('revert').addEventListener('click', () => review('revert'));
@@ -179,6 +286,7 @@
                 if (data.mode !== 'http' && state.https_url) link(get('https-url'), state.https_url);
             }
             get('status').textContent = text.testing;
+            clearTimeout(timer);
             timer = setTimeout(refresh, 1000);
         } catch (error) {
             fail(error);
