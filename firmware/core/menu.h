@@ -38,14 +38,14 @@ struct DisplayPrefs {
 struct Menu {
   enum Item {
     Time, Alarm, Usb, Display, AlarmDuration, PhonePair, UnpairServer, StatusBar, Connection, PageVisibility,
-    LanguageSelection, Count
+    LanguageSelection, VoiceSettings, Count
   };
   enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
   // Page values are also the bit positions in the saved visibility mask.
-  enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings, VoiceDebug, PageCount };
+  enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings, PageCount };
   static_assert(PageCount <= 16);
   static constexpr uint16_t all_pages = (1u << PageCount) - 1;
-  static constexpr std::array page_order{Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, VoiceDebug, Settings};
+  static constexpr std::array page_order{Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings};
   static_assert(page_order.size() == PageCount && page_order.back() == Settings);
   static constexpr int configurable_pages = page_order.size() - 1;
   static constexpr Page configurable_page(int row) { return page_order[row]; }
@@ -60,7 +60,7 @@ struct Menu {
   bool server_paired = false;
   bool (*tool_key)(Key) = nullptr;
   Screen preferences_parent = List;
-  static constexpr Item rlcd_items[] = {StatusBar, PageVisibility, LanguageSelection, Connection};
+  static constexpr Item rlcd_items[] = {StatusBar, PageVisibility, VoiceSettings, LanguageSelection, Connection};
   static constexpr Option rlcd_options[] = {TimeFormat, DateFormat};
 
   bool active() const { return screen != Home; }

@@ -151,7 +151,6 @@ inline const char *title(Menu::Page page, Language lang) {
     case Menu::Stopwatch: return localized(lang, "Stopwatch", "碼表", "ストップウォッチ");
     case Menu::Timer: return localized(lang, "Timer", "倒數計時", "タイマー");
     case Menu::Pomodoro: return localized(lang, "Pomodoro", "番茄鐘", "ポモドーロ");
-    case Menu::VoiceDebug: return localized(lang, "Voice debug", "語音測試", "音声テスト");
     default: return localized(lang, "Device settings", "裝置設定", "端末設定");
   }
 }
@@ -178,7 +177,8 @@ inline ServerClock server_clock;
 struct Tools {
   enum Screen {
     Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview,
-    StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos
+    StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
+    VoiceSettings, VoiceServer, VoiceHistory, VoiceWake
   };
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
@@ -190,7 +190,10 @@ struct Tools {
   Menu::Page page = Menu::World;
   Menu::Page visibility_page = Menu::Clock;
   uint8_t row = 0, field = 0, selected_city = 0;
+  uint8_t pairing_guide_page = 0;
   size_t memo_page = 0;
+  uint32_t selected_wake = 0;
+  bool wake_replay_failed = false;
   int duration_draft = 0;
   Menu::Page alert_page = Menu::Clock;
   uint32_t alert_started = 0;
@@ -256,9 +259,48 @@ struct Tools {
     }
   }
 
+  bool voice_diagnostics() const { return screen == VoiceHistory || screen == VoiceWake; }
+  bool voice_screen() const { return screen == VoiceSettings || screen == VoiceServer || voice_diagnostics(); }
+
+  bool voice_key(Menu::Key key, uint32_t wake, bool has_next) {
+    switch (screen) {
+      case VoiceSettings:
+        if (key == Menu::Back) screen = Closed;
+        else if (key == Menu::Select) row ^= 1;
+        else {
+          screen = row ? VoiceHistory : VoiceServer;
+          row = 0;
+        }
+        break;
+      case VoiceServer:
+        if (key == Menu::Back) screen = VoiceSettings;
+        break;
+      case VoiceHistory:
+        if (key == Menu::Back) {
+          row = 1;
+          screen = VoiceSettings;
+        } else if (key == Menu::Select) {
+          row = has_next ? row + 1 : 0;
+        } else if (wake) {
+          selected_wake = wake;
+          wake_replay_failed = false;
+          screen = VoiceWake;
+        }
+        break;
+      case VoiceWake:
+        if (key == Menu::Confirm) return true;
+        if (key == Menu::Back) screen = VoiceHistory;
+        break;
+      default: break;
+    }
+    return false;
+  }
+
   bool link_screen() const {
     return screen == Connection || screen == Wifi || screen == Pairing || screen == GetServer;
   }
+  static constexpr uint8_t pairing_guide_steps(bool usb) { return usb ? 3 : 2; }
+  void next_pairing_guide(bool usb) { pairing_guide_page = (pairing_guide_page + 1) % (pairing_guide_steps(usb) + 1); }
   LinkAction link_key(Menu::Key key, bool paired = false) {
     if (key == Menu::Back) {
       if (screen == Connection) screen = Closed;

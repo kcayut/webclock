@@ -50,8 +50,7 @@ esphome:
       then:
         - lambda: |-
             deskclock::menu.pages_enabled = true;
-            deskclock::menu.restore_visible_pages(id(visible_pages) |
-                (id(show_voice_debug) ? 1u << deskclock::Menu::VoiceDebug : 0));
+            deskclock::menu.restore_visible_pages(id(visible_pages));
             deskphone::portal.enable_captive();
             id(service_clock).set_desk_time_handler([](int64_t sample_ms, uint32_t received_at) {
               if (!id(wifi_enabled) || !id(desk_wifi).is_connected()) return;
@@ -83,14 +82,16 @@ esphome:
               if (id(ringing) || id(service_clock).is_ringing())
                 return deskclock::ring_cancel.open ? Context::StopPrompt : Context::Ringing;
               if (portal.active()) {
+                if (portal.stage == deskphone::Portal::Waiting && !portal.setting_wifi()) return Context::PairingGuide;
                 if (portal.stage == deskphone::Portal::WifiConnecting) return Context::BackOnly;
                 if (portal.stage == deskphone::Portal::WifiResult) return Context::ConfirmBack;
-                if (portal.stage == deskphone::Portal::Review) return Context::ConfirmBack;
+                if (portal.stage == deskphone::Portal::Review || portal.stage == deskphone::Portal::UnpairConfirm ||
+                    portal.stage == deskphone::Portal::UnpairLocalConfirm) return Context::ConfirmBack;
                 if (portal.stage == deskphone::Portal::Result)
                   return portal.result == deskphone::PhonePairState::Saved ? Context::Unavailable : Context::ConfirmBack;
                 return portal.stage == deskphone::Portal::Connecting ? Context::Unavailable : Context::BackOnly;
               }
-              if (deskusb::active()) return Context::BackOnly;
+              if (deskusb::active()) return Context::PairingGuide;
               if (deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed)
                 return id(desk_ring_override).applies(id(daily_alarm)) ? Context::ConfirmBack : Context::Adjust;
               if (deskclock::manual.field != deskclock::ManualClock::Idle) return Context::Adjust;
@@ -102,7 +103,13 @@ esphome:
                   if (!menu.active()) return menu.visible_page_count() == 1 ? Context::SinglePage : Context::Page;
                   return menu.screen == Menu::Preferences ? Context::Menu : Context::Settings;
                 case Tools::GetServer:
-                case Tools::ServerTime: return Context::BackOnly;
+                case Tools::ServerTime:
+                case Tools::VoiceServer: return Context::BackOnly;
+                case Tools::VoiceWake: {
+                  const auto entry = rlcd_voice::capture.find_wake(rlcd_tools::tools.selected_wake);
+                  return (entry.bytes && !entry.collecting) || rlcd_voice::speech.replaying() ?
+                      Context::ConfirmBack : Context::BackOnly;
+                }
                 case Tools::AlarmPreview: return Context::ConfirmBack;
                 case Tools::PickCity:
                 case Tools::EditDuration: return Context::Adjust;
@@ -117,6 +124,7 @@ esphome:
               if (tools.screen == Tools::Closed && key == Menu::Confirm && menu.active() && !menu.preferences()) {
                 if (menu.item == Menu::StatusBar) tools.screen = Tools::StatusBar;
                 else if (menu.item == Menu::Connection) tools.screen = Tools::Connection;
+                else if (menu.item == Menu::VoiceSettings) tools.screen = Tools::VoiceSettings;
                 else if (menu.item == Menu::PageVisibility) tools.screen = Tools::PageList;
                 else if (menu.item == Menu::LanguageSelection) tools.screen = Tools::LanguageSettings;
                 else if (menu.item == Menu::Time && id(wifi_enabled) &&
@@ -126,6 +134,28 @@ esphome:
                   tools.row = tools.screen == Tools::LanguageSettings ? static_cast<uint8_t>(id(ui_language)) : 0;
                   return true;
                 }
+              }
+              if (tools.voice_screen()) {
+                using namespace rlcd_voice;
+                const bool was_replaying = speech.replaying();
+                if (was_replaying && (key == Menu::Back || key == Menu::Confirm)) {
+                  speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
+                  id(mix_audio).execute();
+                }
+                const bool replay = tools.voice_key(key, capture.wake_entry(tools.row).id,
+                                                    capture.wake_entry(tools.row + 1).id != 0);
+                if (replay && !was_replaying && !speech.active() && !id(rlcd_alarm_i2s).is_failed()) {
+                  const auto current = capture.view(esp_timer_get_time() / 1000);
+                  if (current.listening || current.state == Capture::Queued) return true;
+                  auto pcm = capture.replay(tools.selected_wake);
+                  tools.wake_replay_failed = !pcm.data;
+                  if (pcm.data) {
+                    const auto now = millis();
+                    rlcd_audio::alarm.update(0.0f, now, *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), false);
+                    if (speech.begin(std::move(pcm), now, *id(rlcd_alarm_speaker), false, true)) id(mix_audio).execute();
+                  }
+                }
+                return true;
               }
               if (tools.screen == Tools::ServerTime) {
                 if (key == Menu::Back) tools.screen = Tools::Closed;
@@ -148,9 +178,8 @@ esphome:
                   if (key == Menu::Confirm) {
                     menu.set_page_visible(tools.visibility_page, tools.row == 0);
                     id(visible_pages) = static_cast<uint8_t>(menu.visible_pages());
-                    id(show_voice_debug) = menu.page_visible(Menu::VoiceDebug);
                   }
-                  tools.row = tools.visibility_page == Menu::VoiceDebug ? Menu::configurable_pages - 1 : tools.visibility_page;
+                  tools.row = static_cast<uint8_t>(tools.visibility_page);
                   tools.screen = Tools::PageList;
                 }
                 return true;
@@ -192,8 +221,14 @@ esphome:
                     }
                     break;
                   case Tools::LinkAction::SetupWifi: id(begin_wifi_settings).execute(); break;
-                  case Tools::LinkAction::PairUsb: id(begin_usb_pairing).execute(); break;
-                  case Tools::LinkAction::PairPhone: id(begin_phone_pairing).execute(); break;
+                  case Tools::LinkAction::PairUsb:
+                    tools.pairing_guide_page = 0;
+                    id(begin_usb_pairing).execute();
+                    break;
+                  case Tools::LinkAction::PairPhone:
+                    tools.pairing_guide_page = 0;
+                    id(begin_phone_pairing).execute();
+                    break;
                   case Tools::LinkAction::Unpair: deskphone::portal.open_unpair(); break;
                   case Tools::LinkAction::None: break;
                 }
@@ -267,6 +302,17 @@ esphome:
           const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();
           const bool blocked = deskusb::active() || deskphone::portal.active();
           if (rlcd_voice::speech.active() && (sound.active() || blocked)) id(mix_audio).execute();
+          static bool was_replaying = false;
+          const bool replaying = rlcd_voice::speech.replaying();
+          if (tools.screen == rlcd_tools::Tools::VoiceWake && replaying != was_replaying) id(dirty) = true;
+          was_replaying = replaying;
+          if (tools.screen == rlcd_tools::Tools::VoiceServer) {
+            static bool previous_wifi = false, previous_sync = false;
+            const bool synced = rlcd_tools::server_clock.active(connected, millis());
+            if (connected != previous_wifi || synced != previous_sync) id(dirty) = true;
+            previous_wifi = connected;
+            previous_sync = synced;
+          }
           auto execute = [&](const VoiceCommand &command, const VoiceSoundState &heard, VoicePcm pcm) -> VoiceResult {
             if (blocked) return {VoiceStatus::Expired};
             if (command.tool == VoiceTool::Sound) {
@@ -313,7 +359,7 @@ esphome:
               } else if (command.verb == VoiceVerb::Next) {
                 if (context == rlcd_buttons::Context::SinglePage) return {VoiceStatus::InvalidState};
                 id(desk_select).execute();
-              } else if (!rlcd_voice::show_page(menu, command.page)) {
+              } else if (!rlcd_voice::show_page(menu, tools, command.page)) {
                 return {VoiceStatus::InvalidState};
               }
               id(dirty) = true;
@@ -364,7 +410,6 @@ globals:
   - {id: show_wifi, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: wifi_enabled, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: visible_pages, type: uint8_t, restore_value: yes, initial_value: '0xff'}
-  - {id: show_voice_debug, type: bool, restore_value: yes, initial_value: 'true'}
 
 font:
   - {file: "../views/fonts/Barlow-Bold.ttf", id: world_digits, size: 50, glyphs: '0123456789:-'}
@@ -376,8 +421,6 @@ font:
   - {file: "${label_file}", id: compact_title, size: 20, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: compact_label, size: 24, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: portal_url, size: 14, glyphs: "${label_glyphs}"}
-  - {file: "${label_file}", id: button_label, size: 13,
-     glyphs: ' ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzけしへりる了ペアリング一下停出回定對按押次止確短終続繼續認設返退配長戻調整響項頁鳴鈴'}
   - {file: "${label_file}", id: weekday_face, size: 46, glyphs: '星期日一二三四五六曜月火水木金土'}
   - {file: "calendar-font.otf", id: calendar_label, size: 14, glyphs: "${calendar_glyphs}"}
   - {file: "calendar-font.otf", id: calendar_subtitle, size: 12, glyphs: "${calendar_glyphs}"}
@@ -457,12 +500,14 @@ binary_sensor:
     filters: [{delayed_on_off: 25ms}]
     on_press:
       - lambda: |-
-          rlcd_buttons::boot_press.begin(rlcd_buttons::hints_visible, millis());
+          const auto controls = rlcd_buttons::context();
+          rlcd_buttons::boot_press.begin(rlcd_buttons::hints_visible || controls == rlcd_buttons::Context::PairingGuide,
+                                         millis(), controls);
           id(refresh_button_hints).execute();
     on_release:
       - lambda: |-
           if (rlcd_buttons::boot_press.down)
-            id(onboard_button).execute(int(rlcd_buttons::boot_press.release(millis(), true)));
+            id(onboard_button).execute(int(rlcd_buttons::boot_press.release(millis(), true, rlcd_buttons::context())));
 
 script:
   - id: begin_wifi_settings
@@ -480,6 +525,7 @@ script:
             case Action::Select: id(desk_select).execute(); break;
             case Action::Confirm: id(desk_confirm).execute(); break;
             case Action::Back: id(desk_back).execute(); break;
+            case Action::NextPairingPage: rlcd_tools::tools.next_pairing_guide(deskusb::active()); break;
             case Action::None: break;
           }
       - script.execute: refresh_button_hints
