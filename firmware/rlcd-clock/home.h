@@ -4,6 +4,7 @@
 #include "ticker.h"
 #include "ticker_metrics.h"
 #include <algorithm>
+#include <string_view>
 #include <vector>
 
 namespace rlcd_home {
@@ -96,6 +97,19 @@ std::string fit_message(const std::string &text, int width) {
     end = pos;
   }
   return text.substr(0, end) + "…";
+}
+
+template<int Size>
+std::string_view take_ascii_line(std::string_view &remaining, int width) {
+  size_t length = 0;
+  for (unsigned char ch : remaining) {
+    width -= advance_width<Size>(ch);
+    if (width < 0) break;
+    ++length;
+  }
+  const auto line = remaining.substr(0, length);
+  remaining.remove_prefix(length);
+  return line;
 }
 
 struct Carousel {

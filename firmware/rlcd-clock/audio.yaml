@@ -2,6 +2,7 @@ esphome:
   includes:
     - alarm_wav.h
     - alarm_audio.h
+    - wake_log.h
     - voice_capture.h
   on_boot:
     - priority: -100
@@ -57,9 +58,12 @@ micro_wake_word:
         if (wake_word == "Stop") {
           rlcd_voice::capture.local_stop(now);
         } else if (wake_word == "Hey Jarvis") {
+          if (rlcd_voice::speech.replaying()) return;
           if (rlcd_voice::speech.active())
             rlcd_voice::speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
-          rlcd_voice::capture.wake(id(wifi_enabled) && id(desk_wifi).is_connected(), now);
+          const auto timestamp = id(wall).now();
+          rlcd_voice::capture.wake(id(wifi_enabled) && id(desk_wifi).is_connected(), now,
+                                  timestamp.is_valid() ? timestamp.timestamp : 0);
           id(rlcd_alarm_speaker).set_paused(rlcd_voice::capture.view(now).pause_alarm);
         }
         id(dirty) = true;
@@ -125,7 +129,7 @@ interval:
           id(rlcd_alarm_speaker).set_paused(sounding && current.pause_alarm);
           const bool mic_running = id(rlcd_voice_mic).is_running();
           if (current.listening != previous.listening || current.confirmation != previous.confirmation ||
-              current.feedback != previous.feedback || (deskclock::menu.page == deskclock::Menu::VoiceDebug &&
+              current.feedback != previous.feedback || (rlcd_tools::tools.voice_diagnostics() &&
               (current != previous || mic_running != previous_mic_running))) id(dirty) = true;
           previous = current;
           previous_mic_running = mic_running;

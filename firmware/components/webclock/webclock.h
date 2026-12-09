@@ -58,6 +58,7 @@ class WebClock : public Component {
   void enable_rlcd_display() { rlcd_display_ = true; }
   void set_desk_time_handler(void (*handler)(int64_t, uint32_t)) { desk_time_handler_ = handler; }
   void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
+  std::string_view voice_server_url() const { return server_url_; }
   bool voice_paired() const { return !display_token_.empty() && server_url_.starts_with("https://"); }
   uint32_t server_ring_start() const { return ring_started_; }
   VoiceReply upload_voice(std::string_view wav, const char *sounds, const char *language) const;

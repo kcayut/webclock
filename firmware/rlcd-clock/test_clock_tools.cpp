@@ -74,13 +74,44 @@ int main() {
   assert(voice_activity_bytes(signal.data(), signal.size()) == signal.size());
   assert(signal.size() < voice_min_active_bytes);
   Menu voice_menu;
-  assert(rlcd_voice::show_page(voice_menu, VoicePage::Calendar) && voice_menu.page == Menu::Week);
-  assert(rlcd_voice::show_page(voice_menu, VoicePage::Alarm) && voice_menu.page == Menu::NextAlarms);
-  voice_menu.set_page_visible(Menu::VoiceDebug, false);
-  assert(!rlcd_voice::show_page(voice_menu, VoicePage::Voice) && voice_menu.page == Menu::NextAlarms);
+  assert(rlcd_voice::show_page(voice_menu, voice_clock, VoicePage::Calendar) && voice_menu.page == Menu::Week);
+  assert(rlcd_voice::show_page(voice_menu, voice_clock, VoicePage::Alarm) && voice_menu.page == Menu::NextAlarms);
   assert(rlcd_voice::confirm_display(voice_menu, voice_clock));
+  assert(rlcd_voice::show_page(voice_menu, voice_clock, VoicePage::Voice));
+  using Tools = rlcd_tools::Tools;
+  assert(voice_menu.page == Menu::Settings && voice_menu.item == Menu::VoiceSettings);
+  assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == 0);
+  assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+  assert(!voice_clock.voice_key(Menu::Confirm, 0, false) && voice_clock.screen == Tools::VoiceServer);
+  voice_clock.voice_key(Menu::Back, 0, false);
+  voice_clock.voice_key(Menu::Select, 0, false);
+  assert(!voice_clock.voice_key(Menu::Confirm, 0, false) && voice_clock.screen == Tools::VoiceHistory);
+  assert(!voice_clock.voice_key(Menu::Confirm, 0, false) && voice_clock.screen == Tools::VoiceHistory);
+  voice_clock.voice_key(Menu::Select, 0, true);
+  assert(voice_clock.row == 1);
+  assert(!voice_clock.voice_key(Menu::Confirm, 42, false) && voice_clock.screen == Tools::VoiceWake &&
+         voice_clock.selected_wake == 42);
+  assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+  assert(voice_clock.voice_key(Menu::Confirm, 0, false));
+  voice_clock.voice_key(Menu::Back, 0, false);
+  assert(voice_clock.screen == Tools::VoiceHistory && voice_clock.row == 1);
+  voice_clock.voice_key(Menu::Select, 0, false);
+  assert(voice_clock.row == 0);
+  voice_clock.voice_key(Menu::Back, 0, false);
+  assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == 1);
+  voice_clock.voice_key(Menu::Back, 0, false);
+  assert(voice_clock.screen == Tools::Closed);
+  assert(rlcd_voice::server_origin("https://[::1]:8443/application?token=secret") == "https://[::1]:8443");
+  assert(rlcd_voice::server_origin("https://name:secret@example.com").empty());
+  const std::string long_origin = "https://" + std::string(63, 'W') + "." + std::string(32, 'W');
+  std::string_view address = long_origin;
+  for (int i = 0; i < 3; ++i) {
+    const auto line = rlcd_home::take_ascii_line<12>(address, 376);
+    assert(!line.empty() && rlcd_home::message_width<12>(std::string(line)) <= 376);
+  }
+  assert(address.empty());
   voice_menu.open();
-  for (auto item : {Menu::Connection, Menu::Usb, Menu::PhonePair, Menu::Alarm, Menu::Time}) {
+  for (auto item : {Menu::Connection, Menu::Usb, Menu::PhonePair, Menu::Alarm, Menu::Time, Menu::VoiceSettings}) {
     voice_menu.item = item;
     assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
   }
@@ -151,12 +182,16 @@ int main() {
     assert(action(context, Gesture::BootTap) == Action::Confirm);
     assert(action(context, Gesture::KeyHold) == Action::Back);
   }
-  for (const auto context : {Context::BackOnly, Context::ConfirmBack, Context::Ringing, Context::StopPrompt,
+  for (const auto context : {Context::BackOnly, Context::ConfirmBack, Context::PairingGuide, Context::Ringing, Context::StopPrompt,
                              Context::Unavailable}) {
     assert(action(context, Gesture::KeyTap) == Action::None);
   }
   assert(action(Context::BackOnly, Gesture::BootTap) == Action::None);
   assert(action(Context::BackOnly, Gesture::KeyHold) == Action::Back);
+  assert(action(Context::ConfirmBack, Gesture::BootTap) == Action::Confirm);
+  assert(action(Context::ConfirmBack, Gesture::KeyHold) == Action::Back);
+  assert(action(Context::PairingGuide, Gesture::BootTap) == Action::NextPairingPage);
+  assert(action(Context::PairingGuide, Gesture::KeyHold) == Action::Back);
   assert(action(Context::Ringing, Gesture::BootTap) == Action::Confirm);
   assert(action(Context::Ringing, Gesture::KeyHold) == Action::None);
   assert(action(Context::StopPrompt, Gesture::KeyHold) == Action::Back);
@@ -167,6 +202,10 @@ int main() {
   assert(press_state.release(300 + 650, false) == Gesture::KeyHold);
   press_state.begin(true, 1000);
   assert(press_state.release(1100, true) == Gesture::BootTap);
+  press_state.begin(true, 1000, Context::PairingGuide);
+  assert(press_state.release(1100, true, Context::PairingGuide) == Gesture::BootTap);
+  press_state.begin(true, 1000, Context::PairingGuide);
+  assert(press_state.release(1100, true, Context::ConfirmBack) == Gesture::None);
   press_state.begin(false, 1200);
   assert(press_state.release(1300, true) == Gesture::None);
   press_state.begin(true, UINT32_MAX - 400);
@@ -301,6 +340,16 @@ int main() {
   assert(prefs.duration() == 1 && press(Menu::Back) && press(Menu::Back));
 
   using LinkAction = Tools::LinkAction;
+  Tools guide;
+  for (const bool usb : {true, false}) {
+    const int pages = usb ? 3 : 2;
+    for (int i = 1; i <= pages; ++i) {
+      guide.next_pairing_guide(usb);
+      assert(guide.pairing_guide_page == i);
+    }
+    guide.next_pairing_guide(usb);
+    assert(guide.pairing_guide_page == 0);
+  }
   tools.screen = Tools::Connection;
   tools.row = Tools::WifiEntry;
   assert(tools.link_key(Menu::Confirm) == LinkAction::None && tools.screen == Tools::Wifi);

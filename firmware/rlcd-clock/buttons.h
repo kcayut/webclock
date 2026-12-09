@@ -3,9 +3,11 @@
 #include <cstdint>
 
 namespace rlcd_buttons {
-enum class Context { Page, SinglePage, Settings, Menu, Adjust, BackOnly, ConfirmBack, Ringing, StopPrompt, Unavailable };
+enum class Context {
+  Page, SinglePage, Settings, Menu, Adjust, BackOnly, ConfirmBack, PairingGuide, Ringing, StopPrompt, Unavailable
+};
 enum class Gesture { None, KeyTap, KeyHold, BootTap };
-enum class Action { None, Select, Confirm, Back };
+enum class Action { None, Select, Confirm, Back, NextPairingPage };
 
 constexpr bool in_page(Context context) { return context == Context::Page || context == Context::SinglePage; }
 
@@ -22,6 +24,7 @@ constexpr Action action(Context context, Gesture gesture) {
       break;
     case Gesture::BootTap:
       if (context == Context::Page) return Action::Select;
+      if (context == Context::PairingGuide) return Action::NextPairingPage;
       if (context != Context::SinglePage && context != Context::BackOnly) return Action::Confirm;
       break;
   }
@@ -33,16 +36,18 @@ struct Press {
   bool down = false;
   bool armed = false;
   uint32_t started = 0;
+  Context context_at_press = Context::Unavailable;
 
-  void begin(bool visible, uint32_t now) {
+  void begin(bool visible, uint32_t now, Context context = Context::Unavailable) {
     down = true;
     armed = visible;
     started = now;
+    context_at_press = context;
   }
-  Gesture release(uint32_t now, bool boot) {
+  Gesture release(uint32_t now, bool boot, Context context = Context::Unavailable) {
     if (!down) return Gesture::None;
     down = false;
-    if (!armed) return Gesture::None;
+    if (!armed || context_at_press != context) return Gesture::None;
     const bool held = now - started >= hold_ms;
     if (boot) return held ? Gesture::None : Gesture::BootTap;
     return held ? Gesture::KeyHold : Gesture::KeyTap;

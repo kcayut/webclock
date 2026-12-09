@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wake_log.h"
 #include "esphome/components/speaker/speaker.h"
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/webclock/webclock.h"
@@ -38,6 +39,7 @@ class Capture {
   struct View {
     State state = Waiting;
     uint32_t wakes = 0;
+    uint32_t history_revision = 0;
     int status = 0;
     bool listening = false;
     bool pause_alarm = false;
@@ -59,6 +61,7 @@ class Capture {
   View view(uint64_t now) {
     std::lock_guard guard(lock_);
     View current = view_;
+    current.history_revision = wake_log_.revision();
     current.pause_alarm = !suspended_ && sound_.pause_after_wake(local_sound_, now, local_stop_until_);
     current.listening = !suspended_ && (current.state == Recording || current.pause_alarm ||
         ((current.state == Offline || current.state == Unpaired) && now - started_ < 2000));
@@ -69,9 +72,38 @@ class Capture {
     return current;
   }
 
-  void wake(bool connected, uint64_t now) {
+  WakeEntry wake_entry(size_t index) {
     std::lock_guard guard(lock_);
-    if (!buffer_ || !result_ || suspended_ || local_stop_pending_) return;
+    return wake_log_.recent(index);
+  }
+
+  WakeEntry find_wake(uint32_t id) {
+    std::lock_guard guard(lock_);
+    return wake_log_.find(id);
+  }
+
+  VoicePcm replay(uint32_t id) {
+    std::lock_guard guard(lock_);
+    if (suspended_ || view_.state == Recording || view_.state == Queued) return {};
+    return wake_log_.replay(id, allocate_audio_);
+  }
+
+  void suppress_replay_input(bool playing) {
+    std::lock_guard guard(lock_);
+    replay_input_ = playing;
+    // A subsequent command must not reuse microphone samples from a local replay.
+    preroll_size_ = 0;
+    if (playing) wake_log_.finish();
+  }
+
+  void wake(bool connected, uint64_t now, time_t timestamp) {
+    std::lock_guard guard(lock_);
+    if (suspended_ || replay_input_) return;
+    ++view_.wakes;
+    wake_log_.begin(timestamp, buffer_ ? allocate_audio_ : nullptr);
+    wake_recording_until_ = now + 4000;
+    read_preroll_(preroll_size_, [this](const uint8_t *pcm, size_t size) { wake_log_.append(pcm, size); });
+    if (!buffer_ || !result_ || local_stop_pending_) return;
     const bool busy = view_.state == Recording || view_.state == Queued || view_.state == Sending;
     if (sound_.active()) {
       local_sound_ = sound_;
@@ -79,7 +111,6 @@ class Capture {
     } else if (busy) {
       return;
     }
-    ++view_.wakes;
     clear_feedback_();
     if (busy) return;
     view_.status = 0;
@@ -91,12 +122,11 @@ class Capture {
       return;
     }
     // Inference may finish after the first syllable of the command reaches the mic.
-    const auto *preroll = buffer_ + header_size + clip_capacity;
-    const size_t start = (preroll_head_ + preroll_capacity - preroll_size_) % preroll_capacity;
-    const size_t tail = std::min(preroll_size_, preroll_capacity - start);
-    std::memcpy(buffer_ + header_size, preroll + start, tail);
-    std::memcpy(buffer_ + header_size + tail, preroll, preroll_size_ - tail);
-    clip_size_ = preroll_size_;
+    clip_size_ = 0;
+    read_preroll_(std::min(preroll_size_, upload_preroll), [this](const uint8_t *pcm, size_t size) {
+      std::memcpy(buffer_ + header_size + clip_size_, pcm, size);
+      clip_size_ += size;
+    });
     recorded_ = last_voice_ = active_bytes_ = 0;
     preroll_size_ = 0;
     view_.state = Recording;
@@ -112,20 +142,19 @@ class Capture {
 
   void data(const std::vector<uint8_t> &bytes) {
     std::lock_guard guard(lock_);
-    if (!buffer_ || view_.state == Queued || view_.state == Sending || suspended_) return;
+    if (!buffer_ || suspended_ || replay_input_) return;
     const size_t length = bytes.size() & ~size_t(1);
     if (!length) return;
-    if (view_.state != Recording) {
-      const size_t count = std::min(length, preroll_capacity);
-      const auto *samples = bytes.data() + length - count;
-      auto *preroll = buffer_ + header_size + clip_capacity;
-      const size_t tail = std::min(count, preroll_capacity - preroll_head_);
-      std::memcpy(preroll + preroll_head_, samples, tail);
-      std::memcpy(preroll, samples + tail, count - tail);
-      preroll_head_ = (preroll_head_ + count) % preroll_capacity;
-      preroll_size_ = std::min(preroll_capacity, preroll_size_ + count);
-      return;
-    }
+    wake_log_.append(bytes.data(), length);
+    const size_t recent = std::min(length, preroll_capacity);
+    const auto *samples = bytes.data() + length - recent;
+    auto *preroll = buffer_ + header_size + clip_capacity;
+    const size_t tail = std::min(recent, preroll_capacity - preroll_head_);
+    std::memcpy(preroll + preroll_head_, samples, tail);
+    std::memcpy(preroll, samples + tail, recent - tail);
+    preroll_head_ = (preroll_head_ + recent) % preroll_capacity;
+    preroll_size_ = std::min(preroll_capacity, preroll_size_ + recent);
+    if (view_.state != Recording) return;
     const size_t count = std::min(length, clip_capacity - clip_size_);
     if (!count) return;
     std::memcpy(buffer_ + header_size + clip_size_, bytes.data(), count);
@@ -149,6 +178,7 @@ class Capture {
     if (suspended && !suspended_) clear_feedback_();
     suspended_ = suspended;
     if (!suspended) return;
+    wake_log_.finish();
     local_stop_until_ = 0;
     if (view_.state == Recording || view_.state == Queued) view_.state = Interrupted;
     preroll_size_ = 0;
@@ -156,6 +186,7 @@ class Capture {
 
   void send(bool connected, uint64_t now, const char *language) {
     std::lock_guard guard(lock_);
+    if (now >= wake_recording_until_) wake_log_.finish();
     const bool poll = connected && !suspended_ && clock_ && clock_->voice_paired();
     remote_allowed_.store(poll, std::memory_order_relaxed);
     if (poll && remote_result_ && !remote_started_ && now >= remote_retry_) {
@@ -262,15 +293,18 @@ class Capture {
 
  private:
   static constexpr size_t header_size = 44;
-  static constexpr size_t bytes_per_second = 32'000;
+  static constexpr size_t bytes_per_second = WakeLog::bytes_per_second;
   static constexpr size_t clip_capacity = 8 * bytes_per_second;
-  static constexpr size_t preroll_capacity = bytes_per_second * 35 / 100;
+  static constexpr size_t upload_preroll = bytes_per_second * 35 / 100;
+  static constexpr size_t preroll_capacity = bytes_per_second * 3 / 2;
   std::mutex lock_;
   View view_;
+  WakeLog wake_log_;
+  uint64_t wake_recording_until_ = 0;
   uint8_t *buffer_ = nullptr;
   size_t clip_size_ = 0, recorded_ = 0, last_voice_ = 0, active_bytes_ = 0, preroll_head_ = 0, preroll_size_ = 0;
   uint64_t started_ = 0, sent_ = 0, local_stop_until_ = 0;
-  bool suspended_ = false, local_stop_pending_ = false;
+  bool suspended_ = false, replay_input_ = false, local_stop_pending_ = false;
   VoiceSoundState sound_, captured_sound_, local_sound_;
   VoiceCommand pending_;
   VoicePcm pending_pcm_;
@@ -293,6 +327,19 @@ class Capture {
   uint32_t feedback_turn_ = 0, upload_turn_ = 0;
   uint64_t feedback_until_ = 0, cue_until_ = 0;
   bool feedback_running_ = false;
+
+  static uint8_t *allocate_audio_(size_t size) {
+    return static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  }
+
+  void read_preroll_(size_t size, auto read) const {
+    if (!size) return;
+    const auto *preroll = buffer_ + header_size + clip_capacity;
+    const size_t start = (preroll_head_ + preroll_capacity - size) % preroll_capacity;
+    const size_t tail = std::min(size, preroll_capacity - start);
+    read(preroll + start, tail);
+    if (tail < size) read(preroll, size - tail);
+  }
 
   void clear_feedback_() {
     ++feedback_turn_;
@@ -451,14 +498,17 @@ inline Capture capture;
 class SpeechPlayback {
  public:
   bool active() const { return bool(pcm_.data); }
+  bool replaying() const { return active() && replay_; }
 
-  bool begin(VoicePcm pcm, uint32_t now, esphome::speaker::Speaker &speaker, bool report = true) {
+  bool begin(VoicePcm pcm, uint32_t now, esphome::speaker::Speaker &speaker, bool report = true, bool replay = false) {
     if (active() || !pcm.data || !pcm.size) return false;
     pcm_ = std::move(pcm);
     started_ = now;
     offset_ = 0;
     draining_ = false;
     report_ = report;
+    replay_ = replay;
+    if (replay_) capture.suppress_replay_input(true);
     if (!lock_) esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "voice_speech", &lock_);
     locked_ = lock_ && esp_pm_lock_acquire(lock_) == ESP_OK;
     speaker.set_audio_stream_info(esphome::audio::AudioStreamInfo(16, 1, 16000));
@@ -500,6 +550,7 @@ class SpeechPlayback {
  private:
   void finish_(VoiceStatus status) {
     pcm_ = {};
+    if (replay_) capture.suppress_replay_input(false);
     if (locked_) {
       esp_pm_lock_release(lock_);
       locked_ = false;
@@ -510,7 +561,7 @@ class SpeechPlayback {
   VoicePcm pcm_;
   size_t offset_ = 0;
   uint32_t started_ = 0, drain_started_ = 0;
-  bool draining_ = false, locked_ = false, report_ = false;
+  bool draining_ = false, locked_ = false, report_ = false, replay_ = false;
   esp_pm_lock_handle_t lock_ = nullptr;
 };
 
