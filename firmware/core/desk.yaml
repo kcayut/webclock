@@ -1,3 +1,6 @@
+substitutions:
+  rtc_restore_priority: "-100"
+
 esphome:
   name_add_mac_suffix: true
   min_version: 2026.9.1
@@ -18,7 +21,7 @@ esphome:
         - lambda: |-
             deskusb::restore(id(service_clock));
             deskclock::menu.server_paired = id(service_clock).voice_paired();
-    - priority: -100
+    - priority: ${rtc_restore_priority}
       then:
         - lambda: |-
             uint8_t ctrl, data[7];
@@ -28,9 +31,11 @@ esphome:
               const auto epoch = deskclock::rtc_epoch(data);
               if (epoch > 0) {
                 timeval t{static_cast<time_t>(epoch), 0};
-                settimeofday(&t, nullptr);
+                if (settimeofday(&t, nullptr) == 0) id(dirty) = true;
               }
             }
+    - priority: -100
+      then:
         - lambda: |-
             esp_pm_config_t pm{};
             pm.max_freq_mhz = 240;

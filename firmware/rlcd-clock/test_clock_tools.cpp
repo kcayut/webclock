@@ -210,9 +210,14 @@ int main() {
   assert(press_state.release(1300, true) == Gesture::None);
   press_state.begin(true, UINT32_MAX - 400);
   assert(press_state.release(400, false) == Gesture::KeyHold);
-  const ServerClock clock{true, UINT32_MAX - 500};
+  ServerClock clock;
+  assert(clock.waiting_for_first_sync(true, true) && !clock.active(true, 0));
+  assert(!clock.waiting_for_first_sync(false, true) && !clock.waiting_for_first_sync(true, false));
+  clock.mark_applied(UINT32_MAX - 500);
   assert(clock.active(true, 500) && !clock.active(false, 500));
   assert(!clock.active(true, 90000));
+  clock.applied = false;
+  assert(!clock.waiting_for_first_sync(true, true) && !clock.active(true, 500));
   JsonDocument time_sample;
   time_sample["server_timestamp"] = 1796392080000LL;
   assert(esphome::webclock::desk_server_time(time_sample) == 1796392080000LL);

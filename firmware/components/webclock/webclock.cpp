@@ -912,7 +912,7 @@ void WebClock::sync_desk_() {
   auto content = std::make_unique<DeskTicker>();
   uint32_t lifetime = 0;
   if (response.status == 200) lifetime = ticker_lines(doc, managed, *content, rlcd_display_);
-  const auto server_time = lifetime && (managed || !control_token_.empty()) ? desk_server_time(doc) : 0;
+  const auto server_time = lifetime && has_desk_time_source() ? desk_server_time(doc) : 0;
   TickerUpdate update{content.get(), started + lifetime, received_at, server_time};
   if (xQueueSend(ticker_in_, &update, pdMS_TO_TICKS(100))) content.release();
 }
