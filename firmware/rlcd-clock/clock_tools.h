@@ -194,8 +194,8 @@ struct Tools {
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
   enum ConnectionRow { WifiEntry, PairingEntry, DownloadEntry, ConnectionRowCount };
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
-  enum PairingRow { UsbEntry, PhoneEntry, UnpairEntry, PairingRowCount };
-  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, PairUsb, PairPhone, Unpair };
+  enum PairingRow { UsbEntry, PhoneEntry, ManualPairingEntry, UnpairEntry, PairingRowCount };
+  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, PairUsb, PairPhone, PairManually, Unpair };
   Screen screen = Closed;
   Menu::Page page = Menu::World;
   Menu::Page visibility_page = Menu::Clock;
@@ -309,7 +309,7 @@ struct Tools {
   bool link_screen() const {
     return screen == Connection || screen == Wifi || screen == Pairing || screen == GetServer;
   }
-  static constexpr uint8_t pairing_guide_steps(bool usb) { return usb ? 3 : 2; }
+  static constexpr uint8_t pairing_guide_steps(bool usb) { return usb ? 3 : 1; }
   void next_pairing_guide(bool usb) { pairing_guide_page = (pairing_guide_page + 1) % (pairing_guide_steps(usb) + 1); }
   LinkAction link_key(Menu::Key key, bool paired = false) {
     if (key == Menu::Back) {
@@ -333,6 +333,7 @@ struct Tools {
       } else {
         if (row == UsbEntry) return LinkAction::PairUsb;
         if (row == PhoneEntry) return LinkAction::PairPhone;
+        if (row == ManualPairingEntry) return LinkAction::PairManually;
         if (paired && row == UnpairEntry) return LinkAction::Unpair;
       }
     }

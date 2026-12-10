@@ -595,17 +595,23 @@
                 '<p>' + status + '</p>') + back + '</div>';
         }
         if (!groups.length) return '<p>' + t('請先建立一個群組，再配對桌鐘。') + '</p>' + back;
-        if (available) return '<section class="panel"><h2>' + t('配對桌鐘') + '</h2><p>' +
-            t(deskPairSent ? '已送到桌鐘。請核對伺服器網址並在桌鐘確認，再返回裝置頁查看是否已加入群組。' :
-                '桌鐘連上家中 Wi-Fi 後，開啟「手機配對」，掃描畫面上的 QR Code。') + '</p>' +
-            button(t(deskPairSent ? '重新掃描' : '掃描桌鐘 QR Code'), 'scan-desk-pair', '', deskPairSent ? 'link' : 'primary') +
-            (state.profile.local_https ? '<p class="meta">' + t('無法掃碼時，可用電腦透過 USB 配對。') + '</p>' : deskPairManual ? '<ol class="desk-pair-steps"><li>' +
+        if (available) {
+            const heading = '<section class="panel"><h2>' + t('配對桌鐘') + '</h2>';
+            if (deskPairManual && !state.profile.local_https) return heading + '<ol class="desk-pair-steps"><li>' +
                 button(t('複製配對資料'), 'copy-desk-pair') + '</li><li>' +
-                t('桌鐘連上家中 Wi-Fi 後，選「手機配對」。用手機加入桌鐘顯示的網路。若手機詢問是否保持連線，請選擇保持連線。') +
-                '</li><li>' + t('貼上並送出資料，再到桌鐘核對伺服器網址。RLCD 短按 BOOT，EE04 按中鍵確認。') +
-                ' <a class="link" href="' + deskSetup + '">' + t('開啟配對頁') + '</a><p class="meta">' +
-                t('若桌鐘顯示不同網址，請在手機瀏覽器輸入桌鐘上的網址。') + '</p></li></ol>' :
-                button(t('使用瀏覽器配對'), 'manual-desk-pair')) + back + '</section>';
+                t('在 RLCD 選「手動配對」。EE04 或舊版韌體選「手機配對」。') + '</li><li>' +
+                t('加入桌鐘顯示的 Wi-Fi。若手機詢問是否保持連線，請選擇保持連線。') +
+                '</li><li><a class="link" href="' + deskSetup + '">' + t('開啟配對頁') + '</a><p class="meta">' +
+                t('若桌鐘顯示不同網址，請在手機瀏覽器輸入桌鐘上的網址。') + '</p></li><li>' +
+                t('貼上資料並送出。') + '</li><li>' +
+                t('在桌鐘核對伺服器網址。RLCD 按右鍵，EE04 按中鍵確認。') + '</li></ol>' + back + '</section>';
+            return heading + '<p>' +
+                t(deskPairSent ? '已送到桌鐘。請核對伺服器網址並在桌鐘確認，再返回裝置頁查看是否已加入群組。' :
+                    '桌鐘連上家中 Wi-Fi 後，開啟「手機 App 配對」，用 App 掃碼。') + '</p>' +
+                button(t(deskPairSent ? '重新掃描' : '掃描桌鐘 QR Code'), 'scan-desk-pair', '', deskPairSent ? 'link' : 'primary') +
+                (state.profile.local_https ? '<p class="meta">' + t('無法掃碼時，可用電腦透過 USB 配對。') + '</p>' :
+                    button(t('使用瀏覽器配對'), 'manual-desk-pair')) + back + '</section>';
+        }
         if (deskInviteToReplace) return '<section class="panel"><p>' +
             safe(t('關閉「{group}」目前的邀請，再建立新邀請？', { group: nameFor('groups', deskInviteToReplace.group) })) +
             '</p>' + button(t('關閉並建立新邀請'), 'replace-desk-invite') + button(t('取消'), 'keep-desk-invite') + '</section>';
@@ -615,7 +621,7 @@
                 safe(group.name) + '</option>').join('') + '</select></label>' +
             (existingDeskInvite ? '<label>' + t('邀請碼') + '<input name="invite" required maxlength="6" autocomplete="off" ' +
                 'autocapitalize="characters" pattern="[A-HJ-KM-NP-Z2-9a-hj-km-np-z]{6}"></label>' : '') +
-            '<p class="meta">' + t('桌鐘連上家中 Wi-Fi 後，開啟「手機配對」，掃描畫面上的 QR Code。') + '</p>' +
+            '<p class="meta">' + t('桌鐘連上家中 Wi-Fi 後，開啟「手機 App 配對」，用 App 掃碼。') + '</p>' +
             '<p class="meta">' + t(state.profile.local_https ? '無法掃碼時，可用電腦透過 USB 配對。' :
                 'EE04 或畫面沒有 QR Code 時，請使用瀏覽器配對。') + '</p>' +
             '<button type="submit" class="primary">' + t('掃描桌鐘 QR Code') + '</button>' +

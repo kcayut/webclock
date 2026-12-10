@@ -347,7 +347,7 @@ int main() {
   using LinkAction = Tools::LinkAction;
   Tools guide;
   for (const bool usb : {true, false}) {
-    const int pages = usb ? 3 : 2;
+    const int pages = usb ? 3 : 1;
     for (int i = 1; i <= pages; ++i) {
       guide.next_pairing_guide(usb);
       assert(guide.pairing_guide_page == i);
@@ -372,6 +372,14 @@ int main() {
   assert(tools.link_key(Menu::Confirm) == LinkAction::PairUsb);
   tools.link_key(Menu::Select);
   assert(tools.link_key(Menu::Confirm) == LinkAction::PairPhone);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::PairManually);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::PairUsb);
+  tools.link_key(Menu::Select, true);
+  assert(tools.link_key(Menu::Confirm, true) == LinkAction::PairPhone);
+  tools.link_key(Menu::Select, true);
+  assert(tools.link_key(Menu::Confirm, true) == LinkAction::PairManually);
   tools.link_key(Menu::Select, true);
   assert(tools.link_key(Menu::Confirm, true) == LinkAction::Unpair);
   assert(tools.link_key(Menu::Confirm) == LinkAction::None);
