@@ -1,4 +1,5 @@
 """Groups, invitations and atomic enrollment; one process owns the JSON file."""
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -29,6 +30,11 @@ RATE_SECONDS = 60
 _RATE_WINDOWS = {}
 CONTENT_FIELDS = {'calendar_source_ids', 'manual_note_ids', 'schedule_ids'}
 CALENDAR_FIELDS = {'calendar_targets', 'calendar_exclusions'}
+_ANY_PAIRING_GROUP = object()
+
+
+def _invite_key(owner_id, group_id):
+    return group_id if group_id is not None else 'device:' + owner_id
 
 
 class AccessError(ValueError):
@@ -169,9 +175,15 @@ class DeviceAccessService:
             invite_fields = {'id', 'group_id', 'owner_id', 'code_digest', 'created_at', 'expires_at',
                              'capacity', 'used', 'closed'}
             invite_ids = set()
-            for group_id, row in data['invites'].items():
-                if (not isinstance(row, dict) or set(row) != invite_fields or row['group_id'] != group_id
-                        or group_id not in data['groups'] or row['owner_id'] != data['groups'][group_id]['owner_id']
+            for key, row in data['invites'].items():
+                if not isinstance(row, dict) or set(row) != invite_fields:
+                    raise ValueError('Invalid stored invitation')
+                owner_id = self._owner(row['owner_id'])
+                group_id = row['group_id']
+                if (key != _invite_key(owner_id, group_id)
+                        or (group_id is not None and
+                            (group_id not in data['groups'] or owner_id != data['groups'][group_id]['owner_id']))
+                        or (group_id is None and key in data['groups'])
                         or not isinstance(row['id'], str) or not row['id'] or len(row['id']) > 128
                         or row['id'] in invite_ids or row['id'] in data['groups']
                         or not isinstance(row['code_digest'], str)
@@ -189,13 +201,14 @@ class DeviceAccessService:
                 if (not isinstance(row, dict) or not device_fields <= set(row)
                         or set(row) - (device_fields | {'display_overrides', 'content_overrides'}) or row['id'] != device_id
                         or not isinstance(device_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', device_id)
-                        or row['group_id'] not in data['groups']
-                        or row['owner_id'] != data['groups'][row['group_id']]['owner_id']
+                        or (row['group_id'] is not None and (row['group_id'] not in data['groups']
+                            or row['owner_id'] != data['groups'][row['group_id']]['owner_id']))
                         or type(row['enabled']) is not bool or type(row['rejoin_required']) is not bool
                         or row['status'] not in ('active', 'disabled', 'revoked')
                         or type(row['credential_generation']) is not int or row['credential_generation'] < 1
                         or type(row['assignment_revision']) is not int or row['assignment_revision'] < 1):
                     raise ValueError('Invalid stored device identity')
+                self._owner(row['owner_id'])
                 if 'display_overrides' in row:
                     row['display_overrides'] = migrate_display_overrides(row['display_overrides'])
                     self._device_overrides(row['display_overrides'])
@@ -303,6 +316,62 @@ class DeviceAccessService:
                 raise ValueError('Selected alarm depends on a missing calendar source')
         return result
 
+    @staticmethod
+    def _available_content(catalog, removed_sources=()):
+        sources = set(catalog.get('calendar_source_ids', [])).difference(removed_sources)
+        return {
+            'calendar_source_ids': sources,
+            'manual_note_ids': set(catalog.get('manual_note_ids', [])),
+            'schedule_ids': {row['id'] for row in catalog.get('schedules', [])
+                             if calendar_link_available(row.get('calendar_link'), sources)},
+        }
+
+    @staticmethod
+    def _existing_content(content, available, removed_events=()):
+        return {
+            field: [item for item in values if item in available[field]]
+            if field in CONTENT_FIELDS else
+            [target for target in values if target['source_id'] in available['calendar_source_ids']
+             and (target['source_id'], target['uid']) not in removed_events]
+            for field, values in content.items()
+        }
+
+    @contextmanager
+    def remove_content(self, owner_id, *, calendar_source_ids=(), manual_note_ids=(),
+                       schedule_ids=(), removed_events=()):
+        """Revoke grants before deleting their items, and retain exclusions until deletion succeeds."""
+        with storage_lock:
+            self._owner(owner_id)
+            state = self._load()
+            available = self._available_content(self.content_catalog(), calendar_source_ids)
+            available['manual_note_ids'].difference_update(manual_note_ids)
+            available['schedule_ids'].difference_update(schedule_ids)
+
+            def prune(keep_exclusions=False):
+                changed = False
+                for collection, field in (('groups', 'content'), ('devices', 'content_overrides')):
+                    for row in state[collection].values():
+                        if row['owner_id'] != owner_id or field not in row:
+                            continue
+                        previous = row[field]
+                        retained = self._existing_content(previous, available, removed_events)
+                        if keep_exclusions and 'calendar_exclusions' in previous:
+                            retained['calendar_exclusions'] = previous['calendar_exclusions']
+                        if retained == previous:
+                            continue
+                        # An empty device override must still override its group's selection.
+                        row[field] = retained
+                        if collection == 'groups':
+                            row['content_version'] += 1
+                            row['updated_at'] = _stamp(self.clock())
+                        changed = True
+                if changed:
+                    save_json(self.path, state)
+
+            prune(keep_exclusions=True)
+            yield
+            prune()
+
     def reserved_manual_note_ids(self, owner_id):
         with storage_lock:
             state = self._load()
@@ -349,18 +418,18 @@ class DeviceAccessService:
         return {key: deepcopy(validated.get(key, [])) for key in fields}
 
     def _device_content(self, state, row):
-        group = state['groups'][row['group_id']]
-        inherited = {key: deepcopy(group['content'].get(key, [])) for key in CONTENT_FIELDS | CALENDAR_FIELDS}
+        group = state['groups'].get(row['group_id'], {})
+        inherited = {key: deepcopy(group.get('content', {}).get(key, [])) for key in CONTENT_FIELDS | CALENDAR_FIELDS}
         overrides = deepcopy(row.get('content_overrides', {}))
         if 'calendar_source_ids' in overrides:
             for key in CALENDAR_FIELDS:
                 overrides.setdefault(key, [])
         return dict(content_overrides=overrides, inherited_content=inherited,
                     effective_content=dict(deepcopy(inherited), **deepcopy(overrides)),
-                    sources={key: 'device' if field in overrides else 'group' for key, field in (
+                    sources={key: 'device' if field in overrides else 'group' if group else 'default' for key, field in (
                         ('calendar', 'calendar_source_ids'), ('manual_note_ids', 'manual_note_ids'),
                         ('schedule_ids', 'schedule_ids'))},
-                    revision=revision([row['assignment_revision'], row['group_id'], group['enabled'],
+                    revision=revision([row['assignment_revision'], row['group_id'], group.get('enabled', True),
                                        inherited, overrides]))
 
     def get_device_content(self, owner_id, device_id):
@@ -389,21 +458,22 @@ class DeviceAccessService:
             return self._device_content(state, row)
 
     def _device_display(self, state, row):
-        group = state['groups'][row['group_id']]
-        inherited = self._settings(group['display_overrides'])[1]
+        group = state['groups'].get(row['group_id'], {})
+        group_overrides = group.get('display_overrides', {})
+        inherited = self._settings(group_overrides)[1]
         overrides = self._device_overrides(row.get('display_overrides', {}))
         sources = {}
         for key, value in inherited.items():
             if key == 'night':
                 for field in value:
                     sources['night.' + field] = ('device' if key in overrides else
-                        'group' if field in group['display_overrides'].get(key, {}) else 'default')
+                        'group' if field in group_overrides.get(key, {}) else 'default')
             else:
-                sources[key] = 'device' if key in overrides else 'group' if key in group['display_overrides'] else 'default'
+                sources[key] = 'device' if key in overrides else 'group' if key in group_overrides else 'default'
         return dict(display_overrides=deepcopy(overrides), inherited_settings=inherited,
                     effective_settings=dict(inherited, **deepcopy(overrides)), sources=sources,
-                    revision=revision([row['assignment_revision'], row['group_id'], group['enabled'],
-                                       group['display_overrides'], inherited, overrides]))
+                    revision=revision([row['assignment_revision'], row['group_id'], group.get('enabled', True),
+                                       group_overrides, inherited, overrides]))
 
     def get_device_display(self, owner_id, device_id):
         with storage_lock:
@@ -625,7 +695,8 @@ class DeviceAccessService:
                 self._active_identity(state, row, owner_id)
                 if row['group_id'] != group_id:
                     raise AccessError('Device authorization changed', 403, 'device_authorization_revoked')
-            group = self._public_group(self._group(state, owner_id, group_id))
+            group = {} if group_id is None and device_id is not None else self._public_group(
+                self._group(state, owner_id, group_id))
             if device_id is not None:
                 group['effective_settings'] = self._device_display(state, row)['effective_settings']
                 group['content'] = self._device_content(state, row)['effective_content']
@@ -657,7 +728,8 @@ class DeviceAccessService:
                 # Content PATCH preserves other lists; explicit [] revokes that list.
                 if not isinstance(data['content'], dict):
                     raise ValueError('Content selections must be an object')
-                updated['content'] = self._content(dict(row['content'], **data['content']))
+                retained = self._existing_content(row['content'], self._available_content(self.content_catalog()))
+                updated['content'] = self._content(dict(retained, **data['content']))
             if updated != row:
                 if (any(updated[key] != row[key] for key in ('enabled', 'content'))
                         or self._settings(updated['display_overrides'])[1]
@@ -692,8 +764,9 @@ class DeviceAccessService:
 
     def _invite_metadata(self, state, row):
         group = state['groups'].get(row['group_id'], {})
+        disabled = row['group_id'] is not None and not group.get('enabled')
         remaining = max(0, min(row['capacity'] - row['used'], DEVICE_LIMIT - len(state['devices'])))
-        status = ('closed' if row['closed'] or self._predates_scope(row) else 'disabled' if not group.get('enabled')
+        status = ('closed' if row['closed'] or self._predates_scope(row) else 'disabled' if disabled
                   else 'expired' if self.clock() >= _epoch(row['expires_at'])
                   else 'full' if remaining == 0 else 'active')
         return {**{key: row[key] for key in ('id', 'group_id', 'created_at', 'expires_at', 'capacity', 'used')},
@@ -704,12 +777,16 @@ class DeviceAccessService:
             raise ValueError('Capacity must be an integer from 1 to 100')
         with storage_lock:
             state = self._load()
-            group = self._group(state, owner_id, group_id)
-            current = state['invites'].get(group_id)
+            self._owner(owner_id)
+            key = _invite_key(owner_id, group_id)
+            current = state['invites'].get(key)
+            if group_id is not None:
+                if not self._group(state, owner_id, group_id)['enabled']:
+                    raise AccessError('Enable the group before creating an invitation', 409, 'group_disabled')
+            elif key in state['groups']:
+                raise AccessError('Unable to allocate an invitation', 503, 'temporarily_unavailable')
             if not replace and current and self._invite_metadata(state, current)['status'] == 'active':
                 raise AccessError('Close the active invitation before issuing a new one', 409, 'invite_is_active')
-            if not group['enabled']:
-                raise AccessError('Enable the group before creating an invitation', 409, 'group_disabled')
             if len(state['devices']) >= DEVICE_LIMIT:
                 raise AccessError('Device limit reached (100)', 409, 'device_limit')
             for _ in range(20):
@@ -724,36 +801,43 @@ class DeviceAccessService:
                        group_id=group_id, owner_id=owner_id, code_digest=digest,
                        created_at=_stamp(now), expires_at=_stamp(now + INVITE_SECONDS),
                        capacity=capacity, used=0, closed=False)
-            state['invites'][group_id] = row
+            state['invites'][key] = row
             save_json(self.path, state)
             return dict(self._invite_metadata(state, row), code=code)
 
     def get_invite(self, owner_id, group_id):
         with storage_lock:
             state = self._load()
-            self._group(state, owner_id, group_id)
-            row = state['invites'].get(group_id)
-            return self._invite_metadata(state, row) if row else None
+            self._owner(owner_id)
+            if group_id is not None:
+                self._group(state, owner_id, group_id)
+            row = state['invites'].get(_invite_key(owner_id, group_id))
+            return self._invite_metadata(state, row) if row and row['group_id'] == group_id else None
 
     def list_active_invites(self, owner_id):
         self._owner(owner_id)
         with storage_lock:
             state = self._load()
             active = []
-            for group_id, row in state['invites'].items():
+            for row in state['invites'].values():
                 if row['owner_id'] != owner_id:
                     continue
                 invite = self._invite_metadata(state, row)
                 if invite['status'] == 'active':
-                    active.append(dict(invite, group_name=state['groups'][group_id]['name'],
+                    group_name = state['groups'].get(row['group_id'], {}).get('name')
+                    active.append(dict(invite, group_name=group_name,
                                        revision=revision(invite)))
-            return sorted(active, key=lambda row: (row['expires_at'], row['group_id']))
+            return sorted(active, key=lambda row: (row['expires_at'], row['group_id'] or ''))
 
     def close_invite(self, owner_id, group_id):
         with storage_lock:
             state = self._load()
-            self._group(state, owner_id, group_id)
-            row = state['invites'].get(group_id)
+            self._owner(owner_id)
+            if group_id is not None:
+                self._group(state, owner_id, group_id)
+            row = state['invites'].get(_invite_key(owner_id, group_id))
+            if row and row['group_id'] != group_id:
+                return None
             if row and not row['closed']:
                 row['closed'] = True
                 save_json(self.path, state)
@@ -815,7 +899,7 @@ class DeviceAccessService:
         group = state['groups'].get(row['group_id'])
         if (row['owner_id'] != owner_id or not row['enabled'] or row['status'] != 'active'
                 or row['rejoin_required'] or row['credential_digest'] is None
-                or not group or not group['enabled'] or group['owner_id'] != owner_id):
+                or (row['group_id'] is not None and (not group or not group['enabled'] or group['owner_id'] != owner_id))):
             raise AccessError('Device authorization is no longer valid', 403, 'device_authorization_revoked')
         return self._identity(row)
 
@@ -849,7 +933,8 @@ class DeviceAccessService:
                             or record['source'] not in ('server', 'device')):
                         raise ValueError()
                     _name(record['name'])
-                    _name(record['group_name'])
+                    if record['group_name'] is not None:
+                        _name(record['group_name'])
                     _epoch(record['at'])
                 digest = row['credential_digest']
                 if digest is not None:
@@ -893,9 +978,9 @@ class DeviceAccessService:
             row = self._device_for_digest(state, digest)
             if row is not None:
                 identity = self._active_identity(state, row, owner_id)
-                group = state['groups'][identity['group_id']]
+                group = state['groups'].get(identity['group_id'])
                 return {'status': 'active', 'identity': identity,
-                        'group': {'id': group['id'], 'name': group['name']}}
+                        'group': {'id': group['id'], 'name': group['name']} if group else None}
             if digest is not None:
                 self._check_unpaired(state, digest, owner_id)
                 for attempt in state['attempts'].values():
@@ -951,9 +1036,9 @@ class DeviceAccessService:
 
     @staticmethod
     def _public_authorization(state, row):
-        group = state['groups'][row['group_id']]
+        group = state['groups'].get(row['group_id'], {})
         return {key: row[key] for key in ('id', 'group_id', 'enabled', 'assignment_revision')} | {
-            'authorization_status': row['status'], 'group_name': group['name'], 'group_enabled': group['enabled'],
+            'authorization_status': row['status'], 'group_name': group.get('name'), 'group_enabled': group.get('enabled', True),
             'rejoin_required': row['rejoin_required'] or row['status'] == 'revoked' or row['credential_digest'] is None}
 
     def update_device(self, owner_id, device_id, data):
@@ -962,15 +1047,15 @@ class DeviceAccessService:
             raise ValueError('Expected device enabled or group_id fields')
         if 'enabled' in data and type(data['enabled']) is not bool:
             raise ValueError('Enabled must be a boolean')
-        if 'group_id' in data and (not isinstance(data['group_id'], str) or not data['group_id']
-                                   or len(data['group_id']) > 128):
+        if data.get('group_id') is not None and (not isinstance(data['group_id'], str) or not data['group_id']
+                                                 or len(data['group_id']) > 128):
             raise ValueError('Invalid group ID')
         with storage_lock:
             state = self._load()
             row = self._owned_device(state, owner_id, device_id)
             if row['status'] == 'revoked' or row['rejoin_required'] or row['credential_digest'] is None:
                 raise AccessError('This device must join again', 409, 'device_rejoin_required')
-            if 'group_id' in data:
+            if data.get('group_id') is not None:
                 group = self._group(state, owner_id, data['group_id'])
                 if group['id'] != row['group_id'] and not group['enabled']:
                     raise AccessError('Enable the destination group before moving a device', 409, 'group_disabled')
@@ -1003,7 +1088,7 @@ class DeviceAccessService:
         observed = next((item for item in DeviceService(self.path.with_name('devices.json')).list()
                          if item['id'] == device_id), {})
         history = self._load_unpaired(state)
-        record = dict(name=observed.get('name') or device_id, group_name=state['groups'][row['group_id']]['name'],
+        record = dict(name=observed.get('name') or device_id, group_name=state['groups'].get(row['group_id'], {}).get('name'),
                       at=_stamp(self.clock()), source=source)
         history[device_id] = dict(id=device_id, owner_id=row['owner_id'], record=record, acknowledged=source == 'device',
                                   credential_digest=row['credential_digest'])
@@ -1133,7 +1218,7 @@ class DeviceAccessService:
             return {'attempt_id': attempt_id, 'expires_at': int((now + ATTEMPT_SECONDS) * 1000),
                     'token': new_token, 'created': True}
 
-    def join(self, owner_id, token, attempt_id, code, source, owner_allowed=None, expected_group_id=None):
+    def join(self, owner_id, token, attempt_id, code, source, owner_allowed=None, expected_group_id=_ANY_PAIRING_GROUP):
         """Activate the same prepared credential and consume one seat in one write."""
         with storage_lock:
             self._owner(owner_id)
@@ -1147,9 +1232,9 @@ class DeviceAccessService:
                 raise AccessError('Join attempt no longer matches this browser', 409, 'join_attempt_conflict')
             if attempt['device_id'] is not None:
                 row = state['devices'][attempt['device_id']]
-                if expected_group_id is not None and (row['status'] == 'revoked' or row['rejoin_required']):
+                if expected_group_id is not _ANY_PAIRING_GROUP and (row['status'] == 'revoked' or row['rejoin_required']):
                     raise AccessError('Join attempt no longer has a credential', 409, 'join_attempt_conflict')
-                if expected_group_id is not None and row['group_id'] != expected_group_id:
+                if isinstance(expected_group_id, str) and row['group_id'] != expected_group_id:
                     raise AccessError('The paired device has moved groups', 409, 'pairing_group_changed')
                 return {'identity': self._active_identity(state, row, owner_id), 'created': False}
             if (self._predates_scope(attempt) or _epoch(attempt['expires_at']) <= self.clock()
@@ -1157,7 +1242,7 @@ class DeviceAccessService:
                 raise AccessError('Join attempt has expired or was replaced', 409, 'join_attempt_conflict')
             self._limit(source)
             invitation = self._matching_invite(state, code)
-            if expected_group_id is not None and invitation['group_id'] != expected_group_id:
+            if expected_group_id is not _ANY_PAIRING_GROUP and invitation['group_id'] != expected_group_id:
                 raise AccessError('Invalid or unavailable invitation', 400, 'invalid_invitation')
             if owner_allowed and owner_allowed(invitation['owner_id']):
                 owner_id = invitation['owner_id']

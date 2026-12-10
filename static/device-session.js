@@ -14,9 +14,10 @@
     function object(value) { return value && typeof value === 'object' && !Array.isArray(value); }
     function sameOrigin() { return source === origin; }
     function validIdentity(value) {
-        var fields = ['device_id', 'owner_id', 'group_id', 'identity_revision'];
+        var fields = ['device_id', 'owner_id', 'identity_revision'];
         if (!object(value)) return false;
         for (var i = 0; i < fields.length; i++) if (typeof value[fields[i]] !== 'string' || !value[fields[i]] || value[fields[i]].length > 256) return false;
+        if (value.group_id !== null && (typeof value.group_id !== 'string' || !value.group_id || value.group_id.length > 256)) return false;
         return number(value.credential_generation) && value.credential_generation >= 1 && Math.floor(value.credential_generation) === value.credential_generation &&
             number(value.assignment_revision) && value.assignment_revision >= 1 && Math.floor(value.assignment_revision) === value.assignment_revision;
     }

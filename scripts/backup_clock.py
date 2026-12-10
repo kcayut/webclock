@@ -224,7 +224,9 @@ def revoke_restored_access(state):
                     or type(device.get('enabled')) is not bool or type(device.get('rejoin_required')) is not bool
                     or device.get('status') not in ('active', 'disabled', 'revoked')
                     or any(not isinstance(device.get(key), str) or not device[key]
-                           for key in ('owner_id', 'group_id', 'created_at'))
+                           for key in ('owner_id', 'created_at'))
+                    or (device['group_id'] is not None
+                        and (not isinstance(device['group_id'], str) or not device['group_id']))
                     or (device['credential_digest'] is not None and not isinstance(device['credential_digest'], str))):
                 raise ValueError()
             device.update(enabled=False, status='revoked', credential_digest=None,

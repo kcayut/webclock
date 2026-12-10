@@ -116,7 +116,7 @@ def group_token(url, owner, statefile, invite, call=api):
         call(url, base + "/token/leave", token, {})
         statefile.unlink(missing_ok=True)
         raise ValueError("群組與程式憑證屬於不同管理者，請使用正確的邀請碼重試。")
-    print("顯示群組已確認：", status.get("group", {}).get("name", ""))
+    print("顯示群組已確認：", (status.get("group") or {}).get("name", "未分組"))
     return token
 
 
@@ -139,9 +139,7 @@ def wait_reply(port, expected, timeout, cancelled=lambda: False):
     raise ValueError("桌鐘未回應。請關閉其他序列工具，在桌鐘選單開啟「USB 配對」後重試。")
 
 
-def local_group(path, prompt, secret, report, choose):
-    prompt = prompt or input
-    secret = secret or getpass
+def load_local_pairing_profile(path):
     profile = json.loads(path.read_text())
     url = server_url(profile["url"])
     ca = profile["ca"]
@@ -153,6 +151,13 @@ def local_group(path, prompt, secret, report, choose):
         raise ValueError("請使用從 WebClock 主機取得的配對檔。")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_verify_locations(cadata=base64.b64decode(ca, validate=True))
+    return url, ca, context
+
+
+def local_group(path, prompt, secret, report, choose):
+    prompt = prompt or input
+    secret = secret or getpass
+    url, ca, context = load_local_pairing_profile(path)
     opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context),
                           HTTPCookieProcessor(CookieJar()), NoRedirect())
     csrf = None
@@ -190,9 +195,14 @@ def local_group(path, prompt, secret, report, choose):
     return url, ca, group, path, call
 
 
-def local_pairing(port, profile, *, prompt=None, secret=None, report=print, choose=None,
+def local_pairing(port, profile, *, pairing_code='', prompt=None, secret=None, report=print, choose=None,
                   cancelled=lambda: False, on_confirm=None):
-    url, ca, group, path, call = local_group(profile, prompt, secret, report, choose)
+    code = pairing_code.strip().upper()
+    if code:
+        url, ca, _ = load_local_pairing_profile(profile)
+        group = ''
+    else:
+        url, ca, group, path, call = local_group(profile, prompt, secret, report, choose)
     if cancelled():
         raise InterruptedError("已取消配對。")
     command(port, b"WCD1 DESK_PAIR?", "DESK_PAIR_READY")
@@ -201,22 +211,23 @@ def local_pairing(port, profile, *, prompt=None, secret=None, report=print, choo
     confirmed = False
     paired = False
     try:
-        try:
-            invite = call(path, {"capacity": 1}, **{"If-None-Match": "*"})
-            code, revision = invite["code"], invite["revision"]
-        except HTTPError as error:
-            if error.code != 409:
-                raise
-            error.close()
-            code = (secret or getpass)("群組已有邀請，請輸入原邀請碼：").strip().upper()
+        if not code:
+            try:
+                invite = call(path, {"capacity": 1}, **{"If-None-Match": "*"})
+                code, revision = invite["code"], invite["revision"]
+            except HTTPError as error:
+                if error.code != 409:
+                    raise
+                error.close()
+                code = (secret or getpass)("群組已有配對碼，請輸入原配對碼：").strip().upper()
         if not re.fullmatch(r"[A-HJKM-NP-Z2-9]{6}", code):
-            raise ValueError("群組或邀請碼格式錯誤。")
+            raise ValueError("配對碼格式錯誤。")
         if cancelled():
             raise InterruptedError("已取消配對。")
         payload = json.dumps(dict(url=url, group=group, code=code, ca=ca), separators=(",", ":")).encode()
         sent = True
         command(port, b"WCD1 PAIR " + payload, "PAIR_REVIEW")
-        report("請在桌鐘核對網址。RLCD 按 BOOT，EE04 按中鍵。")
+        report("請在桌鐘核對網址。RLCD 短按右鍵，EE04 按中鍵。")
         wait_reply(port, "PAIR_CONFIRM?", 310, cancelled)
         if on_confirm:
             on_confirm()
@@ -224,10 +235,10 @@ def local_pairing(port, profile, *, prompt=None, secret=None, report=print, choo
             raise InterruptedError("已取消配對。")
         confirmed = True
         port.write(b"WCD1 PAIR_CONFIRM\n")
-        report("桌鐘正在加入群組。若中途離開，請到裝置清單確認。")
+        report("桌鐘正在與伺服器配對。若中途離開，請到裝置清單確認。")
         wait_reply(port, "PAIRED", 60)
         paired = True
-        report("桌鐘已加入群組。")
+        report("桌鐘已完成配對。")
     finally:
         if sent and not confirmed:
             try:
@@ -260,9 +271,9 @@ def run(local_profile=None):
         port.dtr = port.rts = False
         port.open()
         if local_profile:
-            input("請在桌鐘開啟「USB 配對」。RLCD 選「裝置設定 → 連線 → 配對 → USB 配對」，"
-                  "EE04 從選單選「USB 配對」。桌鐘顯示等待畫面後，在電腦按 Enter。")
-            local_pairing(port, local_profile)
+            input("請在桌鐘開啟「USB 配對」。桌鐘顯示等待畫面後，在電腦按 Enter。")
+            code = getpass("輸入『新增裝置』的配對碼（使用舊版群組配對可留空）：")
+            local_pairing(port, local_profile, pairing_code=code)
             return
         input("在桌鐘按 ● 開啟選單（可翻頁的 RLCD 先到「全部設定」），選「USB 配對」並按 ●，再按 Enter。")
         ready = command(port, b"WCD1 HELLO", "READY")
@@ -287,7 +298,7 @@ def run(local_profile=None):
             owner = client["owner_id"]
             key = sha256((url+"\n"+owner+"\n"+mac.lower()).encode()).hexdigest()
             statefile = Path.home()/".webclock-desk"/(key+".json")
-            display = group_token(url, owner, statefile, lambda: getpass("輸入管理者提供的群組邀請碼："))
+            display = group_token(url, owner, statefile, lambda: getpass("輸入管理者提供的配對碼："))
         profile = dict(url=url, control=token, display=display, local_http=local)
         command(port, b"WCD1 SET "+json.dumps(profile,separators=(",",":")).encode(), "SAVED")
         print("桌鐘已儲存服務設定並重新開機。請設定一次本機鬧鐘，到 WebClock「排程」確認同步。")
@@ -300,6 +311,6 @@ if __name__ == "__main__":
         run(parser.parse_args().local_profile)
     except HTTPError as err:
         err.close()
-        sys.exit(f"WebClock 回應 HTTP {err.code}。請確認網址、憑證權限及邀請碼，再重跑配對。")
+        sys.exit(f"WebClock 回應 HTTP {err.code}。請確認網址、憑證權限及配對碼，再重跑配對。")
     except (URLError,OSError,ValueError,KeyError,EOFError,KeyboardInterrupt) as err:
         sys.exit(f"配對未完成。{err}")

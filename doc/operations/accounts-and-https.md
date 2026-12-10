@@ -135,12 +135,12 @@ sudo systemctl restart webclock
 
 1. 在管理頁的「裝置管理 → 新增裝置」或登入畫面按「下載配對工具」。在新分頁確認網址開頭是 `https://github.com/kcayut/webclock/releases/`，再下載並解壓縮 `webclock-pairing.zip`。官方發行頁也提供 `SHA256SUMS` 可核對下載內容。
 2. 在有 Python 3.10 以上、Tk 與 PySerial 的電腦開啟 `WebClock-Pairing.pyw`。Windows 的 Python Launcher 可直接開啟，macOS 可使用 Python Launcher。從 Server 主機本機或已驗證的管理連線取得 `tls/pairing/pairing.json`，在工具中選取它。
-3. 桌鐘先連上家用 Wi-Fi。用 USB 資料線接到電腦，再在桌鐘開啟「USB 配對」。工具驗證 Server 身分後才會要求 managed 帳密。選群組並在桌鐘核對網址，再確認配對。
+3. 在管理頁的「新增裝置」產生配對碼。讓桌鐘連上家用 Wi-Fi，用 USB 資料線接到電腦，並在桌鐘開啟「USB 配對」。把配對碼輸入工具，在桌鐘核對網址後確認。
 
 工具和桌鐘的連線會驗證專用憑證。原本的 HTTP 管理頁仍是明文連線，尤其在輸入 managed 帳密時要留意使用的入口。
 
 <a id="local-https-usb"></a>
-### 沒有 App 時用 USB 加入群組
+### 沒有 App 時用 USB 配對
 
 先讓桌鐘連上家用 Wi-Fi。用 USB-C 資料線把桌鐘接到電腦，在 RLCD 上開啟「裝置設定 → 連線 → 伺服器設定 → USB 配對」。若 USB 接在另一台電腦，透過已驗證的管理連線，從安裝目錄複製 `firmware/setup/pair.py` 和 `tls/local/pairing.json`。
 
@@ -152,7 +152,7 @@ python3 -m venv .venv-pair
 .venv-pair/bin/python firmware/setup/pair.py --local-profile tls/local/pairing.json
 ```
 
-選擇序列埠及群組，在桌鐘核對 Server 網址後確認。RLCD 短按 BOOT，EE04 按中鍵。終端機顯示「桌鐘已加入群組」後即可拔線。
+選擇序列埠並輸入「新增裝置」產生的配對碼。核對伺服器網址後，在 RLCD 短按右鍵，或在 EE04 按中鍵確認。終端機顯示「桌鐘已完成配對」後即可拔線。
 
 <a id="enable-managed"></a>
 ## 既有 self 安裝啟用 managed
@@ -176,7 +176,7 @@ docker compose stop
 docker compose run --rm --no-deps webclock python scripts/manage_auth.py --state-dir /app/webclock_state setup --username admin --enable-managed && docker compose up -d
 ```
 
-初始化失敗時保持停止，先排除問題。首次登入 `/admin` 後，前往「裝置」建立群組、指派內容、產生六位加入碼；在每台時鐘首頁選「加入顯示群組」。完整操作見[群組設定與裝置加入](../guides/guide.md#群組設定與裝置加入)。
+初始化失敗時保持停止，先排除問題。首次登入後，可在「裝置管理 → 新增裝置」產生配對碼，再到時鐘首頁選「裝置配對」。完整操作見[群組設定與裝置加入](../guides/guide.md#群組設定與裝置加入)。
 
 <a id="web-setup"></a>
 ## 用一次性設定碼建立第一位管理員

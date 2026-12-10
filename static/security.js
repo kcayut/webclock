@@ -63,7 +63,7 @@
     }
 
     async function cancelInvite(invite, button) {
-        if (!window.confirm(text.close_invite_confirm.replace('{name}', () => invite.group_name))) return;
+        if (!window.confirm(text.close_invite_confirm.replace('{name}', () => invite.group_name || text.device_pairing_invite))) return;
         button.disabled = true;
         let result = text.close_invite_failed;
         try {
@@ -105,12 +105,13 @@
         const invites = next.invites || [];
         get('invite-status').textContent = next.invites ? (invites.length ? '' : text.no_invites) : text.invites_failed;
         get('invite-rows').replaceChildren(...invites.map((invite) => {
-            const item = row(invite.group_name, text.invite_details.replace('{expires}', formatDate(invite.expires_at))
+            const name = invite.group_name || text.device_pairing_invite;
+            const item = row(name, text.invite_details.replace('{expires}', formatDate(invite.expires_at))
                 .replace('{remaining}', invite.remaining));
             const button = document.createElement('button');
             button.type = 'button';
             button.textContent = text.close_invite;
-            button.setAttribute('aria-label', text.close_invite_named.replace('{name}', () => invite.group_name));
+            button.setAttribute('aria-label', text.close_invite_named.replace('{name}', () => name));
             button.addEventListener('click', () => cancelInvite(invite, button));
             item.append(button);
             return item;

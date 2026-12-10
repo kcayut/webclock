@@ -2,7 +2,7 @@ substitutions:
   digit_size: "280"
   label_size: "38"
   label_file: "${view_src}/fonts/NotoSansTC-clock.ttf"
-  label_glyphs: ' %()-./0123456789:>?ABCDEHKLMOPRSTUVWYabcdefghijklmnoprstuvwxy°×●かくけしすせちでにのはまみめらるわをアイオカキグケコサスソダッツニバパフブプペマムメュラリルレン・ー一上下中事今付份位個停入具分切刪刻則削前効動十午取合啟單回圧在執壓変字定実對小工已年度待後復恢態或戻択接提換擇整文料日時曆更替月有期本校次止毎每池決消済温湿溫濕無状狀用確示端等続線繁繼續腦藏行表規解言設認語調變資跳返這連進過遠選配醒鈴鐘開間關除隱電非響顯體鬧鳴（）＋／？'
+  label_glyphs: ' %()-./0123456789:>?ABCDEHKLMOPRSTUVWYabcdefghijklmnoprstuvwxy°×●かくけしすせちでにのはまみめらるわをアイオカキグケコサスソダッツニバパフブプペマムメュラリルレン・ー一上下中事今付份位個停入具分切刪刻則削前効動十午取合啟單回圧在執壓変字定実對小工已年度待後復恢態或戻択接提換擇整文料日時曆更替月有期本校次止毎每池決消済温湿溫濕無状狀用確示端等続線繁繼續腦藏行表規解言設認語調變資跳返這連進過遠選配醒鈴鐘開間關除隱電非響顯體鬧鳴（）＋／？備忘長制モ'
   face_ink: "Color::BLACK"
   face_paper: "Color::WHITE"
   battery_voltage: "NAN"

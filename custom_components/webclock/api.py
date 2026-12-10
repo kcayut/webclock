@@ -170,7 +170,10 @@ class WebClockClient:
             lease = data.get("lease")
             if (data.get("schema_version") != 3 or not isinstance(identity, dict)
                     or not all(isinstance(identity.get(key), str) and identity[key]
-                               for key in ("device_id", "group_id", "identity_revision"))
+                               for key in ("device_id", "identity_revision"))
+                    or "group_id" not in identity
+                    or (identity["group_id"] is not None
+                        and (not isinstance(identity["group_id"], str) or not identity["group_id"]))
                     or not all(isinstance(data.get(key), str) and data[key]
                                for key in ("config_revision", "schedule_revision", "holiday_revision"))
                     or not number(data.get("server_timestamp")) or not isinstance(lease, dict)

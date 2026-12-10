@@ -59,13 +59,19 @@ if (typeof document !== "undefined") (() => {
     const packs = JSON.parse($("schedule-i18n").textContent);
     const t = key => (packs[document.documentElement.lang] || packs["zh-TW"])[key] || key;
     const form = $("desk-usb-form");
-    const group = $("desk-usb-group");
     const connect = $("desk-usb-connect");
     const invite = $("desk-usb-invite");
     const inviteField = $("desk-usb-invite-field");
     const base = (window.webclockBase || location.origin).replace(/\/$/, "");
     const eligible = location.protocol === "https:" && window.isSecureContext && Boolean(navigator.serial);
     const opener = $("desk-usb-open");
+    const path = "/api/v1/devices/pairing-code";
+    const canCopyManual = location.protocol === "https:" && !base.includes("/api/hassio_ingress/");
+    const createCode = $("pairing-create"), closeCode = $("pairing-close");
+    const validCode = value => /^[A-HJKM-NP-Z2-9]{6}$/.test(value);
+    const fmt = (key, values) => t(key).replace(/\{(\w+)\}/g, (_, key) => values[key]);
+    let issued = null, activeCode = null, codeBusy = false, readVersion = 0;
+
     if (!eligible) {
         const reason = $("pairing-browser-status");
         const key = location.protocol === "https:" ? "desk_usb_browser" : "desk_usb_https";
@@ -80,20 +86,147 @@ if (typeof document !== "undefined") (() => {
     let confirmationPending = false;
     const status = key => { $("desk-usb-status").textContent = key ? t(key) : ""; };
 
-    async function request(path, signal, data) {
+    async function request(path, signal, data, method = "GET", precondition = {}) {
         const url = window.webclockUrl ? window.webclockUrl(path) : path;
-        const options = {credentials: "same-origin", cache: "no-store", signal};
+        const options = {method, credentials: "same-origin", cache: "no-store", signal};
         if (data !== undefined) {
-            options.method = "POST";
-            options.headers = {"Content-Type": "application/json", "X-CSRF-Token": $("csrf-token").content,
-                "If-None-Match": "*"};
+            options.headers = {"Content-Type": "application/json", "X-CSRF-Token": $("csrf-token").content, ...precondition};
             options.body = JSON.stringify(data);
         }
+        if (method === "DELETE") options.headers = {"X-CSRF-Token": $("csrf-token").content, ...precondition};
         const response = await fetch(url, options);
         const result = await response.json();
         if (!response.ok) throw new Error(result.code === "invite_is_active" ? "invite_is_active" : "desk_usb_request_failed");
         return result;
     }
+
+    function drawQr(text) {
+        const container = $('pairing-qr');
+        if (!container) return;
+        container.replaceChildren();
+        if (!window.qrcode || !text) return;
+        try {
+            const qr = window.qrcode(0, 'M');
+            qr.addData(text);
+            qr.make();
+            const count = qr.getModuleCount(), quiet = 4, size = count + quiet * 2;
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.setAttribute('viewBox', '0 0 ' + size + ' ' + size);
+            svg.setAttribute('role', 'img');
+            svg.setAttribute('aria-label', t('group_code_qr_label'));
+            svg.setAttribute('shape-rendering', 'crispEdges');
+            const background = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+            background.setAttribute('width', String(size));
+            background.setAttribute('height', String(size));
+            background.setAttribute('fill', '#fff');
+            svg.append(background);
+            let path = '';
+            for (let row = 0; row < count; row += 1) {
+                for (let column = 0; column < count; column += 1) {
+                    if (qr.isDark(row, column)) path += 'M' + (column + quiet) + ' ' + (row + quiet) + 'h1v1h-1z';
+                }
+            }
+            const modules = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            modules.setAttribute('d', path);
+            modules.setAttribute('fill', '#000');
+            svg.append(modules);
+            container.append(svg);
+        } catch (error) {
+            container.replaceChildren();
+            $('pairing-copy-status').textContent = t('group_code_qr_failed');
+        }
+    }
+
+    function renderPairingCode() {
+        const live = activeCode?.status === "active" && Date.parse(activeCode.expires_at) > Date.now();
+        const code = live && issued?.id === activeCode.id ? issued.code : "";
+        createCode.disabled = codeBusy;
+        closeCode.disabled = codeBusy || !live;
+        $("pairing-status").textContent = activeCode ? fmt("group_invite_details", {
+            state: t("group_invite_" + (live ? "active" : activeCode.status === "active" ? "expired" : activeCode.status)),
+            remaining: activeCode.remaining, capacity: activeCode.capacity,
+            expires: new Date(activeCode.expires_at).toLocaleString(document.documentElement.lang),
+        }) : t("group_invite_none");
+        $("pairing-result").hidden = !code;
+        $("pairing-code").textContent = code;
+        const link = code ? base + "/#join=" + encodeURIComponent(code) : "";
+        $("pairing-url").value = link;
+        $("pairing-manual").hidden = !canCopyManual;
+        $("pairing-manual-https").hidden = canCopyManual;
+        $("pairing-data").value = code && canCopyManual ? JSON.stringify({url: base, group: "", code}) : "";
+        if ($("pairing-qr").getAttribute("data-code") !== code) {
+            $("pairing-qr").setAttribute("data-code", code);
+            drawQr(link);
+        }
+    }
+
+    async function refreshPairingCode() {
+        if (location.hash !== "#device-add" || codeBusy) return;
+        const current = ++readVersion;
+        try {
+            const result = await request(path, AbortSignal.timeout(8000));
+            if (current !== readVersion) return;
+            activeCode = result.invite;
+            renderPairingCode();
+        } catch (error) {
+            if (current === readVersion) $("pairing-status").textContent = t("desk_usb_request_failed");
+        }
+    }
+
+    async function editPairingCode(close) {
+        if (codeBusy) return;
+        const capacity = Number($("pairing-capacity").value);
+        if (!close && (!Number.isInteger(capacity) || capacity < 1 || capacity > 100)) {
+            $("pairing-status").textContent = t("group_capacity_error");
+            return;
+        }
+        codeBusy = true;
+        ++readVersion;
+        renderPairingCode();
+        $("pairing-copy-status").textContent = "";
+        let failed = false;
+        try {
+            const condition = close && activeCode?.revision ? {"If-Match": '"' + activeCode.revision + '"'} : {};
+            const result = await request(path, AbortSignal.timeout(10000), close ? undefined : {capacity},
+                close ? "DELETE" : "POST", condition);
+            if (!close && !validCode(result.code)) throw new Error("desk_usb_request_failed");
+            activeCode = close ? result.invite : result;
+            issued = close ? null : result;
+            if (!close) window.setTimeout(refreshPairingCode, Math.max(0, Date.parse(result.expires_at) - Date.now()) + 100);
+        } catch (error) {
+            failed = true;
+        } finally {
+            codeBusy = false;
+            renderPairingCode();
+            if (failed) {
+                if (close) await refreshPairingCode();
+                $("pairing-status").textContent = t("desk_usb_request_failed");
+            }
+        }
+    }
+
+    async function copyPairingValue(input) {
+        const value = input.value;
+        if (!value) return;
+        try {
+            if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(value);
+            else {
+                input.focus(); input.select();
+                if (!document.execCommand("copy")) throw new Error("copy unavailable");
+            }
+            $("pairing-copy-status").textContent = t("device_pairing_copied");
+        } catch (error) {
+            input.focus(); input.select();
+            $("pairing-copy-status").textContent = t("group_code_copy_failed");
+        }
+    }
+    createCode.addEventListener("click", () => editPairingCode(false));
+    closeCode.addEventListener("click", () => editPairingCode(true));
+    $("pairing-link-copy").addEventListener("click", () => copyPairingValue($("pairing-url")));
+    $("pairing-data-copy").addEventListener("click", () => copyPairingValue($("pairing-data")));
+    window.addEventListener("hashchange", refreshPairingCode);
+    document.addEventListener("desk-usb-paired", refreshPairingCode);
+    refreshPairingCode();
 
     function resetInviteField() {
         inviteField.hidden = true;
@@ -104,44 +237,19 @@ if (typeof document !== "undefined") (() => {
         dialog.showModal();
         form.hidden = !eligible;
         resetInviteField();
-        connect.disabled = true;
-        group.replaceChildren();
-        if (!eligible) {
-            status(location.protocol === "https:" ? "desk_usb_browser" : "desk_usb_https");
-            return;
-        }
-        const controller = new AbortController();
-        run = controller;
-        status("desk_usb_loading");
-        request("/api/v1/groups", controller.signal).then(data => {
-            if (controller.signal.aborted) return;
-            for (const row of data.groups.filter(item => item.enabled && /^[a-f0-9]{32}$/.test(item.id))) {
-                const option = document.createElement("option");
-                option.value = row.id;
-                option.textContent = row.name;
-                group.append(option);
-            }
-            status(group.options.length ? "" : "desk_usb_no_group");
-        }).catch(() => {
-            if (!controller.signal.aborted) status("desk_usb_request_failed");
-        }).finally(() => {
-            if (run === controller) {
-                run = null;
-                connect.disabled = group.options.length === 0;
-            }
-        });
+        connect.disabled = !eligible;
+        status(eligible ? "" : location.protocol === "https:" ? "desk_usb_browser" : "desk_usb_https");
     }
 
-    async function getCode(id, entered) {
-        const path = "/api/v1/groups/" + encodeURIComponent(id) + "/invite";
+    async function getCode(entered) {
         if (entered) return entered;
-        if (invitation?.group === id && invitation.expires > Date.now()) return invitation.code;
-        // Read the response even if the dialog closes, so cleanup has the invitation revision.
-        const data = await request(path, AbortSignal.timeout(10000), {capacity: 1});
-        const expires = Date.parse(data.expires_at);
-        if (!/^[A-HJKM-NP-Z2-9]{6}$/.test(data.code) || !(expires > Date.now())) throw new Error("desk_usb_request_failed");
-        invitation = {group: id, code: data.code, expires, revision: data.revision};
-        return invitation.code;
+        if (activeCode?.status === "active" && issued?.id === activeCode.id &&
+                Date.parse(issued.expires_at) > Date.now()) return issued.code;
+        // Receive the revision even after cancellation so cleanup only closes this code.
+        const data = await request(path, AbortSignal.timeout(10000), {capacity: 1}, "POST", {"If-None-Match": "*"});
+        if (!validCode(data.code) || !(Date.parse(data.expires_at) > Date.now())) throw new Error("desk_usb_request_failed");
+        invitation = data;
+        return data.code;
     }
 
     function releaseInvitation() {
@@ -149,7 +257,6 @@ if (typeof document !== "undefined") (() => {
         const issued = invitation;
         invitation = null;
         if (!issued?.revision) return;
-        const path = "/api/v1/groups/" + encodeURIComponent(issued.group) + "/invite";
         const url = window.webclockUrl ? window.webclockUrl(path) : path;
         void fetch(url, {
             method: "DELETE", credentials: "same-origin", keepalive: true,
@@ -159,17 +266,16 @@ if (typeof document !== "undefined") (() => {
 
     form.addEventListener("submit", async event => {
         event.preventDefault();
-        if (!eligible || run || !group.value) return;
-        const id = group.value;
+        if (!eligible || run) return;
         const entered = invite.value.trim().toUpperCase();
-        if (!inviteField.hidden && !/^[A-HJKM-NP-Z2-9]{6}$/.test(entered)) {
+        if (!inviteField.hidden && !validCode(entered)) {
             status("desk_usb_invalid_code");
             return;
         }
         const controller = new AbortController();
         const {signal} = controller;
         run = controller;
-        group.disabled = connect.disabled = true;
+        connect.disabled = true;
         let port, opened = false, reader, writer, submitted = false, paired = false;
         try {
             status("desk_usb_select");
@@ -185,13 +291,14 @@ if (typeof document !== "undefined") (() => {
             const send = line => writer.write(new TextEncoder().encode("\nWCD1 " + line + "\n"));
             await send("DESK_PAIR?");
             await receive(new Set(["DESK_PAIR_READY"]), 6000, signal);
-            const code = await getCode(id, entered);
+            const code = await getCode(entered);
             signal.throwIfAborted();
             submitted = true;
-            await send("PAIR " + JSON.stringify({url: base, group: id, code}));
-            if (await receive(new Set(["PAIR_REVIEW", "PAIR_BUSY", "INVALID"]), 6000, signal) !== "PAIR_REVIEW") {
+            await send("PAIR " + JSON.stringify({url: base, group: "", code}));
+            const review = await receive(new Set(["PAIR_REVIEW", "PAIR_BUSY", "INVALID"]), 6000, signal);
+            if (review !== "PAIR_REVIEW") {
                 submitted = false;
-                throw new Error("desk_usb_disconnected");
+                throw new Error(review === "INVALID" ? "desk_usb_firmware_update" : "desk_usb_disconnected");
             }
             status("desk_usb_confirm");
             const result = await waitForDeskPairing(receive, async message => {
@@ -236,8 +343,7 @@ if (typeof document !== "undefined") (() => {
             if (opened) await port.close().catch(() => {});
             if (run === controller) {
                 run = null;
-                group.disabled = false;
-                connect.disabled = paired || !group.value;
+                connect.disabled = paired;
             }
         }
     });
@@ -249,6 +355,5 @@ if (typeof document !== "undefined") (() => {
         run?.abort();
         releaseInvitation();
     });
-    group.addEventListener("change", resetInviteField);
     opener.addEventListener("click", () => { if (!run) loadDialog(); });
 })();

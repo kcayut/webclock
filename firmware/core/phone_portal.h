@@ -406,7 +406,7 @@ class Portal {
     if (stage == Connecting) return text(lang, "Pairing...", "配對中…", "ペアリング中…");
     if (result == PhonePairState::Saved) return text(lang, "Paired. Restarting...", "已配對，正在重啟", "ペアリング完了、再起動中");
     if (result == PhonePairState::Clock) return text(lang, "Set the clock and try again", "請先校時再重試", "時刻を合わせて再試行");
-    if (result == PhonePairState::Invitation) return text(lang, "Check the invitation and retry", "檢查邀請碼後重試", "招待を確認して再試行");
+    if (result == PhonePairState::Invitation) return text(lang, "Check the pairing code and try again", "檢查配對碼後重試", "ペアリングコードを確認して再試行");
     if (result == PhonePairState::Storage) return text(lang, "Could not save pairing", "無法儲存配對", "ペアリングを保存できません");
     if (result == PhonePairState::Existing) return text(lang, "Use the existing pairing", "請使用原有配對", "既存のペアリングを使用");
     if (result == PhonePairState::Pending) return text(lang, "Retry with the original server", "請用原伺服器重試", "前のサーバーで再試行");
@@ -592,11 +592,11 @@ class Portal {
                    "還沒複製資料時，先讓手機連回能上 WebClock 的網路。",
                    "まだコピーしていない場合は、サーバーにつながるネットワークに戻ってください。");
       html += "</p><ol><li>";
-      html += text(lang, "In the app, open Devices → Pair desk clock.", "在 App 開啟「裝置 → 配對桌鐘」。",
-                   "アプリの「デバイス」で卓上時計のペアリングを開きます。");
+      html += text(lang, "In WebClock, open Device management → Add device.", "在 WebClock 管理頁開啟「裝置管理 → 新增裝置」。",
+                   "WebClockの管理画面で「端末管理 → 端末を追加」を開きます。");
       html += "</li><li>";
-      html += text(lang, "Choose Pair in browser and copy the details.", "選「使用瀏覽器配對」，複製資料。",
-                   "「ブラウザでペアリング」を選び、情報をコピーします。");
+      html += text(lang, "Generate a pairing code and copy the manual pairing details.", "產生配對碼，按「複製手動配對資料」。",
+                   "ペアリングコードを発行し、手動ペアリング情報をコピーします。");
       html += "</li><li>";
       html += text(lang, "Rejoin the clock's Wi-Fi. Paste the details and send.",
                    "加入桌鐘 Wi-Fi，回到這頁貼上並送出。",

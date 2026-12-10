@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .device_access_service import calendar_content_allows
-from .event_service import read_events, save_events, validate_event
+from .event_service import SOURCE_ID, read_events, save_events, validate_event
 from .schedule_service import TAIPEI, calendar_link_available, next_occurrence, read_schedules, save_schedules, validate_schedule
 from .storage import load_json, revision, save_json
 
@@ -284,7 +284,9 @@ class ControlService:
             raise ControlError('revision_conflict', 409)
         rows = self.rows(kind)
         if delete:
-            self.save(kind, [row for row in rows if row['id'] != item_id])
+            removed = dict(removed_events={(SOURCE_ID, item_id)}) if kind == 'events' else dict(schedule_ids={item_id})
+            with self.access.remove_content(self.client['owner_id'], **removed):
+                self.save(kind, [row for row in rows if row['id'] != item_id])
             return dict(status='deleted', id=item_id)
         updated = self.validate(kind, body[key], old=old)
         self.save(kind, [updated if row['id'] == item_id else row for row in rows])

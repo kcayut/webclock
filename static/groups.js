@@ -1,4 +1,4 @@
-/* Group management only; no invitations or drafts are stored in browser storage. */
+/* Group settings and membership. Drafts stay in memory. */
 (function () {
     'use strict';
     const $ = id => document.getElementById(id);
@@ -15,11 +15,9 @@
     ];
     let rows = [], selected = '', catalog = null, readVersion = 0, mutationVersion = 0;
     let refreshing = false, stale = false, initializing = false, panelVersion = 0;
-    const drafts = new Map(), controls = new Map(), choices = new Map(), invitationBusy = new Set();
-    const invitations = new Map(), members = new Map(), panelErrors = new Set();
+    const drafts = new Map(), controls = new Map(), choices = new Map();
+    const members = new Map(), panelErrors = new Set();
     const rangePeers = new Map();
-    // A code is tied to this one response and selection; changing groups erases it.
-    let visibleCode = null;
 
     function node(tag, text, className) {
         const result = document.createElement(tag);
@@ -31,69 +29,6 @@
         const result = node(tag, t(key));
         result.setAttribute('data-group-i18n', key);
         return result;
-    }
-    function clockJoinUrl(code) {
-        const base = String(window.webclockBase || (window.location && window.location.origin) || '').replace(/\/$/, '');
-        return (base || '') + '/#join=' + encodeURIComponent(code);
-    }
-    function setCodeStatus(key) {
-        const status = $('group-code-status');
-        if (status) status.textContent = t(key);
-    }
-    function drawQr(text) {
-        const container = $('group-code-qr');
-        if (!container) return;
-        container.replaceChildren();
-        if (!window.qrcode || !text) return;
-        try {
-            const qr = window.qrcode(0, 'M');
-            qr.addData(text);
-            qr.make();
-            const count = qr.getModuleCount(), quiet = 4, size = count + quiet * 2;
-            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            svg.setAttribute('viewBox', '0 0 ' + size + ' ' + size);
-            svg.setAttribute('role', 'img');
-            svg.setAttribute('aria-label', t('group_code_qr_label'));
-            svg.setAttribute('shape-rendering', 'crispEdges');
-            const background = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-            background.setAttribute('width', String(size));
-            background.setAttribute('height', String(size));
-            background.setAttribute('fill', '#fff');
-            svg.append(background);
-            let path = '';
-            for (let row = 0; row < count; row += 1) {
-                for (let column = 0; column < count; column += 1) {
-                    if (qr.isDark(row, column)) path += 'M' + (column + quiet) + ' ' + (row + quiet) + 'h1v1h-1z';
-                }
-            }
-            const modules = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            modules.setAttribute('d', path);
-            modules.setAttribute('fill', '#000');
-            svg.append(modules);
-            container.append(svg);
-        } catch (error) {
-            container.replaceChildren();
-            setCodeStatus('group_code_qr_failed');
-        }
-    }
-    async function copyCodeLink() {
-        const input = $('group-code-url');
-        const url = input && input.value;
-        if (!url) return;
-        try {
-            if (navigator.clipboard && window.isSecureContext) {
-                await navigator.clipboard.writeText(url);
-            } else {
-                input.readOnly = false;
-                input.focus(); input.select();
-                const copied = document.execCommand('copy');
-                input.readOnly = true;
-                if (!copied) throw new Error('copy unavailable');
-            }
-            setCodeStatus('group_code_copied');
-        } catch (error) {
-            setCodeStatus('group_code_copy_failed');
-        }
     }
     async function request(url, method = 'GET', data) {
         const options = {method, cache: 'no-store', credentials: 'same-origin', headers: {}};
@@ -125,7 +60,7 @@
         return {name: row.name, enabled: row.enabled, display_overrides: compatibleOverrides(copy(row.display_overrides)), content: copy(row.content), revision: row.revision};
     }
     function createDraft(data) {
-        return {data: copy(data), dirty: false, sequence: 0, busy: false, message: '', error: false, capacity: '5', open: new Set()};
+        return {data: copy(data), dirty: false, sequence: 0, busy: false, message: '', error: false, open: new Set()};
     }
     function current() { return drafts.get(selected); }
     function at(value, path) {
@@ -262,13 +197,25 @@
         rangePeers.get(field).push(choice);
         if (parent.children[index] !== choice.label) parent.insertBefore(choice.label, parent.children[index] || null);
     }
+    function removeMissingContent(content) {
+        for (const [field, key] of contentFields) {
+            const available = new Set(catalog[key].map(item => item.id));
+            content[field] = content[field].filter(id => available.has(id));
+            if (field === 'calendar_source_ids') {
+                for (const selection of ['calendar_targets', 'calendar_exclusions']) {
+                    if (content[selection]) content[selection] = content[selection].filter(target => available.has(target.source_id));
+                }
+            }
+        }
+    }
     function renderChoices() {
         const draft = current();
         if (!draft || !catalog) return;
+        removeMissingContent(draft.data.content);
         rangePeers.clear(); choices.forEach(choice => { choice.live = false; });
         contentFields.filter(([field]) => field !== 'calendar_source_ids').forEach(([field, key, title]) => {
             const container = $('group-' + field), selectedIds = draft.data.content[field];
-            const items = catalog[key].slice();
+            const items = catalog[key];
             let offset = 0;
             if (field === 'manual_note_ids') {
                 const count = items.filter(item => selectedIds.includes(item.id)).length;
@@ -278,13 +225,10 @@
                 if (container.children[0] !== notesAllLabel) container.insertBefore(notesAllLabel, container.children[0] || null);
                 offset = 1;
             }
-            selectedIds.forEach(id => {
-                if (!items.some(item => item.id === id)) items.push({id, missing: true});
-            });
             items.forEach((item, index) => {
                 const choiceId = field + ':' + item.id;
                 renderChoice(choiceId, field, item, container, index + offset,
-                    item.missing ? fmt('group_missing_content', {id: item.id}) : (item[title] || String(item.id)), selectedIds.includes(item.id));
+                    (item[title] || String(item.id)), selectedIds.includes(item.id));
             });
             $('group-' + field + '-empty').hidden = items.length > 0;
         });
@@ -318,14 +262,10 @@
         reload.disabled = !!draft?.busy;
         reload.textContent = t('group_reload');
         $('group-delete').hidden = !existing;
-        $('group-delete').disabled = !draft || draft.busy || invitationBusy.has(selected);
+        $('group-delete').disabled = !draft || draft.busy;
         $('group-form-status').textContent = draft ? t(draft.message || (draft.dirty ? 'group_unsaved' : '')) : '';
         $('group-form-status').className = draft?.error ? 'error' : 'help';
         $('group-refresh-status').textContent = stale ? t('group_stale') : '';
-        const busy = invitationBusy.has(selected);
-        const row = rows.find(item => item.id === selected);
-        $('group-invite-create').disabled = !existing || busy || !row?.enabled;
-        $('group-invite-close').disabled = !existing || busy || !invitations.get(selected) || invitations.get(selected).status === 'closed';
     }
     function renderValues() {
         const draft = current();
@@ -333,7 +273,6 @@
         if (!draft || !catalog) return;
         if ($('group-name').value !== draft.data.name) $('group-name').value = draft.data.name;
         $('group-enabled').checked = draft.data.enabled;
-        if ($('group-invite-capacity').value !== draft.capacity) $('group-invite-capacity').value = draft.capacity;
         controls.forEach(({field, input, policy, inherit}, path) => {
             const override = at(draft.data.display_overrides, path), inherited = override === undefined;
             const value = compatibleValue(field, inherited ? at(catalog.defaults, path) : override);
@@ -346,28 +285,7 @@
         renderChoices();
     }
     function renderAccess() {
-        const info = invitations.get(selected);
-        $('group-invite-status').textContent = info ? fmt('group_invite_details', {
-            state: t('group_invite_' + info.status), remaining: info.remaining, capacity: info.capacity,
-            expires: new Date(info.expires_at).toLocaleString(document.documentElement.lang)
-        }) : t('group_invite_none');
         $('group-access-status').textContent = panelErrors.has(selected) ? t('group_access_stale') : '';
-        const show = visibleCode && visibleCode.groupId === selected && info && info.status === 'active' && info.id === visibleCode.inviteId;
-        const code = show ? visibleCode.code : '';
-        const url = code ? clockJoinUrl(code) : '';
-        $('group-code-box').hidden = !show;
-        $('group-code').textContent = code;
-        $('group-code-url').value = url;
-        if (url && $('group-code-qr').getAttribute('data-code') !== code) {
-            $('group-code-qr').setAttribute('data-code', code);
-            drawQr(url);
-        }
-        if (!url) {
-            $('group-code-qr').replaceChildren();
-            $('group-code-qr').setAttribute('data-code', '');
-            setCodeStatus('');
-        }
-        if (!show) visibleCode = null;
         const list = $('group-members'); list.replaceChildren();
         const memberRows = members.get(selected) || [];
         memberRows.forEach(member => {
@@ -387,16 +305,14 @@
         const id = selected, version = ++panelVersion, epoch = mutationVersion;
         if (!id || id === NEW) return;
         try {
-            const [invitation, result] = await Promise.all([
-                api('/' + encodeURIComponent(id) + '/invite'), api('/' + encodeURIComponent(id) + '/members')
-            ]);
+            const result = await api('/' + encodeURIComponent(id) + '/members');
             if (version !== panelVersion || epoch !== mutationVersion) return;
-            invitations.set(id, invitation.invite); members.set(id, result.members); panelErrors.delete(id);
+            members.set(id, result.members); panelErrors.delete(id);
         } catch (error) { if (version === panelVersion) panelErrors.add(id); }
         if (id === selected) renderAccess();
     }
     function choose(id) {
-        selected = id; visibleCode = null; range.clear(); calendarChooser.clearAnchors(); ++panelVersion;
+        selected = id; range.clear(); calendarChooser.clearAnchors(); ++panelVersion;
         if (id && !drafts.has(id)) {
             const row = rows.find(item => item.id === id);
             if (row) drafts.set(id, createDraft(dataOf(row)));
@@ -435,6 +351,7 @@
         if (!draft || draft.busy || draft.conflict) return;
         if ($('group-form').reportValidity && !$('group-form').reportValidity()) return;
         const sent = copy(draft.data), sequence = draft.sequence;
+        removeMissingContent(sent.content);
         if (id !== NEW && typeof sent.revision !== 'string') { draft.message = 'group_save_failed'; draft.error = true; renderActions(); return; }
         // Group content PATCH merges fields; omission must not retain old targets.
         if (id !== NEW && !sent.content.calendar_targets) sent.content.calendar_targets = [];
@@ -473,23 +390,6 @@
         } catch (error) { draft.message = 'group_save_failed'; draft.error = true; }
         finally { draft.busy = false; ++mutationVersion; renderSelector(); renderValues(); }
     }
-    async function invite(method) {
-        const id = selected;
-        if (!id || id === NEW || invitationBusy.has(id)) return;
-        const capacity = Number($('group-invite-capacity').value);
-        if (method === 'POST' && (!Number.isInteger(capacity) || capacity < 1 || capacity > 100)) {
-            $('group-access-status').textContent = t('group_capacity_error'); return;
-        }
-        invitationBusy.add(id); visibleCode = null; ++mutationVersion; ++panelVersion; renderAccess();
-        try {
-            const result = await api('/' + encodeURIComponent(id) + '/invite', method, method === 'POST' ? {capacity} : undefined);
-            const info = method === 'POST' ? result : result.invite;
-            if (method === 'POST' && selected === id) visibleCode = {groupId: id, inviteId: result.id, code: result.code};
-            if (info) delete info.code;
-            invitations.set(id, info); panelErrors.delete(id);
-        } catch (error) { panelErrors.add(id); }
-        finally { ++mutationVersion; invitationBusy.delete(id); if (selected === id) renderAccess(); }
-    }
     const reload = node('button'); reload.id = 'group-reload'; reload.type = 'button'; reload.hidden = true;
     reload.addEventListener('click', reloadGroup); $('group-form').append(reload);
     $('group-select').addEventListener('change', () => choose($('group-select').value));
@@ -502,17 +402,13 @@
     $('group-enabled').addEventListener('change', () => changeDraft(data => { data.enabled = $('group-enabled').checked; }));
     $('group-form').addEventListener('submit', save);
     $('group-refresh').addEventListener('click', refresh);
-    $('group-invite-create').addEventListener('click', () => invite('POST'));
-    $('group-invite-close').addEventListener('click', () => invite('DELETE'));
-    $('group-code-copy').addEventListener('click', copyCodeLink);
-    $('group-invite-capacity').addEventListener('input', () => { if (current()) current().capacity = $('group-invite-capacity').value; });
     $('group-delete').addEventListener('click', async () => {
         const id = selected, draft = current();
         if (!draft || draft.busy || id === NEW || !window.confirm(fmt('group_delete_confirm', {name: draft.data.name}))) return;
         draft.busy = true; ++mutationVersion; renderActions();
         try {
             await api('/' + encodeURIComponent(id), 'DELETE');
-            rows = rows.filter(row => row.id !== id); drafts.delete(id); invitations.delete(id); members.delete(id);
+            rows = rows.filter(row => row.id !== id); drafts.delete(id); members.delete(id);
             if (selected === id) choose(rows[0]?.id || '');
         } catch (error) { draft.message = error.code === 'group_has_members' ? 'group_has_members' : 'group_save_failed'; draft.error = true; }
         finally { draft.busy = false; ++mutationVersion; renderSelector(); renderActions(); loadAccess(); }
@@ -529,7 +425,6 @@
     });
     function applyLanguage() {
         document.querySelectorAll('[data-group-i18n]').forEach(element => { element.textContent = t(element.getAttribute('data-group-i18n')); });
-        $('group-code-qr').setAttribute('data-code', '');
         renderSelector(); renderValues(); renderAccess();
     }
     function memberRemoved(id) {
@@ -540,6 +435,7 @@
     }
     window.WebClockGroups = {applyLanguage, refresh, memberRemoved, choose};
     buildFields(); applyLanguage(); refresh();
+    window.addEventListener('hashchange', () => { if (window.location.hash === '#device-groups') refresh(); });
     setInterval(refresh, 15000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 }());

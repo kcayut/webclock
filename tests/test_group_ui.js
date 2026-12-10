@@ -68,7 +68,7 @@ const document = {documentElement: {lang: 'en'}, hidden: false,
     }};
 // Attach relevant static fields so focus protection sees their stable form parent.
 $('group-form').append($('group-name'), $('group-enabled'), $('group-settings'));
-const window = {confirm: () => true};
+const window = {confirm: () => true, addEventListener() {}};
 const context = vm.createContext({window, document, Map, Set, Object, Array, JSON, Date, Number, Promise,
     setInterval(callback, delay) { intervals.push({callback, delay}); },
     fetch(url, options) { return new Promise((resolve, reject) => requests.push({url, options, resolve, reject, done: false})); }});
@@ -80,7 +80,7 @@ function respond(path, data, method = 'GET', ok = true) {
     const request = next(path, method); request.done = true; request.resolve({ok, json: () => Promise.resolve(plain(data))}); return request;
 }
 async function access(id, invitation = null, members = []) {
-    respond('/' + id + '/invite', {invite: invitation}); respond('/' + id + '/members', {members}); await flush();
+    respond('/' + id + '/members', {members}); await flush();
 }
 async function load(rows = [rowA, rowB], selected = 'a') {
     respond('', {groups: rows}); respond('/catalog', catalog); await flush(); if (selected) await access(selected);
@@ -435,31 +435,10 @@ async function main() {
     assert.equal($('group-name').value, 'Later A'); assert.equal($('group-form-status').textContent, 'Save failed');
     intervals[0].callback(); respond('', {}, 'GET', false); respond('/catalog', catalog); await flush();
     assert.equal($('group-refresh-status').textContent, 'Stale data'); assert.equal($('group-name').value, 'Later A');
-    // Draft capacity, zero/false and empty content survive group and language changes.
-    await trigger('group-invite-capacity', 'input', '2');
-    trigger('group-invite-create', 'click');
-    const invitationRequest = next('/a/invite', 'POST');
-    assert.deepEqual(JSON.parse(invitationRequest.options.body), {capacity: 2});
-    const pendingCount = requests.length; await trigger('group-invite-create', 'click'); assert.equal(requests.length, pendingCount);
-    const invitation = {id: 'invite1', group_id: 'a', status: 'active', remaining: 2, capacity: 2, expires_at: '2030-01-01T00:00:00Z'};
-    respond('/a/invite', {...invitation, code: 'ABC234'}, 'POST'); await flush();
-    assert.equal($('group-code').textContent, 'ABC234'); assert.equal($('group-code-box').hidden, false);
-    assert.equal($('group-code-url').value, '/#join=ABC234');
-    document.documentElement.lang = 'zh-TW'; window.WebClockGroups.applyLanguage();
-    assert.equal($('group-code').textContent, 'ABC234');
     await trigger('group-select', 'change', 'b'); await access('b');
-    assert.equal($('group-code').textContent, '');
-    assert.equal($('group-code-url').value, '');
-    await trigger('group-select', 'change', 'a'); await access('a', invitation, [{id: 'device', status: 'active', enabled: true, online: null}]);
-    assert.equal($('group-code').textContent, '', 'List reload must not reveal a previous code');
-    assert.equal($('group-invite-capacity').value, '2');
+    await trigger('group-select', 'change', 'a'); await access('a', null, [{id: 'device', status: 'active', enabled: true, online: null}]);
     assert.equal($('group-members').children[0].children[0].textContent, 'device');
-    trigger('group-invite-create', 'click');
-    await trigger('group-select', 'change', 'b'); await access('b');
-    respond('/a/invite', {...invitation, id: 'invite2', code: 'DEF234'}, 'POST'); await flush();
-    assert.equal($('group-code').textContent, '', 'Late invitation cannot show on another group');
-    await trigger('group-select', 'change', 'a'); await access('a', {...invitation, id: 'invite2'});
-    assert.equal($('group-code').textContent, '');
+    assert.ok(!requests.some(item => item.url.endsWith('/invite')), 'Group settings never fetch or create pairing codes');
     await trigger('group-brightness-policy', 'change', 'inherit');
     assert.equal($('group-brightness').disabled, true); assert.equal($('group-brightness').value, '80');
     const selectedNote = choice('manual_note_ids:7'); selectedNote.checked = false; await selectedNote.trigger('change');
@@ -478,12 +457,11 @@ async function main() {
     await trigger('group-select', 'change', 'new');
     await access('new', null, [{id: 'revoked', name: 'Revoked member'}, {device_id: 'kept', name: 'Kept member'}]);
     await trigger('group-select', 'change', 'new');
-    const oldInvite = next('/new/invite'), oldMembers = next('/new/members');
+    const oldMembers = next('/new/members');
     window.WebClockGroups.memberRemoved('revoked');
     assert.equal($('group-members').children.length, 1);
     assert.equal($('group-members').children[0].children[0].textContent, 'Kept member');
-    oldInvite.done = oldMembers.done = true;
-    oldInvite.resolve({ok: true, json: async () => ({invite: null})});
+    oldMembers.done = true;
     oldMembers.resolve({ok: true, json: async () => ({members: [{id: 'revoked', name: 'Stale revoked member'}]})});
     await flush();
     assert.equal($('group-members').children[0].children[0].textContent, 'Kept member', 'Late member reads cannot restore revoked access');
@@ -494,8 +472,7 @@ async function main() {
     assert.equal($('group-members').children[0].textContent, 'No members');
     await access('new');
     await calendarSelection();
-    // Select-all applies to the current catalog, while unavailable selections
-    // remain explicit drafts and never become range-selection endpoints.
+    // Deleted items are removed from both the visible choices and the next save.
     const bulkRow = makeRow('bulk-notes', 'Bulk reminders');
     bulkRow.content.manual_note_ids = [7, 999];
     intervals[0].callback(); await load([bulkRow], null);
@@ -504,7 +481,7 @@ async function main() {
     assert.equal(allNotes.checked, false); assert.equal(allNotes.indeterminate, true);
     allNotes.checked = true; await allNotes.trigger('change');
     assert.equal(allNotes.checked, true); assert.equal(allNotes.indeterminate, false);
-    assert.ok([7, 8, 9, 10, 999].every(id => choice('manual_note_ids:' + id).checked));
+    assert.ok([7, 8, 9, 10].every(id => choice('manual_note_ids:' + id).checked));
     await clickChoice(choice('manual_note_ids:8'), false);
     assert.equal(allNotes.checked, false); assert.equal(allNotes.indeterminate, true);
     allNotes.focus();
@@ -512,12 +489,12 @@ async function main() {
     assert.equal(active, allNotes); assert.equal(allNotes.indeterminate, true);
     allNotes.checked = false; await allNotes.trigger('change');
     assert.ok([7, 8, 9, 10].every(id => !choice('manual_note_ids:' + id).checked));
-    assert.equal(choice('manual_note_ids:999').checked, true, 'Select-all preserves unavailable historical IDs');
+    assert.equal(choice('manual_note_ids:999'), undefined, 'Deleted IDs do not appear as choices');
     assert.equal(allNotes.indeterminate, false);
     trigger('group-form', 'submit');
-    assert.deepEqual(JSON.parse(next('/bulk-notes', 'PATCH').options.body).content.manual_note_ids, [999]);
+    assert.deepEqual(JSON.parse(next('/bulk-notes', 'PATCH').options.body).content.manual_note_ids, []);
     respond('/bulk-notes', {code: 'storage_failed'}, 'PATCH', false); await flush(); await access('bulk-notes');
-    assert.equal(allNotes.checked, false); assert.equal(choice('manual_note_ids:999').checked, true);
+    assert.equal(allNotes.checked, false); assert.equal(choice('manual_note_ids:999'), undefined);
     catalog.manual_notes = [];
     intervals[0].callback(); await load([bulkRow], 'bulk-notes');
     assert.equal(allNotes.disabled, true); assert.equal(allNotes.checked, false); assert.equal(allNotes.indeterminate, false);

@@ -106,25 +106,26 @@ def main():
             status.set(message)
         pick.configure(state="normal")
         refresh.configure(state="normal")
+        code_entry.configure(state="normal")
         cancel.configure(state="disabled")
         ports.configure(state="readonly")
         update_connect()
 
-    def pair_device(device, pairing_profile):
+    def pair_device(device, pairing_profile, code):
         error_text = ""
         try:
             with Serial(port=None, baudrate=115200, timeout=.3, write_timeout=5) as port:
                 port.port = device
                 port.dtr = port.rts = False
                 port.open()
-                local_pairing(port, pairing_profile, cancelled=cancelled.is_set,
+                local_pairing(port, pairing_profile, pairing_code=code, cancelled=cancelled.is_set,
                               prompt=lambda text: answer("WebClock 配對", text),
                               secret=lambda text: answer("WebClock 配對", text, password=True),
                               report=lambda text: main_thread(status.set, text),
                               choose=select_group, on_confirm=lambda: main_thread(cancel.configure, {"state": "disabled"}))
         except HTTPError as error:
             error.close()
-            error_text = f"Server 回應 HTTP {error.code}。請確認帳號、權限及群組邀請。"
+            error_text = f"Server 回應 HTTP {error.code}。請確認帳號、權限及配對碼。"
         except (ssl.SSLError, URLError, HTTPException):
             error_text = "無法安全連線到 Server。請核對配對檔及加密連線位址。"
         except (ValueError, OSError, TypeError, KeyError) as error:
@@ -138,11 +139,12 @@ def main():
             return
         pairing = True
         cancelled.clear()
-        for control in (pick, refresh, ports, connect):
+        code = code_entry.get()
+        for control in (pick, refresh, ports, code_entry, connect):
             control.configure(state="disabled")
         cancel.configure(state="normal")
         status.set("正在確認 Server 身分。")
-        Thread(target=pair_device, args=(ports.get(), profile), daemon=True).start()
+        Thread(target=pair_device, args=(ports.get(), profile, code), daemon=True).start()
 
     def close():
         if not pairing:
@@ -163,6 +165,9 @@ def main():
     ports = ttk.Combobox(view, state="readonly")
     ports.grid(sticky="ew", pady=(4, 12))
     ports.bind("<<ComboboxSelected>>", lambda _event: update_connect())
+    ttk.Label(view, text="配對碼（使用舊版群組配對可留空）").grid(sticky="w")
+    code_entry = ttk.Entry(view, show="*")
+    code_entry.grid(sticky="ew", pady=(4, 12))
     actions = ttk.Frame(view)
     actions.grid(sticky="w")
     refresh = ttk.Button(actions, text="重新偵測", command=scan_ports)

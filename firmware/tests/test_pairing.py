@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import sys
 from urllib.parse import urlsplit
 
@@ -76,6 +76,24 @@ class PairingTest(unittest.TestCase):
         port = Port()
         self.assertEqual(pair.command(port,b"WCD1 HELLO","READY"),"READY 001122334455")
         self.assertEqual(port.sent,b"WCD1 HELLO\n")
+
+    def test_local_usb_accepts_a_server_pairing_code_without_choosing_a_group(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vendor = root / 'static/vendor'
+            vendor.mkdir(parents=True)
+            (vendor / 'qrcode.js').write_text('')
+            create(root, 'clock.local', 443)
+            profile = root / 'tls/local/pairing.json'
+            port = Mock()
+            with patch.object(pair, 'build_opener', side_effect=AssertionError('Unexpected admin request')), \
+                    patch.object(pair, 'command') as command, patch.object(pair, 'wait_reply'):
+                pair.local_pairing(port, profile, pairing_code='ab2345', report=lambda _: None)
+            _, payload, outcome = command.call_args.args
+            self.assertEqual(outcome, 'PAIR_REVIEW')
+            self.assertEqual(json.loads(payload.removeprefix(b'WCD1 PAIR ')), dict(
+                url='https://clock.local', group='', code='AB2345', ca=json.loads(profile.read_text())['ca']))
+            port.write.assert_called_once_with(b'WCD1 PAIR_CONFIRM\n')
 
     def test_group_join_survives_lost_response_without_spending_second_seat(self):
         server=managed.ManagedDisplayTest()

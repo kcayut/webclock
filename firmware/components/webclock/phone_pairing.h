@@ -63,7 +63,7 @@ inline bool valid_phone_pairing(const PhonePairing &pairing) {
   if (authority.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]") !=
       std::string_view::npos) return false;
   return valid_pairing_ca(pairing.ca) && (pairing.ca.empty() || local_pairing_url(url)) &&
-         pairing_id(pairing.group) && pairing.code.size() == 6 &&
+         (pairing.group.empty() || pairing_id(pairing.group)) && pairing.code.size() == 6 &&
          pairing.code.find_first_not_of(alphabet) == std::string::npos;
 }
 

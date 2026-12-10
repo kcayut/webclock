@@ -251,6 +251,7 @@
         '原始碼安裝': ['Install from source', 'ソースからインストール'],
         'WebClock Server 下載頁 QR Code': ['QR code for WebClock Server downloads', 'WebClock Server ダウンロードページの QR コード'],
         '連結後可管理桌鐘與群組。': ['Connect to manage desk clocks and groups.', '接続すると卓上時計やグループを管理できます。'],
+        '未分組': ['No group', 'グループなし'],
         '週一至週五': ['Mon–Fri', '月〜金'],
         '週末': ['Weekends', '週末'],
         '還有待同步紀錄。請恢復連結並處理後再移除。': ['Changes are waiting to sync. Reconnect and resolve them before disconnecting.', '同期を待っている変更があります。再接続して確認してから連携を解除してください。'],

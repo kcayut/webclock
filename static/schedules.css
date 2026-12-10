@@ -67,6 +67,7 @@ button.schedule-toggle { position: relative; flex: 0 0 54px; width: 54px; min-he
 .schedule-advanced { border-block-start: 1px solid var(--line); margin: 0 0 12px; }
 .schedule-advanced summary { padding-block: 12px; cursor: pointer; font-weight: 600; }
 .schedule-advanced input { max-width: 7rem; }
+.duration-value { display: flex; align-items: center; gap: 10px; }
 .setting-switch { justify-content: space-between; font-weight: 600; gap: 20px; }
 .setting-switch input[type="checkbox"] { appearance: none; -webkit-appearance: none; position: relative; width: 54px; height: 30px; border: 0; border-radius: 30px; background: #b9c2c6; cursor: pointer; }
 .setting-switch input::after { content: ""; position: absolute; top: 4px; left: 4px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0002; transition: left .15s; }

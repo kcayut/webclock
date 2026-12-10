@@ -1,7 +1,7 @@
 {
   "name": "WebClock",
   "short_name": "WebClock",
-  "description": "免費線上時鐘，支援行事曆、提醒與鬧鐘。",
+  "description": "免費線上時鐘，支援行事曆、備忘與鬧鐘。",
   "lang": "zh-Hant-TW",
   "id": "../",
   "start_url": "../",

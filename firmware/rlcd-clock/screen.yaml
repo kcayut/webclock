@@ -416,7 +416,7 @@
     const auto align = centered ? TextAlign::CENTER : TextAlign::CENTER_LEFT;
     if (address.empty()) {
       it.print(x, y, id(compact_title), ink, align,
-          language("Address unavailable", "無法取得伺服器位址", "アドレスを取得できません"));
+          language("Server URL unavailable", "無法取得伺服器網址", "サーバーのURLを取得できません"));
       return 1;
     }
     auto draw_lines = [&]<int Size>(auto *font) {
@@ -488,8 +488,8 @@
     } else if (usb_pairing) {
       steps({language("5. Connect the clock to home Wi-Fi", "5. 桌鐘連上家用 Wi-Fi", "5. 時計を自宅のWi-Fiに接続"),
              language("6. Connect the USB-C data cable", "6. 用 USB-C 資料線接電腦", "6. USB-CデータケーブルでPCに接続"),
-             language("7. Pick the file, USB port and group", "7. 選配對檔、序列埠和群組", "7. ファイルとポート、グループを選ぶ"),
-             language("8. Click Start pairing", "8. 點「開始配對」", "8. ペアリングを開始"),
+             language("7. Pick the file and USB port", "7. 選配對檔和序列埠", "7. ファイルとポートを選ぶ"),
+             language("8. Enter code and start", "8. 輸入配對碼，開始配對", "8. コードを入力して開始"),
              language("9. Check the URL. Tap right to confirm", "9. 核對網址，按右鍵確認", "9. URLを確認し、右ボタンで確定")});
     } else if (manual_pairing) {
       const auto url = std::string("http://") + portal.address();
@@ -529,8 +529,8 @@
           it.print(94, header_y + 124, id(portal_url), ink, TextAlign::CENTER, portal.password.c_str());
         }
         if (manual_pairing) {
-          phone_pairing_text(60, {language("1. Pair in browser", "1. App 選瀏覽器配對", "1. ブラウザでペア設定"),
-              language("2. Copy from the app", "2. 複製配對資料", "2. 情報をコピー"),
+          phone_pairing_text(60, {language("1. Web: Add device", "1. 網頁新增裝置", "1. ウェブで端末を追加"),
+              language("2. Copy pairing details", "2. 複製配對資料", "2. 情報をコピー"),
               language("3. Scan for Wi-Fi", "3. 相機掃碼連 Wi-Fi", "3. QRでWi-Fiに接続")});
         } else {
           phone_pairing_text(60, {language("1. Open WebClock", "1. 開 WebClock App", "1. アプリのデバイス"),
@@ -587,6 +587,7 @@
     header(tr(Text::AlarmDuration));
     it.printf(200, body_y(121), hint_height ? id(tool_digits) : id(digits), ink, TextAlign::CENTER,
               "%02d", from_server ? override.minutes : duration_editor.value);
+    it.print(300, body_y(121), id(label), ink, TextAlign::CENTER_LEFT, tr(Text::MinutesUnit));
     const auto field = duration_editor.field == deskclock::RingDurationEditor::Tens ? Text::MinuteTens : Text::MinuteOnes;
     it.print(200, body_y(204), id(label), ink, TextAlign::CENTER, tr(from_server ? Text::SetOnServer : field));
     return;
