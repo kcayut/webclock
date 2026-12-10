@@ -142,7 +142,7 @@ sudo systemctl restart webclock
 <a id="local-https-usb"></a>
 ### 沒有 App 時用 USB 加入群組
 
-先讓桌鐘連上家用 Wi-Fi。用 USB-C 資料線把桌鐘接到電腦，在桌鐘開啟「裝置設定 → 連線 → 配對 → USB 配對」。若 USB 接在另一台電腦，透過已驗證的管理連線，從安裝目錄複製 `firmware/setup/pair.py` 和 `tls/local/pairing.json`。
+先讓桌鐘連上家用 Wi-Fi。用 USB-C 資料線把桌鐘接到電腦，在 RLCD 上開啟「裝置設定 → 連線 → 伺服器設定 → USB 配對」。若 USB 接在另一台電腦，透過已驗證的管理連線，從安裝目錄複製 `firmware/setup/pair.py` 和 `tls/local/pairing.json`。
 
 在接 USB 的電腦用 Python 3.10 以上執行。以下以檔案仍在安裝目錄為例。若已將檔案複製到其他位置，請換成實際路徑。
 

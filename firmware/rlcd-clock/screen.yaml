@@ -42,12 +42,14 @@
   const bool unpair_confirmation = portal.stage == deskphone::Portal::UnpairConfirm ||
                                    portal.stage == deskphone::Portal::UnpairLocalConfirm;
   const bool usb_pairing = deskusb::active();
+  const bool manual_pairing = !usb_pairing && portal.manual_pairing();
   const auto guide_page = tools.pairing_guide_page;
   const auto guide_steps = Tools::pairing_guide_steps(usb_pairing);
   const char *guide_action = nullptr;
   if (controls == Context::PairingGuide)
-    guide_action = guide_page == 0 ? language("Pairing guide", "配對步驟", "手順を見る") :
-        guide_page == guide_steps ? language("Back to pairing", "回配對畫面", "ペアリング画面へ") :
+    guide_action = guide_page == 0 ? (manual_pairing ? language("Pairing page", "配對網頁", "入力ページ") :
+        language("Pairing steps", "配對步驟", "ペアリング手順")) :
+        guide_page == guide_steps ? language("Back to start", "回配對畫面", "ペアリングへ") :
         language("Next page", "下一頁", "次へ");
   const char *portal_action = nullptr;
   if (portal.stage == deskphone::Portal::Review)
@@ -80,7 +82,8 @@
   auto status_bar_title = [&] { return language("Status bar", "狀態列設定", "状態表示設定"); };
   auto connection_title = [&] { return language("Connection", "連線", "接続"); };
   auto page_visibility_title = [&] { return language("Page visibility", "頁面顯示", "ページ表示"); };
-  auto pairing_title = [&] { return language("Pairing", "配對", "ペアリング"); };
+  auto server_settings_title = [&] { return language("Server settings", "伺服器設定", "サーバー設定"); };
+  const char *phone_app_pairing_title = language("Phone app pairing", "手機 App 配對", "スマホアプリでペアリング");
   auto voice_settings_title = [&] { return language("Voice settings", "語音設定", "音声設定"); };
   auto settings_label = [&](Menu::Item item) -> const char * {
     switch (item) {
@@ -297,13 +300,13 @@
   }
   const int calendar_alarm_x = status_start - 7 - icon_slot * (int(armed) + int(audible));
   draw_alarm_status(calendar_face ? calendar_alarm_x : 12);
-  auto header = [&](const char *title, Menu::Page page = Menu::PageCount) {
+  auto header = [&](const char *title, Menu::Page page = Menu::PageCount, bool compact = false) {
     const bool has_icon = page != Menu::PageCount;
     const int x = has_icon ? 43 : 12;
     if (has_icon) page_icon(page, 23, 21 + header_y);
     if (*title) {
       constexpr int title_right = 388;
-      const auto &face = fit(title, title_right - x);
+      const auto &face = compact ? id(compact_label) : fit(title, title_right - x);
       int tx, ty, width, height;
       it.get_text_bounds(0, 0, title, face, TextAlign::TOP_LEFT, &tx, &ty, &width, &height);
       const auto &title_font = width <= title_right - x ? face : id(compact_title);
@@ -317,9 +320,8 @@
     if (service.desk_save_error())
       ui_text(200, 279, tr(Text::AlarmNotSaved), 376, TextAlign::CENTER, ink);
   };
-  auto option = [&](int top, const char *s, bool selected, const char *state = nullptr, int row_height = 48,
-                    bool fit_height = false) {
-    const int y = body_y(top), height = body_y(top + row_height) - y;
+  auto draw_option = [&](int y, int height, const char *s, bool selected, const char *state,
+                         bool fit_height, esphome::font::Font *preferred_font = nullptr) {
     if (selected) it.filled_rectangle(12, y, 376, height, ink);
     else it.rectangle(12, y, 376, height, ink);
     const auto color = selected ? paper : ink;
@@ -330,9 +332,30 @@
       title_width -= width + 12;
       it.print(372, y + height / 2, id(compact_title), color, TextAlign::CENTER_RIGHT, state);
     }
-    const auto &title_font = !fit_height || height >= 38 ? fit(s, title_width) :
-                             height >= 30 ? id(compact_label) : id(compact_title);
-    it.print(28, y + height / 2 - (fit_height ? 2 : 0), title_font, color, TextAlign::CENTER_LEFT, s);
+    if (!fit_height) {
+      ui_text(28, y + height / 2, s, title_width, TextAlign::CENTER_LEFT, color);
+      return;
+    }
+    const std::string label(s);
+    for (auto *font : {preferred_font ? preferred_font : fit(s, title_width), id(compact_label), id(compact_title)}) {
+      int ink_top = font->get_height(), ink_bottom = 0;
+      for (size_t i = 0; i < label.size();) {
+        const auto *glyph = font->find_glyph(deskclock::next_char(label, i));
+        if (!glyph || !glyph->height) continue;
+        ink_top = std::min(ink_top, glyph->offset_y);
+        ink_bottom = std::max(ink_bottom, glyph->offset_y + glyph->height);
+      }
+      const int ink_height = std::max(0, ink_bottom - ink_top);
+      if (ink_height > height - 2 && font != id(compact_title)) continue;
+      const int centered_y = y + (height - ink_height) / 2 - ink_top;
+      it.print(28, centered_y, font, color, TextAlign::TOP_LEFT, s);
+      break;
+    }
+  };
+  auto option = [&](int top, const char *s, bool selected, const char *state = nullptr, int row_height = 48,
+                    bool fit_height = false) {
+    const int y = body_y(top);
+    draw_option(y, body_y(top + row_height) - y, s, selected, state, fit_height);
   };
   auto time_face = [&](int hour, int minute, int center_y = 117) {
     center_y = body_y(center_y);
@@ -368,38 +391,45 @@
   auto body_text = [&](int x, int y, const std::string &s, int max_width = 376, bool centered = false) {
     ui_text(x, body_y(y), s.c_str(), max_width, centered ? TextAlign::CENTER : TextAlign::CENTER_LEFT, ink);
   };
-  auto atlas_line = [&](const std::string &value, int y, bool centered = true, bool inverted = false) {
-    const auto line = rlcd_home::fit_message<16>(value, 352);
-    const int x = centered ? (400 - rlcd_home::message_width<16>(line)) / 2 : 24;
-    rlcd_home::draw_clipped<16>(it, *id(ticker_atlas), line, x, y, inverted ? paper : ink);
-  };
-  auto compact_option = [&](int top, int height, const std::string &label, bool selected) {
-    const int y = body_y(top);
-    height = body_y(top + height) - y;
-    if (selected) it.filled_rectangle(12, y, 376, height, ink);
-    else it.rectangle(12, y, 376, height, ink);
-    atlas_line(label, y + (height - 16) / 2, false, selected);
-  };
+  constexpr int pairing_footer_y = 266;
   auto pairing_guide_hint = [&] {
-    if (!guide_action || show_button_hints) return;
-    const auto line = std::string(right_button) + "  " + guide_action;
-    rlcd_home::draw_clipped<12>(it, *id(ticker_atlas), line, 388 - rlcd_home::message_width<12>(line), 277, ink);
+    if (!guide_action) return;
+    const auto line = std::string(language("Right", "右鍵", "右")) + "  " + guide_action;
+    it.filled_rectangle(182, pairing_footer_y, 206, 32, ink);
+    it.print(285, pairing_footer_y + 16, id(compact_title), paper, TextAlign::CENTER, line.c_str());
   };
-  auto paired_server = [&](int y) {
-    constexpr int size = 12, width = 376, max_lines = 3;
-    auto address = rlcd_voice::server_origin(service.voice_server_url());
+  auto pairing_text = [&](int x, int y, const char *s, int row_height = 34) {
+    int bx, by, width, height;
+    it.get_text_bounds(0, 0, s, id(compact_label), TextAlign::TOP_LEFT, &bx, &by, &width, &height);
+    const auto &font = width <= 388 - x && row_height >= 28 ? id(compact_label) : id(compact_title);
+    it.print(x, y, font, ink, TextAlign::CENTER_LEFT, s);
+  };
+  auto phone_pairing_text = [&](int offset, std::initializer_list<const char *> lines) {
+    for (const char *line : lines) {
+      it.print(186, header_y + offset, id(compact_title), ink, TextAlign::CENTER_LEFT, line);
+      offset += 26;
+    }
+  };
+  auto server_address = [&](std::string_view address, int y, int max_lines, bool centered = false) {
+    constexpr int width = 352;
+    const int x = centered ? 200 : 12;
+    const auto align = centered ? TextAlign::CENTER : TextAlign::CENTER_LEFT;
     if (address.empty()) {
-      rlcd_home::draw_clipped<size>(it, *id(ticker_atlas),
-          language("Address unavailable", "無法取得伺服器位址", "サーバーアドレスを取得できません"), 12, y, ink);
+      it.print(x, y, id(compact_title), ink, align,
+          language("Address unavailable", "無法取得伺服器位址", "アドレスを取得できません"));
       return 1;
     }
-    int lines = 0;
-    for (; !address.empty() && lines < max_lines; ++lines) {
-      const auto line = lines + 1 == max_lines ? rlcd_home::fit_message<size>(std::string(address), width) :
-          std::string(rlcd_home::take_ascii_line<size>(address, width));
-      rlcd_home::draw_clipped<size>(it, *id(ticker_atlas), line, 12, y + lines * size, ink);
-    }
-    return lines;
+    auto draw_lines = [&]<int Size>(auto *font) {
+      int lines = 0;
+      for (; !address.empty() && lines < max_lines; ++lines) {
+        const auto line = lines + 1 == max_lines ? rlcd_home::fit_message<Size>(std::string(address), width) :
+            std::string(rlcd_home::take_ascii_line<Size>(address, width));
+        it.print(x, y + lines * 24, font, ink, align, line.c_str());
+      }
+      return lines;
+    };
+    return rlcd_home::message_width<20>(std::string(address)) > (width - 20) * max_lines
+        ? draw_lines.operator()<14>(id(portal_url)) : draw_lines.operator()<20>(id(compact_title));
   };
   auto tool_header = [&](deskclock::Menu::Page page) {
     header(rlcd_tools::title(page, lang), page);
@@ -430,64 +460,86 @@
     return;
   }
   if (guide_action && guide_page) {
-    const auto title = std::string(tr(usb_pairing ? Text::UsbPair : Text::PhonePair)) +
-                       "  " + std::to_string(guide_page) + "/" + std::to_string(guide_steps);
-    header(title.c_str());
+    const char *page_title = usb_pairing ? tr(Text::UsbPair) :
+        manual_pairing ? language("Manual pairing page", "手動配對網頁", "手動ペアリングページ") : phone_app_pairing_title;
+    auto title = std::string(page_title);
+    if (usb_pairing) title += "  " + std::to_string(guide_page) + "/" + std::to_string(guide_steps);
+    header(title.c_str(), Menu::PageCount, true);
     auto steps = [&](std::initializer_list<const char *> lines) {
-      int top = 60;
+      const int spacing = std::min(34, (pairing_footer_y - header_y - 52) / int(lines.size()));
+      int y = header_y + 46 + spacing / 2;
       for (const char *line : lines) {
-        atlas_line(line, body_y(top), false);
-        top += 36;
+        pairing_text(16, y, line, spacing);
+        y += spacing;
       }
     };
-    const char *check_url = language("Check the server address on the clock", "核對桌鐘顯示的伺服器網址", "卓上時計のサーバーURLを確認");
-    const char *confirm = language("Tap the right button to confirm", "短按右鍵確認配對", "右ボタンを短押しして確定");
     if (usb_pairing && guide_page == 1) {
       it.image(12, 44 + header_y, id(server_download_qr), paper, ink);
-      auto download_line = [&](int offset, const char *text) {
-        rlcd_home::draw_clipped<16>(it, *id(ticker_atlas), text, 188, header_y + offset, ink);
-      };
-      download_line(62, "WebClock");
-      download_line(85, language("USB pairing tool", "USB 配對工具", "USB ペアリングツール"));
-      download_line(117, "webclock-pairing.zip");
-      download_line(140, language("Scan for downloads", "掃碼開啟下載頁", "QRでダウンロード"));
+      pairing_text(186, header_y + 62, language("1. Scan to download", "1. 掃碼下載", "1. QRでダウンロード"));
+      pairing_text(186, header_y + 96, "WebClock");
+      pairing_text(186, header_y + 124, language("USB pairing tool", "USB 配對工具", "USB 設定ツール"));
+      pairing_text(186, header_y + 154, "webclock-pairing.zip");
     } else if (usb_pairing && guide_page == 2) {
-      steps({language("Unzip the tool and open", "解壓縮後，在電腦開啟", "解凍してPCで開く"),
-             "WebClock-Pairing.pyw",
-             language("Requires Python 3.10+, Tk and PySerial", "需 Python 3.10 以上、Tk 和 PySerial", "Python 3.10以上、Tk、PySerialが必要"),
-             language("Get the server's pairing file", "取得伺服器的配對檔", "サーバーのペアリングファイルを取得"),
+      steps({language("2. Unzip the download", "2. 解壓縮", "2. ファイルを解凍"),
+             language("3. Run WebClock-Pairing.pyw", "3. 開啟 WebClock-Pairing.pyw", "3. WebClock-Pairing.pyw を開く"),
+             language("Needs Python 3.10+, Tk and PySerial", "需 Python 3.10+、Tk 和 PySerial", "Python 3.10以上、Tk、PySerialが必要"),
+             language("4. Download the server pairing file", "4. 下載伺服器配對檔", "4. サーバーのペアリングファイルを取得"),
              "tls/pairing/pairing.json"});
     } else if (usb_pairing) {
-      steps({language("Connect the clock to home Wi-Fi", "先讓桌鐘連上家用 Wi-Fi", "卓上時計を自宅Wi-Fiに接続"),
-             language("Use a USB-C data cable", "用 USB-C 資料線接電腦", "USB-CデータケーブルでPCに接続"),
-             language("Select the file, USB port and group", "在工具選配對檔、USB 序列埠和群組", "ファイル、USBポート、グループを選択"),
-             check_url, confirm});
-    } else if (guide_page == 1) {
-      steps({language("Connect the clock to home Wi-Fi", "先讓桌鐘連上家用 Wi-Fi", "卓上時計を自宅Wi-Fiに接続"),
-             language("Link the app to the HTTPS server", "將 WebClock App 連結到 HTTPS 伺服器", "アプリをHTTPSサーバーに接続"),
-             language("In the app, open Devices", "在 App 開啟「裝置」", "アプリで「デバイス」を開く"),
-             language("Choose Pair desk clock and a group", "選「配對桌鐘」和要加入的群組", "「卓上時計をペアリング」でグループを選択")});
+      steps({language("5. Connect the clock to home Wi-Fi", "5. 桌鐘連上家用 Wi-Fi", "5. 時計を自宅のWi-Fiに接続"),
+             language("6. Connect the USB-C data cable", "6. 用 USB-C 資料線接電腦", "6. USB-CデータケーブルでPCに接続"),
+             language("7. Pick the file, USB port and group", "7. 選配對檔、序列埠和群組", "7. ファイルとポート、グループを選ぶ"),
+             language("8. Click Start pairing", "8. 點「開始配對」", "8. ペアリングを開始"),
+             language("9. Check the URL. Tap right to confirm", "9. 核對網址，按右鍵確認", "9. URLを確認し、右ボタンで確定")});
+    } else if (manual_pairing) {
+      const auto url = std::string("http://") + portal.address();
+      rlcd_wifi::draw_qr(it, ink, paper, url, 94, header_y + 44, 136);
+      it.print(94, header_y + 191, id(portal_url), ink, TextAlign::CENTER, url.c_str());
+      phone_pairing_text(60, {language("4. Scan to open page", "4. 掃碼開配對網頁", "4. QRで入力ページへ"),
+          language("5. Paste and send", "5. 貼上資料並送出", "5. 貼り付けて送信"),
+          language("6. Confirm on clock", "6. 桌鐘按右鍵確認", "6. 時計の右で確定")});
     } else {
-      steps({language("Return to the clock's QR code", "回到配對畫面上的 QR Code", "卓上時計のQRコード画面に戻る"),
-             language("In the app, tap Scan clock QR code", "在 App 按「掃描桌鐘 QR Code」", "「時計の QR コードをスキャン」を押す"),
-             language("Join the clock's Wi-Fi when asked", "依手機提示加入桌鐘的臨時 Wi-Fi", "案内に従って卓上時計のWi-Fiに接続"),
-             check_url, confirm});
+      steps({language("1. Connect the clock to home Wi-Fi", "1. 桌鐘連上家用 Wi-Fi", "1. 時計を自宅のWi-Fiに接続"),
+             language("2. Link the app to your server", "2. 用 App 連結伺服器", "2. アプリをサーバーに接続"),
+             language("3. In Pair desk clock, pick a group", "3. 選「配對桌鐘」和群組", "3. 時計のペアリングでグループを選ぶ"),
+             language("4. Use the app to scan the first QR", "4. 用 App 掃第一頁", "4. アプリで最初のQRを読む"),
+             language("5. Check the URL. Tap right to confirm", "5. 核對網址，按右鍵確認", "5. URLを確認し、右ボタンで確定")});
     }
     pairing_guide_hint();
     return;
   }
   if (portal.active()) {
-    header(portal.setting_wifi() ? language("Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定") : portal.heading(lang));
+    header(portal.setting_wifi() ? language("Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定") :
+        portal.heading(lang, phone_app_pairing_title), Menu::PageCount,
+        !portal.setting_wifi() && portal.stage == deskphone::Portal::Waiting);
     if (portal.stage == deskphone::Portal::Waiting) {
-      it.print(200, 87 + hint_height, id(compact_label), ink, TextAlign::CENTER,
-               language("Scan to join Wi-Fi", "用手機掃 QR Code", "QR コードで接続"));
-      if (!rlcd_wifi::draw_qr(it, ink, paper, portal.network_name(), portal.password, 104 + hint_height)) {
-        body_text(200, 124, portal.network_name(), 376, true);
-        body_text(200, 166, portal.password, 376, true);
+      const auto payload = rlcd_wifi::wifi_payload(portal.network_name(), portal.password);
+      if (portal.setting_wifi()) {
+        const int top = 104 + hint_height;
+        it.print(200, 87 + hint_height, id(compact_label), ink, TextAlign::CENTER,
+                 language("Scan to join Wi-Fi", "用手機掃 QR Code", "QR コードで接続"));
+        if (!rlcd_wifi::draw_qr(it, ink, paper, payload, 200, top, 269 - top)) {
+          body_text(200, 124, portal.network_name(), 376, true);
+          body_text(200, 166, portal.password, 376, true);
+        }
+        it.printf(200, 283, id(portal_url), ink, TextAlign::CENTER, "http://%s", portal.address());
+      } else {
+        if (!rlcd_wifi::draw_qr(it, ink, paper, payload, 94, header_y + 44, 164)) {
+          it.print(94, header_y + 90, id(portal_url), ink, TextAlign::CENTER, portal.network_name());
+          it.print(94, header_y + 124, id(portal_url), ink, TextAlign::CENTER, portal.password.c_str());
+        }
+        if (manual_pairing) {
+          phone_pairing_text(60, {language("1. Pair in browser", "1. App 選瀏覽器配對", "1. ブラウザでペア設定"),
+              language("2. Copy from the app", "2. 複製配對資料", "2. 情報をコピー"),
+              language("3. Scan for Wi-Fi", "3. 相機掃碼連 Wi-Fi", "3. QRでWi-Fiに接続")});
+        } else {
+          phone_pairing_text(60, {language("1. Open WebClock", "1. 開 WebClock App", "1. アプリのデバイス"),
+              language("2. Devices > Pair", "2. 裝置 → 配對桌鐘", "2. ペアリングを選択"),
+              language("3. Scan this QR", "3. 掃這個 QR Code", "3. QRを読み取る"),
+              language("4. Confirm on clock", "4. 桌鐘按右鍵確認", "4. 時計の右で確定")});
+        }
+        pairing_guide_hint();
       }
-      it.printf(guide_action ? 12 : 200, 283, id(portal_url), ink,
-                guide_action ? TextAlign::CENTER_LEFT : TextAlign::CENTER, "http://%s", portal.address());
-      pairing_guide_hint();
     } else if (portal.stage == deskphone::Portal::Review) {
       body_text(12, 59, portal.status(lang));
       const auto url = portal.review_url();
@@ -501,9 +553,10 @@
       it.line(12, 258, 387, 258, ink);
     } else {
       body_text(12, 59, portal.status(lang));
-      if (unpair_confirmation) paired_server(body_y(91));
+      if (unpair_confirmation)
+        server_address(rlcd_voice::server_origin(service.voice_server_url()), body_y(100), 3);
       if (portal.stage == deskphone::Portal::UnpairLocalConfirm)
-        body_text(12, 187, language("Server record may remain", "伺服器的配對狀態未確認", "サーバーの解除は未確認"));
+        body_text(12, 225, language("Server record may remain", "伺服器的配對狀態未確認", "サーバーの解除は未確認"));
     }
     if (portal_action && !show_button_hints) {
       const auto hint = std::string(right_button) + "  " + portal_action;
@@ -512,9 +565,9 @@
     return;
   }
   if (usb_pairing) {
-    header(tr(Text::UsbPair));
-    text(18, 81, tr(Text::UsbConnect));
-    text(18, 132, tr(Text::UsbRun));
+    header(tr(Text::UsbPair), Menu::PageCount, true);
+    pairing_text(16, body_y(92), language("1. Connect a USB data cable", "1. 用 USB 資料線接電腦", "1. USBケーブルでPCに接続"));
+    pairing_text(16, body_y(138), language("2. Open the PC pairing tool", "2. 在電腦開啟配對工具", "2. PCでペアリングツールを開く"));
     pairing_guide_hint();
     return;
   }
@@ -632,22 +685,29 @@
   if (tools.screen == Tools::Connection) {
     header(connection_title(), Menu::Settings);
     option(44, "Wi-Fi", tools.row == Tools::WifiEntry);
-    option(97, pairing_title(), tools.row == Tools::PairingEntry);
+    option(97, server_settings_title(), tools.row == Tools::PairingEntry);
     option(150, rlcd_tools::server_download_title(lang), tools.row == Tools::DownloadEntry);
     return;
   }
   if (tools.screen == Tools::Pairing) {
-    header(pairing_title(), Menu::Settings);
+    header(server_settings_title(), Menu::Settings);
     const bool paired = service.voice_paired();
-    const int status_top = body_y(51);
-    rlcd_home::draw_clipped<16>(it, *id(ticker_atlas), paired ?
-        language("Paired server", "已配對伺服器", "ペアリング済みサーバー") :
-        language("Not paired", "尚未配對", "未ペアリング"), 12, status_top, ink);
-    const int address_lines = paired ? paired_server(status_top + 19) : 0;
-    const int first = 95 + address_lines * 20;
-    compact_option(first, 37, tr(Text::UsbPair), tools.row == Tools::UsbEntry);
-    compact_option(first + 41, 37, deskphone::title(lang), tools.row == Tools::PhoneEntry);
-    if (paired) compact_option(first + 82, 37, deskphone::unpair_title(lang), tools.row == Tools::UnpairEntry);
+    it.print(386, header_y + 21, id(compact_title), ink, TextAlign::CENTER_RIGHT,
+        paired ? language("Paired", "已配對", "設定済み") : language("Not paired", "尚未配對", "未ペアリング"));
+    const int address_lines = paired
+        ? server_address(rlcd_voice::server_origin(service.voice_server_url()), body_y(66), 2) : 0;
+    const int first = body_y(address_lines == 2 ? 127 : 104);
+    const int rows = paired ? int(Tools::PairingRowCount) : int(Tools::UnpairEntry);
+    const int step = std::min(48, (300 - first) / rows);
+    const int row_height = step - 2;
+    auto *row_font = row_height < 29 ? id(compact_title) : row_height < 34 ? id(compact_label) : nullptr;
+    auto pairing_option = [&](Tools::PairingRow row, const char *label) {
+      draw_option(first + row * step, row_height, label, tools.row == row, nullptr, true, row_font);
+    };
+    pairing_option(Tools::UsbEntry, tr(Text::UsbPair));
+    pairing_option(Tools::PhoneEntry, phone_app_pairing_title);
+    pairing_option(Tools::ManualPairingEntry, deskphone::manual_title(lang));
+    if (paired) pairing_option(Tools::UnpairEntry, deskphone::unpair_title(lang));
     return;
   }
   if (tools.screen == Tools::Wifi) {
@@ -663,7 +723,7 @@
     return;
   }
   if (tools.voice_screen()) {
-    const char *server_title = language("Server settings", "伺服器設定", "サーバー設定");
+    const char *server_title = language("Server information", "伺服器資訊", "サーバー情報");
     const char *history_title = language("Debug", "除錯", "デバッグ");
     const char *detail_title = language("Wake record", "喚醒紀錄", "起動記録");
     const char *title = tools.screen == Tools::VoiceSettings ? voice_settings_title() :
@@ -681,19 +741,19 @@
       return;
     }
     if (tools.screen == Tools::VoiceServer) {
-      auto origin = rlcd_voice::server_origin(service.voice_server_url());
+      const auto origin = rlcd_voice::server_origin(service.voice_server_url());
       const char *state = !service.voice_paired() ? language("Not paired", "尚未配對", "未ペアリング") :
           !wifi_connected ? language("Wi-Fi disconnected", "Wi-Fi 未連線", "Wi-Fi 未接続") :
           rlcd_tools::server_clock.active(wifi_connected, frame_time) ?
               language("Server connected", "伺服器已連線", "サーバーに接続済み") :
               language("Awaiting server sync", "等待伺服器同步", "サーバー同期待ち");
       voice_info(state, 64);
-      if (origin.empty()) {
+      if (origin.empty())
         voice_info(language("No server configured", "尚未設定伺服器", "サーバーが未設定です"), 110);
-        return;
-      }
-      for (int center = 110; !origin.empty() && center <= 270; center += 40)
-        voice_info(std::string(rlcd_home::take_ascii_line<24>(origin, 352)), center);
+      else
+        server_address(origin, body_y(110), 4, true);
+      voice_info(language("Edit in Connection / Server settings", "更改請至「連線 → 伺服器設定」",
+                          "変更は「接続 → サーバー設定」へ"), 270);
       return;
     }
     auto wake_time = [&](const auto &entry, const char *pattern) {

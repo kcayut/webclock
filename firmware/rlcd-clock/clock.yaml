@@ -13,7 +13,7 @@ substitutions:
     rlcd_tools::tools.drawn_timer_page == deskclock::menu.page &&
     rlcd_buttons::in_page(rlcd_buttons::context())
   calendar_glyphs: " !%()*+,-./0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz°·…けしちなへりるカダメモレンー一七三下九二五今停備全八六冬分初前十午同四回土夏大定寒小尚廿待後忘戻押按日明星春暑曆曜月期木未次止正步水清滿火無白短確秋種穀立続繼續聖臘至芒處蟄覧設認誕返部金鈴錄長閏間降雨雪霜露響頁驚鳴"
-  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃がび不傳克受可呼喚声失收敗数至詞錄録音風麥あれデネ令作哪対当応憶應指援播操支明析沒生目答紀聲蓋要覆記該說足路逾錯，"
+  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃がび不傳克受可呼喚声失收敗数至詞錄録音風麥あれデネ令作哪対当応憶應指援播操支明析沒生目答紀聲蓋要覆記該說足路逾錯，→「」得改訊うァザ以做凍初卓右埠場宅家序必檔瀏画畫相看第組結縮群自覽読讓需順驟ぶむ力"
 packages:
   platform: !include ../core/esp32s3.yaml
   desk: !include ../core/desk.yaml
@@ -210,7 +210,8 @@ esphome:
                 return true;
               }
               if (tools.link_screen()) {
-                switch (tools.link_key(key, id(service_clock).voice_paired())) {
+                const auto action = tools.link_key(key, id(service_clock).voice_paired());
+                switch (action) {
                   case Tools::LinkAction::DisconnectWifi:
                     id(wifi_enabled) = false;
                     id(desk_wifi).disable();
@@ -228,8 +229,11 @@ esphome:
                     id(begin_usb_pairing).execute();
                     break;
                   case Tools::LinkAction::PairPhone:
+                  case Tools::LinkAction::PairManually:
                     tools.pairing_guide_page = 0;
-                    id(begin_phone_pairing).execute();
+                    deskphone::portal.open(id(desk_wifi).is_connected(), id(ui_language), millis(),
+                        action == Tools::LinkAction::PairPhone ? deskphone::Portal::PairingMode::App :
+                                                               deskphone::Portal::PairingMode::Manual);
                     break;
                   case Tools::LinkAction::Unpair: deskphone::portal.open_unpair(); break;
                   case Tools::LinkAction::None: break;
