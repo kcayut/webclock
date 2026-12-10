@@ -224,6 +224,7 @@ int main() {
   using esphome::webclock::valid_phone_pairing;
   const std::string group(32, 'a');
   assert(valid_phone_pairing({"https://clock.example.test:8443/desk", group, "ABC234"}));
+  assert(valid_phone_pairing({"https://clock.example.test:8443/desk", "", "ABC234"}));
   assert(!valid_phone_pairing({"http://clock.example.test", group, "ABC234"}));
   assert(!valid_phone_pairing({"https://clock.example.test@other.example", group, "ABC234"}));
   assert(!valid_phone_pairing({"https://clock.example.test/?redirect=y", group, "ABC234"}));
@@ -231,6 +232,7 @@ int main() {
   assert(!valid_phone_pairing({"https://clock.example.test", group, "OOO000"}));
   const std::string ca(320, 'A');
   assert(valid_phone_pairing({"https://clock.local", group, "ABC234", ca}));
+  assert(valid_phone_pairing({"https://clock.local", "", "ABC234", ca}));
   assert(valid_phone_pairing({"https://192.168.1.20:8443", group, "ABC234", ca}));
   assert(!valid_phone_pairing({"https://192.168.1.256", group, "ABC234", ca}));
   assert(!valid_phone_pairing({"https://192.168.1.20.1", group, "ABC234", ca}));

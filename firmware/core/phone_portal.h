@@ -388,7 +388,7 @@ class Portal {
     if (stage == Connecting) return text(lang, "Pairing...", "配對中…", "ペアリング中…");
     if (result == PhonePairState::Saved) return text(lang, "Paired. Restarting...", "已配對，正在重啟", "ペアリング完了、再起動中");
     if (result == PhonePairState::Clock) return text(lang, "Set the clock and try again", "請先校時再重試", "時刻を合わせて再試行");
-    if (result == PhonePairState::Invitation) return text(lang, "Check the invitation and retry", "檢查邀請碼後重試", "招待を確認して再試行");
+    if (result == PhonePairState::Invitation) return text(lang, "Check the pairing code and try again", "檢查配對碼後重試", "ペアリングコードを確認して再試行");
     if (result == PhonePairState::Storage) return text(lang, "Could not save pairing", "無法儲存配對", "ペアリングを保存できません");
     if (result == PhonePairState::Existing) return text(lang, "Use the existing pairing", "請使用原有配對", "既存のペアリングを使用");
     if (result == PhonePairState::Pending) return text(lang, "Retry with the original server", "請用原伺服器重試", "前のサーバーで再試行");

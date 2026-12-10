@@ -570,6 +570,7 @@
                     (paired && item.reported ? button(t('要求同步'), 'device-sync') : '') + '</div>' +
                     (paired && delivery[item.id] ? '<p class="meta">' + safe(delivery[item.id]) + '</p>' : '') +
                     (paired && item.can_revoke && item.revision ? '<form data-form="move"><label>' + t('群組') + '<select name="group_id">' +
+                        '<option value=""' + (item.group_id === null ? ' selected' : '') + '>' + t('未分組') + '</option>' +
                         state.cache.groups.map(g => '<option value="' + safe(g.id) + '"' +
                             (item.group_id === g.id ? ' selected' : '') + '>' + safe(g.name) + '</option>').join('') +
                         '</select></label><button class="link" type="submit">' + t('儲存群組') + '</button></form>' : '') +
@@ -1330,8 +1331,8 @@
         } else {
             const { type, id } = deviceDetail;
             const item = state.cache[type].find(one => one.id === id);
-            const body = kind === 'move' ? { group_id: data.get('group_id') } : { name: data.get('name').trim() };
-            if (!Object.values(body)[0]) throw new Error(t('請輸入有效資料。'));
+            const body = kind === 'move' ? { group_id: data.get('group_id') || null } : { name: data.get('name').trim() };
+            if (kind !== 'move' && !body.name) throw new Error(t('請輸入有效資料。'));
             try {
                 await api('PATCH', '/' + type + '/' + encode(id) + (kind === 'move' ? '/authorization' : ''), body, item.revision);
                 tool = null;

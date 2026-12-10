@@ -36,7 +36,7 @@ MAX_PLAINTEXT = 20 * 1024 * 1024
 MAX_FILE_SIZE = MAX_PLAINTEXT + len(MAGIC) + 16 + 12 + 16
 PENDING_DIR = '.portable-restore-pending'
 PREVIOUS_DIR = '.portable-restore-previous'
-SCOPED_FILES = frozenset(('settings.json', 'manual_notes.json', 'calendar.json',
+SCOPED_FILES = frozenset(('settings.json', 'manual_notes.json', 'manual_note_sequence.json', 'calendar.json',
                           'schedules.json', EVENTS_FILENAME, VOICE_EVENTS_FILENAME, 'control-requests.json', 'ringtones.json',
                           'desk-operations.json', 'desk-operations-pending.json', REMINDER_REQUESTS_FILENAME))
 ROOT_FILES = SCOPED_FILES | {'auth.json', 'auth-required', 'device-access.json',
@@ -244,6 +244,8 @@ def validate(payload, validate_content=None):
                         or len({row['id'] for row in value}) != len(value)):
                     raise BackupError()
             if name.endswith('calendar.json') and not isinstance(value, dict):
+                raise BackupError()
+            if name.endswith('manual_note_sequence.json') and (type(value) is not int or value < 1):
                 raise BackupError()
         if validate_content:
             validate_content(files)

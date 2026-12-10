@@ -1186,7 +1186,9 @@
             if (!response.ok) return null;
             const result = await response.json();
             return result.status === 'active' && result.identity &&
-                ['device_id', 'group_id'].every(key => typeof result.identity[key] === 'string' && result.identity[key]) ? result.identity : null;
+                typeof result.identity.device_id === 'string' && result.identity.device_id &&
+                (result.identity.group_id === null || typeof result.identity.group_id === 'string' && result.identity.group_id)
+                ? result.identity : null;
         } catch (error) { return null; }
     }
     function deviceRoute() {
@@ -1210,7 +1212,8 @@
                 deviceNamesSaving.has(device.id) || deviceRevoking.has(device.id)) return;
         if (change.group_id !== undefined) {
             const groups = assignments && assignments.groups ? assignments.groups() : null;
-            if (!groups || !groups.some(group => group.id === change.group_id && group.enabled === true) || current.group_id === change.group_id) return;
+            if (current.group_id === change.group_id ||
+                    (change.group_id !== null && !groups?.some(group => group.id === change.group_id && group.enabled === true))) return;
         }
         deviceAuthorizationSaving.add(device.id); deviceAuthorizationMessages.set(device.id, "loading");
         ++deviceRequest; renderDevices();
@@ -1342,7 +1345,8 @@
                     summary.append(node("small", t(device.used_shared_key === false ? "device_key_not_required" : "device_connection_unconfirmed")));
                 const sync = device.sync_status?.state;
                 if (sync && sync !== "idle") summary.append(node("small", t("sync_" + sync)));
-                row.append(name, badge, node("span", device.group_name || "—", "device-row-group"), summary, link);
+                const groupName = device.group_name || (device.group_id === null ? t("device_no_group") : "—");
+                row.append(name, badge, node("span", groupName, "device-row-group"), summary, link);
                 if (device.can_revoke === false && device.used_shared_key === true) { sharedList.append(row); sharedCount++; }
                 else if (device.can_revoke === false) { recordsList.append(row); recordsCount++; }
                 else list.append(row);
@@ -1406,7 +1410,7 @@
             info.append(node("p", t("sync_status") + ": " + syncText, "meta device-sync-status"));
             if (device.can_revoke === true && device.authorization_status) {
                 const authorization = node("div", undefined, "device-authorization-editor");
-                authorization.append(node("p", t("device_group") + ": " + (device.group_name || device.group_id || t("unknown")), "help"));
+                authorization.append(node("p", t("device_group") + ": " + (device.group_name || device.group_id || t("device_no_group")), "help"));
                 authorization.append(node("p", t("device_access_state") + ": " + t(device.enabled ? "enabled" : "disabled"), "help"));
                 if (!manageableDevice(device)) authorization.append(node("p", t("device_rejoin_required"), "help"));
                 else {
@@ -1416,17 +1420,18 @@
                     const field = node("div", undefined, "device-group-editor"), label = node("label", t("device_group"));
                     const select = control(node("select"), "group:" + device.id);
                     select.setAttribute("data-device-group", device.id); select.setAttribute("aria-label", t("device_group"));
+                    const unassigned = node("option", t("device_no_group")); unassigned.value = ""; select.append(unassigned);
                     available.forEach(group => { const option = node("option", group.name); option.value = group.id; select.append(option); });
-                    if (!available.some(group => group.id === draftGroup)) {
+                    if (draftGroup !== null && !available.some(group => group.id === draftGroup)) {
                         const unavailable = node("option", (draftGroup === device.group_id ? device.group_name || device.group_id : draftGroup) + " · " + t("device_group_unavailable"));
                         unavailable.value = draftGroup; unavailable.disabled = true; select.append(unavailable);
                     }
-                    select.value = draftGroup; select.disabled = !groups || !available.length || deviceRevoking.has(device.id);
-                    select.addEventListener("change", () => { deviceGroupDrafts.set(device.id, select.value); deviceAuthorizationMessages.delete(device.id); renderDevices(); });
+                    select.value = draftGroup ?? ""; select.disabled = deviceRevoking.has(device.id);
+                    select.addEventListener("change", () => { deviceGroupDrafts.set(device.id, select.value || null); deviceAuthorizationMessages.delete(device.id); renderDevices(); });
                     label.append(select);
                     const blocked = deviceBusy(device.id) || deviceNamesSaving.has(device.id) || deviceRevoking.has(device.id);
-                    const move = control(action(t("device_move_group"), () => updateDeviceAuthorization(device, {group_id: select.value})), "move:" + device.id);
-                    move.disabled = blocked || draftGroup === device.group_id || !available.some(group => group.id === draftGroup);
+                    const move = control(action(t("device_move_group"), () => updateDeviceAuthorization(device, {group_id: select.value || null})), "move:" + device.id);
+                    move.disabled = blocked || draftGroup === device.group_id || (draftGroup !== null && !available.some(group => group.id === draftGroup));
                     field.append(label, move); authorization.append(field);
                     const toggle = control(action(t(device.enabled ? "device_disable" : "device_resume"), () => updateDeviceAuthorization(device, {enabled: !device.enabled})), "access:" + device.id);
                     toggle.disabled = blocked; authorization.append(toggle);

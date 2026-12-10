@@ -40,7 +40,8 @@
         cancel.style.display = joined ? 'none' : '';
         groupName.style.display = leave.style.display = joined ? '' : 'none';
         title.textContent = text(joined ? 'join_group_title' : 'join_title');
-        groupName.textContent = joined ? (state.group ? state.group.name : text('join_group_unknown')) : '';
+        groupName.textContent = joined ? (state.group ? state.group.name :
+            text(state.identity.group_id === null ? 'join_no_group' : 'join_group_unknown')) : '';
         status.textContent = text(joined && statusKey === 'join_intro' ? 'join_connected' : statusKey);
         submit.disabled = busy || !attempt;
         retry.disabled = leave.disabled = busy;

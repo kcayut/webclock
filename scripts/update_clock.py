@@ -328,7 +328,7 @@ def protected_paths(project, *layouts):
     for state, notes in layouts:
         reserved = [state / name for name in (
             'settings.json', 'auth.json', 'auth-required', 'device-access.json', 'devices.json', 'unpaired-devices.json',
-            'control-clients.json', 'control-requests.json', 'calendar.json', 'schedules.json',
+            'control-clients.json', 'control-requests.json', 'calendar.json', 'schedules.json', 'manual_note_sequence.json',
             'events.json', 'voice-events.json', 'ringtones.json', 'desk-operations.json', 'desk-operations-pending.json',
             'voice-reminder-requests.json', 'voice-providers.json', 'owners', '.portable-restore-pending',
             '.portable-restore-previous')]

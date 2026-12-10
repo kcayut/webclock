@@ -11,7 +11,7 @@ LOGIN_TEXT = {
     'zh-TW': {'title': '管理員登入', 'username': '帳號', 'password': '密碼', 'submit': '登入',
               'back': '返回時鐘', 'pairing_download': '下載配對工具', 'invalid_credentials': '帳號或密碼錯誤。',
               'rate_limited': '登入嘗試過多，請稍後再試。', 'error': '無法登入，請稍後再試。',
-              'hint': '帳號由主機管理員建立；顯示群組加入碼無法用於登入。'},
+              'hint': '帳號由主機管理員建立。配對碼無法用於登入。'},
     'en': {'title': 'Administrator sign in', 'username': 'Username', 'password': 'Password',
            'submit': 'Sign in', 'back': 'Back to clock', 'pairing_download': 'Download pairing tool',
            'invalid_credentials': 'Invalid username or password.',

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstring>
+#include <optional>
 #include <set>
 
 namespace esphome::webclock {
@@ -568,7 +569,7 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
     if (pairing.url != server_url_ || ca != server_ca_) return PhonePairState::Existing;
     const auto response = request(base + "/identity", display_token_, server_ca_);
     if (response.status == 200)
-      return has_phone_alarms() && pairing.group == (parse(response)["identity"]["group_id"] | "")
+      return has_phone_alarms() && !pairing.group.empty() && pairing.group == (parse(response)["identity"]["group_id"] | "")
           ? PhonePairState::Saved : PhonePairState::Existing;
     if (response.status == 403) return PhonePairState::Existing;
     if (response.status != 401) return PhonePairState::Network;
@@ -592,9 +593,26 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
              attempt.token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") ==
                  std::string::npos;
     };
+    const auto prepare_attempt = [&](const std::string &token) -> std::optional<PhonePairState> {
+      const auto response = post("/token/prepare", token, "{}");
+      if (response.status == 200) return PhonePairState::Pending;
+      if (response.status == 403 || response.status == 409) return PhonePairState::Existing;
+      if (response.status != 201) return PhonePairState::Network;
+      const auto prepared = parse(response);
+      attempt = {prepared["attempt_id"].as<std::string>(), prepared["token"].as<std::string>()};
+      if (!valid_attempt()) return PhonePairState::Network;
+      JsonDocument pending;
+      pending["url"] = pairing.url;
+      pending["attempt"] = attempt.id;
+      pending["token"] = attempt.token;
+      if (pairing.group.empty()) pending["code_fingerprint"] = fingerprint(attempt.token, pairing.code);
+      if (!pairing.ca.empty()) pending["ca"] = pairing.ca;
+      if (!save("phone_attempt", pending)) return PhonePairState::Storage;
+      return std::nullopt;
+    };
     const auto save_identity = [&](JsonVariantConst identity) {
       if (!pairing_id(identity["device_id"] | "")) return PhonePairState::Network;
-      if (pairing.group != (identity["group_id"] | "")) return PhonePairState::Existing;
+      if (!pairing.group.empty() && pairing.group != (identity["group_id"] | "")) return PhonePairState::Existing;
       JsonDocument profile;
       profile["url"] = pairing.url;
       profile["control"] = control_token_;
@@ -618,31 +636,29 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
       const auto response = request(base + "/identity", attempt.token, ca);
       const auto identity = parse(response);
       if (response.status == 403) return PhonePairState::Existing;
-      if (response.status == 200 && identity["status"] == "active") return save_identity(identity["identity"]);
-      // A pending Bearer also gets 401 from identity. Let join decide whether to reuse it.
+      const auto stored_code = doc["code_fingerprint"] | "";
+      const bool same_code = *stored_code ? pairing.group.empty() && fingerprint(attempt.token, pairing.code) == stored_code
+                                          : !pairing.group.empty();
+      if (response.status == 200 && identity["status"] == "active")
+        return same_code ? save_identity(identity["identity"]) : PhonePairState::Existing;
+      // Identity also returns 401 for a pending credential. Only the server knows when it expires.
       if (response.status != 401 || identity["code"] != "device_authentication_required")
         return PhonePairState::Network;
+      if (!same_code) {
+        if (const auto status = prepare_attempt(attempt.token)) return *status;
+      }
     } else if (stored != ESP_ERR_NVS_NOT_FOUND) {
       return PhonePairState::Storage;
     }
     for (int retry = 0; retry < 2; ++retry) {
       if (attempt.id.empty()) {
-        auto response = post("/token/prepare", "", "{}");
-        if (response.status != 201) return PhonePairState::Network;
-        auto doc = parse(response);
-        attempt = {doc["attempt_id"].as<std::string>(), doc["token"].as<std::string>()};
-        if (!valid_attempt()) return PhonePairState::Network;
-        doc.clear();
-        doc["url"] = pairing.url;
-        doc["attempt"] = attempt.id;
-        doc["token"] = attempt.token;
-        if (!pairing.ca.empty()) doc["ca"] = pairing.ca;
-        if (!save("phone_attempt", doc)) return PhonePairState::Storage;
+        if (const auto status = prepare_attempt("")) return *status;
       }
       auto body = json::build_json([&](JsonObject root) {
         root["attempt_id"] = attempt.id;
         root["code"] = pairing.code;
-        root["group_id"] = pairing.group;
+        if (pairing.group.empty()) root["group_id"] = nullptr;
+        else root["group_id"] = pairing.group;
       });
       auto response = post("/token/join", attempt.token, body);
       const auto doc = parse(response);

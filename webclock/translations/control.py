@@ -1,7 +1,7 @@
 """Program access management; separate from display-device pairing."""
 CONTROL_TRANSLATIONS = {
     'zh-TW': {
-        'title': '程式存取', 'hint': '讓 Home Assistant、AI 或裝置修改授權範圍內的鬧鐘與事件。顯示裝置的加入碼不具有寫入權限。',
+        'title': '程式存取', 'hint': '讓 Home Assistant、AI 或裝置修改授權範圍內的鬧鐘與事件。顯示裝置的配對碼不具有寫入權限。',
         'self': '自用模式：區網管理免登入；程式寫入仍須使用個別憑證。',
         'managed': '受管模式：由已登入管理員核發個別憑證。預設使用 HTTPS；主機可明確允許內網 HTTP。',
         'name': '程式名稱', 'days': '有效天數', 'permissions': '允許的操作', 'create': '建立憑證',
@@ -11,7 +11,7 @@ CONTROL_TRANSLATIONS = {
         'schedules:read': '讀取鬧鐘', 'schedules:write': '新增、修改及刪除鬧鐘',
         'events:read': '讀取事件', 'events:write': '新增、修改及刪除事件', 'assignments:write': '指派內容',
         'token': '新憑證（僅顯示這一次）', 'token_hint': '請保存至程式的秘密設定。離開頁面後無法再次取得，可撤銷後重建。',
-        'show': '顯示', 'hide': '隱藏', 'local_reminders': '本地提醒',
+        'show': '顯示', 'hide': '隱藏', 'local_reminders': '本地備忘',
         'clients': '已核發憑證', 'revoke': '撤銷', 'empty': '尚無項目',
         'expires': '到期', 'error': '未完成，請檢查輸入或重新載入目前狀態。', 'saved': '已建立憑證。',
         'revoked': '已撤銷，下次請求立即失效。', 'confirm': '撤銷後此程式將無法再讀寫，確定撤銷？',
@@ -27,7 +27,7 @@ CONTROL_TRANSLATIONS = {
         'schedules:read': 'Read alarms', 'schedules:write': 'Create, update and delete alarms',
         'events:read': 'Read events', 'events:write': 'Create, update and delete events', 'assignments:write': 'Assign content',
         'token': 'New credential (shown once)', 'token_hint': 'Save this in your program secret settings. You cannot retrieve it after leaving this page; revoke and replace it if needed.',
-        'show': 'Show', 'hide': 'Hide', 'local_reminders': 'Local reminders',
+        'show': 'Show', 'hide': 'Hide', 'local_reminders': 'Local memos',
         'clients': 'Issued credentials', 'revoke': 'Revoke', 'empty': 'No items',
         'expires': 'Expires', 'error': 'Not completed. Check your input or reload the current state.', 'saved': 'Credential created.',
         'revoked': 'Revoked. Further requests are denied.', 'confirm': 'This program will lose access. Revoke its credential?',
@@ -43,7 +43,7 @@ CONTROL_TRANSLATIONS = {
         'schedules:read': 'アラームを読む', 'schedules:write': 'アラームの作成・編集・削除',
         'events:read': '予定を読む', 'events:write': '予定の作成・編集・削除', 'assignments:write': '内容を割り当てる',
         'token': '新しい認証情報（一度だけ表示）', 'token_hint': 'プログラムのシークレット設定に保存してください。このページを離れると再取得できません。必要なら失効して再作成します。',
-        'show': '表示', 'hide': '非表示', 'local_reminders': 'ローカルのリマインダー',
+        'show': '表示', 'hide': '非表示', 'local_reminders': 'ローカルのメモ',
         'clients': '発行済み認証情報', 'revoke': '失効', 'empty': '項目なし',
         'expires': '有効期限', 'error': '完了しませんでした。入力を確認するか最新の状態を再読み込みしてください。', 'saved': '認証情報を作成しました。',
         'revoked': '失効しました。以後のリクエストは拒否されます。', 'confirm': 'このプログラムのアクセスを失効しますか？',

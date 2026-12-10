@@ -13,6 +13,9 @@ class ReminderWindowTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / 'manual_notes.json'
+        settings_patch = patch.object(clock, 'SETTINGS_FILE', str(self.path.with_name('settings.json')))
+        settings_patch.start()
+        self.addCleanup(settings_patch.stop)
         notes_patch = patch.object(clock, 'NOTES_FILE', str(self.path))
         notes_patch.start()
         self.addCleanup(notes_patch.stop)

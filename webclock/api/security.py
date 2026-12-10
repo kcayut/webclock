@@ -20,6 +20,8 @@ from webclock.translations.security import SECURITY_TRANSLATIONS
 
 LAN = tuple(ipaddress.ip_network(block) for block in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'))
 ACTIVITY_ROUTES = {
+    ('POST', '/api/v1/devices/pairing-code'): 'invite_create',
+    ('DELETE', '/api/v1/devices/pairing-code'): 'invite_close',
     ('POST', '/api/v1/groups/<group_id>/invite'): 'invite_create',
     ('DELETE', '/api/v1/groups/<group_id>/invite'): 'invite_close',
     ('POST', '/api/v1/mobile/groups/<group_id>/invite'): 'invite_create',
@@ -147,7 +149,8 @@ def register_security(app, auth, context, devices, access, notes):
         except (OSError, ValueError):
             state.update(https_online=None, https_known=None, unknown_devices=None)
         try:
-            state['invites'] = [dict(invite, cancel_url=url_for('groups.invite', group_id=invite['group_id']))
+            state['invites'] = [dict(invite, cancel_url=url_for('groups.invite', group_id=invite['group_id'])
+                                    if invite['group_id'] else url_for('server_api.management.device_pairing_code'))
                                 for invite in service.list_active_invites(owner)]
         except (AccessError, OSError, ValueError):
             state['invites'] = None

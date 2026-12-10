@@ -346,6 +346,23 @@ class ControlApiTest(unittest.TestCase):
         self.assertEqual(self.call(token, 'GET', 'events/' + untouched).status_code, 404)
         self.assertEqual(self.call(token, 'GET', 'schedules/untouched-alarm').status_code, 404)
 
+    def test_failed_event_delete_preserves_the_calendar_exclusion(self):
+        token = self.issue()['token']
+        created = self.event(token)
+        event_id = created['event']['id']
+        target = dict(source_id='webclock', uid=event_id, scope='series')
+        with clock.app.test_request_context('/'):
+            access, owner = clock.group_service(), clock.auth_service().owner_id()
+            group = access.create_group(owner, {'name': 'Study', 'content': {
+                'calendar_source_ids': ['webclock'], 'calendar_exclusions': [target]}})
+        path, deletion = 'events/' + event_id, {'revision': created['revision']}
+        with patch('webclock.services.control_service.save_events', side_effect=OSError('disk full')):
+            self.assertEqual(self.call(token, 'DELETE', path, deletion).status_code, 500)
+        self.assertEqual(self.call(token, 'GET', path).status_code, 200)
+        self.assertEqual(access.get_group(owner, group['id'])['content']['calendar_exclusions'][0]['uid'], event_id)
+        self.assertEqual(self.call(token, 'DELETE', path, deletion).status_code, 200)
+        self.assertEqual(access.get_group(owner, group['id'])['content'].get('calendar_exclusions', []), [])
+
     def test_managed_issuance_requires_admin_and_tokens_cannot_cross_modes(self):
         old = self.issue()['token']
         auth = clock.auth_service()

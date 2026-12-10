@@ -170,11 +170,12 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
     def token_join():
         value = body(('attempt_id', 'code', 'group_id'), ('attempt_id', 'code'))
         group_id = value.get('group_id')
-        if 'group_id' in value and (not isinstance(group_id, str) or not re.fullmatch(r'[a-f0-9]{32}', group_id)):
+        if group_id is not None and (not isinstance(group_id, str) or not re.fullmatch(r'[a-f0-9]{32}', group_id)):
             raise ValueError('Invalid pairing group')
+        scope = {'expected_group_id': group_id} if 'group_id' in value else {}
         result = access_provider().join(owner(), g.device_token, value['attempt_id'], value['code'],
                                         request.remote_addr, owner_allowed=auth_provider().owner_active,
-                                        expected_group_id=group_id)
+                                        **scope)
         result['identity'] = identity_scope(result['identity'])
         return jsonify(schema_version=3, identity=result['identity'], server_timestamp=int(time.time() * 1000)), \
             201 if result['created'] else 200

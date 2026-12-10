@@ -390,7 +390,7 @@
     auto address = rlcd_voice::server_origin(service.voice_server_url());
     if (address.empty()) {
       rlcd_home::draw_clipped<size>(it, *id(ticker_atlas),
-          language("Address unavailable", "無法取得伺服器位址", "サーバーアドレスを取得できません"), 12, y, ink);
+          language("Server URL unavailable", "無法取得伺服器網址", "サーバーのURLを取得できません"), 12, y, ink);
       return 1;
     }
     int lines = 0;
@@ -534,6 +534,7 @@
     header(tr(Text::AlarmDuration));
     it.printf(200, body_y(121), hint_height ? id(tool_digits) : id(digits), ink, TextAlign::CENTER,
               "%02d", from_server ? override.minutes : duration_editor.value);
+    it.print(300, body_y(121), id(label), ink, TextAlign::CENTER_LEFT, tr(Text::MinutesUnit));
     const auto field = duration_editor.field == deskclock::RingDurationEditor::Tens ? Text::MinuteTens : Text::MinuteOnes;
     it.print(200, body_y(204), id(label), ink, TextAlign::CENTER, tr(from_server ? Text::SetOnServer : field));
     return;

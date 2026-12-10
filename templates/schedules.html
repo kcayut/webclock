@@ -143,7 +143,13 @@
                                 <summary data-schedule-i18n="advanced_settings">{{ t.advanced_settings }}</summary>
                                 <div class="field setting-row">
                                     <label for="schedule-ring-duration" data-schedule-i18n="ring_duration">{{ t.ring_duration }}</label>
-                                    <div><input id="schedule-ring-duration" type="number" inputmode="numeric" min="1" max="60" step="1" value="10" required aria-describedby="ring-duration-hint"><p id="ring-duration-hint" class="help" data-schedule-i18n="ring_duration_hint">{{ t.ring_duration_hint }}</p></div>
+                                    <div>
+                                        <div class="duration-value">
+                                            <input id="schedule-ring-duration" type="number" inputmode="numeric" min="1" max="60" step="1" value="10" required aria-describedby="ring-duration-unit ring-duration-hint">
+                                            <span id="ring-duration-unit" data-schedule-i18n="ring_duration_unit">{{ t.ring_duration_unit }}</span>
+                                        </div>
+                                        <p id="ring-duration-hint" class="help" data-schedule-i18n="ring_duration_hint">{{ t.ring_duration_hint }}</p>
+                                    </div>
                                 </div>
                             </details>
                             <label class="check setting-switch"><span data-schedule-i18n="enabled">{{ t.enabled }}</span><input id="schedule-enabled" type="checkbox" role="switch" checked></label>
@@ -183,6 +189,41 @@
                 <a id="devices-tab-history" href="#device-history" data-device-section="history" data-schedule-i18n="device_history">{{ t.device_history }}</a>
             </nav>
             <section id="devices-panel-add" class="device-pairing-page" aria-labelledby="devices-tab-add" data-tab-group="devices" data-management-tab-panel="add" hidden>
+                <section id="device-pairing-code" class="panel" aria-labelledby="pairing-code-title">
+                    <h2 id="pairing-code-title" data-schedule-i18n="group_invite_title">{{ t.group_invite_title }}</h2>
+                    <p data-schedule-i18n="device_pairing_code_hint">{{ t.device_pairing_code_hint }}</p>
+                    <div class="group-invite-actions">
+                        <label for="pairing-capacity" data-schedule-i18n="group_invite_capacity">{{ t.group_invite_capacity }}</label>
+                        <input id="pairing-capacity" type="number" min="1" max="100" step="1" value="1">
+                        <button id="pairing-create" type="button" class="primary" data-schedule-i18n="group_invite_create">{{ t.group_invite_create }}</button>
+                        <button id="pairing-close" type="button" disabled data-schedule-i18n="group_invite_close">{{ t.group_invite_close }}</button>
+                    </div>
+                    <p id="pairing-status" class="help" role="status" aria-live="polite"></p>
+                    <div id="pairing-result" class="group-code-box" hidden>
+                        <div class="group-code-content">
+                            <div id="pairing-qr" class="group-code-qr"></div>
+                            <div class="group-code-details">
+                                <strong id="pairing-code" aria-live="polite"></strong>
+                                <p class="help" data-schedule-i18n="group_code_scan_hint">{{ t.group_code_scan_hint }}</p>
+                                <div class="group-code-url">
+                                    <label for="pairing-url" class="visually-hidden" data-schedule-i18n="group_code_link_label">{{ t.group_code_link_label }}</label>
+                                    <input id="pairing-url" type="text" readonly>
+                                    <button id="pairing-link-copy" type="button" data-schedule-i18n="group_code_copy">{{ t.group_code_copy }}</button>
+                                </div>
+                                <div id="pairing-manual" hidden>
+                                    <p class="help" data-schedule-i18n="device_pairing_manual_hint">{{ t.device_pairing_manual_hint }}</p>
+                                    <div class="group-code-url">
+                                        <label for="pairing-data" class="visually-hidden" data-schedule-i18n="device_pairing_manual_data">{{ t.device_pairing_manual_data }}</label>
+                                        <input id="pairing-data" type="text" readonly>
+                                        <button id="pairing-data-copy" type="button" data-schedule-i18n="device_pairing_manual_copy">{{ t.device_pairing_manual_copy }}</button>
+                                    </div>
+                                </div>
+                                <p id="pairing-manual-https" class="help" data-schedule-i18n="device_pairing_manual_https" hidden>{{ t.device_pairing_manual_https }}</p>
+                                <p id="pairing-copy-status" class="help" role="status" aria-live="polite"></p>
+                            </div>
+                        </div>
+                    </div>
+                </section>
                 <section id="pairing-browser" class="panel" aria-labelledby="pairing-usb-title">
                     <h2 id="pairing-usb-title" data-schedule-i18n="device_pairing_usb">{{ t.device_pairing_usb }}</h2>
                     <p data-schedule-i18n="device_pairing_usb_hint">{{ t.device_pairing_usb_hint }}</p>
@@ -199,11 +240,6 @@
                     </ol>
                     <a class="button" href="https://github.com/kcayut/webclock/releases/latest"
                        target="_blank" rel="noopener noreferrer" data-schedule-i18n="desk_usb_download">{{ t.desk_usb_download }}</a>
-                </section>
-                <section class="panel" aria-labelledby="pairing-qr-title">
-                    <h2 id="pairing-qr-title" data-schedule-i18n="device_pairing_qr">{{ t.device_pairing_qr }}</h2>
-                    <p data-schedule-i18n="device_pairing_qr_hint">{{ t.device_pairing_qr_hint }}</p>
-                    <a href="#device-groups" data-schedule-i18n="device_pairing_go_groups">{{ t.device_pairing_go_groups }}</a>
                 </section>
             </section>
             <section id="devices-panel-groups" class="management-tab-panel" aria-labelledby="devices-tab-groups" data-tab-group="devices" data-management-tab-panel="groups" hidden>
@@ -222,7 +258,7 @@
                     <div class="actions group-save-actions"><button id="group-save" class="primary" type="submit" data-group-i18n="group_save">{{ t.group_save }}</button><button id="group-delete" class="danger" type="button" data-group-i18n="group_delete">{{ t.group_delete }}</button></div>
                 </form>
                 <div id="group-access" hidden>
-                    <section class="group-section" aria-labelledby="group-invite-title"><h3 id="group-invite-title" data-group-i18n="group_invite_title">{{ t.group_invite_title }}</h3><p class="help" data-group-i18n="group_invite_hint">{{ t.group_invite_hint }}</p><div class="group-invite-actions"><label for="group-invite-capacity" data-group-i18n="group_invite_capacity">{{ t.group_invite_capacity }}</label><input id="group-invite-capacity" type="number" min="1" max="100" step="1" value="5"><button id="group-invite-create" type="button" data-group-i18n="group_invite_create">{{ t.group_invite_create }}</button><button id="group-invite-close" type="button" data-group-i18n="group_invite_close">{{ t.group_invite_close }}</button></div><p id="group-invite-status" class="help"></p><div id="group-code-box" class="group-code-box" hidden><div class="group-code-content"><div id="group-code-qr" class="group-code-qr"></div><div class="group-code-details"><strong id="group-code" aria-live="polite"></strong><p class="help" data-group-i18n="group_code_scan_hint">{{ t.group_code_scan_hint }}</p><div class="group-code-url"><label class="visually-hidden" for="group-code-url" data-group-i18n="group_code_link_label">{{ t.group_code_link_label }}</label><input id="group-code-url" type="text" readonly><button id="group-code-copy" type="button" data-group-i18n="group_code_copy">{{ t.group_code_copy }}</button></div><p id="group-code-status" class="help" role="status" aria-live="polite"></p><p class="help" data-group-i18n="group_code_hint">{{ t.group_code_hint }}</p></div></div></div><p id="group-access-status" class="error" role="status" aria-live="polite"></p></section>
+                    <p id="group-access-status" class="error" role="status" aria-live="polite"></p>
                     <section class="group-section" aria-labelledby="group-members-title"><h3 id="group-members-title" data-group-i18n="group_members">{{ t.group_members }}</h3><p class="help" data-group-i18n="group_members_hint">{{ t.group_members_hint }}</p><ul id="group-members" class="group-members"></ul></section>
                 </div>
             </section>
@@ -260,9 +296,6 @@
         <h2 id="desk-usb-title" data-schedule-i18n="desk_usb_add">{{ t.desk_usb_add }}</h2>
         <form id="desk-usb-form">
             <p class="help" data-schedule-i18n="desk_usb_prepare">{{ t.desk_usb_prepare }}</p>
-            <label><span data-schedule-i18n="device_group">{{ t.device_group }}</span>
-                <select id="desk-usb-group" required></select>
-            </label>
             <label id="desk-usb-invite-field" hidden><span data-schedule-i18n="desk_usb_existing_code">{{ t.desk_usb_existing_code }}</span>
                 <input id="desk-usb-invite" type="password" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false">
             </label>
@@ -279,8 +312,8 @@
         <div id="pause-preview" role="status" aria-live="polite"><p id="pause-skipped"></p><p id="pause-resume"></p></div>
         <form method="dialog" class="pause-actions">
             <button value="" autofocus data-schedule-i18n="cancel">{{ t.cancel }}</button>
-            <button value="disable" data-schedule-i18n="pause_forever">{{ t.pause_forever }}</button>
-            <button id="pause-once" value="skip" class="primary" disabled data-schedule-i18n="pause_once">{{ t.pause_once }}</button>
+            <button value="disable" data-schedule-i18n="disable">{{ t.disable }}</button>
+            <button id="pause-once" value="skip" class="primary" disabled data-schedule-i18n="skip_next">{{ t.skip_next }}</button>
         </form>
     </dialog>
 </body>

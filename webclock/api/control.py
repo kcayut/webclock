@@ -60,7 +60,7 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
     def catalog():
         identity = owner()
         return dict(groups=groups().list_groups(identity),
-                    devices=[row for row in groups().list_devices(identity) if row.get('group_id')],
+                    devices=groups().list_devices(identity),
                     sources=[dict(id='local', name='Local reminders'),
                              *[{key: row[key] for key in ('id', 'name')} for row in calendar_sources()]],
                     schedules=read_schedules(directory()),

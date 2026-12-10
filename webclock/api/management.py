@@ -1,4 +1,5 @@
 """Browser-facing schedule and device management routes."""
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 import uuid
@@ -49,7 +50,7 @@ def management_api(state_directory, holidays, template_context, calendar_events=
 
     def source_catalog():
         sources = calendar_sources() if calendar_sources else []
-        return [dict(id='local', name='本地提醒', provider='local')] + [
+        return [dict(id='local', name='本地備忘', provider='local')] + [
             {key: row[key] for key in ('id', 'name', 'provider')} for row in sources]
 
     def check_sound(row):
@@ -217,7 +218,10 @@ def management_api(state_directory, holidays, template_context, calendar_events=
                 return mobile_alarm_result(old)
             check_revision(revision(old), required=mobile)
             if request.method == 'DELETE':
-                store([row for row in rows if row['id'] != schedule_id])
+                cleanup = (device_access().remove_content(owner_id(), schedule_ids={schedule_id})
+                           if device_access else nullcontext())
+                with cleanup:
+                    store([row for row in rows if row['id'] != schedule_id])
                 return jsonify(status='deleted')
             data = request.get_json()
             if not isinstance(data, dict) or data.get('id', schedule_id) != schedule_id:
@@ -302,6 +306,33 @@ def management_api(state_directory, holidays, template_context, calendar_events=
                 rows = access.list_devices(owner, include_legacy=getattr(g, 'deployment_mode', 'self') == 'self')
                 return jsonify(devices=rows, unpaired=access.list_unpaired(owner))
         return jsonify(devices=[dict(row, can_revoke=False, reported=True) for row in devices().list()], unpaired=[])
+
+    @api.route('/api/v1/devices/pairing-code', methods=['GET', 'POST', 'DELETE'])
+    def device_pairing_code():
+        if device_access is None:
+            abort(503, description='Device authorization is unavailable')
+        access, owner = device_access(), owner_id()
+        with storage_lock:
+            if request.method == 'POST':
+                data = request.get_json()
+                if not isinstance(data, dict) or set(data) - {'capacity'}:
+                    raise ValueError('Expected pairing code options')
+                issued = access.create_invite(owner, None, capacity=data.get('capacity', 1),
+                                              replace=not request.if_none_match.star_tag)
+                result = jsonify(dict(issued, revision=revision({key: value for key, value in issued.items()
+                                                                 if key != 'code'})))
+                result.status_code = 201
+            else:
+                invite = access.get_invite(owner, None)
+                if request.method == 'DELETE':
+                    if 'If-Match' in request.headers and not request.if_match.contains(revision(invite)):
+                        raise AccessError('The pairing code changed', 412, 'invite_changed')
+                    invite = access.close_invite(owner, None)
+                result = jsonify(invite=dict(invite, revision=revision(invite)) if invite is not None else None)
+                if invite is not None:
+                    result.set_etag(revision(invite))
+        result.headers['Cache-Control'] = 'no-store'
+        return result
 
     @api.route('/api/v1/devices/<device_id>/unpair', methods=['POST'])
     def unpair_device(device_id):

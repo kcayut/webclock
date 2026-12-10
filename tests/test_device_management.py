@@ -81,6 +81,69 @@ class DeviceManagementTest(unittest.TestCase):
         return self.call(path, 'PATCH', headers=self.headers,
                          json=dict(display_overrides=overrides, revision=revision))
 
+    def test_pairing_code_registers_an_ungrouped_device_and_allows_assigning_it_later(self):
+        code_path = '/api/v1/devices/pairing-code'
+        self.assertEqual(self.call('/api/v1/groups').json['groups'], [])
+        issued = self.call(code_path, 'POST', json={'capacity': 2}, headers=self.headers)
+        self.assertEqual(issued.status_code, 201, issued.text)
+        self.assertIsNone(issued.json['group_id'])
+        self.assertEqual(issued.headers['Cache-Control'], 'no-store')
+        code = issued.json['code']
+        self.assertNotIn('code', self.call(code_path).json['invite'])
+        security = self.call('/api/security')
+        self.assertEqual(security.status_code, 200, security.text)
+        self.assertEqual(security.json['invites'][0]['cancel_url'], code_path)
+
+        client = clock.app.test_client(use_cookies=False)
+        native = {'X-WebClock-Client': 'native-v1'}
+        base = dict(base_url='https://localhost')
+        prepared = client.post('/api/v2/device/token/prepare', headers=native, json={}, **base)
+        self.assertEqual(prepared.status_code, 201, prepared.text)
+        native['Authorization'] = 'Bearer ' + prepared.json['token']
+        join_body = dict(attempt_id=prepared.json['attempt_id'], code=code, group_id=None)
+
+        def join():
+            return client.post('/api/v2/device/token/join', headers=native, json=join_body, **base)
+
+        paired = join()
+        self.assertEqual(paired.status_code, 201, paired.text)
+        identity = paired.json['identity']
+        self.assertIsNone(identity['group_id'])
+        device_id = identity['device_id']
+        self.assertTrue(self.rows()[device_id]['group_enabled'])
+        display = client.get('/api/v2/device/display', headers=native, **base)
+        self.assertEqual(display.status_code, 200, display.text)
+        self.assertEqual(display.json['events'], [])
+
+        service = self.service()
+        group = service.create_group(self.owner, {'name': 'Study'})
+        service.create_invite(self.owner, group['id'])
+        authorization = '/api/v1/devices/' + device_id + '/authorization'
+        assigned = self.call(authorization, 'PATCH', headers=self.headers, json={'group_id': group['id']})
+        self.assertEqual(assigned.status_code, 200, assigned.text)
+        self.assertEqual(assigned.json['device']['group_id'], group['id'])
+        replay = join()
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json['identity']['device_id'], device_id)
+        self.assertEqual(self.call(code_path).json['invite']['used'], 1)
+        detached = self.call(authorization, 'PATCH', headers=self.headers, json={'group_id': None})
+        self.assertEqual(detached.status_code, 200, detached.text)
+        self.assertIsNone(detached.json['device']['group_id'])
+        self.assertGreater(detached.json['device']['assignment_revision'], assigned.json['device']['assignment_revision'])
+        save_json(self.root / 'manual_notes.json', [
+            dict(id=1, text='For this clock', due_date='', targets={'group_ids': [], 'device_ids': [device_id]}),
+            dict(id=2, text='For the study group', due_date='', targets={'group_ids': [group['id']], 'device_ids': []}),
+        ])
+        display = client.get('/api/v2/device/display', headers=native, **base)
+        self.assertEqual([row['text'] for row in display.json['events']], ['For this clock'])
+
+        self.assertEqual(self.call(code_path, 'DELETE', headers={**self.headers, 'If-Match': '"stale"'}).status_code, 412)
+        current = self.call(code_path)
+        closed = self.call(code_path, 'DELETE', headers={**self.headers, 'If-Match': current.headers['ETag']})
+        self.assertEqual(closed.status_code, 200, closed.text)
+        self.assertEqual(closed.json['invite']['status'], 'closed')
+        self.assertEqual(service.get_invite(self.owner, group['id'])['status'], 'active')
+
     def test_device_content_api_keeps_peers_isolated_and_checks_stale_writes(self):
         save_json(self.root / 'manual_notes.json', [dict(id=1, text='Shared', due_date=''),
                                                    dict(id=2, text='Device only', due_date='')])
@@ -126,13 +189,16 @@ class DeviceManagementTest(unittest.TestCase):
                     self.service().update_group(self.owner, identity['group_id'], {'content': {'manual_note_ids': [1]}})
                 self.assertEqual([row['text'] for row in self.device_call(device).json['events']], ['Assigned'])
                 self.assertEqual(self.call('/delete/1', 'POST', headers=self.headers).status_code, 302)
+                service = self.service()
+                if overriding:
+                    assignments = service.get_device_content(self.owner, identity['device_id'])['content_overrides']
+                else:
+                    assignments = service.get_group(self.owner, identity['group_id'])['content']
+                self.assertEqual(assignments['manual_note_ids'], [])
                 result = self.call('/add', 'POST', data={'note_text': 'Unassigned'}, headers=self.headers)
                 self.assertEqual(result.status_code, 302, result.text)
                 self.assertEqual(load_json(self.root / 'manual_notes.json', [])[0]['id'], 2)
                 self.assertEqual(self.device_call(device).json['events'], [])
-                # Remove the previous selection so the next subtest covers the other storage location alone.
-                if not overriding:
-                    self.service().update_group(self.owner, identity['group_id'], {'content': {'manual_note_ids': []}})
 
     def test_paired_calendar_alarm_keeps_remaining_sources_without_retargeting(self):
         sources = [dict(id=key, name=key, provider='google', url=f'https://calendar.example/{key}.ics',

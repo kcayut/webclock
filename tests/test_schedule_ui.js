@@ -1410,7 +1410,7 @@ const completionTimeout = setTimeout(() => {
     };
     let deviceLoad = qa.loadDevices(); reply(take("/devices"), {devices: [authorized, legacyDevice]}); await deviceLoad;
     showPanel("devices/desk");
-    assert.deepEqual(deviceGroupInput("desk").children.map(option => option.value), ["a", "b", "c"], "Move choices contain only enabled owner groups");
+    assert.deepEqual(deviceGroupInput("desk").children.map(option => option.value), ["", "a", "b", "c"], "Move choices allow no group and enabled owner groups");
     assert.equal(deviceGroupInput("legacy"), undefined);
     assert.ok(deviceButton("desk", "Move group").disabled, "An unchanged group is not resubmitted");
     let groupSelect = deviceGroupInput("desk"); groupSelect.focus(); groupSelect.value = "b"; await groupSelect.trigger("change");
@@ -1467,6 +1467,13 @@ const completionTimeout = setTimeout(() => {
     authRequest = take("/devices/desk/authorization", "PATCH"); assert.deepEqual(JSON.parse(authRequest.options.body), {enabled: true});
     reply(authRequest, {device: authFields({assignment_revision: 11})}); await resuming;
     assert.ok(deviceButton("desk", "Disable device"));
+    groupSelect = deviceGroupInput("desk"); groupSelect.value = ""; await groupSelect.trigger("change");
+    const detach = deviceButton("desk", "Move group").trigger("click");
+    authRequest = take("/devices/desk/authorization", "PATCH");
+    assert.deepEqual(JSON.parse(authRequest.options.body), {group_id: null});
+    reply(authRequest, {device: authFields({group_id: null, group_name: null, assignment_revision: 12})}); await detach;
+    assert.equal(deviceGroupInput("desk").value, "");
+    assert.ok(deviceButton("desk", "Move group").disabled);
     deviceLoad = qa.loadDevices(); reply(take("/devices"), {devices: [{...authorized, enabled: false, authorization_status: "revoked", rejoin_required: true}]}); await deviceLoad;
     assert.equal(deviceGroupInput("desk"), undefined); assert.equal(deviceButton("desk", "Resume device"), undefined);
     assert.ok(deviceButton("desk", "Revoke access")); assert.match(content($("device-page")), /Rejoin with a new code/);

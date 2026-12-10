@@ -67,7 +67,7 @@ SETTINGS_FILE = str(STATE_DIR / 'settings.json')
 CACHE_DURATION = 300
 
 _notes_path = Path(NOTES_FILE).resolve()
-for _reserved_name in ('ringtones.json', voice.SETTINGS_FILENAME, voice_providers.FILENAME):
+for _reserved_name in ('ringtones.json', voice.SETTINGS_FILENAME, voice_providers.FILENAME, 'manual_note_sequence.json'):
     _reserved_path = STATE_DIR.resolve() / _reserved_name
     if any(_notes_path == path or _notes_path in path.parents or path in _notes_path.parents
            for path in (_reserved_path, _reserved_path.resolve())):
@@ -218,6 +218,10 @@ def notes_path():
     return Path(NOTES_FILE) if directory == Path(SETTINGS_FILE).parent else directory / 'manual_notes.json'
 
 
+def note_sequence_path():
+    return content_directory() / 'manual_note_sequence.json'
+
+
 def active_settings():
     if has_request_context() and getattr(g, 'deployment_mode', '') == 'recovery':
         return dict(DEFAULT_SETTINGS)
@@ -332,9 +336,10 @@ def save_note(text, due_date, display_start='', display_end='', display_mode='ra
             for existing in notes:
                 if all(existing.get(key) == value for key, value in note.items()):
                     return existing, False
-        # A deleted reminder may still be selected by a group or device.
+        # Older state can still refer to a deleted memo.
         reserved_ids = group_service(read_only=True).reserved_manual_note_ids(content_owner())
-        note['id'] = max(reserved_ids | {row['id'] for row in notes}, default=0) + 1
+        reserved_ids.add(load_json(note_sequence_path(), 0))
+        note['id'] = max(reserved_ids | {row['id'] for row in notes}) + 1
         linked_uids = set()
         for schedule in read_schedules(content_directory()):
             target = (schedule.get('calendar_link') or {}).get('target')
@@ -348,8 +353,15 @@ def save_note(text, due_date, display_start='', display_end='', display_mode='ra
 
 def delete_note(note_id):
     with storage_lock:
-        notes = [n for n in load_notes() if n['id'] != int(note_id)]
-        save_json(notes_path(), notes)
+        note_id = int(note_id)
+        existing = load_notes()
+        notes = [n for n in existing if n['id'] != note_id]
+        sequence = note_sequence_path()
+        if len(notes) != len(existing) and note_id > load_json(sequence, 0):
+            save_json(sequence, note_id)
+        with group_service().remove_content(content_owner(), manual_note_ids={note_id},
+                                            removed_events={('local', str(note_id))}):
+            save_json(notes_path(), notes)
 
 
 def validate_targets(targets, label):
@@ -1074,6 +1086,7 @@ def calendar_settings():
             return jsonify(error='load_failed'), 500
         if request.method == 'GET':
             return jsonify(calendar_settings_response(current))
+        previous_sources = {row['id'] for row in current['sources']}
         data = request.get_json(silent=True)
         try:
             if not isinstance(data, dict):
@@ -1169,7 +1182,12 @@ def calendar_settings():
                 and read_events(content_directory())):
             return jsonify(error='Calendar source ID conflicts with native events', code='calendar_source_conflict'), 409
         try:
-            save_json(content_directory() / 'calendar.json', updated)
+            removed_sources = previous_sources - subscriptions
+            if removed_sources:
+                with group_service().remove_content(content_owner(), calendar_source_ids=removed_sources):
+                    save_json(content_directory() / 'calendar.json', updated)
+            else:
+                save_json(content_directory() / 'calendar.json', updated)
         except OSError:
             return jsonify(error='save_failed'), 500
         return jsonify(status='ok', **calendar_settings_response(updated))
@@ -1694,10 +1712,13 @@ def group_owner():
 
 
 def group_ui_catalog():
-    return dict(calendar_sources=[{'id': row['id'], 'name': row['name']} for row in get_calendar_sources()],
+    sources = get_calendar_sources()
+    source_ids = {row['id'] for row in sources}
+    return dict(calendar_sources=[{'id': row['id'], 'name': row['name']} for row in sources],
                 manual_notes=[{'id': row['id'], 'text': row['text']} for row in load_notes()
                               if 'targets' not in row],
-                schedules=[{'id': row['id'], 'name': row['name']} for row in read_schedules(content_directory())],
+                schedules=[{'id': row['id'], 'name': row['name']} for row in read_schedules(content_directory())
+                           if calendar_link_available(row.get('calendar_link'), source_ids)],
                 defaults=owner_display_defaults())
 
 
@@ -2006,6 +2027,7 @@ def pairing_application(environ, start_response):
     if (path.startswith(('/api/v2/device/', '/api/v1/mobile/'))
             or (method == 'GET' and path in ('/api/csrf', '/api/health', '/api/v1/groups'))
             or (method == 'POST' and path in ('/login', '/api/v1/groups'))
+            or (method in ('GET', 'POST', 'DELETE') and path == '/api/v1/devices/pairing-code')
             or (method in ('POST', 'DELETE') and re.fullmatch(r'/api/v1/groups/[a-f0-9]{32}/invite', path))):
         return app(environ, start_response)
     return Response(status=404)(environ, start_response)

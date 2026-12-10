@@ -62,7 +62,7 @@ class FeedbackReceipt:
 _FEEDBACK_LABELS = {
     'alarm.create': ('Alarm set.', '已設定鬧鐘。', 'アラームを設定しました。'),
     'calendar.create': ('Event saved.', '已新增行事曆。', '予定を追加しました。'),
-    'reminder.create': ('Reminder saved.', '已新增提醒。', 'メモを追加しました。'),
+    'reminder.create': ('Memo saved.', '已新增備忘。', 'メモを追加しました。'),
     'sound.stop': ('Sound stopped.', '已停止聲響。', '音を止めました。'),
     'timer.start': ('Timer started.', '倒數已開始。', 'タイマーを開始しました。'),
 }

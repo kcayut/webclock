@@ -29,7 +29,7 @@ enum class Text {
   Pm, ClimateFormat, Enabled, Disabled, RemoteChanged, Skipped, OpenMenu,
   Alarm, Cancel, Confirm, Time, Date, AlarmStatus, Reminders,
   Calendar, Battery, Environment, Hours24, Hours12, FullDate, ShortDate,
-  Shown, Hidden, AlarmNotSaved, AlarmDuration, SetOnServer, PhonePair, UnpairServer, Weekday,
+  Shown, Hidden, AlarmNotSaved, AlarmDuration, SetOnServer, PhonePair, UnpairServer, Weekday, MinutesUnit,
 };
 
 inline const char *translate(Language language, Text text) {
@@ -73,12 +73,13 @@ inline const char *translate(Language language, Text text) {
     case Text::SkipNext: return pick("Skip next", "跳過下一次", "次回スキップ");
     case Text::SkippedThis: return pick("Already skipped", "本次已跳過", "今回はスキップ済み");
     case Text::Waiting: return pick("Waiting for time", "等待校時", "時刻合わせ待ち");
-    case Text::DisableAlarm: return pick("Disable alarm", "取消鬧鈴", "アラームを無効にする");
+    case Text::DisableAlarm: return pick("Disable alarm", "停用鬧鐘", "アラームを無効にする");
     case Text::AlarmSwitch: return pick("Alarm on/off", "鬧鐘開關", "アラームのオン／オフ");
     case Text::AlarmOn: return pick("Alarm on", "鬧鐘已啟用", "アラーム有効");
     case Text::AlarmOff: return pick("Alarm off", "鬧鐘已停用", "アラーム無効");
     case Text::AlarmNotSaved: return pick("Alarm not saved", "鬧鐘設定無變更", "設定は前のまま");
-    case Text::AlarmDuration: return pick("Local ring length", "響鈴分鐘", "鳴動時間");
+    case Text::AlarmDuration: return pick("Ring duration", "響鈴時長", "鳴動時間");
+    case Text::MinutesUnit: return pick("min", "分鐘", "分");
     case Text::SetOnServer: return pick("Set on server", "遠端設定", "サーバーで設定");
     case Text::Am: return pick("AM", "上午", "午前");
     case Text::Pm: return pick("PM", "下午", "午後");
@@ -94,12 +95,12 @@ inline const char *translate(Language language, Text text) {
     case Text::Time: return pick("Time", "時間", "時刻");
     case Text::Date: return pick("Date", "日期", "日付");
     case Text::AlarmStatus: return pick("Alarm status", "鬧鐘狀態", "アラーム状態");
-    case Text::Reminders: return pick("Reminders", "文字提醒", "リマインダー");
+    case Text::Reminders: return pick("Memos", "備忘", "メモ");
     case Text::Calendar: return pick("Calendar", "行事曆", "カレンダー");
     case Text::Battery: return pick("Battery", "電池", "電池");
     case Text::Environment: return pick("Temp / humidity", "溫濕度", "温湿度");
-    case Text::Hours24: return pick("24-hour", "24 小時", "24時間");
-    case Text::Hours12: return pick("12-hour", "12 小時", "12時間");
+    case Text::Hours24: return pick("24-hour", "24 小時制", "24時間制");
+    case Text::Hours12: return pick("12-hour", "12 小時制", "12時間制");
     case Text::FullDate: return pick("Y/M/D", "年月日", "年月日");
     case Text::ShortDate: return pick("M/D", "月日", "月日");
     case Text::Weekday: return pick("Weekday", "星期", "曜日");
