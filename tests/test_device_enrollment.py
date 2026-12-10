@@ -552,6 +552,33 @@ class EnrollmentTransportTest(unittest.TestCase):
         self.assertEqual(client.get('/api/private', base_url=self.base,
             headers={'Authorization': 'Bearer ' + prepared['token']}).status_code, 401)
 
+    def test_native_restart_replaces_only_a_pending_attempt(self):
+        client = self.app.test_client(use_cookies=False)
+        marker = {'X-WebClock-Client': 'native-v1'}
+
+        def post(action, payload, token=None):
+            headers = {**marker, 'Authorization': 'Bearer ' + token} if token else marker
+            return client.post('/api/v2/device/token/' + action, base_url=self.base, json=payload, headers=headers)
+
+        owner = self.auth.owner_id()
+        self.service.create_invite(owner, None, 1)
+        original = post('prepare', {}).json
+        code = self.service.create_invite(owner, None, 1)['code']
+        self.assertEqual(post('prepare', {'restart': True}).status_code, 400)
+        restarted = post('prepare', {'restart': True}, original['token'])
+        self.assertEqual(restarted.status_code, 201, restarted.text)
+        new = restarted.json
+        self.assertNotEqual(new['attempt_id'], original['attempt_id'])
+        self.assertNotEqual(new['token'], original['token'])
+        stale = post('join', dict(attempt_id=original['attempt_id'], code=code, group_id=None), original['token'])
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.service.get_invite(owner, None)['used'], 0)
+        paired = post('join', dict(attempt_id=new['attempt_id'], code=code, group_id=None), new['token'])
+        self.assertEqual(paired.status_code, 201, paired.text)
+        self.assertIsNone(paired.json['identity']['group_id'])
+        self.assertEqual(post('prepare', {'restart': True}, new['token']).status_code, 409)
+        self.assertEqual(self.service.get_invite(owner, None)['used'], 1)
+
     def test_wire_cookie_roundtrip_and_lost_response_retry_do_not_rotate_credential(self):
         prepared = self.prepare()
         self.assertEqual(prepared.status_code, 201)

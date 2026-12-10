@@ -200,6 +200,24 @@ class DeviceManagementTest(unittest.TestCase):
                 self.assertEqual(load_json(self.root / 'manual_notes.json', [])[0]['id'], 2)
                 self.assertEqual(self.device_call(device).json['events'], [])
 
+    def test_failed_reminder_delete_restores_group_assignment(self):
+        notes_path = self.root / 'manual_notes.json'
+        save_json(notes_path, [dict(id=1, text='Assigned', due_date='')])
+        device = self.device()
+        group_id = device['identity']['group_id']
+        service = self.service()
+        original = service.update_group(self.owner, group_id, {'content': {'manual_note_ids': [1]}})
+
+        def save_except_notes(path, rows):
+            if path == notes_path:
+                raise OSError('Disk full')
+            save_json(path, rows)
+
+        with patch.object(clock, 'save_json', side_effect=save_except_notes):
+            self.assertEqual(self.call('/delete/1', 'POST', headers=self.headers).status_code, 500)
+        self.assertEqual(service.get_group(self.owner, group_id)['revision'], original['revision'])
+        self.assertEqual([row['text'] for row in self.device_call(device).json['events']], ['Assigned'])
+
     def test_paired_calendar_alarm_keeps_remaining_sources_without_retargeting(self):
         sources = [dict(id=key, name=key, provider='google', url=f'https://calendar.example/{key}.ics',
                         display_enabled=False) for key in ('removed', 'remaining')]

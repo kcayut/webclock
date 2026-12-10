@@ -56,7 +56,7 @@ Home Assistant 的安裝與卡片操作見 [Home Assistant 指南](../home-assis
 
 | 路徑 | 方法與用途 |
 | --- | --- |
-| `/api/v2/device/token/prepare` | POST `{}`；回 `attempt_id`、`expires_at`、`token`，首次 201、重用待加入 token 為 200；不設定 Cookie |
+| `/api/v2/device/token/prepare` | POST `{}`，回 `attempt_id`、`expires_at`、`token`。首次為 201，重用待配對 token 為 200。若改用另一組配對碼，可帶原 Bearer 和 `{"restart":true}` 換一個待配對嘗試。已完成的配對不可用此方式替換。不設定 Cookie。 |
 | `/api/v2/device/token/join` | POST `{"attempt_id":"…","code":"A7K9M2"}`，帶待加入 `Authorization: Bearer <token>`；沿用同一原子加入交易，首次 201、同一成功嘗試重試 200 |
 | `/api/v2/device/token/leave` | POST `{}`，帶自身 Bearer 憑證；200 `{status:"left"}`，停用時仍可退出 |
 

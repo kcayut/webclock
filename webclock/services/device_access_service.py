@@ -343,6 +343,7 @@ class DeviceAccessService:
         with storage_lock:
             self._owner(owner_id)
             state = self._load()
+            original = deepcopy(state)
             available = self._available_content(self.content_catalog(), calendar_source_ids)
             available['manual_note_ids'].difference_update(manual_note_ids)
             available['schedule_ids'].difference_update(schedule_ids)
@@ -367,9 +368,15 @@ class DeviceAccessService:
                         changed = True
                 if changed:
                     save_json(self.path, state)
+                return changed
 
-            prune(keep_exclusions=True)
-            yield
+            grants_changed = prune(keep_exclusions=True)
+            try:
+                yield
+            except Exception:
+                if grants_changed:
+                    save_json(self.path, original)
+                raise
             prune()
 
     def reserved_manual_note_ids(self, owner_id):
@@ -1175,8 +1182,8 @@ class DeviceAccessService:
                               if key not in state['devices'] and key not in history)
             return result
 
-    def prepare(self, owner_id, source, token=None):
-        """Return attempt metadata and a token only when a new cookie is needed."""
+    def prepare(self, owner_id, source, token=None, *, replace_pending=False):
+        """Prepare a credential or reuse the caller's pending attempt."""
         with storage_lock:
             self._owner(owner_id)
             self._limit(source, 'prepare')
@@ -1190,14 +1197,18 @@ class DeviceAccessService:
             state['attempts'] = {key: row for key, row in state['attempts'].items()
                                  if row['device_id'] is not None or (
                                      _epoch(row['expires_at']) > now and not self._predates_scope(row))}
+            replaced = None
             for row in state['attempts'].values():
                 if digest is not None and hmac.compare_digest(row['credential_digest'], digest):
                     if row['device_id'] is not None or row['owner_id'] != owner_id:
                         raise AccessError('Device authorization is no longer valid', 403,
                                           'device_authorization_revoked')
+                    if replace_pending:
+                        replaced = row
+                        break
                     return {'attempt_id': row['id'], 'expires_at': int(_epoch(row['expires_at']) * 1000),
                             'token': None, 'created': False}
-            pending = [row for row in state['attempts'].values() if row['device_id'] is None]
+            pending = [row for row in state['attempts'].values() if row['device_id'] is None and row is not replaced]
             if len(pending) >= PENDING_ATTEMPT_LIMIT:
                 retry = max(1, math.ceil(min(_epoch(row['expires_at']) for row in pending) - now))
                 raise AccessError('Too many pending attempts', 429, 'rate_limited', retry)
@@ -1211,6 +1222,8 @@ class DeviceAccessService:
             else:
                 raise AccessError('Unable to allocate a credential', 503, 'temporarily_unavailable')
             attempt_id = self._new_id(state['attempts'])
+            if replaced:
+                del state['attempts'][replaced['id']]
             state['attempts'][attempt_id] = dict(id=attempt_id, owner_id=owner_id,
                 credential_digest=new_digest, created_at=_stamp(now), expires_at=_stamp(now + ATTEMPT_SECONDS),
                 device_id=None)

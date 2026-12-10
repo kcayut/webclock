@@ -161,8 +161,11 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
 
     @api.route('/token/prepare', methods=['POST'])
     def token_prepare():
-        body(())
-        result = access_provider().prepare(owner(), request.remote_addr, g.device_token)
+        value = body(('restart',))
+        restart = value.get('restart', False)
+        if type(restart) is not bool or (restart and not g.device_token):
+            raise ValueError('Restart requires the previous device token')
+        result = access_provider().prepare(owner(), request.remote_addr, g.device_token, replace_pending=restart)
         return jsonify(attempt_id=result['attempt_id'], expires_at=result['expires_at'],
                        token=result['token'] or g.device_token), 201 if result['created'] else 200
 

@@ -594,9 +594,10 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
                  std::string::npos;
     };
     const auto prepare_attempt = [&](const std::string &token) -> std::optional<PhonePairState> {
-      const auto response = post("/token/prepare", token, "{}");
+      const auto response = post("/token/prepare", token, token.empty() ? "{}" : R"({"restart":true})");
       if (response.status == 200) return PhonePairState::Pending;
       if (response.status == 403 || response.status == 409) return PhonePairState::Existing;
+      if (response.status == 400 && !token.empty()) return PhonePairState::Server;
       if (response.status != 201) return PhonePairState::Network;
       const auto prepared = parse(response);
       attempt = {prepared["attempt_id"].as<std::string>(), prepared["token"].as<std::string>()};
@@ -641,7 +642,7 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
                                           : !pairing.group.empty();
       if (response.status == 200 && identity["status"] == "active")
         return same_code ? save_identity(identity["identity"]) : PhonePairState::Existing;
-      // Identity also returns 401 for a pending credential. Only the server knows when it expires.
+      // Replace an unfinished attempt when the code changes. The server enforces this atomically with join.
       if (response.status != 401 || identity["code"] != "device_authentication_required")
         return PhonePairState::Network;
       if (!same_code) {
