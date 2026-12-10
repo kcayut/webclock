@@ -57,6 +57,7 @@ class WebClock : public Component {
   uint32_t reminder_revision() const { return reminder_revision_; }
   void enable_rlcd_display() { rlcd_display_ = true; }
   void set_desk_time_handler(void (*handler)(int64_t, uint32_t)) { desk_time_handler_ = handler; }
+  bool has_desk_time_source() const { return !server_url_.empty() && (!display_token_.empty() || !control_token_.empty()); }
   void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
   std::string_view voice_server_url() const { return server_url_; }
   bool voice_paired() const { return !display_token_.empty() && server_url_.starts_with("https://"); }

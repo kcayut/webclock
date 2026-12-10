@@ -134,8 +134,8 @@ int main() {
   assert(nav.active() && nav.item == Menu::StatusBar && nav.row_count() == 5);
   nav.next(); assert(nav.item == Menu::PageVisibility);
   nav.next(); assert(nav.item == Menu::VoiceSettings);
-  nav.next(); assert(nav.item == Menu::LanguageSelection);
   nav.next(); assert(nav.item == Menu::Connection);
+  nav.next(); assert(nav.item == Menu::LanguageSelection);
   nav.next(); assert(nav.item == Menu::StatusBar);
   nav.back();
   nav.page = Menu::Clock;

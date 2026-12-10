@@ -166,6 +166,16 @@ inline const char *test_alarm_label(Language lang) {
 struct ServerClock {
   bool applied = false;
   uint32_t updated = 0;
+  bool synced_this_boot = false;
+
+  void mark_applied(uint32_t now) {
+    applied = synced_this_boot = true;
+    updated = now;
+  }
+
+  bool waiting_for_first_sync(bool server_configured, bool wifi_enabled) const {
+    return server_configured && wifi_enabled && !synced_this_boot;
+  }
 
   bool active(bool connected, uint32_t now) const {
     return applied && connected && now - updated < 90000;

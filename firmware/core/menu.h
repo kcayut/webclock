@@ -60,7 +60,7 @@ struct Menu {
   bool server_paired = false;
   bool (*tool_key)(Key) = nullptr;
   Screen preferences_parent = List;
-  static constexpr Item rlcd_items[] = {StatusBar, PageVisibility, VoiceSettings, LanguageSelection, Connection};
+  static constexpr Item rlcd_items[] = {StatusBar, PageVisibility, VoiceSettings, Connection, LanguageSelection};
   static constexpr Option rlcd_options[] = {TimeFormat, DateFormat};
 
   bool active() const { return screen != Home; }

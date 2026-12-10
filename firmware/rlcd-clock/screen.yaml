@@ -24,6 +24,12 @@
   const auto language = [&](const char *en, const char *zh, const char *ja) {
     return rlcd_tools::localized(lang, en, zh, ja);
   };
+  const bool wifi_on = id(wifi_enabled);
+  const bool waiting_server_time = rlcd_tools::server_clock.waiting_for_first_sync(service.has_desk_time_source(), wifi_on);
+  const char *time_wait = waiting_server_time
+      ? language("Waiting for server time", "等待伺服器校正時間", "サーバーの時刻同期待ち")
+      : wifi_on ? language("Waiting for network time", "等待網路校時", "ネット時刻同期待ち")
+                     : language("Time not set", "尚未設定時間", "時刻未設定");
   using rlcd_buttons::Action;
   using rlcd_buttons::Context;
   using rlcd_buttons::Gesture;
@@ -219,7 +225,7 @@
     }
   };
   const int battery = prefs.battery ? rlcd_home::battery_bars(id(cell_voltage).state) : -1;
-  const bool wifi_connected = id(wifi_enabled) && id(desk_wifi).is_connected();
+  const bool wifi_connected = wifi_on && id(desk_wifi).is_connected();
   const bool audible = prefs.alarms && (alarm_enabled || id(ringing) || service.ring_volume() > 0 ||
                        (now.is_valid() && service.next_phone_alarm(now.timestamp)));
   const bool armed = prefs.alarms && (audible || service.is_ringing() ||
@@ -312,7 +318,8 @@
     if (service.desk_save_error())
       ui_text(200, 279, tr(Text::AlarmNotSaved), 376, TextAlign::CENTER, ink);
   };
-  auto option = [&](int top, const char *s, bool selected, const char *state = nullptr, int row_height = 48) {
+  auto option = [&](int top, const char *s, bool selected, const char *state = nullptr, int row_height = 48,
+                    bool fit_height = false) {
     const int y = body_y(top), height = body_y(top + row_height) - y;
     if (selected) it.filled_rectangle(12, y, 376, height, ink);
     else it.rectangle(12, y, 376, height, ink);
@@ -324,7 +331,9 @@
       title_width -= width + 12;
       it.print(372, y + height / 2, id(compact_title), color, TextAlign::CENTER_RIGHT, state);
     }
-    ui_text(28, y + height / 2, s, title_width, TextAlign::CENTER_LEFT, color);
+    const auto &title_font = !fit_height || height >= 38 ? fit(s, title_width) :
+                             height >= 30 ? id(compact_label) : id(compact_title);
+    it.print(28, y + height / 2 - (fit_height ? 2 : 0), title_font, color, TextAlign::CENTER_LEFT, s);
   };
   auto time_face = [&](int hour, int minute, int center_y = 117) {
     center_y = body_y(center_y);
@@ -542,7 +551,7 @@
                        "  " + when.strftime("%m/%d %H:%M");
         option(134, s.c_str(), editor.action == deskclock::Editor::Skip || editor.action == deskclock::Editor::Resume);
       } else {
-        text(28, 143, tr(now.is_valid() ? Text::SkippedThis : Text::Waiting));
+        text(28, 143, now.is_valid() ? tr(Text::SkippedThis) : time_wait);
       }
       option(191, tr(Text::DisableAlarm), editor.action == deskclock::Editor::Disable);
     } else {
@@ -661,11 +670,15 @@
     const char *title = tools.screen == Tools::VoiceSettings ? voice_settings_title() :
         tools.screen == Tools::VoiceServer ? server_title :
         tools.screen == Tools::VoiceWake ? detail_title : history_title;
-    header("", Menu::Settings);
-    atlas_line(title, header_y + 12);
+    header(title, Menu::Settings);
+    auto voice_info = [&](const std::string &value, int y) {
+      const auto &font = hint_height <= 50 && status_width(value.c_str(), id(compact_label)) <= 376
+          ? id(compact_label) : id(compact_title);
+      it.print(200, body_y(y), font, ink, TextAlign::CENTER, value.c_str());
+    };
     if (tools.screen == Tools::VoiceSettings) {
-      compact_option(56, 48, server_title, tools.row == 0);
-      compact_option(114, 48, history_title, tools.row == 1);
+      option(56, server_title, tools.row == 0);
+      option(114, history_title, tools.row == 1);
       return;
     }
     if (tools.screen == Tools::VoiceServer) {
@@ -675,13 +688,13 @@
           rlcd_tools::server_clock.active(wifi_connected, frame_time) ?
               language("Server connected", "伺服器已連線", "サーバーに接続済み") :
               language("Awaiting server sync", "等待伺服器同步", "サーバー同期待ち");
-      atlas_line(state, body_y(56));
+      voice_info(state, 64);
       if (origin.empty()) {
-        atlas_line(language("No server configured", "尚未設定伺服器", "サーバーが未設定です"), body_y(100));
+        voice_info(language("No server configured", "尚未設定伺服器", "サーバーが未設定です"), 110);
         return;
       }
-      for (int top = 92; !origin.empty() && top <= 258; top += 27)
-        atlas_line(std::string(rlcd_home::take_ascii_line<16>(origin, 352)), body_y(top));
+      for (int center = 110; !origin.empty() && center <= 270; center += 40)
+        voice_info(std::string(rlcd_home::take_ascii_line<24>(origin, 352)), center);
       return;
     }
     auto wake_time = [&](const auto &entry, const char *pattern) {
@@ -691,24 +704,24 @@
     if (tools.screen == Tools::VoiceWake) {
       const auto entry = rlcd_voice::capture.find_wake(tools.selected_wake);
       if (!entry.id) {
-        atlas_line(language("Wake record expired", "喚醒紀錄已覆蓋", "起動記録が失効しました"), body_y(100));
+        voice_info(language("Wake record expired", "喚醒紀錄已覆蓋", "起動記録が失効しました"), 100);
         return;
       }
-      atlas_line("Hey Jarvis", body_y(54));
-      atlas_line(wake_time(entry, "%Y/%m/%d %H:%M:%S"), body_y(86));
+      voice_info("Hey Jarvis", 64);
+      voice_info(wake_time(entry, "%Y/%m/%d %H:%M:%S"), 104);
       if (entry.collecting) {
-        atlas_line(language("Recording", "正在錄音", "録音中"), body_y(126));
+        voice_info(language("Recording", "正在錄音", "録音中"), 142);
       } else if (entry.bytes) {
         const auto tenths = entry.bytes / (rlcd_voice::WakeLog::bytes_per_second / 10);
         const auto duration = std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " s";
-        atlas_line(duration, body_y(126));
+        voice_info(duration, 142);
         if (tools.wake_replay_failed)
-          atlas_line(language("Not enough memory to replay", "記憶體不足，無法重播", "メモリ不足のため再生不可"), body_y(150));
-        compact_option(172, 48, rlcd_voice::speech.replaying() ?
+          voice_info(language("Not enough memory to replay", "記憶體不足，無法重播", "メモリ不足のため再生不可"), 180);
+        option(205, rlcd_voice::speech.replaying() ?
                   language("Stop playback", "停止重播", "再生停止") :
                   language("Replay recording", "重播錄音", "録音を再生"), true);
       } else {
-        atlas_line(language("No recording", "沒有可重播的錄音", "再生できる録音はありません"), body_y(126));
+        voice_info(language("No recording", "沒有可重播的錄音", "再生できる録音はありません"), 142);
       }
       return;
     }
@@ -745,17 +758,20 @@
     }
     if (id(rlcd_voice_mic).is_failed() || id(rlcd_wake_word).is_failed())
       status = language("Microphone unavailable", "麥克風無法使用", "マイク使用不可");
-    atlas_line(status, body_y(43));
+    voice_info(status, 66);
     const auto count = std::string("Hey Jarvis  /  ") + std::to_string(voice.wakes);
-    atlas_line(count, body_y(69));
+    voice_info(count, 102);
     if (!voice.wakes) {
-      atlas_line(language("No wake records", "尚無喚醒紀錄", "起動記録なし"), body_y(126));
+      voice_info(language("No wake records", "尚無喚醒紀錄", "起動記録なし"), 158);
       return;
     }
-    for (size_t i = 0; i < rlcd_voice::WakeLog::limit; ++i) {
+    constexpr size_t rows = 3;
+    const size_t first = tools.row / rows * rows;
+    for (size_t i = first; i < std::min(first + rows, rlcd_voice::WakeLog::limit); ++i) {
       const auto entry = rlcd_voice::capture.wake_entry(i);
       if (!entry.id) break;
-      compact_option(93 + i * 29, 27, wake_time(entry, "%m/%d %H:%M"), tools.row == i);
+      const auto stamp = wake_time(entry, "%m/%d %H:%M");
+      option(131 + (i - first) * 49, stamp.c_str(), tools.row == i, nullptr, 46, true);
     }
     return;
   }
@@ -878,7 +894,7 @@
     }
     it.line(0, top, 399, top, ink);
     if (!now.is_valid()) {
-      body_text(200, 143, tr(Text::Waiting), 376, true);
+      body_text(200, 143, time_wait, 376, true);
       return;
     }
 
@@ -1067,13 +1083,16 @@
   const bool show_time = prefs.time_style != deskclock::DisplayPrefs::HideTime;
   const bool show_date = prefs.rlcd_show_date() || prefs.rlcd_show_weekday();
   const bool valid = now.is_valid();
+  const bool show_clock_caption = show_date || (!valid && (show_time || waiting_server_time));
   const bool show_alarm = prefs.alarms && alarm_enabled;
   const bool skipped = show_alarm && valid && alarm.skip >= now.timestamp / 60;
-  const bool show_alarm_row = show_alarm || (prefs.alarms && !save_error && alarm.base == -2);
-  const int date_y = show_time ? (show_message ? (show_alarm_row ? 175 : 193) : 214) : body_y(137);
+  const bool show_time_wait = valid && waiting_server_time && !save_error;
+  const bool show_status_row = show_time_wait || show_alarm || (prefs.alarms && !save_error && alarm.base == -2);
+  const int date_y = show_time ? (show_message ? (show_status_row ? 175 : 193) : 214) : body_y(137);
   if (show_time) {
     const int top = header_y + 6;
-    const int bottom = show_date ? date_y - 29 : show_message ? (show_alarm_row ? 198 : 219) : 242;
+    const int bottom = show_clock_caption ? date_y - 29 : show_message ? (show_status_row ? 198 : 219) :
+                       show_time_wait ? 230 : 242;
     const bool show_period = valid && prefs.time_style == deskclock::DisplayPrefs::H12;
     const int height = std::min(show_period ? 156 : 144, bottom - top);
     char time[8] = "--:--";
@@ -1096,9 +1115,9 @@
     }
     rlcd_home::draw_time(it, face, time, time_x, time_top, height, ink, time_width);
   }
-  if (show_date) {
+  if (show_clock_caption) {
     if (!valid) {
-      it.print(200, date_y, id(label), ink, TextAlign::CENTER, tr(Text::Waiting));
+      ui_text(200, date_y, time_wait, 376, TextAlign::CENTER, ink);
     } else {
       std::string date, day;
       if (prefs.rlcd_show_date()) {
@@ -1136,8 +1155,8 @@
       }
     }
   }
-  if (show_alarm_row) {
-    const int y = show_message ? 214 : 252;
+  if (show_status_row) {
+    const int y = show_message ? 214 : show_time_wait ? 258 : 252;
     if (show_alarm) {
       const int x = 305;
       page_icon(Menu::NextAlarms, x, y);
@@ -1149,6 +1168,8 @@
     } else if (!save_error && skipped) {
       auto next = ESPTime::from_epoch_local(int64_t(alarm.skip) * 60);
       body_text(12, y, std::string(tr(Text::Skipped)) + " " + next.strftime("%m/%d %H:%M"), 270);
+    } else if (show_time_wait) {
+      it.print(12, y, id(compact_label), ink, TextAlign::CENTER_LEFT, time_wait);
     }
   }
   if (save_error) {
