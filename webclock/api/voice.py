@@ -3,6 +3,7 @@ from base64 import b64encode
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import os
 import re
 import subprocess
 from threading import BoundedSemaphore, Event, Lock, Thread
@@ -13,7 +14,7 @@ from flask import Blueprint, Response, abort, g, jsonify, render_template, reque
 from requests import RequestException
 
 from webclock.csrf import same_origin
-from webclock.services import voice, voice_actions, voice_tts
+from webclock.services import voice, voice_actions, voice_providers, voice_tts
 from webclock.services.schedule_service import TAIPEI
 from webclock.services.storage import load_json, revision, save_json, storage_lock
 from webclock.translations.voice import VOICE_TEXT
@@ -68,7 +69,8 @@ _FEEDBACK_LABELS = {
 _FEEDBACK_DEFAULT = ('Done.', '已執行。', '完了しました。')
 
 
-def register_voice(app, auth, context, upload_window, owner_directory, *, item_execute=None, targets_provider=None):
+def register_voice(app, auth, context, upload_window, owner_directory, providers_path, *,
+                   item_execute=None, targets_provider=None):
     api = Blueprint('voice', __name__)
     test_lock = Lock()
     feedback_slots = BoundedSemaphore(2)
@@ -91,19 +93,31 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
 
     def settings():
         value = load_json(settings_path(), {'provider': 'off'})
-        if value in ({'provider': 'off'}, {'provider': 'local'}):
+        if value in ({'provider': 'off'}, {'provider': 'local'}, {'provider': 'configured'}):
             return value
         if isinstance(value, dict) and set(value) == {'provider', 'url'} and value['provider'] == 'external':
             voice.external_address(value['url'])
             return value
         raise ValueError('invalid_voice_settings')
 
-    def settings_stamp():
+    def file_stamp(path):
         try:
-            info = settings_path().stat()
+            info = path.stat()
         except FileNotFoundError:
             return None
-        return info.st_ino, info.st_mtime_ns
+        return info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+    def settings_stamp():
+        return file_stamp(settings_path()), file_stamp(providers_path())
+
+    def settings_revision(config, stamp):
+        return revision(config) if stamp is None else revision([config, stamp])
+
+    def model_settings():
+        try:
+            return voice_providers.load(providers_path()), False
+        except (OSError, ValueError, RecursionError):
+            return dict.fromkeys(voice_providers.PATHS, voice_providers.OFF), True
 
     def error(code, status):
         return jsonify(code=code), status
@@ -163,7 +177,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
             waiting[key].set()
         return 'queued'
 
-    def dispatch_action(decision, device, text, turn_id, clip_id, spoken_at, language, deferred_feedback, verify_current):
+    def dispatch_action(decision, device, text, turn_id, clip_id, spoken_at, language, deferred_feedback,
+                        verify_current, tts):
         action = decision['action']
         arguments = dict(decision['arguments'])
         target = voice_target(device, arguments.pop('target', None), text,
@@ -207,9 +222,10 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
             time_text = voice_tts.time_text(datetime.now(TAIPEI), language)
             if deferred_feedback:
                 return {'intent': 'answered', 'time_text': time_text}
+            verify_current()
             with upload_window():
                 try:
-                    speech = voice_tts.synthesize(time_text, language)
+                    speech = voice_tts.synthesize(time_text, language, backend=tts)
                 except (RequestException, OSError, ValueError) as exc:
                     app.logger.warning('Voice time synthesis failed (%s)', type(exc).__name__)
                     speech = None
@@ -222,7 +238,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
         handlers.update({'timer.start': start_timer, 'clock.speak_time': speak_time})
         return handlers.get(action, run_local)()
 
-    def resolve_action(text, actions, sources, can_stop, started, spoken_at, verify_current):
+    def resolve_action(text, actions, sources, can_stop, started, spoken_at, verify_current, llm):
         if can_stop:
             matched, command = voice_actions.stop_phrase(text, sources)
             if matched:
@@ -235,9 +251,10 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
         model_actions = {key: schema for key, schema in actions.items() if key != 'display.confirm'}
         if not model_actions:
             return None
+        verify_current()
         with upload_window():
             try:
-                decision = voice_actions.model_decision(text, model_actions, spoken_at)
+                decision = voice_actions.model_decision(text, model_actions, spoken_at, backend=llm)
             except (RequestException, OSError, ValueError, RecursionError) as exc:
                 app.logger.warning('Voice command parsing failed (%s)', type(exc).__name__)
                 decision = {'kind': 'model_unavailable'}
@@ -273,13 +290,31 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
         return error('voice_settings_unavailable', 503)
 
     def snapshot():
+        stamp = settings_stamp()
         config = settings()
+        models, invalid = model_settings()
+        if settings_stamp() != stamp:
+            raise VoiceSettingsChanged
         provider = config['provider']
         status = provider
         if provider == 'local':
             cache = cache_path()
             status = preparations.get(cache) or ('ready' if voice.local_ready(cache) else 'not_ready')
-        return dict(config, status=status, revision=revision(config))
+        details = {}
+        for role in voice_providers.PATHS:
+            backend = models.get(role)
+            if invalid:
+                details[role] = {'status': 'invalid'}
+            elif backend:
+                details[role] = {'provider': backend.provider, 'model': backend.model, 'status': backend.status()}
+            else:
+                prefix = 'WEBCLOCK_VOICE_' + role.upper()
+                model = os.getenv(prefix + '_MODEL') if role != 'stt' and os.getenv(prefix + '_URL') else None
+                details[role] = {'provider': 'legacy', 'model': model, 'status': 'configured'} if model else {'status': 'unset'}
+        if provider == 'configured':
+            status = 'configured_ready' if details['stt']['status'] == 'configured' else 'configured_unavailable'
+        return dict(config, status=status, revision=settings_revision(config, stamp[1]), models=details,
+                    model_config_invalid=invalid)
 
     def prepare(cache):
         status = None
@@ -295,6 +330,14 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
     def page():
         view = context()
         return render_template('voice.html', **view, voice_text=VOICE_TEXT[view['language']], voice_languages=VOICE_TEXT)
+
+    @api.get('/api/voice/config-example/<example>')
+    def config_example(example):
+        if example not in voice_providers.EXAMPLES:
+            abort(404)
+        response = jsonify(voice_providers.EXAMPLES[example])
+        response.headers['Content-Disposition'] = f'attachment; filename="{voice_providers.FILENAME}"'
+        return response
 
     @api.get('/api/voice')
     def status():
@@ -336,7 +379,14 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
                 if settings() != previous:
                     return error('settings_changed', 409)
                 save_json(settings_path(), config)
-        elif config in ({'provider': 'off'}, {'provider': 'local'}):
+        elif config in ({'provider': 'off'}, {'provider': 'local'}, {'provider': 'configured'}):
+            if config['provider'] == 'configured':
+                stamp = settings_stamp()
+                state = snapshot()
+                if request.headers.get('X-Voice-Revision') != state['revision'] or settings_stamp() != stamp:
+                    return error('settings_changed', 409)
+                if state['models']['stt']['status'] != 'configured':
+                    return error('configured_unavailable', 400)
             save_json(settings_path(), config)
             if config['provider'] == 'off':
                 for clip in recent_recordings():
@@ -351,14 +401,20 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
     def receive_recording(device_name=None):
         device = getattr(g, 'device_identity', None) if device_name is not None else None
         authorize_owner()
+        initial_settings_stamp = settings_stamp()
         config = settings()
         provider = config['provider']
+        models, _ = model_settings()
+        if settings_stamp() != initial_settings_stamp:
+            raise VoiceSettingsChanged
+        stt = models.get('stt') if provider == 'configured' else None
         cache = cache_path()
         if provider == 'off':
             return error('not_ready', 409)
         if provider == 'local' and not voice.local_ready(cache):
             return error('not_ready', 409)
-        initial_settings_stamp = settings_stamp()
+        if provider == 'configured' and (stt is None or stt.status() != 'configured'):
+            return error('not_ready', 409)
         turn_id = request.headers.get('X-WebClock-Voice-Id') if device is not None else None
         manifest = request.headers.get('X-WebClock-Actions') if device is not None else None
         sources, actions, can_stop = set(), {}, False
@@ -376,7 +432,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
             return jsonify(status='ready', action_protocol=1) if manifest is not None else jsonify(status='ready')
         if manifest is not None and not voice_actions.VOICE_ID.fullmatch(turn_id or ''):
             return error('invalid_actions', 400)
-        if device is None and request.headers.get('X-Voice-Revision') != revision(config):
+        if device is None and request.headers.get('X-Voice-Revision') != settings_revision(config, initial_settings_stamp[1]):
             return error('settings_changed', 409)
         language = request.args.get('language')
         if (request.mimetype != 'audio/wav'
@@ -424,6 +480,11 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
                 try:
                     if provider == 'external':
                         text = voice.wyoming(config['url'], pcm, language)
+                    elif stt is not None:
+                        if stt.provider == 'wyoming':
+                            text = voice.wyoming(stt.url, pcm, language)
+                        else:
+                            text = voice_providers.transcribe(stt, pcm, language)
                     else:
                         text = voice.transcribe_local(cache, recording, language)
                 except backend_errors:
@@ -436,7 +497,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
             clip_id = uuid4().hex
             outcome = {}
             if manifest is not None and text and not failure:
-                decision = resolve_action(text, actions, sources, can_stop, started, spoken_at, verify_current)
+                decision = resolve_action(text, actions, sources, can_stop, started, spoken_at,
+                                          verify_current, models.get('llm'))
                 if decision is not None:
                     kind = decision['kind']
                     if kind == 'stop':
@@ -448,7 +510,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
                         outcome = {'intent': 'expired'}
                     else:
                         outcome = dispatch_action(decision, device, text, turn_id, clip_id, spoken_at, language_out,
-                                                  deferred_feedback, verify_current)
+                                                  deferred_feedback, verify_current, models.get('tts'))
             command, intent = outcome.get('command'), outcome.get('intent')
             result_item, remote = outcome.get('item'), outcome.get('remote')
             execution_identity = outcome.get('execution_identity', device['identity_revision'])
@@ -570,6 +632,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
             return (g.device_identity == device and settings_stamp() == receipt.stamp
                     and time.monotonic() < receipt.expires and record in recordings)
 
+        models, _ = model_settings()
         if not current():
             return error('not_found', 404)
         command, item = metadata.get('command'), metadata.get('item')
@@ -594,14 +657,14 @@ def register_voice(app, auth, context, upload_window, owner_directory, *, item_e
             if not receipt.time_text:
                 with upload_window():
                     try:
-                        phrase = voice_actions.model_feedback(facts, receipt.language, fallback)
+                        phrase = voice_actions.model_feedback(facts, receipt.language, fallback, backend=models.get('llm'))
                     except (RequestException, OSError, ValueError, RecursionError) as exc:
                         app.logger.warning('Voice feedback text unavailable (%s)', type(exc).__name__)
                 if not current():
                     return error('not_found', 404)
             with upload_window():
                 try:
-                    pcm = voice_tts.synthesize(phrase, receipt.language)
+                    pcm = voice_tts.synthesize(phrase, receipt.language, backend=models.get('tts'))
                 except (RequestException, OSError, ValueError) as exc:
                     app.logger.warning('Voice feedback audio unavailable (%s)', type(exc).__name__)
             if not current():

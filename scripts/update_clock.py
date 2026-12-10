@@ -330,7 +330,8 @@ def protected_paths(project, *layouts):
             'settings.json', 'auth.json', 'auth-required', 'device-access.json', 'devices.json', 'unpaired-devices.json',
             'control-clients.json', 'control-requests.json', 'calendar.json', 'schedules.json',
             'events.json', 'voice-events.json', 'ringtones.json', 'desk-operations.json', 'desk-operations-pending.json',
-            'voice-reminder-requests.json', 'owners', '.portable-restore-pending', '.portable-restore-previous')]
+            'voice-reminder-requests.json', 'voice-providers.json', 'owners', '.portable-restore-pending',
+            '.portable-restore-previous')]
         if (notes == state or notes in state.parents
                 or any(notes == path or path in notes.parents for path in reserved)):
             raise RuntimeError('Settings directory and notes file overlap.')

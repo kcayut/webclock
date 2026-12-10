@@ -13,6 +13,7 @@
     const result = byId('voice-result');
     const transcript = byId('voice-transcript');
     const history = byId('voice-history');
+    const testPanel = byId('voice-panel-test');
     let clips = [];
     let historyTimer;
     let readingHistory = false;
@@ -32,6 +33,7 @@
                 options.body = body;
             } else {
                 options.headers['Content-Type'] = 'application/json';
+                if (body.provider === 'configured') options.headers['X-Voice-Revision'] = saved.revision;
                 options.body = JSON.stringify(body);
             }
         }
@@ -43,22 +45,33 @@
 
     function render() {
         const external = provider.value === 'external';
+        const configured = provider.value === 'configured';
         const configuring = busy || saved?.status === 'preparing';
         byId('voice-external').hidden = !external;
-        byId('voice-local-hint').hidden = external;
+        byId('voice-local-hint').hidden = provider.value !== 'local';
+        byId('voice-configured-hint').hidden = !configured;
         address.required = external;
         address.disabled = !external || configuring;
         provider.disabled = configuring;
-        activate.textContent = labels[external ? 'enable_external' : 'enable_local'];
-        activate.disabled = configuring || !saved;
+        activate.textContent = labels[configured ? 'enable_configured' : external ? 'enable_external' : 'enable_local'];
+        activate.disabled = configuring || !saved || (configured && saved.models.stt.status !== 'configured');
         deactivate.disabled = configuring;
         deactivate.hidden = !saved || saved.provider === 'off';
         transcribe.disabled = busy;
         if (saved) {
             byId('voice-status').textContent = labels[saved.status === 'external' ? 'external_ready' : saved.status];
+            byId('voice-file-error').hidden = !saved.model_config_invalid;
+            for (const [role, model] of Object.entries(saved.models)) {
+                const backend = labels['provider_' + model.provider];
+                const config = [backend, model.model, labels['model_' + model.status]].filter(Boolean).join(' · ');
+                const active = role === 'stt' && saved.provider !== 'configured' ? labels['active_' + saved.provider] : '';
+                byId('voice-model-' + role).textContent = active ? active + ' ｜ JSON · ' + config : config;
+            }
+        } else {
+            for (const role of ['stt', 'llm', 'tts']) byId('voice-model-' + role).textContent = labels.loading;
         }
-        const matches = saved && saved.provider === provider.value && (!external || saved.url === address.value.trim());
-        testForm.hidden = !matches || !['ready', 'external'].includes(saved.status);
+        testForm.hidden = !saved || !['ready', 'external', 'configured_ready'].includes(saved.status);
+        byId('voice-test-unavailable').hidden = !testForm.hidden;
     }
 
     function renderCommand(item, clip) {
@@ -115,7 +128,7 @@
 
     async function refreshHistory() {
         clearTimeout(historyTimer);
-        if (document.hidden || readingHistory) return;
+        if (document.hidden || testPanel.hidden || readingHistory) return;
         readingHistory = true;
         try {
             const data = await request(history.dataset.url);
@@ -128,7 +141,7 @@
             byId('voice-history-status').textContent = labels[error.message] || labels.failed;
         } finally {
             readingHistory = false;
-            if (!document.hidden) historyTimer = setTimeout(refreshHistory, 3000);
+            if (!document.hidden && !testPanel.hidden) historyTimer = setTimeout(refreshHistory, 3000);
         }
     }
 
@@ -137,8 +150,9 @@
         try {
             const data = await request(configForm.action);
             if (generation !== configGeneration) return;
-            if (!saved && data.provider !== 'off') {
-                provider.value = data.provider;
+            if (!saved) {
+                if (data.provider !== 'off') provider.value = data.provider;
+                else if (data.models.stt.status === 'configured') provider.value = 'configured';
                 address.value = data.url || '';
             }
             saved = data;
@@ -214,6 +228,6 @@
         renderHistory();
     };
     document.addEventListener('visibilitychange', refreshHistory);
+    new MutationObserver(refreshHistory).observe(testPanel, {attributeFilter: ['hidden']});
     refresh();
-    refreshHistory();
 })();

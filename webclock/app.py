@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from webclock import __version__
 from webclock.api.ringtones import assigned_audio, register_ringtones
 from webclock.api.voice import register_voice
-from webclock.services import portable_backup, ringtones, voice, voice_items
+from webclock.services import portable_backup, ringtones, voice, voice_items, voice_providers
 from webclock.services.storage import load_json, save_json, revision, storage_lock
 from webclock.services.holiday_service import HolidayService
 from webclock.services.schedule_service import (
@@ -67,7 +67,7 @@ SETTINGS_FILE = str(STATE_DIR / 'settings.json')
 CACHE_DURATION = 300
 
 _notes_path = Path(NOTES_FILE).resolve()
-for _reserved_name in ('ringtones.json', voice.SETTINGS_FILENAME):
+for _reserved_name in ('ringtones.json', voice.SETTINGS_FILENAME, voice_providers.FILENAME):
     _reserved_path = STATE_DIR.resolve() / _reserved_name
     if any(_notes_path == path or _notes_path in path.parents or path in _notes_path.parents
            for path in (_reserved_path, _reserved_path.resolve())):
@@ -1986,6 +1986,7 @@ register_backup(app, auth_service, lambda: NOTES_FILE, lambda: {'url': ICAL_URL}
                 validate_backup_content, refresh_restored_state, lambda: DEFAULT_SETTINGS)
 register_diagnostics(app, diagnostics, auth_service, template_context)
 register_voice(app, auth_service, template_context, upload_window, content_directory,
+               lambda: Path(SETTINGS_FILE).parent / voice_providers.FILENAME,
                item_execute=execute_voice_item, targets_provider=voice_targets)
 
 

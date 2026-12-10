@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 import socket
+import struct
 import tempfile
 from threading import Event
 import unittest
@@ -15,7 +16,7 @@ from flask import Request
 from requests import RequestException
 
 import app as clock
-from webclock.services import voice, voice_actions, voice_tts
+from webclock.services import voice, voice_actions, voice_providers, voice_tts
 from webclock.services.auth_service import AuthService
 from webclock.services.schedule_service import TAIPEI, read_schedules
 from webclock.services.storage import revision, save_json
@@ -78,6 +79,136 @@ class VoiceSettingsTest(unittest.TestCase):
                                       content_type='multipart/form-data; boundary=voice')
         self.assertEqual(missing.status_code, 403)
         backend.assert_not_called()
+
+    @patch.object(voice_providers.requests, 'post')
+    def test_json_models_handle_paired_clock_and_browser_requests(self, upstream):
+        example = self.admin.get('/api/voice/config-example/cloud', base_url=self.base)
+        self.assertIn('attachment', example.headers['Content-Disposition'])
+        config = example.json
+        config['tts'] = {'provider': 'deepseek', 'voices': {'zh': 'tide'}}
+        save_json(self.root / voice_providers.FILENAME, config)
+        self.assertEqual(self.admin.get('/api/voice', base_url=self.base).json['provider'], 'off')
+        self.assertEqual(self.member.get('/api/voice/config-example/cloud', base_url=self.base).status_code, 403)
+        selected = {'provider': 'configured'}
+        with patch.dict('os.environ', {'OPENAI_API_KEY': '', 'DEEPSEEK_API_KEY': 'test-deepseek'}):
+            status = self.admin.get('/api/voice', base_url=self.base).json
+            self.assertEqual(status['models']['stt']['status'], 'missing_key')
+            self.assertNotIn('test-deepseek', json.dumps(status))
+            self.assertEqual(self.post(self.admin, '/api/voice', json=selected,
+                                       headers={'X-Voice-Revision': status['revision']}).status_code, 400)
+        upstream.assert_not_called()
+
+        responses = {
+            'https://api.openai.com/v1/audio/transcriptions': b'{"text":"Please set a timer for three and a half minutes"}',
+            'https://api.deepseek.com/v1/chat/completions': json.dumps({'choices': [{'message': {
+                'content': json.dumps({'kind': 'call', 'action': 'timer.start', 'arguments': {'duration_seconds': 210}})
+            }}]}).encode(),
+            'https://api.deepseek.com/v1/tools/tts': b'\x01\x00' * 240,
+        }
+        reply = upstream.return_value.__enter__.return_value
+        reply.status_code = 200
+
+        def respond(url, **options):
+            self.assertFalse(options['allow_redirects'])
+            self.assertEqual(options['headers']['Authorization'],
+                             'Bearer test-openai' if 'openai' in url else 'Bearer test-deepseek')
+            reply.iter_content.return_value = [responses[url]]
+            return upstream.return_value
+
+        upstream.side_effect = respond
+        with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-openai', 'DEEPSEEK_API_KEY': 'test-deepseek'}):
+            saved = self.post(self.admin, '/api/voice', json=selected,
+                              headers={'X-Voice-Revision': status['revision']})
+            self.assertEqual(saved.json['status'], 'configured_ready')
+            params = {'content_type': 'audio/wav', 'headers': {'X-Voice-Revision': saved.json['revision']}}
+            metadata = b'LIST\x08\x00\x00\x00metadata'
+            wav_with_metadata = b'RIFF' + struct.pack('<I', len(wav()) + len(metadata) - 8) + wav()[8:] + metadata
+            test = self.post(self.admin, '/api/voice/test?language=zh', data=wav_with_metadata, **params)
+            self.assertEqual(test.status_code, 200)
+            self.assertEqual(upstream.call_args.kwargs['files']['file'][1], wav())
+            self.assertEqual(upstream.call_args.kwargs['data'], {'model': 'gpt-transcribe', 'languages[]': 'zh-tw'})
+            _, token = self.pair(clock.auth_service().owner_id())
+            device = self.device_voice(token, 'timer.start@1', 240)
+            self.assertEqual(device.json['command']['arguments'], {'duration_seconds': 210})
+            self.assertEqual(upstream.call_args.kwargs['json']['thinking'], {'type': 'disabled'})
+            responses['https://api.openai.com/v1/audio/transcriptions'] = b'{"text":"What time is it?"}'
+            speech = self.device_voice(token, 'clock.speak_time@1', 241).json
+            self.assertEqual(len(b64decode(speech['command']['arguments']['pcm_b64'])), 320)
+            self.assertEqual(upstream.call_args.kwargs['json']['voice_id'], 'tide')
+
+            save_json(self.root / voice_providers.FILENAME, {'stt': {'provider': 'deepseek'}})
+            upstream.reset_mock()
+            stale = self.post(self.admin, '/api/voice/test?language=zh', data=wav(), **params)
+            self.assertEqual(stale.json['code'], 'settings_changed')
+            upstream.assert_not_called()
+            asr = 'https://api.deepseek.com/v1/tools/asr'
+            responses[asr] = b'{"text":"updated"}'
+            status = self.admin.get('/api/voice', base_url=self.base).json
+            params['headers']['X-Voice-Revision'] = status['revision']
+            self.assertEqual(self.post(self.admin, '/api/voice/test?language=zh', data=wav(), **params).json['text'], 'updated')
+            self.assertEqual(upstream.call_args.args, (asr,))
+            self.assertEqual(upstream.call_args.kwargs['data'], {})
+
+    @patch.object(voice_providers.requests, 'post')
+    def test_json_config_is_server_managed_and_invalid_endpoints_fail_closed(self, upstream):
+        selected = {'provider': 'configured'}
+        config = {'stt': {'provider': 'openai-compatible', 'base_url': 'http://127.0.0.1:8880/v1', 'model': 'stt'}}
+        file = self.root / voice_providers.FILENAME
+        self.assertEqual(self.post(self.admin, '/api/voice', json=config).status_code, 400)
+        self.assertFalse(file.exists())
+        self.assertEqual(self.admin.get('/api/voice/config-example/local', base_url=self.base).status_code, 200)
+        save_json(file, config)
+        status = self.admin.get('/api/voice', base_url=self.base).json
+        old_revision = status['revision']
+        config['stt']['base_url'] = 'https://speech.example/v1'
+        save_json(file, config)
+        stale = self.post(self.admin, '/api/voice', json=selected, headers={'X-Voice-Revision': old_revision})
+        self.assertEqual(stale.json['code'], 'settings_changed')
+        status = self.admin.get('/api/voice', base_url=self.base).json
+        self.assertEqual(status['provider'], 'off')
+        self.assertEqual(self.post(self.admin, '/api/voice', json=selected,
+                                   headers={'X-Voice-Revision': status['revision']}).status_code, 200)
+        config['stt']['base_url'] = 'http://speech.example/v1'
+        save_json(file, config)
+        self.assertTrue(self.admin.get('/api/voice', base_url=self.base).json['model_config_invalid'])
+        config['stt']['base_url'] = 'http://127.0.0.1:8880/v1'
+        config['stt']['api_key_env'] = 'STT_TEST_KEY'
+        save_json(file, config)
+        status = self.admin.get('/api/voice', base_url=self.base).json
+        self.assertTrue(status['model_config_invalid'])
+        self.assertEqual(status['status'], 'configured_unavailable')
+        response = self.post(self.admin, '/api/voice/test?language=zh', data=wav(), content_type='audio/wav',
+                             headers={'X-Voice-Revision': status['revision']})
+        self.assertEqual(response.json['code'], 'not_ready')
+        upstream.assert_not_called()
+
+    @patch.object(voice, 'wyoming')
+    @patch.object(voice_providers, 'request_transcript')
+    def test_http_recognition_timeout_releases_shared_lock(self, backend, wyoming):
+        started, release, stopped = Event(), Event(), Event()
+        def stall(*_args):
+            started.set()
+            release.wait(3)
+            stopped.set()
+            return 'too late'
+        backend.side_effect = stall
+        save_json(self.root / voice_providers.FILENAME, {'stt': {'provider': 'openai-compatible',
+                  'base_url': 'http://127.0.0.1:8880/v1', 'model': 'test'}})
+        status = self.admin.get('/api/voice', base_url=self.base).json
+        saved = self.post(self.admin, '/api/voice', json={'provider': 'configured'},
+                          headers={'X-Voice-Revision': status['revision']}).json
+        try:
+            with patch.object(voice_providers, 'STT_TIMEOUT', 0.05):
+                response = self.post(self.admin, '/api/voice/test?language=zh', data=wav(), content_type='audio/wav',
+                                     headers={'X-Voice-Revision': saved['revision']})
+            self.assertTrue(started.is_set())
+            self.assertFalse(stopped.is_set())
+            self.assertEqual(response.json['code'], 'recognizer_unavailable')
+            self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+            wyoming.assert_called_once_with(self.url)
+        finally:
+            release.set()
+            stopped.wait(1)
 
     @patch.object(voice, 'wyoming')
     def test_external_address_and_audio_validation_precede_forwarding(self, backend):
@@ -194,7 +325,7 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(saved['intent'], 'saved', saved)
         self.assertEqual(read_schedules(self.root)[0]['rule'], {'weekdays': list(range(1, 8))})
 
-    @patch.object(voice_tts.requests, 'post')
+    @patch.object(voice_providers.requests, 'post')
     @patch.object(voice, 'wyoming', return_value='現在幾點？')
     def test_spoken_time_uses_the_devices_language_and_resamples_wav(self, stt, synthesize):
         self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
@@ -248,7 +379,7 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(response.json, {'text': 'タイマーを開始しました。', 'pcm_b64': 'AQA='})
         self.assertEqual(model.call_args.args[1]['result'], {'action': 'timer.start', 'phase': 'running', 'seconds': 300})
         self.assertEqual(model.call_args.args[1]['language'], 'ja')
-        synthesize.assert_called_once_with('タイマーを開始しました。', 'ja')
+        synthesize.assert_called_once_with('タイマーを開始しました。', 'ja', backend=None)
         self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).json, response.json)
         model.assert_called_once()
 
@@ -268,7 +399,7 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).json, {'text': '已設定鬧鐘。'})
         self.assertEqual(len(read_schedules(self.root)), 1)
         model.assert_called_once()
-        synthesize.assert_called_once_with('已設定鬧鐘。', 'zh')
+        synthesize.assert_called_once_with('已設定鬧鐘。', 'zh', backend=None)
         stt.return_value = ''
         silence = self.device_voice(token, 'alarm.create@1,feedback.show@1', 82).json
         self.assertNotIn('feedback_id', silence)
@@ -293,7 +424,7 @@ class VoiceSettingsTest(unittest.TestCase):
                                       headers={'Authorization': 'Bearer ' + token})
         self.assertEqual(returned.json, {'text': 'It is 4:05 PM.', 'pcm_b64': 'AQA='})
         model.assert_not_called()
-        synthesize.assert_called_once_with('It is 4:05 PM.', 'en')
+        synthesize.assert_called_once_with('It is 4:05 PM.', 'en', backend=None)
 
     @patch.object(voice_tts, 'synthesize')
     @patch.object(voice_actions, 'model_feedback')
@@ -304,7 +435,7 @@ class VoiceSettingsTest(unittest.TestCase):
         data = self.device_voice(token, 'alarm.create@1,feedback.show@1', 84).json
         self.assertEqual(data['intent'], 'saved')
 
-        def disable(*_args):
+        def disable(*_args, **_kwargs):
             save_json(self.root / voice.SETTINGS_FILENAME, {'provider': 'off'})
             return '已設定。'
 
@@ -325,7 +456,7 @@ class VoiceSettingsTest(unittest.TestCase):
         headers = {'Authorization': 'Bearer ' + token}
         started, release = Event(), Event()
 
-        def respond(*_args):
+        def respond(*_args, **_kwargs):
             started.set()
             release.wait(5)
             return '已設定鬧鐘。'
@@ -467,7 +598,7 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(self.device_voice(token, 'sound.stop@1', 8).json['intent'], 'no_sound')
         model.assert_not_called()
 
-    @patch.object(voice_actions.requests, 'post')
+    @patch.object(voice_providers.requests, 'post')
     @patch.object(voice, 'wyoming', return_value='幫我倒數三分半')
     def test_model_sees_only_advertised_actions_and_arguments_are_validated(self, backend, model):
         self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
@@ -505,7 +636,7 @@ class VoiceSettingsTest(unittest.TestCase):
             with self.subTest(model_error=fail):
                 device, token = self.pair(owner)
 
-                def resolve(*_args):
+                def resolve(*_args, **_kwargs):
                     clock.group_service().revoke(owner, device)
                     if fail:
                         raise ValueError('model unavailable')
@@ -537,7 +668,7 @@ class VoiceSettingsTest(unittest.TestCase):
         _, token = self.pair(clock.auth_service().owner_id())
         path = self.root / voice.SETTINGS_FILENAME
 
-        def resolve(*_args):
+        def resolve(*_args, **_kwargs):
             save_json(path, {'provider': 'off'})
             save_json(path, self.external())
             return {'kind': 'call', 'action': 'pomodoro.start', 'arguments': {}}

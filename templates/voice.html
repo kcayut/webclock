@@ -18,15 +18,66 @@
             <h1 id="voice-title" data-voice-text="title">{{ voice_text.title }}</h1>
             <p class="page-description" data-voice-text="hint">{{ voice_text.hint }}</p>
         </div></div>
+        <div class="management-tabs" data-tab-group="voice" role="tablist" aria-labelledby="voice-title">
+            <button type="button" id="voice-tab-models" role="tab" aria-controls="voice-panel-models"
+                    aria-selected="true" tabindex="0" data-tab-group="voice" data-management-tab="models"
+                    data-voice-text="models_tab">{{ voice_text.models_tab }}</button>
+            <button type="button" id="voice-tab-test" role="tab" aria-controls="voice-panel-test"
+                    aria-selected="false" tabindex="-1" data-tab-group="voice" data-management-tab="test"
+                    data-voice-text="test_tab">{{ voice_text.test_tab }}</button>
+        </div>
+        <div id="voice-panel-models" class="management-tab-panel is-current" role="tabpanel"
+             aria-labelledby="voice-tab-models" data-tab-group="voice" data-management-tab-panel="models">
+        <section class="panel" aria-labelledby="voice-models-title">
+            <h2 id="voice-models-title" data-voice-text="model_flow">{{ voice_text.model_flow }}</h2>
+            <dl class="voice-model-list">
+                {% for role in ('stt', 'llm', 'tts') %}
+                <div>
+                    <dt data-voice-text="{{ role }}">{{ voice_text[role] }}</dt>
+                    <dd data-voice-text="{{ role ~ '_hint' }}">{{ voice_text[role ~ '_hint'] }}</dd>
+                    <dd id="voice-model-{{ role }}" class="voice-model-status">{{ voice_text.loading }}</dd>
+                </div>
+                {% endfor %}
+            </dl>
+        </section>
+        <section class="panel" aria-labelledby="voice-file-title">
+            <h2 id="voice-file-title" data-voice-text="json_title">{{ voice_text.json_title }}</h2>
+            <p class="error" id="voice-file-error" role="alert" hidden data-voice-text="json_invalid">{{ voice_text.json_invalid }}</p>
+            <ol class="voice-steps">
+                <li data-voice-text="json_step_download">{{ voice_text.json_step_download }}</li>
+                <li data-voice-text="json_step_save">{{ voice_text.json_step_save }}</li>
+                <li data-voice-text="json_step_key">{{ voice_text.json_step_key }}</li>
+            </ol>
+            <div class="actions">
+                <a class="button" href="{{ url_for('voice.config_example', example='cloud') }}" download
+                   data-voice-text="example_cloud">{{ voice_text.example_cloud }}</a>
+                <a class="button" href="{{ url_for('voice.config_example', example='local') }}" download
+                   data-voice-text="example_local">{{ voice_text.example_local }}</a>
+            </div>
+            <details class="voice-provider-details">
+                <summary data-voice-text="providers_title">{{ voice_text.providers_title }}</summary>
+                <dl class="voice-model-list">
+                    {% for provider in ('openai', 'deepseek', 'compatible', 'wyoming') %}
+                    <div>
+                        <dt><code>{{ 'openai-compatible' if provider == 'compatible' else provider }}</code></dt>
+                        <dd data-voice-text="guide_{{ provider }}">{{ voice_text['guide_' ~ provider] }}</dd>
+                    </div>
+                    {% endfor %}
+                </dl>
+            </details>
+        </section>
         <form id="voice-config" class="panel" action="{{ url_for('voice.configure') }}" method="post">
+            <h2 data-voice-text="stt_activation">{{ voice_text.stt_activation }}</h2>
             <div class="field">
                 <label for="voice-provider" data-voice-text="provider">{{ voice_text.provider }}</label>
                 <select id="voice-provider">
                     <option value="local" data-voice-text="local">{{ voice_text.local }}</option>
                     <option value="external" data-voice-text="external">{{ voice_text.external }}</option>
+                    <option value="configured" data-voice-text="configured_source">{{ voice_text.configured_source }}</option>
                 </select>
             </div>
             <p id="voice-local-hint" class="help" data-voice-text="local_hint">{{ voice_text.local_hint }}</p>
+            <p id="voice-configured-hint" class="help" hidden data-voice-text="configured_hint">{{ voice_text.configured_hint }}</p>
             <div id="voice-external" hidden class="field">
                 <label for="voice-address" data-voice-text="address">{{ voice_text.address }}</label>
                 <input id="voice-address" type="text" maxlength="90" placeholder="tcp://192.168.10.20:10300" autocomplete="off" spellcheck="false" aria-describedby="voice-external-hint">
@@ -39,6 +90,10 @@
                 <button id="voice-disable" type="button" hidden data-voice-text="disable">{{ voice_text.disable }}</button>
             </div>
         </form>
+        </div>
+        <div id="voice-panel-test" class="management-tab-panel" role="tabpanel" aria-labelledby="voice-tab-test"
+             data-tab-group="voice" data-management-tab-panel="test" hidden>
+        <p id="voice-test-unavailable" class="panel" data-voice-text="test_unavailable">{{ voice_text.test_unavailable }}</p>
         <form id="voice-test" class="panel" action="{{ url_for('voice.transcribe') }}" method="post" hidden>
             <h2 data-voice-text="test_title">{{ voice_text.test_title }}</h2>
             <div class="field">
@@ -62,7 +117,7 @@
                 <p id="voice-transcript" style="overflow-wrap:anywhere" aria-live="polite"></p>
             </div>
         </form>
-        <section class="panel" aria-labelledby="voice-history-title">
+        <section id="voice-history-panel" class="panel" aria-labelledby="voice-history-title">
             <h2 id="voice-history-title" data-voice-text="history_title">{{ voice_text.history_title }}</h2>
             <p class="help" data-voice-text="history_hint">{{ voice_text.history_hint }}</p>
             {% if g.deployment_mode == 'self' %}
@@ -71,6 +126,7 @@
             <p id="voice-history-status" role="status"></p>
             <ul id="voice-history" data-url="{{ url_for('voice.history') }}"></ul>
         </section>
+        </div>
     </section>
 </main>
 </body>

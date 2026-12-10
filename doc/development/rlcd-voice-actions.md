@@ -45,18 +45,29 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 
 未指定目標時，只給收音的桌鐘。若要指定別台，說出已配對的完整裝置名稱，例如「在廚房桌鐘設定明天早上七點的鬧鐘」。目標須屬於同一個資料所有者，重名時請用不同的裝置名稱。指定別台倒數時還需說出長度，且目標須在線並支援語音派送。排程與行事曆儲存成功後，桌鐘會在後續同步取得資料。
 
-### 啟用自然語句解析
+### 設定語音模型
 
-先在「系統 → 語音設定」啟用錄音辨識，再於 Server 的 `.env` 設定以下兩項並重啟服務。使用 Docker 時填容器可連到的模型網址。此端點會收到文字和動作定義。若需要 API 金鑰，使用 `WEBCLOCK_VOICE_LLM_API_KEY` 並使用 HTTPS。
+在「系統 → 語音設定 → 模型設定」下載雲端或地端 JSON 範例。將檔案存為 `voice-providers.json`，放在伺服器的資料目錄，也就是 `settings.json` 所在目錄（預設 `webclock_state/`，可由 `WEBCLOCK_STATE_DIR` 指定）。三個階段可以混用不同服務，例如用 DeepSeek 解讀自然語句並讀出回覆，搭配區網 Wyoming 轉錄。
 
-```dotenv
-WEBCLOCK_VOICE_LLM_URL=http://127.0.0.1:11434/v1/chat/completions
-WEBCLOCK_VOICE_LLM_MODEL=填入已安裝的模型名稱
+```json
+{
+  "llm": {"provider": "deepseek", "model": "deepseek-flash"},
+  "stt": {"provider": "wyoming", "url": "tcp://192.168.10.20:10300"},
+  "tts": {"provider": "deepseek", "voices": {"zh": "stella"}}
+}
 ```
 
-### 設定語音報時
+| 供應商 | 設定方式 |
+| --- | --- |
+| `openai` | 填 `model`。STT 可用 `gpt-transcribe`。TTS 目前使用舊版 Speech API，其模型預計於 2027 年 1 月 6 日關閉。預設讀取 `OPENAI_API_KEY`。 [停用公告](https://developers.openai.com/api/docs/deprecations) |
+| `deepseek` | LLM 填 `model`。STT 與 TTS 填 `provider` 即可，語音模型由供應商決定。TTS 的 `voices` 可選 `stella`（預設）或 `tide`。預設讀取 `DEEPSEEK_API_KEY`。 |
+| `openai-compatible` | 填 `base_url`（例如 `http://127.0.0.1:11434/v1`）和服務上的 `model`。依階段使用 `/chat/completions`（須支援 JSON 物件）、`/audio/transcriptions`（須回傳 `text`）或 `/audio/speech`（須回傳 16-bit PCM WAV）。TTS 可用 `voices` 分別指定 `zh`、`en`、`ja` 的音色。無金鑰的 `localhost` 或私有 IP 服務可用 HTTP。Docker 內請填容器可連到的網址。 |
+| `wyoming` | 僅供 STT 使用。填 `url` 並使用可信任的區網或本機 IP。 |
+| `off` | 停用該 JSON 階段。LLM 停用後，桌鐘仍可辨識內建的固定指令。 |
 
-在 Server 的 `.env` 設定 `WEBCLOCK_VOICE_TTS_URL`（完整的 OpenAI 相容 `/v1/audio/speech` 端點）與 `WEBCLOCK_VOICE_TTS_MODEL`，重啟 Server。端點需回傳 16-bit PCM WAV。可分別用 `WEBCLOCK_VOICE_TTS_VOICE_ZH`、`WEBCLOCK_VOICE_TTS_VOICE_EN`、`WEBCLOCK_VOICE_TTS_VOICE_JA` 指定三語音色。端點需要金鑰時，設定 `WEBCLOCK_VOICE_TTS_API_KEY` 並使用 HTTPS。報時由桌鐘的介面語言決定，與你問話的語言獨立。[設定範例](../../.env.example)
+金鑰放在服務環境變數或伺服器的 `.env`。若要自訂變數名稱，在該段加入 `"api_key_env": "MY_VOICE_API_KEY"`。有金鑰的端點必須使用 HTTPS。JSON 改動在下一次語音請求生效，修改環境變數後需重啟 WebClock。省略 `llm` 或 `tts` 時，WebClock 繼續讀取既有的 `WEBCLOCK_VOICE_LLM_*` 或 `WEBCLOCK_VOICE_TTS_*`。可攜式備份獨立處理使用者資料，遷移語音模型時請一併搬移伺服器的 JSON 和所需環境變數。[環境變數範例](../../.env.example)
+
+在頁面選「使用 JSON 設定」並按「啟用 JSON 轉錄」，再到「測試與錄音」上傳 WAV 驗證。也可繼續選擇本機 Whisper 或手動設定 Wyoming。STT 會收到完整錄音，LLM 會收到轉錄文字及允許的操作，TTS 會收到要播放的回覆文字。報時語言由桌鐘介面語言決定。 [OpenAI 轉錄](https://developers.openai.com/api/docs/guides/speech-to-text) · [OpenAI 語音合成](https://developers.openai.com/api/docs/guides/text-to-speech) · [DeepSeek 轉錄](https://api-docs.deepseek.com/guides/asr/) · [DeepSeek 語音合成](https://api-docs.deepseek.com/guides/tts/)
 
 ### 收件提示與執行回覆
 

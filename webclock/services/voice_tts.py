@@ -3,11 +3,9 @@ from array import array
 import io
 import os
 import sys
-from urllib.parse import urlsplit
 import wave
 
-import requests
-
+from . import voice_providers
 from .voice import SAMPLE_RATE
 
 
@@ -39,8 +37,13 @@ def clock_pcm(recording):
         raise ValueError('Invalid clock speech WAV') from exc
     if len(pcm) != frames * channels * 2:
         raise ValueError('Incomplete clock speech WAV')
+    return resample_pcm(pcm, rate, channels)
+
+
+def resample_pcm(pcm, rate, channels):
     if rate == SAMPLE_RATE and channels == 1:
         return pcm
+    frames = len(pcm) // (channels * 2)
     samples = array('h', pcm)
     if sys.byteorder == 'big':
         samples.byteswap()
@@ -56,25 +59,29 @@ def clock_pcm(recording):
     return output.tobytes()
 
 
-def synthesize(text, language):
-    url = os.getenv('WEBCLOCK_VOICE_TTS_URL')
-    model = os.getenv('WEBCLOCK_VOICE_TTS_MODEL')
-    if not url or not model:
+def synthesize(text, language, *, backend=None):
+    if backend is None:
+        url = os.getenv('WEBCLOCK_VOICE_TTS_URL')
+        model = os.getenv('WEBCLOCK_VOICE_TTS_MODEL')
+        if not url or not model:
+            return None
+        key = os.getenv('WEBCLOCK_VOICE_TTS_API_KEY')
+        voice_providers.validate_url(url, authenticated=bool(key))
+        headers = {'Authorization': f'Bearer {key}'} if key else {}
+        voice = os.getenv(f'WEBCLOCK_VOICE_TTS_VOICE_{language.upper()}') or 'alloy'
+    elif backend.provider == 'off':
         return None
-    key = os.getenv('WEBCLOCK_VOICE_TTS_API_KEY')
-    endpoint = urlsplit(url)
-    if (endpoint.scheme not in ('http', 'https') or not endpoint.hostname or endpoint.username is not None
-            or endpoint.password is not None or endpoint.fragment or endpoint.query or (key and endpoint.scheme != 'https')):
-        raise ValueError('Invalid speech synthesis endpoint')
-    headers = {'Authorization': f'Bearer {key}'} if key else {}
-    voice = os.getenv(f'WEBCLOCK_VOICE_TTS_VOICE_{language.upper()}') or 'alloy'
+    else:
+        url, model, headers = backend.url, backend.model, backend.headers()
+        if backend.provider == 'deepseek':
+            rate = 24000
+            voice = backend.voices.get(language, 'stella')
+            data = voice_providers.read_response(url, headers=headers, limit=MAX_SECONDS * rate * 2,
+                                                 json={'text': text, 'voice_id': voice, 'format': 'pcm'})
+            if not data or len(data) % 2:
+                raise ValueError('Invalid clock speech PCM')
+            return resample_pcm(data, rate, 1)
+        voice = backend.voices.get(language, 'alloy')
     payload = {'model': model, 'voice': voice, 'input': text, 'response_format': 'wav'}
-    data = bytearray()
-    with requests.post(url, headers=headers, json=payload, stream=True, timeout=(2, 5), allow_redirects=False) as response:
-        if response.status_code != 200:
-            raise ValueError('Speech synthesis request failed')
-        for chunk in response.iter_content(chunk_size=4096):
-            data.extend(chunk)
-            if len(data) > MAX_WAV_BYTES:
-                raise ValueError('Speech synthesis response too large')
+    data = voice_providers.read_response(url, headers=headers, json=payload, limit=MAX_WAV_BYTES)
     return clock_pcm(data)
