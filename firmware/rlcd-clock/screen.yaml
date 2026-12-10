@@ -37,7 +37,6 @@
   const bool tap_left = rlcd_buttons::action(controls, Gesture::KeyTap) != Action::None;
   const bool hold_left = rlcd_buttons::action(controls, Gesture::KeyHold) != Action::None;
   const bool tap_right = rlcd_buttons::action(controls, Gesture::BootTap) != Action::None;
-  const char *left_button = language("Left button", "左鍵", "左ボタン");
   const char *right_button = language("Right button", "右鍵", "右ボタン");
   const auto &portal = deskphone::portal;
   const bool unpair_confirmation = portal.stage == deskphone::Portal::UnpairConfirm ||
@@ -63,7 +62,8 @@
   const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
   const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation;
   const bool show_button_hints = rlcd_buttons::hints_visible && controls != Context::Unavailable;
-  const int button_hint_height = show_button_hints ? (tap_left && hold_left ? 45 : 32) : 0;
+  constexpr int button_hint_top = 8, button_hint_step = 14;
+  const int button_hint_height = show_button_hints ? 24 + (tap_left && hold_left ? button_hint_step : 0) : 0;
   const int hint_height = voice_response ? button_hint_height + 28 : std::max(button_hint_height, voice.listening ? 28 : 0);
   const bool home_clock = rlcd_buttons::in_page(controls) && menu.page == Menu::Clock;
   const bool memo_list = tools.screen == Tools::CalendarMemos;
@@ -107,7 +107,6 @@
     if (tap_left || hold_left) {
       it.line(156, 0, 156, 4, paper);
       it.line(left_x, 4, 156, 4, paper);
-      hint(left_x, 6, left_button);
     }
     if (tap_left) {
       const char *label = calendar_face ? (memo_list ? language("Next page", "下一頁", "次へ") :
@@ -115,14 +114,15 @@
           rlcd_buttons::in_page(controls) ? language("Setup", "設定", "設定") :
           controls == Context::Adjust ? language("Adjust", "調整", "調整") :
           language("Next item", "下一項", "次へ");
-      hint(left_x, 19, std::string(tap) + "  " + label);
+      hint(left_x, button_hint_top, std::string(tap) + "  " + label);
     }
     if (hold_left) {
       const char *label = controls == Context::Settings ? language("Exit setup", "退出設定", "設定終了") :
           controls == Context::StopPrompt ? language("Keep ringing", "繼續響鈴", "鳴り続ける") :
           unpair_confirmation ? language("Cancel", "取消", "キャンセル") :
           language("Back", "返回", "戻る");
-      hint(left_x, tap_left ? 32 : 19, std::string(language("Hold", "長按", "長押し")) + "  " + label);
+      const int y = button_hint_top + (tap_left ? button_hint_step : 0);
+      hint(left_x, y, std::string(language("Hold", "長按", "長押し")) + "  " + label);
     }
     if (tap_right) {
       const char *label = calendar_face && memo_list ? language("Setup", "設定", "設定") :
@@ -136,8 +136,7 @@
           tr(Text::Confirm);
       it.line(244, 0, 244, 4, paper);
       it.line(244, 4, right_x, 4, paper);
-      hint(right_x, 6, right_button);
-      hint(right_x, 19, std::string(tap) + "  " + label);
+      hint(right_x, button_hint_top, std::string(tap) + "  " + label);
     }
   }
   if (voice.listening || voice_response) {
