@@ -86,6 +86,7 @@ body:not(.ios) nav [aria-current] span { background: var(--soft); }
 .panel .notice { margin: 6px 0; }
 .alarm-advanced summary { min-height: 44px; padding-block: 10px; cursor: pointer; font-weight: 650; }
 .alarm-advanced input[type=number] { width: 5rem; }
+.ring-duration-value { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .desk-pair-steps { padding-inline-start: 1.5rem; }
 .desk-pair-steps li { margin-block: 0.75rem; }

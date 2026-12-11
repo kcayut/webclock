@@ -50,6 +50,7 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot, save_
         ('/alarms/<schedule_id>', 'schedule_item', ['GET', 'PATCH', 'DELETE']),
         ('/alarms/<schedule_id>/skip-next', 'skip_next', ['POST']),
         ('/alarms/<schedule_id>/desk-operations', 'desk_history', ['GET']),
+        ('/devices/pairing-code', 'device_pairing_code', ['GET', 'POST', 'DELETE']),
         ('/devices/<device_id>/display-settings', 'device_display_settings', ['GET', 'PATCH']),
         ('/devices/<device_id>/content-settings', 'device_content_settings', ['GET', 'PATCH']),
     ):
@@ -87,7 +88,7 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot, save_
 
     @api.get('/targets')
     def targets():
-        return jsonify(alarm_ring_duration=True, desk_pairing=True, desk_reminders=True,
+        return jsonify(alarm_ring_duration=True, desk_pairing=True, device_pairing_code=True, desk_reminders=True,
                        groups=[row for row in access_provider().list_groups(g.owner_id) if row['enabled']],
                        devices=[row for row in devices() if row.get('group_enabled') and row.get('enabled')
                                 and not row.get('rejoin_required')])

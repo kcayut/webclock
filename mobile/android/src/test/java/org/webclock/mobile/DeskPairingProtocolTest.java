@@ -10,6 +10,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class DeskPairingProtocolTest {
@@ -48,5 +49,12 @@ public class DeskPairingProtocolTest {
         String publicPayload = new String(DeskPairingProtocol.payload(url, group, code, ""), StandardCharsets.UTF_8);
         String privatePayload = new String(DeskPairingProtocol.payload(url, group, code, ca), StandardCharsets.UTF_8);
         assertEquals(publicPayload.substring(0, publicPayload.length() - 1) + ",\"ca\":\"" + ca + "\"}", privatePayload);
+    }
+
+    @Test public void allowsAnEmptyGroupForUngroupedPairing() {
+        String url = "https://clock.example", code = "ABC234";
+        String encoded = new String(DeskPairingProtocol.payload(url, "", code, ""), StandardCharsets.UTF_8);
+        assertEquals("{\"url\":\"https://clock.example\",\"group\":\"\",\"code\":\"ABC234\"}", encoded);
+        assertThrows(IllegalArgumentException.class, () -> DeskPairingProtocol.payload(url, "invalid", code, ""));
     }
 }

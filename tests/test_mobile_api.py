@@ -60,6 +60,8 @@ class MobileApiTest(unittest.TestCase):
         prepared = clock.app.test_client().post('/api/v2/device/token/prepare', base_url=self.base,
                                                  json={}, headers=headers).json
         body = dict(attempt_id=prepared['attempt_id'], code=invite_code)
+        if group_id is None:
+            body['group_id'] = None
         if collision:
             with patch('webclock.services.device_access_service.uuid4',
                        side_effect=[UUID(collision), UUID('a' * 32)]) as allocator:
@@ -111,13 +113,13 @@ class MobileApiTest(unittest.TestCase):
         bearer = {'Authorization': 'Bearer ' + linked.json['client']['token']}
         targets = client.get(self.mobile + '/targets', base_url=base, headers=bearer)
         self.assertIs(targets.json['desk_pairing'], True)
-        group = client.post(self.mobile + '/groups', base_url=base, headers=bearer, json={'name': 'Phone group'}).json
-        invite = client.post(f"{self.mobile}/groups/{group['id']}/invite", base_url=base, headers=bearer,
+        self.assertIs(targets.json['device_pairing_code'], True)
+        invite = client.post(self.mobile + '/devices/pairing-code', base_url=base, headers=bearer,
                              json={'capacity': 1})
         self.assertEqual(invite.status_code, 201, invite.json)
-        device, _ = self.join(group['id'], invite_code=invite.json['code'])
+        device, _ = self.join(None, invite_code=invite.json['code'])
         listed = client.get(self.mobile + '/devices/' + device, base_url=base, headers=bearer)
-        self.assertEqual(listed.json['device']['group_id'], group['id'])
+        self.assertIsNone(listed.json['device']['group_id'])
         insecure = client.get(self.mobile + '/targets', base_url=base.replace('https:', 'http:'), headers=bearer)
         self.assertEqual(insecure.json['code'], 'tls_required')
 
@@ -143,13 +145,74 @@ class MobileApiTest(unittest.TestCase):
         group = self.group()
         alarm, _ = self.create_alarm(group['id'])
         own_device, _ = self.join(group['id'])
+        path = self.mobile + '/devices/pairing-code'
+        pairing = self.call(path, 'POST', {'capacity': 1}).json
+        self.assertIn('revision', pairing)
         sign_in('member')
         self.assertEqual(self.call(self.mobile + '/me').json['client']['owner_id'], member)
         self.assertEqual(self.call(f"{self.mobile}/groups/{group['id']}").status_code, 404)
         self.assertEqual(self.call(f"{self.mobile}/alarms/{alarm['schedule']['id']}").status_code, 404)
         self.assertEqual(self.call(f'{self.mobile}/devices/{own_device}/reminders', 'POST',
                                    {'text': 'Another owner'}).status_code, 404)
+        self.assertIsNone(self.call(path).json['invite'])
+        self.assertEqual(self.call(path, 'DELETE', match=pairing['revision']).status_code, 409)
         self.assertFalse(Path(clock.NOTES_FILE).exists())
+
+    def test_mobile_ungrouped_pairing_uses_the_web_pairing_code(self):
+        web = '/api/v1/devices/pairing-code'
+        mobile = self.mobile + '/devices/pairing-code'
+        csrf = {'X-CSRF-Token': self.csrf}
+        first = self.admin.post(web, base_url=self.base, json={'capacity': 1}, headers=csrf).json
+        current = self.call(mobile)
+        self.assertEqual(current.json['invite']['revision'], first['revision'])
+        self.assertNotIn('code', current.json['invite'])
+        self.assertEqual(self.call(mobile, 'POST', {}).json['code'], 'invite_is_active')
+        self.assertEqual(self.admin.post(mobile, base_url=self.base, json={}, headers=csrf).status_code, 401)
+        self.assertEqual(self.call(mobile, 'DELETE').status_code, 428)
+        self.assertEqual(self.call(mobile, 'DELETE', match='stale').status_code, 409)
+        self.assertEqual(self.call(mobile, 'DELETE', match=first['revision']).json['invite']['status'], 'closed')
+        second = self.call(mobile, 'POST', {'capacity': 1})
+        self.assertEqual(second.status_code, 201, second.json)
+        activity = self.admin.get('/api/security', base_url=self.base).json['activity']
+        self.assertEqual([(row['action'], row['actor']) for row in activity[:2]],
+                         [('invite_create', 'mobile'), ('invite_close', 'mobile')])
+        self.assertEqual(self.admin.get(web, base_url=self.base).json['invite']['revision'], second.json['revision'])
+        self.assertEqual(self.call(mobile, 'DELETE', match=first['revision']).status_code, 409)
+        self.assertEqual(self.call(self.mobile + '/groups').json['groups'], [])
+        device_id, token = self.join(None, invite_code=second.json['code'])
+        self.assertEqual(self.call(mobile).json['invite']['status'], 'full')
+        self.assertEqual([row['id'] for row in self.call(self.mobile + '/targets').json['devices']], [device_id])
+
+        device_path = self.mobile + '/devices/' + device_id
+        display_path = '/api/v2/device/display'
+        reminder_path = device_path + '/reminders'
+        date = self.call(reminder_path).json['display_date']
+        sent = self.call(reminder_path, 'POST', {'text': 'Device memo', 'display_date': date})
+        self.assertEqual(sent.status_code, 201, sent.json)
+        self.assertEqual(sent.json['reminder']['targets'], {'device_ids': [device_id], 'group_ids': []})
+        direct = self.call(self.mobile + '/alarms', 'POST', dict(
+            request_id='direct-request', schedule=dict(name='Direct', time='08:00',
+                targets=dict(device_ids=[device_id], group_ids=[]))))
+        self.assertEqual(direct.status_code, 201, direct.json)
+        group = self.group()
+        grouped, _ = self.create_alarm(group['id'])
+        self.assertEqual([row['id'] for row in self.call(self.sync, token=token).json['schedules']],
+                         [direct.json['schedule']['id']])
+
+        for group_id in (group['id'], None):
+            device = self.call(device_path).json['device']
+            moved = self.call(device_path + '/authorization', 'PATCH', {'group_id': group_id}, match=device['revision'])
+            self.assertEqual(moved.status_code, 200, moved.json)
+            web_device = next(row for row in self.admin.get('/api/v1/devices', base_url=self.base).json['devices']
+                              if row['id'] == device_id)
+            self.assertEqual(web_device['group_id'], group_id)
+            schedules = {row['id'] for row in self.call(self.sync, token=token).json['schedules']}
+            expected = {direct.json['schedule']['id']}
+            if group_id:
+                expected.add(grouped['schedule']['id'])
+            self.assertEqual(schedules, expected)
+            self.assertEqual([item['text'] for item in self.call(display_path, token=token).json['events']],
+                             ['Device memo'])
 
     def test_mobile_reminder_is_private_to_the_device_and_expires_at_its_midnight(self):
         group = self.group()

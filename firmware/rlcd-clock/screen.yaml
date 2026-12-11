@@ -501,9 +501,9 @@
     } else {
       steps({language("1. Connect the clock to home Wi-Fi", "1. 桌鐘連上家用 Wi-Fi", "1. 時計を自宅のWi-Fiに接続"),
              language("2. Link the app to your server", "2. 用 App 連結伺服器", "2. アプリをサーバーに接続"),
-             language("3. In Pair desk clock, pick a group", "3. 選「配對桌鐘」和群組", "3. 時計のペアリングでグループを選ぶ"),
-             language("4. Use the app to scan the first QR", "4. 用 App 掃第一頁", "4. アプリで最初のQRを読む"),
-             language("5. Check the URL. Tap right to confirm", "5. 核對網址，按右鍵確認", "5. URLを確認し、右ボタンで確定")});
+             language("3. App: Devices > Add device", "3. App 裝置 → 新增裝置", "3. アプリの端末 → 端末を追加"),
+             language("4. Scan the clock QR code in the app", "4. 用 App 掃桌鐘 QR Code", "4. アプリで時計のQRを読む"),
+             language("5. Check server URL. Tap right", "5. 核對伺服器網址，按右鍵確認", "5. サーバーのURLを確認して右で確定")});
     }
     pairing_guide_hint();
     return;
@@ -533,8 +533,8 @@
               language("2. Copy pairing details", "2. 複製配對資料", "2. 情報をコピー"),
               language("3. Scan for Wi-Fi", "3. 相機掃碼連 Wi-Fi", "3. QRでWi-Fiに接続")});
         } else {
-          phone_pairing_text(60, {language("1. Open WebClock", "1. 開 WebClock App", "1. アプリのデバイス"),
-              language("2. Devices > Pair", "2. 裝置 → 配對桌鐘", "2. ペアリングを選択"),
+          phone_pairing_text(60, {language("1. App: Devices", "1. 開 WebClock App", "1. アプリの端末"),
+              language("2. Add device", "2. 裝置 → 新增裝置", "2. 端末を追加"),
               language("3. Scan this QR", "3. 掃這個 QR Code", "3. QRを読み取る"),
               language("4. Confirm on clock", "4. 桌鐘按右鍵確認", "4. 時計の右で確定")});
         }

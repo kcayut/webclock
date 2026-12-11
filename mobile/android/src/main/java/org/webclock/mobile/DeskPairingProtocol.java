@@ -22,7 +22,8 @@ final class DeskPairingProtocol {
     }
 
     static byte[] payload(String url, String group, String code, String ca) {
-        // The desk expects compact JSON. The caller validates all fields before encoding.
+        if (!group.isEmpty() && !group.matches("[0-9a-f]{32}")) throw new IllegalArgumentException();
+        // The desk expects compact JSON. The caller validates the remaining fields.
         String root = ca.isEmpty() ? "" : ",\"ca\":\"" + ca + "\"";
         return ("{\"url\":\"" + url + "\",\"group\":\"" + group + "\",\"code\":\"" + code + "\"" + root + "}")
             .getBytes(StandardCharsets.UTF_8);

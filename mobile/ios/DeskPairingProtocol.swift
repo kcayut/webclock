@@ -32,7 +32,7 @@ struct DeskPairingInvite {
               url.range(of: #"\Ahttps://[A-Za-z0-9.\[\]:-]{1,96}(/[A-Za-z0-9_.-]*)*\z"#,
                         options: .regularExpression) != nil,
               let target = URLComponents(string: url), let host = target.host, !host.isEmpty, !url.hasSuffix("/"),
-              group.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil,
+              group.isEmpty || group.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil,
               code.range(of: #"\A[A-HJKM-NP-Z2-9]{6}\z"#, options: .regularExpression) != nil else {
             throw DeskPairingFailure.unavailable
         }

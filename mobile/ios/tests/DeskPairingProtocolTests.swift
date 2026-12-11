@@ -20,6 +20,12 @@ enum DeskPairingProtocolTests {
         let ca = String(repeating: "AA+/", count: 110)
         let localInvite = try DeskPairingInvite(value: localValue, expires: expiry, now: now, ca: ca)
         precondition(localInvite.payload == Data((localValue.dropLast() + ",\"ca\":\"\(ca)\"}").utf8))
+        let ungroupedValue = localValue.replacingOccurrences(of: "0123456789abcdef0123456789abcdef", with: "")
+        let ungrouped = try DeskPairingInvite(value: ungroupedValue, expires: expiry, now: now, ca: ca)
+        precondition(ungrouped.payload == Data((ungroupedValue.dropLast() + ",\"ca\":\"\(ca)\"}").utf8))
+        rejects(.unavailable) { try DeskPairingInvite(
+            value: ungroupedValue.replacingOccurrences(of: #""group":"""#, with: #""group":"invalid""#),
+            expires: expiry, now: now) }
         rejects(.expired) { try DeskPairingInvite(value: value, expires: expiry + 1, now: now) }
         rejects(.expired) { try DeskPairingInvite(value: value, expires: 1_800_000_000_000, now: now) }
         rejects(.expired) { try DeskPairingInvite(value: value, expires: true, now: now) }

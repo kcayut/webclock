@@ -312,20 +312,23 @@ def management_api(state_directory, holidays, template_context, calendar_events=
         if device_access is None:
             abort(503, description='Device authorization is unavailable')
         access, owner = device_access(), owner_id()
+        mobile = getattr(g, 'mobile_authenticated', False)
         with storage_lock:
             if request.method == 'POST':
                 data = request.get_json()
                 if not isinstance(data, dict) or set(data) - {'capacity'}:
                     raise ValueError('Expected pairing code options')
                 issued = access.create_invite(owner, None, capacity=data.get('capacity', 1),
-                                              replace=not request.if_none_match.star_tag)
+                                              replace=not (mobile or request.if_none_match.star_tag))
                 result = jsonify(dict(issued, revision=revision({key: value for key, value in issued.items()
                                                                  if key != 'code'})))
                 result.status_code = 201
             else:
                 invite = access.get_invite(owner, None)
                 if request.method == 'DELETE':
-                    if 'If-Match' in request.headers and not request.if_match.contains(revision(invite)):
+                    if mobile:
+                        check_revision(revision(invite))
+                    elif 'If-Match' in request.headers and not request.if_match.contains(revision(invite)):
                         raise AccessError('The pairing code changed', 412, 'invite_changed')
                     invite = access.close_invite(owner, None)
                 result = jsonify(invite=dict(invite, revision=revision(invite)) if invite is not None else None)

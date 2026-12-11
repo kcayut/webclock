@@ -22,7 +22,7 @@ test('every shared UI message has an English translation and keeps the required 
         assert.deepEqual(parameters(english), parameters(key), key);
         assert.deepEqual(parameters(I.text('ja', key)), parameters(key), key);
     }
-    assert.equal(I.text('ja', '跳過這次'), '今回だけスキップ');
+    assert.equal(I.text('ja', '跳過下一次'), '次回をスキップ');
     assert.equal(I.text('en', '編輯 {name}', { name: '東京' }), 'Edit 東京');
 });
 

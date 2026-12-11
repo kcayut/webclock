@@ -16,17 +16,18 @@ Server 使用同一份鬧鐘、群組和裝置資料提供 Web 管理與手機�
 | `GET/POST /alarms`、`GET/PATCH/DELETE /alarms/{id}` | 列出、建立、讀取、修改及刪除 Server 鬧鐘。修改及刪除須帶 `If-Match`。 |
 | `POST /alarms/preview`、`POST /alarms/{id}/skip-next` | 預覽接受既有排程格式。跳過須同時帶 `If-Match` 與預覽得到的含時區 `expected_occurrence`。 |
 | `GET /devices`、`GET/PATCH/DELETE /devices/{id}` | 查詢、改名、撤銷。改名及撤銷須帶 `If-Match`。改名及要求同步須等新裝置第一次回報。 |
-| `PATCH /devices/{id}/authorization` | 移組、停用及恢復。須帶 `If-Match`。 |
+| `GET/POST/DELETE /devices/pairing-code` | `/targets` 回傳 `device_pairing_code: true` 時支援。使用與網頁管理共用的未分組配對碼。已有有效碼時，另建回 409。關閉須帶 GET 傳回的 ETag。 |
+| `PATCH /devices/{id}/authorization` | 移組、停用及恢復。傳 `{"group_id":null}` 可移回未分組。須帶 `If-Match`。 |
 | `GET/PATCH /devices/{id}/display-settings`、`GET/PATCH /devices/{id}/content-settings` | 讀取、調整單台裝置設定。PATCH 沿用既有本文的 `revision`。 |
 | `POST /devices/{id}/sync` | 傳 `{"action":"sync"}`，以 202 回覆已排入。待確認的重複請求共用同一指令 ID。 |
-| `GET/POST /devices/{id}/reminders` | `/targets` 回傳 `desk_reminders: true` 時支援。GET 回傳裝置的 `display_date`。POST 傳 `text` 與此次送出所確認的 `display_date`。建立成功回 201，當天同一裝置已有相同的有效提醒時回 200。送出的日期已變更則回 409 `reminder_day_changed`。成功回應含 `reminder`。 |
+| `GET/POST /devices/{id}/reminders` | `/targets` 回傳 `desk_reminders: true` 時支援。GET 回傳裝置的 `display_date`。POST 傳 `text` 與此次送出所確認的 `display_date`。建立成功回 201，當天同一裝置已有相同的有效備忘時回 200。送出的日期已變更則回 409 `reminder_day_changed`。成功回應含 `reminder`。 |
 | `GET/POST /groups`、`GET/PATCH/DELETE /groups/{id}`、`GET /groups/{id}/members` | 群組管理和成員查詢。單筆修改及刪除須帶 `If-Match`。 |
-| `GET/POST/DELETE /groups/{id}/invite` | 查詢、建立及關閉六碼邀請。已有有效邀請時，另建回 409。關閉需帶 GET 傳回的 ETag。裝置沿用 `/api/v2/device/token/prepare` 和 `/token/join` 加入。 |
+| `GET/POST/DELETE /groups/{id}/invite` | 舊版 App 使用的群組配對碼。已有有效碼時，另建回 409。關閉須帶 GET 傳回的 ETag。 |
 | `GET /devices/{id}/alarm-sync`、`GET /alarms/{id}/deliveries?device_id=…` | 讀取 Server 欲下發版本與裝置回報。每筆鬧鐘可帶 1–10 個 `device_id` 查詢，刪除後仍可查原目標的取消是否套用。 |
 
 `GET /devices` 的 `alarm_offers` 依裝置 ID 列出 Server 最近一次提供的鬧鐘快照。`schedules` 將排程 ID 對應到 `/alarms` 的 `revision`，供 App 核對目前這筆排程。`state` 可為 `pending`、`clock_not_ready`、`applied` 或 `expired`。同版快照續期會延長有效期限，無須再寫入套用回報。Server 重啟後等待裝置重新取得快照。此欄位供顯示排程狀態，實際響鈴仍由裝置執行。
 
-`/targets` 回傳 `desk_pairing: true` 時，手機可為指定群組建立限一台裝置的邀請。讀取目前邀請時，回應本文的 `revision` 與 ETag 相同，關閉邀請時須帶入 `If-Match`。桌鐘透過 HTTPS 呼叫 `/api/v2/device/token/join` 時附上 `group_id`。Server 在同一次寫入中核對邀請所屬群組、建立裝置與消耗名額。重送相同嘗試可取得原裝置身份。若裝置已被移組，原群組的重送會回傳 `pairing_group_changed`，並保留管理員設定的群組。已生效的憑證可從 `GET /api/v2/device/identity` 取得目前的群組。待確認的桌鐘會在收到 `device_authentication_required` 時重送加入請求，由 Server 驗證同一筆嘗試。
+App 透過 `POST /devices/pairing-code` 傳送 `{"capacity":1}` 建立配對碼。GET 只回傳配對碼狀態與版本。Server 1.8.15 可從網頁管理產生配對碼，再由使用者輸入 App。配對時桌鐘以 HTTPS 呼叫 `/api/v2/device/token/prepare` 與 `/token/join`，並在加入時帶 `"group_id":null`。Server 在同一次寫入中核對配對碼、建立未分組裝置並扣除名額。重送同一筆嘗試可取得原裝置，已分配群組時也會保留目前的群組。舊版 App 的群組配對重送遇到已移組的裝置時會回傳 `pairing_group_changed`。已生效的憑證可以從 `GET /api/v2/device/identity` 查詢目前群組。
 
 `POST /alarms` 接受 `{"request_id":"stable-request-id","schedule":{…}}`。`schedule` 沿用[排程格式](server-api.md#排程寫入與回應)，建立時至少指定一個有效群組或裝置。目標和排程保存在同一筆資料，裝置同時命中群組和單台指派仍只收到一筆。回應含 `schedule.id`、`revision`、`next_occurrence`、`timezone`。同一憑證下重送同一 `request_id` 和內容會回 `replayed: true` 及原始收據。之後用單筆 GET 確認項目是否被更新或刪除。相同 ID 搭不同內容回 409。若回 409 `request_incomplete`，先核對 Server 狀態，避免改用新 ID 重建。
 

@@ -22,6 +22,8 @@ LAN = tuple(ipaddress.ip_network(block) for block in ('10.0.0.0/8', '172.16.0.0/
 ACTIVITY_ROUTES = {
     ('POST', '/api/v1/devices/pairing-code'): 'invite_create',
     ('DELETE', '/api/v1/devices/pairing-code'): 'invite_close',
+    ('POST', '/api/v1/mobile/devices/pairing-code'): 'invite_create',
+    ('DELETE', '/api/v1/mobile/devices/pairing-code'): 'invite_close',
     ('POST', '/api/v1/groups/<group_id>/invite'): 'invite_create',
     ('DELETE', '/api/v1/groups/<group_id>/invite'): 'invite_close',
     ('POST', '/api/v1/mobile/groups/<group_id>/invite'): 'invite_create',

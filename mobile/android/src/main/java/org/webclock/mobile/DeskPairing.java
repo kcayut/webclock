@@ -211,7 +211,7 @@ final class DeskPairing {
             String url = fields.getString("url"), group = fields.getString("group"), code = fields.getString("code");
             URI uri = URI.create(url);
             if (url.length() > 320 || !url.equals(ClockServer.baseURL(url)) || uri.getRawAuthority().length() > 96 ||
-                uri.getPort() == 0 || !group.matches("[0-9a-f]{32}") || !code.matches("[A-HJKM-NP-Z2-9]{6}")) {
+                uri.getPort() == 0 || !code.matches("[A-HJKM-NP-Z2-9]{6}")) {
                 throw new IllegalArgumentException();
             }
             String ca = server.deskPairingCA(url, args.optJSONObject("scope"));
