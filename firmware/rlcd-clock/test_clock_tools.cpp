@@ -3,6 +3,7 @@
 #include "clock_tools.h"
 #include "desk_sync.h"
 #include "home.h"
+#include "muse_ui.h"
 #include "voice_ui.h"
 #include <cassert>
 #include <limits>
@@ -15,6 +16,45 @@ int main() {
   using rlcd_buttons::Action;
   using rlcd_buttons::Context;
   using rlcd_buttons::Gesture;
+  assert(action(Context::MusePage, Gesture::BootTap) == Action::Select);
+  assert(action(Context::MusePage, Gesture::KeyTap) == Action::Confirm);
+  assert(action(Context::MusePage, Gesture::KeyHold) == Action::None);
+  assert(action(Context::Menu, Gesture::KeyHold) == Action::Back);
+  assert(action(Context::MuseMenu, Gesture::KeyTap) == Action::Select);
+  assert(action(Context::MuseBackOnly, Gesture::BootTap) == Action::None);
+  assert(action(Context::MuseConfirmBack, Gesture::BootTap) == Action::Confirm);
+  for (const auto context : {Context::MusePage, Context::MuseMenu, Context::MuseConfirmBack, Context::MuseBackOnly}) {
+    rlcd_buttons::Press press;
+    press.begin(false, 0, context);
+    assert(press.release(100, true, context) == Gesture::None);
+    press.begin(true, 110, context);
+    assert(press.release(210, true, context) == Gesture::BootTap);
+  }
+  rlcd_buttons::Press hidden_key;
+  hidden_key.begin(false, 0, Context::MuseMenu);
+  assert(hidden_key.release(100, false, Context::MuseMenu) == Gesture::None);
+  hidden_key.begin(false, 0, Context::MuseMenu);
+  assert(hidden_key.release(700, false, Context::MuseMenu) == Gesture::KeyHold);
+  hidden_key.begin(false, 0, Context::Menu);
+  assert(hidden_key.release(700, false, Context::Menu) == Gesture::None);
+  rlcd_muse::ReplyView reply;
+  reply.set("桌鐘已收到回覆。", false, 100);
+  assert(reply.count() == 1 && reply.offset(5000, 140) == 0);
+  const std::string paragraph = "繁體中文回覆留在桌鐘上，長文字會慢慢往上捲動。";
+  reply.set(paragraph.c_str(), false, 100);
+  const auto paragraph_lines = reply.count();
+  const std::string long_reply = paragraph + "\n\n" + paragraph + paragraph + paragraph + paragraph;
+  reply.clear();
+  reply.set(long_reply.c_str(), false, 100);
+  assert(reply.line(paragraph_lines).empty());
+  const int overflow = reply.height() - 140;
+  assert(overflow > 0 && reply.offset(2250, 140) == 0 && reply.offset(3800, 140) > 0);
+  const int travel = rlcd_muse::ReplyView::ms_per_pixel * overflow;
+  assert(reply.offset(2310 + travel, 140) == overflow);
+  assert(reply.offset(5500 + travel, 140) == 0);
+  for (size_t i = 0; i < reply.count(); ++i)
+    assert(rlcd_home::message_width<rlcd_muse::ReplyView::font_size>(reply.line(i)) <=
+           rlcd_muse::ReplyView::right - rlcd_muse::ReplyView::left);
   using namespace esphome::webclock;
   Tools voice_clock;
   Prefs voice_prefs;

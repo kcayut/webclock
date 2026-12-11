@@ -79,7 +79,7 @@ inline int advance_width(uint32_t code) {
 }
 
 template<int Size = tile_size>
-inline int message_width(const std::string &text) {
+inline int message_width(std::string_view text) {
   size_t pos = 0;
   int width = 0;
   while (pos < text.size()) width += advance_width<Size>(deskclock::next_char(text, pos));
@@ -163,8 +163,8 @@ struct Carousel {
 };
 inline Carousel carousel;
 
-template<int Size = tile_size, class Display, class Atlas, class Color>
-void draw_clipped(Display &display, const Atlas &atlas, const std::string &text, int x, int y,
+template<int Size = tile_size, bool Bold = false, int Spacing = 0, class Display, class Atlas, class Color>
+void draw_clipped(Display &display, const Atlas &atlas, std::string_view text, int x, int y,
                   Color ink, size_t pos = 0, int right = 388) {
   while (pos < text.size() && x < right) {
     const auto code = deskclock::next_char(text, pos);
@@ -174,11 +174,15 @@ void draw_clipped(Display &display, const Atlas &atlas, const std::string &text,
       const int tile_x = tile % tile_columns * tile_size;
       const int tile_y = tile / tile_columns * tile_size;
       for (int row = 0; row < Size; ++row)
-        for (int col = 0; col < width; ++col)
-          if (atlas.get_pixel(tile_x + col * tile_size / Size, tile_y + row * tile_size / Size).is_on())
-            display.draw_pixel_at(x + col, y + row, ink);
+        for (int col = 0; col < width; ++col) {
+          if (!atlas.get_pixel(tile_x + col * tile_size / Size, tile_y + row * tile_size / Size).is_on()) continue;
+          display.draw_pixel_at(x + col, y + row, ink);
+          if constexpr (Bold) {
+            if (col + 1 < width && x + col + 1 < right) display.draw_pixel_at(x + col + 1, y + row, ink);
+          }
+        }
     }
-    x += width;
+    x += width + Spacing;
   }
 }
 

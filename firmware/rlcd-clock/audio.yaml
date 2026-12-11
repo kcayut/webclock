@@ -38,7 +38,9 @@ microphone:
     id: rlcd_voice_mic
     duplex_id: rlcd_alarm_i2s
     on_data:
-      - lambda: rlcd_voice::capture.data(x);
+      - lambda: |-
+          rlcd_voice::capture.data(x);
+          rlcd_muse::muse.mic(x);
 
 micro_wake_word:
   id: rlcd_wake_word
@@ -58,6 +60,7 @@ micro_wake_word:
         if (wake_word == "Stop") {
           rlcd_voice::capture.local_stop(now);
         } else if (wake_word == "Hey Jarvis") {
+          if (deskclock::menu.page == deskclock::Menu::Muse && !id(ringing) && !id(service_clock).is_ringing()) return;
           if (rlcd_voice::speech.replaying()) return;
           if (rlcd_voice::speech.active())
             rlcd_voice::speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
@@ -100,6 +103,9 @@ script:
                                    rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview;
               const bool blocked = id(ringing) || id(service_clock).is_ringing() || preview ||
                   deskusb::active() || deskphone::portal.active() || id(rlcd_alarm_i2s).is_failed();
+              auto &muse = rlcd_muse::muse;
+              if (muse.play(blocked || rlcd_voice::speech.active() || deskclock::menu.page != deskclock::Menu::Muse,
+                            millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp))) return true;
               if (rlcd_voice::speech.update(blocked, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp))) return true;
               const float level = std::max((id(ringing) || preview) ? 0.25f : 0.0f, id(service_clock).ring_volume());
               return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview);

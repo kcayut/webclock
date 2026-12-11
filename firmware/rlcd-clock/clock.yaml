@@ -29,6 +29,18 @@ esp32:
       CONFIG_ESP_WIFI_SOFTAP_SUPPORT: "y"
       CONFIG_LWIP_DHCPS: "y"
       CONFIG_LWIP_DHCPS_ADD_DNS: "y"
+      # Bluetooth coexists with Wi-Fi and the RLCD's full-frame SPI DMA transfer.
+      CONFIG_SPIRAM_USE_CAPS_ALLOC: "n"
+      CONFIG_SPIRAM_USE_MALLOC: "y"
+      CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL: "4096"
+      CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL: "32768"
+      CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP: "y"
+      CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY: "y"
+      # Keep full TLS records in PSRAM when BLE and the display use internal RAM.
+      CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC: "n"
+      CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC: "y"
+      # ESP-IDF 5.5's hardware GCM rejects Noise's empty handshake payload.
+      CONFIG_MBEDTLS_HARDWARE_AES: "n"
     advanced:
       # Leave room to redraw while the clock handles its first time sync.
       loop_task_stack_size: 12288
@@ -44,6 +56,8 @@ esphome:
     - wifi_qr.h
     - ticker_metrics.h
     - voice_ui.h
+    - muse.h
+    - muse_ui.h
     - <clock_tools.h>
     - <esp_sntp.h>
     - <esp_timer.h>
@@ -52,7 +66,8 @@ esphome:
       then:
         - lambda: |-
             deskclock::menu.pages_enabled = true;
-            deskclock::menu.restore_visible_pages(id(visible_pages));
+            deskclock::menu.restore_visible_pages(id(visible_pages) |
+                (id(show_muse_page) ? 1u << deskclock::Menu::Muse : 0u));
             deskphone::portal.enable_captive();
             id(service_clock).set_desk_time_handler([](int64_t sample_ms, uint32_t received_at) {
               if (!id(wifi_enabled) || !id(desk_wifi).is_connected()) return;
@@ -100,6 +115,17 @@ esphome:
               if (deskclock::editor.field != deskclock::Editor::Clock)
                 return deskclock::editor.field == deskclock::Editor::Enabled && deskclock::editor.original >= 1440
                     ? Context::Menu : Context::Adjust;
+              if (menu.page == Menu::Muse && !menu.active() && rlcd_tools::tools.screen == Tools::Closed) {
+                switch (rlcd_muse::muse.screen) {
+                  case rlcd_muse::Muse::Home: return Context::MusePage;
+                  case rlcd_muse::Muse::Settings:
+                  case rlcd_muse::Muse::Modes:
+                  case rlcd_muse::Muse::Pairing: return Context::MuseMenu;
+                  case rlcd_muse::Muse::Forget: return Context::MuseConfirmBack;
+                  case rlcd_muse::Muse::PairState:
+                  case rlcd_muse::Muse::Token: return Context::MuseBackOnly;
+                }
+              }
               switch (rlcd_tools::tools.screen) {
                 case Tools::Closed:
                   if (!menu.active()) return menu.visible_page_count() == 1 ? Context::SinglePage : Context::Page;
@@ -123,6 +149,64 @@ esphome:
               using Tools = rlcd_tools::Tools;
               auto &tools = rlcd_tools::tools;
               auto &menu = deskclock::menu;
+              auto &muse = rlcd_muse::muse;
+              using Muse = rlcd_muse::Muse;
+              if (menu.page == Menu::Muse && !menu.active() && tools.screen == Tools::Closed) {
+                if (muse.screen == Muse::Token) {
+                  if (key == Menu::Back) {
+                    muse.close_token();
+                    id(wifi_setup).enable_loop();
+                  }
+                } else if (muse.screen == Muse::Forget) {
+                  if (key == Menu::Confirm) muse_forget();
+                  if (key != Menu::Select) muse.open_menu(Muse::Pairing, 1);
+                } else if (muse.screen == Muse::PairState) {
+                  if (key == Menu::Back) muse.open_menu(Muse::Pairing);
+                } else if (const auto rows = Muse::rows(muse.screen, muse_paired()); !rows.empty()) {
+                  if (key == Menu::Back) {
+                    if (muse.screen == Muse::Settings) muse.screen = Muse::Home;
+                    else muse.open_menu(Muse::Settings, muse.screen == Muse::Pairing ? 1 : 0);
+                  } else if (key == Menu::Select) {
+                    muse.row = (muse.row + 1) % rows.size();
+                  } else {
+                    const auto item = rows[muse.row];
+                    switch (item) {
+                      case Muse::ModeMenu: muse.open_menu(Muse::Modes); break;
+                      case Muse::PairMenu: muse.open_menu(Muse::Pairing); break;
+                      case Muse::TextVoice:
+                      case Muse::BluetoothVoice:
+                      case Muse::LiveVoice:
+                        if (item == Muse::BluetoothVoice || muse_paired()) muse.choose_mode(item, millis());
+                        else muse.open_menu(Muse::Pairing, muse_status() == MUSE_NO_TOKEN ? 2 : 1);
+                        break;
+                      case Muse::PairStatus: muse.open_menu(Muse::PairState); break;
+                      case Muse::SetToken:
+                        id(wifi_setup).disable_loop();
+                        muse.open_token(millis());
+                        break;
+                      case Muse::PairPhone:
+                        if (muse_status() == MUSE_NO_TOKEN) muse.row = rows.size() - 1;
+                        else if (!muse_paired() && muse_status() != MUSE_ERROR) {
+                          muse_pair();
+                          muse.screen = Muse::Home;
+                        }
+                        break;
+                      case Muse::ForgetPhone:
+                        if (muse.text_mode()) {
+                          muse.choose_mode(Muse::BluetoothVoice, millis());
+                          muse_page(true);
+                        }
+                        muse.open_menu(Muse::Forget);
+                        break;
+                    }
+                  }
+                } else if (key == Menu::Confirm) {
+                  muse.open_menu(Muse::Settings);
+                } else {
+                  return false;
+                }
+                return true;
+              }
               if (tools.screen == Tools::Closed && key == Menu::Confirm && menu.active() && !menu.preferences()) {
                 if (menu.item == Menu::StatusBar) tools.screen = Tools::StatusBar;
                 else if (menu.item == Menu::Connection) tools.screen = Tools::Connection;
@@ -180,8 +264,10 @@ esphome:
                   if (key == Menu::Confirm) {
                     menu.set_page_visible(tools.visibility_page, tools.row == 0);
                     id(visible_pages) = static_cast<uint8_t>(menu.visible_pages());
+                    id(show_muse_page) = menu.page_visible(Menu::Muse);
                   }
-                  tools.row = static_cast<uint8_t>(tools.visibility_page);
+                  tools.row = std::find(Menu::page_order.begin(), Menu::page_order.end(), tools.visibility_page) -
+                              Menu::page_order.begin();
                   tools.screen = Tools::PageList;
                 }
                 return true;
@@ -272,6 +358,9 @@ esphome:
     - priority: 199
       then:
         - lambda: if (id(wifi_enabled)) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
+    - priority: -100
+      then:
+        - lambda: rlcd_muse::muse.setup();
   on_loop:
     then:
       - lambda: |-
@@ -307,6 +396,31 @@ esphome:
           sound.preview_start = tools.preview_started;
           const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();
           const bool blocked = deskusb::active() || deskphone::portal.active();
+          using Muse = rlcd_muse::Muse;
+          auto &muse = rlcd_muse::muse;
+          const bool muse_page_open = deskclock::menu.page == Menu::Muse && !deskclock::menu.active() &&
+              tools.screen == rlcd_tools::Tools::Closed && !blocked && !sound.active();
+          if (muse.screen == Muse::Token) {
+            if (!muse_page_open || muse.token_expired(millis())) {
+              muse.close_token();
+              if (!deskusb::active()) id(wifi_setup).enable_loop();
+              id(dirty) = true;
+            } else if (muse.poll_token()) {
+              muse.close_token();
+              id(wifi_setup).enable_loop();
+              id(dirty) = true;
+              id(restart_after_muse_token).execute();
+            }
+          }
+          const bool muse_audio_ready = (muse.text_mode() || !id(rlcd_alarm_i2s).is_failed()) &&
+              id(rlcd_voice_mic).is_running() &&
+              !rlcd_voice::speech.active() && !rlcd_voice::capture.view(now).listening;
+          auto caption_width = [](void *, const char *text, int length) {
+            return rlcd_home::message_width<MUSE_CAPTION_FONT>(std::string_view(text, length));
+          };
+          const int muse_banner = rlcd_buttons::hints_visible ? 38 : 0;
+          if (muse.tick(muse_page_open, muse_audio_ready, connected, millis(), muse_banner, caption_width)) id(dirty) = true;
+          if (muse.reply_queued() && !id(mix_audio).is_running()) id(mix_audio).execute();
           if (rlcd_voice::speech.active() && (sound.active() || blocked)) id(mix_audio).execute();
           static bool was_replaying = false;
           const bool replaying = rlcd_voice::speech.replaying();
@@ -381,7 +495,8 @@ esphome:
           };
           rlcd_voice::capture.process(now, connected, sound, execute);
           rlcd_voice::capture.process_remote(now, connected, execute);
-          if (!sound.active() && !blocked && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active()) {
+          if (!sound.active() && !blocked && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active() &&
+              !muse.talking() && !muse.waiting() && !muse.playing()) {
             auto pcm = rlcd_voice::capture.take_feedback_audio(now);
             if (pcm.data) {
               const auto started = millis();
@@ -416,6 +531,7 @@ globals:
   - {id: show_wifi, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: wifi_enabled, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: visible_pages, type: uint8_t, restore_value: yes, initial_value: '0xff'}
+  - {id: show_muse_page, type: bool, restore_value: yes, initial_value: 'true'}
 
 font:
   - {file: "../views/fonts/Barlow-Bold.ttf", id: world_digits, size: 50, glyphs: '0123456789:-'}
@@ -469,6 +585,12 @@ external_components:
   - source: github://kylehase/ESPHome-ST7305-RLCD@5a3e9456c94e2eb85280c24e6c2e18b1f7e03406
     components: [st7305_rlcd]
     refresh: never
+  - source:
+      type: local
+      path: ../components
+    components: [rlcd_muse]
+
+rlcd_muse:
 
 i2c:
   sda: GPIO13
@@ -492,12 +614,32 @@ binary_sensor:
     filters: [{delayed_on_off: 25ms}]
     on_press:
       - lambda: |-
-          rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible, millis());
-          id(refresh_button_hints).execute();
+          const auto controls = rlcd_buttons::context();
+          if (controls == rlcd_buttons::Context::MusePage) {
+            rlcd_muse::muse.key_down(millis(), rlcd_buttons::hints_visible);
+            id(muse_key_hold).execute();
+          } else if (rlcd_buttons::muse_menu(controls)) {
+            rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible, millis(), controls);
+          } else {
+            rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible, millis());
+            id(refresh_button_hints).execute();
+          }
     on_release:
       - lambda: |-
-          if (rlcd_buttons::key_press.down)
+          using rlcd_buttons::Gesture;
+          const auto controls = rlcd_buttons::context();
+          if (rlcd_buttons::key_press.down && rlcd_buttons::muse_menu(rlcd_buttons::key_press.context_at_press)) {
+            const auto gesture = rlcd_buttons::key_press.release(millis(), false, controls);
+            if (gesture == Gesture::KeyHold) id(desk_back).execute();
+            else id(onboard_button).execute(int(gesture));
+          } else if (rlcd_buttons::key_press.down) {
             id(onboard_button).execute(int(rlcd_buttons::key_press.release(millis(), false)));
+          } else if (controls == rlcd_buttons::Context::MusePage) {
+            const auto now = millis();
+            const bool tap = rlcd_muse::muse.key_is_tap(now);
+            if (rlcd_muse::muse.key_up(now)) id(desk_confirm).execute();
+            if (tap) id(refresh_button_hints).execute();
+          }
   - platform: gpio
     id: onboard_boot
     internal: true
@@ -507,8 +649,8 @@ binary_sensor:
     on_press:
       - lambda: |-
           const auto controls = rlcd_buttons::context();
-          rlcd_buttons::boot_press.begin(rlcd_buttons::hints_visible || controls == rlcd_buttons::Context::PairingGuide,
-                                         millis(), controls);
+          rlcd_buttons::boot_press.begin(
+              rlcd_buttons::hints_visible || controls == rlcd_buttons::Context::PairingGuide, millis(), controls);
           id(refresh_button_hints).execute();
     on_release:
       - lambda: |-
@@ -516,6 +658,21 @@ binary_sensor:
             id(onboard_button).execute(int(rlcd_buttons::boot_press.release(millis(), true, rlcd_buttons::context())));
 
 script:
+  - id: muse_key_hold
+    mode: restart
+    then:
+      - delay: !lambda return rlcd_muse::Muse::hold_ms;
+      - lambda: |-
+          if (rlcd_buttons::context() == rlcd_buttons::Context::MusePage)
+            rlcd_muse::muse.key_hold(millis());
+  - id: restart_after_muse_token
+    mode: single
+    then:
+      - delay: 300ms
+      - wait_until:
+          condition:
+            lambda: return !id(ringing) && !id(service_clock).is_ringing();
+      - lambda: App.safe_reboot();
   - id: begin_wifi_settings
     then:
       - lambda: |-

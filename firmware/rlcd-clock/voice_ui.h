@@ -35,6 +35,7 @@ inline bool confirm_display(const deskclock::Menu &menu, const rlcd_tools::Tools
   using Tools = rlcd_tools::Tools;
   switch (tools.screen) {
     case Tools::Closed:
+      if (menu.page == Menu::Muse) return false;
       if (!menu.active() || menu.preferences()) return true;
       return menu.item != Menu::Connection && menu.item != Menu::Usb && menu.item != Menu::PhonePair &&
              menu.item != Menu::Time && menu.item != Menu::Alarm && menu.item != Menu::AlarmDuration &&

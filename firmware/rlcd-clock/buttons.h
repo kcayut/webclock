@@ -4,12 +4,19 @@
 
 namespace rlcd_buttons {
 enum class Context {
-  Page, SinglePage, Settings, Menu, Adjust, BackOnly, ConfirmBack, PairingGuide, Ringing, StopPrompt, Unavailable
+  Page, SinglePage, MusePage, MuseMenu, MuseBackOnly, MuseConfirmBack, Settings, Menu, Adjust,
+  BackOnly, ConfirmBack, PairingGuide, Ringing, StopPrompt, Unavailable
 };
 enum class Gesture { None, KeyTap, KeyHold, BootTap };
 enum class Action { None, Select, Confirm, Back, NextPairingPage };
 
-constexpr bool in_page(Context context) { return context == Context::Page || context == Context::SinglePage; }
+constexpr bool in_page(Context context) {
+  return context == Context::Page || context == Context::SinglePage || context == Context::MusePage;
+}
+
+constexpr bool muse_menu(Context context) {
+  return context == Context::MuseMenu || context == Context::MuseBackOnly || context == Context::MuseConfirmBack;
+}
 
 constexpr Action action(Context context, Gesture gesture) {
   if (context == Context::Unavailable) return Action::None;
@@ -17,15 +24,17 @@ constexpr Action action(Context context, Gesture gesture) {
     case Gesture::None: break;
     case Gesture::KeyTap:
       if (in_page(context)) return Action::Confirm;
-      if (context == Context::Settings || context == Context::Menu || context == Context::Adjust) return Action::Select;
+      if (context == Context::Settings || context == Context::Menu || context == Context::MuseMenu ||
+          context == Context::Adjust) return Action::Select;
       break;
     case Gesture::KeyHold:
       if (!in_page(context) && context != Context::Ringing) return Action::Back;
       break;
     case Gesture::BootTap:
-      if (context == Context::Page) return Action::Select;
+      if (context == Context::Page || context == Context::MusePage) return Action::Select;
       if (context == Context::PairingGuide) return Action::NextPairingPage;
-      if (context != Context::SinglePage && context != Context::BackOnly) return Action::Confirm;
+      if (context != Context::SinglePage && context != Context::BackOnly && context != Context::MuseBackOnly)
+        return Action::Confirm;
       break;
   }
   return Action::None;
@@ -47,8 +56,9 @@ struct Press {
   Gesture release(uint32_t now, bool boot, Context context = Context::Unavailable) {
     if (!down) return Gesture::None;
     down = false;
-    if (!armed || context_at_press != context) return Gesture::None;
+    if (context_at_press != context) return Gesture::None;
     const bool held = now - started >= hold_ms;
+    if (!armed && !(held && !boot && muse_menu(context))) return Gesture::None;
     if (boot) return held ? Gesture::None : Gesture::BootTap;
     return held ? Gesture::KeyHold : Gesture::KeyTap;
   }

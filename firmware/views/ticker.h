@@ -1,9 +1,10 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace deskclock {
-inline uint32_t next_char(const std::string &s, size_t &i) {
+inline uint32_t next_char(std::string_view s, size_t &i) {
   uint8_t lead = s[i++];
   if (lead < 0x80) return lead;
   int count = lead < 0xc2 ? 0 : lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : lead <= 0xf4 ? 3 : 0;

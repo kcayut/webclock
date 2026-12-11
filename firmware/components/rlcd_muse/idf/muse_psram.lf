@@ -1,0 +1,5 @@
+[mapping:rlcd_muse_psram]
+archive: librlcd_muse_sdk.a
+entries:
+    mg_ble (extram_bss)
+    mg_voice (extram_bss)

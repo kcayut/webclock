@@ -42,10 +42,10 @@ struct Menu {
   };
   enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
   // Page values are also the bit positions in the saved visibility mask.
-  enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings, PageCount };
+  enum Page { Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings, Muse, PageCount };
   static_assert(PageCount <= 16);
   static constexpr uint16_t all_pages = (1u << PageCount) - 1;
-  static constexpr std::array page_order{Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Settings};
+  static constexpr std::array page_order{Clock, NextAlarms, Week, World, Stopwatch, Timer, Pomodoro, Muse, Settings};
   static_assert(page_order.size() == PageCount && page_order.back() == Settings);
   static constexpr int configurable_pages = page_order.size() - 1;
   static constexpr Page configurable_page(int row) { return page_order[row]; }
