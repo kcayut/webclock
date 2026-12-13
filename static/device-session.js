@@ -159,14 +159,26 @@
         identityWaiters.push(callback);
         if (checking) return;
         checking = true; lastIdentityCheck = wall();
-        request('GET', '/api/v2/device/identity', null, 'identity', function (error, data) {
+        request('GET', '/api/v2/device/identity', null, 'identity', function (error, data, xhr) {
             var waiters = identityWaiters.slice(0);
             identityWaiters = [];
             checking = false;
             if (error) {
                 checked = error.status === 401 || error.status === 403 || error.status === 404;
-                if ((error.status === 401 || error.status === 404) && !bound && mode === 'self' && !identity) {
-                    phase = 'unpaired'; pending = null; notify('identity');
+                var observed = error.status === 401 && error.code === 'device_authentication_required' &&
+                    header(xhr, 'X-WebClock-Deployment-Mode');
+                var anonymous = observed === 'self' || observed === 'managed';
+                var legacy = !observed && mode === 'self' && (error.status === 401 || error.status === 404);
+                if (!bound && !identity && (anonymous || legacy)) {
+                    // Never mark a fresh anonymous clock as a previously paired device.
+                    var changed = anonymous && mode !== observed;
+                    var first = phase !== 'unpaired';
+                    phase = 'unpaired'; pending = null;
+                    if (changed) {
+                        mode = observed;
+                        if (document.body) document.body.setAttribute('data-deployment-mode', mode);
+                        clear('mode', true);
+                    } else if (first) notify('identity');
                 } else unauthorized(error);
                 runIdentityWaiters(waiters, error); return;
             }

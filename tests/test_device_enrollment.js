@@ -220,6 +220,28 @@ assert.equal(tab.session.getState().identity, null);
 console.log('Device enrollment/session checks passed: ES5, manual intent, cookie roundtrip, CSRF, lease, revocation, source isolation, storage failure and multiple tabs.');
 
 // Unpaired managed displays still receive public server time, never shared data.
+const anonymous = browser('managed');
+function anonymousPoll(client, mode) {
+    client.advance(16000);
+    client.session.fetchDisplay(() => true);
+    client.respond('/identity', {code: 'device_authentication_required'}, 401, {'X-WebClock-Deployment-Mode': mode});
+    return client.requests[client.requests.length - 1].url;
+}
+assert.match(anonymousPoll(anonymous, 'managed'), /api\/time/);
+assert.deepEqual(anonymous.stored, {}, 'visiting a managed clock must not record previous pairing');
+assert.match(anonymousPoll(anonymous, 'self'), /api\/status/);
+assert.equal(anonymous.session.getState().shared, true);
+const staleShared = anonymous.requests[anonymous.requests.length - 1];
+assert.match(anonymousPoll(anonymous, 'managed'), /api\/time/);
+assert.equal(anonymous.session.getState().shared, false);
+anonymous.reply(staleShared, anonymous.snapshot());
+const previouslyBound = browser();
+previouslyBound.activate();
+previouslyBound.session.fetchDisplay(() => true);
+previouslyBound.respond('/display', {code: 'device_authorization_revoked'}, 403);
+assert.match(anonymousPoll(previouslyBound, 'self'), /api\/time/);
+assert.equal(previouslyBound.session.getState().shared, false);
+assert.match(anonymousPoll(browser('self'), 'restricted'), /api\/time/);
 const publicClock = browser();
 let calibration;
 publicClock.session.fetchDisplay(data => { calibration = data; });

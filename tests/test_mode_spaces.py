@@ -329,6 +329,17 @@ class ModeSpacesTest(unittest.TestCase):
         self.assertEqual(self.auth.owner_id(), self.a)
         self.assertEqual(self.call(self.member, '/api/backup').status_code, 200)
 
+    def test_clock_can_detect_mode_without_upgrading_a_rejected_credential(self):
+        path = '/api/v2/device/identity'
+        header = 'X-WebClock-Deployment-Mode'
+        self.assertEqual(self.call(self.anonymous, path).headers[header], 'managed')
+        self.assertEqual(self.switch(self.admin, self.b).status_code, 200)
+        self.assertEqual(self.call(self.anonymous, path).headers[header], 'self')
+        display = self.call(self.anonymous, path, environ_overrides={'webclock.surface': 'display'})
+        self.assertEqual(display.headers[header], 'managed')
+        self.anonymous.set_cookie('webclock_device', 'invalid', path='/api/v2/device')
+        self.assertEqual(self.call(self.anonymous, path).headers[header], 'restricted')
+
     def test_member_crud_and_partial_import_stay_inside_space(self):
         self.note(self.admin, 'A hidden')
         self.note(self.member, 'B hidden')
