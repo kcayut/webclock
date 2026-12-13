@@ -8,7 +8,7 @@ Home Assistant のネイティブ参加: `POST /api/v2/device/token/prepare`, `t
 
 管理者session、owner別グループ、招待、原子的な参加、認証に基づく表示・アラーム、グループ管理に対応します。既存環境は `self` を維持し、`managed` はホスト側で明示的に有効化します。端末の退出と、管理者による個別移動・無効化／再開・取り消しが可能です。操作は[ガイド](../guides/guide_jp.md)、保存と更新・復元は [B0–B1 契約](../development/b0-b1-contract.md)を参照してください。
 
-公開 `GET /api/time` は時刻のみを返します。managed の `/api/status` は時刻と空の予定、旧 `/api/v1/device/*` は 403、`/api/v1/browser-alarms` は 401 を返します。管理 session は端末認証を代替しません。非公開情報を含まない `/api/health` の `managed_device_schema: 3` と `managed_devices_ready: true` は endpoint の実装を示し、本番移行や実機検収の完了ではありません。以下の旧 schema 2 API は self が前提です。旧 ESP codec が自動的に schema 3 に対応するわけではありません。
+公開 `GET /api/time` は時刻のみを返します。`GET /api/time?memos=1` は表示中の公開メモの本文と時刻だけを `public_memos` に含めます。managed の `/api/status` はこれらのメモを `events` に含め、`next_event` は `null` になります。旧 `/api/v1/device/*` は 403、`/api/v1/browser-alarms` は 401 を返します。管理 session は端末認証を代替しません。非公開情報を含まない `/api/health` の `managed_device_schema: 3` と `managed_devices_ready: true` は endpoint の実装を示し、本番移行や実機検収の完了ではありません。以下の旧 schema 2 API は self が前提です。旧 ESP codec が自動的に schema 3 に対応するわけではありません。
 
 self モードの `GET /api/status` は既定値から変更されたアラーム効果を返します。省略された場合、`settings.alarm_flash` は `pulse`、`settings.alarm_vibration` は `false` として扱います。
 
@@ -79,9 +79,13 @@ EE04 電子ペーパー時計は単体で毎日のアラームを設定でき、
 `GET /api/calendar/display-items` は選択済み予定、安全な参照元名、時刻、表示区間、グループ割り当て、未検出状態を時刻順に返します。明示的に選んだ系列は代表カード1件にまとめ、個別例外は別に表示します。非公開URLを含まず、取得失敗は空の選択ではなく503です。ホストバックアップには保存されますが、管理画面のversion 1 JSONは引き続きsettingsとnotesのみです。
 
 
-### 対象を指定するテキスト通知
+### メモの配信先
 
-テキスト通知は `manual_notes.json` と既存のフォームルートを使います。POST `/add` で追加、POST `/schedule/<id>` で編集、POST `/toggle/<id>` で一時停止・再開、POST `/delete/<id>` で削除します。管理認証と CSRF の規則は従来どおりです。フォームは複数の `target_group_ids`／`target_device_ids` を送信できます。対象を指定しない場合は、グループ内容の `manual_note_ids` 割り当てに従います。
+メモは `manual_notes.json` に保存します。POST `/add` で追加、`/schedule/<id>` で編集、`/toggle/<id>` で一時停止・再開、`/delete/<id>` で削除します。管理認証と CSRF の規則は従来どおりです。配信先の変更にはフォームの `note_revision` が必要です。古い版の編集や一時停止は 409 になります。
+
+- `audience=paired` が初期設定です。未分類や後から追加した端末を含む、このアカウントの認証済み端末すべてが対象です。
+- `audience=public` はこのサーバーのすべての時計に表示されます。self の主ユーザーまたは managed の有効な管理者だけが公開できます。この 2 種類は空の `targets` を保存し、追加の配信先 ID は受け付けません。
+- `audience=selected` では複数の `target_group_ids` と `target_device_ids` を送信し、`targets` を保存します。両方が空なら配信しません。`targets` がない既存のメモは従来の割り当てと self の表示設定に従います。
 
 保存する note に `targets: {group_ids: [], device_ids: []}` を追加できます。各 ID 配列は最大 100 件で、保存時に重複を除きます。ID は ASCII `[A-Za-z0-9_-]` の 1–128 文字です。グループまたは端末のどちらかに一致し、現在の端末・グループ認可が有効なら表示します。対象指定の通知はサーバー側 local カレンダーやグループ内容の割り当て一覧には含めません。日付、range／daily、曜日、enabled は管理タイムゾーンで判定し、アラームの `Asia/Taipei` 規則とは独立しています。
 
@@ -89,7 +93,7 @@ EE04 電子ペーパー時計は単体で毎日のアラームを設定でき、
 
 このエンドポイントと self モードの `GET /api/status` では、卓上時計が `X-WebClock-Event-Kinds: 1` を送ると `events[].kind`（`reminder` または `calendar`）を取得できます。指定しない場合は従来の形式です。配信先を指定した通知は該当する端末にだけ届きます。受信した内容の表示は端末ごとに設定できます。
 
-フォームは存在しない対象や他 owner の対象を拒否します。version 1 `/api/backup` の `notes` は通常の通知と `targets` のみを保持します。完全ホストバックアップは元データを保持し、履歴復元時は端末資格情報を無効化します。
+フォームは存在しない対象や他 owner の対象を拒否します。version 1 `/api/backup` の `notes` は `audience` と `targets` を保持し、インポート時に公開権限を確認します。完全ホストバックアップは元データを保持し、履歴復元時は端末資格情報を無効化します。
 
 ## 起動と構成
 

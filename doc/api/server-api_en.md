@@ -8,7 +8,7 @@ Home Assistant native enrollment: `POST /api/v2/device/token/prepare`, `token/jo
 
 Administrator sessions, owner-scoped groups, invitations, atomic enrollment, authenticated group display/alarms, and group management UI are implemented. Existing installations remain in `self`; `managed` requires explicit host-side activation. Devices may leave, and administrators may move, disable/resume, or revoke individual device access. See the [guide](../guides/guide_en.md) and the [B0–B1 contract](../development/b0-b1-contract.md) for storage and update/restore boundaries.
 
-Public `GET /api/time` returns only time. Managed `/api/status` returns time and empty events; old `/api/v1/device/*` returns 403 and `/api/v1/browser-alarms` returns 401. An admin session cannot grant device access. Non-private `/api/health` reports `managed_device_schema: 3` and `managed_devices_ready: true`: the endpoints exist; this flag does not certify deployment-mode migration or physical hardware acceptance. The legacy schema 2 descriptions below assume self mode. Existing ESP codecs do not automatically support schema 3.
+Public `GET /api/time` returns only time. `GET /api/time?memos=1` also returns `public_memos` containing only the text and time of currently visible public memos. Managed `/api/status` includes these memos in `events` with `next_event` set to `null`. Legacy `/api/v1/device/*` returns 403 and `/api/v1/browser-alarms` returns 401. An admin session cannot grant device access. Non-private `/api/health` reports `managed_device_schema: 3` and `managed_devices_ready: true`: the endpoints exist; this flag does not certify deployment-mode migration or physical hardware acceptance. The legacy schema 2 descriptions below assume self mode. Existing ESP codecs do not automatically support schema 3.
 
 In self mode, `GET /api/status` returns alarm effects that differ from their defaults. When absent, `settings.alarm_flash` defaults to `pulse` and `settings.alarm_vibration` defaults to `false`.
 
@@ -79,9 +79,13 @@ Optional `content.calendar_exclusions` uses the same selectors as `calendar_targ
 `GET /api/calendar/display-items` returns selected events, safe source names, actual times, effective display windows, group assignments and missing states, sorted by full time. An explicitly selected series has one representative card; occurrence exceptions remain separate. Private subscription URLs are excluded. Fetch failure returns 503, not an empty selection. Host backups include these settings; admin version 1 JSON export still contains settings and notes only.
 
 
-### Targeted text reminders
+### Memo audiences
 
-Text reminders reuse `manual_notes.json` and the existing form routes: POST `/add` to create, POST `/schedule/<id>` to edit, POST `/toggle/<id>` to pause/resume, and POST `/delete/<id>` to delete. Existing management authentication and CSRF rules apply. Forms may include repeated `target_group_ids`/`target_device_ids` fields. With no explicit targets, the reminder follows the group content's `manual_note_ids` assignment.
+Memos use `manual_notes.json`. Management forms POST to `/add`, `/schedule/<id>`, `/toggle/<id>` and `/delete/<id>` to create, edit, pause or resume, and delete. Management authentication and CSRF rules still apply. Submit the form’s `note_revision` when changing recipients. Stale edits and toggles return 409.
+
+- `audience=paired` defaults to all active devices on the account, including ungrouped devices and later additions.
+- `audience=public` reaches all clocks on this server. Only the primary self-mode owner or an active managed administrator can publish. Both audiences store explicit empty `targets` and reject extra recipient IDs.
+- `audience=selected` accepts repeated `target_group_ids` and `target_device_ids`. The stored note only needs `targets`. Empty arrays reach nobody. Older notes without `targets` retain group or device assignments and self-mode display settings.
 
 A stored note may include `targets: {group_ids: [], device_ids: []}`. Each ID list accepts at most 100 entries, deduplicated on save; IDs contain 1–128 ASCII `[A-Za-z0-9_-]` characters. A group or device match is sufficient, subject to current device/group authorization. Targeted reminders are excluded from the server-local calendar source and from the group content assignment catalog. Date, range/daily, weekday and enabled conditions use the management timezone, independently of alarm calculations in `Asia/Taipei`.
 
@@ -89,7 +93,7 @@ A stored note may include `targets: {group_ids: [], device_ids: []}`. Each ID li
 
 On this endpoint and self-mode `GET /api/status`, desk clocks can send `X-WebClock-Event-Kinds: 1` to receive `events[].kind` (`reminder` or `calendar`). Other clients keep the original event format. Reminders with explicit recipients are delivered only to matching device identities. Each desk clock chooses which received categories to display.
 
-Forms reject missing or foreign-owner targets. Version 1 `/api/backup` `notes` retains only regular reminders and `targets`. Full host backups preserve the raw data, and historical restoration still revokes device credentials.
+Forms reject missing or foreign-owner targets. Version 1 `/api/backup` preserves `audience` and `targets` in `notes` and checks publishing rights on import. Full host backups preserve the raw data, and historical restoration still revokes device credentials.
 
 ## Startup and layout
 

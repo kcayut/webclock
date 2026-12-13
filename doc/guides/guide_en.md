@@ -87,7 +87,15 @@ Each note, calendar item, and alarm lists its assigned groups on the right. In i
 
 WebClock refreshes the read-only source about every five minutes. It does not need Apple credentials and does not sync the Apple Reminders app. Anyone with the public link can read the calendar, so use a separate calendar containing only items intended for the clock and stop public sharing when it is no longer needed. Masking the URL on screen does not change its access permissions.
 
-### Text reminders
+### Memos and public broadcasts
+
+Under **Calendar and memos → Memos**, enter the text, display window and delivery recipients. Edit, pause or delete existing memos in **Current List**.
+
+- **All paired devices** is the default. It covers authorized devices on this account, including ungrouped devices and devices paired later.
+- **Specific groups or devices** follows current group membership or the selected device identity.
+- **All screens (public)** reaches anyone who can open this server’s clock, including unpaired browsers, **Open clock** and devices on other accounts. Only active administrators can publish in managed mode. Keep private information out of public memos.
+
+After updating the server, reload the clock page on the iPad. Public memos require no pairing. Existing assignments stay unchanged until you edit them. Reconnecting clocks receive only currently visible memos. Desk clocks respect their local display preferences.
 
 Manual reminders can use a specific date and time or a daily/weekly display window. No selected weekday means every day. An overnight window belongs to its starting day. Start and end cannot be equal; clear both fields to remove the window. Windows include the start, exclude the end, and use the admin timezone.
 
@@ -95,13 +103,13 @@ Expired reminders are hidden rather than deleted. Pausing preserves the content 
 
 ### Targeted text reminders
 
-In the **Text reminder** form, select groups or devices under **Display targets**. With no targets selected, the reminder follows its **Group content** assignment; with targets, it is delivered only to matching groups or devices. Group targets follow each device's current membership, and device targets follow its identity. Only currently authorized recipients receive it, and a device matching both target types displays it once.
+With **Specific groups or devices**, a device matching two selections displays the memo once. If you clear all selections and confirm, no device receives the memo. Older memos using **Keep existing assignments** still follow group or device settings. In self mode they can also appear on the shared clock when local memos are enabled.
 
 Targeted reminders appear in the event list and next-event countdown like any other reminder. They are excluded from the server-local calendar source and from the group content assignment catalog. Reminders have no separate expiry time; use the display window, pause, or delete to stop showing one. An editor retains deleted targets with a warning until they are deselected and saved.
 
 ### Browser-local reminders and the connection panel
 
-Open the connection panel with the connection-status button at the bottom left of the clock. Enter reminder text and an optional time, then add or delete it. These reminders stay in `localStorage` for the current site and browser and appear when the server is unavailable. The time is display text: it does not play a sound or hide the reminder afterward. New reminders have no date and remain until deleted; edit by deleting and adding again.
+Open the connection panel with the connection-status button on the clock. Enter reminder text and an optional time, then add or delete it. These reminders stay in `localStorage` for the current site and browser and appear when the server is unavailable. The time is display text: it does not play a sound or hide the reminder afterward. New reminders have no date and remain until deleted; edit by deleting and adding again.
 
 Browser-local reminders are not uploaded, shared across devices, or included in server backups. Clearing site data removes them. They are separate from the server's **Local reminders** source in `/admin` and cannot drive calendar-linked alarms. After reconnection, the clock displays server events and reminders again; browser-local items remain in the panel.
 

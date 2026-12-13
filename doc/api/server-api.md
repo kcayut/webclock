@@ -8,7 +8,7 @@
 
 已提供管理員登入／登出、owner、群組 CRUD、六碼邀請、原子裝置加入、依身份下發的顯示／鬧鐘，以及後台群組面板。既有安裝仍為 `self`；`managed` 由主機端明確啟用。裝置可自行退出，管理員可移組、停用／恢復或刪除個別授權。操作方式見[使用指南](../guides/guide.md)，持久 schema 與更新／還原邊界見 [B0–B1 契約](../development/b0-b1-contract.md)。
 
-`GET /api/time` 永遠只回校時；managed 的 `/api/status` 只回時間及空事件，舊 `/api/v1/device/*` 回 403，`/api/v1/browser-alarms` 回 401。管理登入不能替代裝置憑證。非私人 `/api/health` 提供 `managed_device_schema: 3`、`managed_devices_ready: true`，表示新端點已實作，不表示正式模式切換或實機驗收已完成。以下舊 schema 2 裝置 API 均以 self 模式為前提，現有 ESP codec 不會自動支援 schema 3。
+`GET /api/time` 只回校時。`GET /api/time?memos=1` 另回 `public_memos`，只含當下可見的公開備忘 `text` 與 `time`，不含對象、帳號、設定、行事曆、私人內容或未來備忘。managed 的 `/api/status` 將這些公開備忘放在 `events`，`next_event` 為 `null`。舊 `/api/v1/device/*` 回 403，`/api/v1/browser-alarms` 回 401。管理登入不能替代裝置憑證。非私人 `/api/health` 提供 `managed_device_schema: 3`、`managed_devices_ready: true`，表示新端點已實作，不表示正式模式切換或實機驗收已完成。以下舊 schema 2 裝置 API 均以 self 模式為前提，現有 ESP codec 不會自動支援 schema 3。
 
 self 模式的 `GET /api/status` 只回傳非預設的鬧鐘效果設定。未回傳 `settings.alarm_flash` 時使用 `pulse`，未回傳 `settings.alarm_vibration` 時使用 `false`。
 
@@ -93,9 +93,13 @@ EE04 電子紙桌鐘支援本機每日鬧鐘、RTC 保時、配對後同步鬧�
 `GET /api/calendar/display-items` 回傳已選行程、安全來源名稱、實際時間、有效顯示區間、群組指派與缺席狀態，依完整時間排序；明確選取的系列集中為一張卡，單次例外另列。私人來源 URL 不下發；讀取失敗回 503，不能當作空選取。主機備份包含這些設定，管理頁 version 1 JSON 匯出仍只包含 settings 與 notes。
 
 
-### 指定對象的文字提醒
+### 備忘的傳送對象
 
-文字提醒沿用 `manual_notes.json` 與既有表單路由：POST `/add` 新增、POST `/schedule/<id>` 編輯、POST `/toggle/<id>` 暫停／恢復、POST `/delete/<id>` 刪除。管理者認證與 CSRF 規則保持。表單可用重複的 `target_group_ids`／`target_device_ids` 欄位指定群組或裝置；未指定對象時沿用群組內容的 `manual_note_ids` 指派。
+備忘沿用 `manual_notes.json` 及管理表單。POST `/add` 新增、`/schedule/<id>` 編輯、`/toggle/<id>` 暫停或恢復、`/delete/<id>` 刪除。管理認證與 CSRF 規則不變。修改對象時須傳回管理表單的 `note_revision`。過期的編輯或暫停操作回 409。
+
+- `audience=paired` 是新表單預設值，依帳號即時比對所有有效裝置，包含未分組與後來加入的裝置。
+- `audience=public` 可供這台 Server 的所有時鐘讀取。只有 self 主要使用者及 managed 啟用中的管理員能發布。兩種廣泛傳送都儲存明確的空 `targets`，不接受同時指定 ID。
+- `audience=selected` 使用重複的 `target_group_ids` 和 `target_device_ids` 欄位，只儲存 `targets`。明確空清單代表不傳送。沒有 `targets` 的舊備忘才沿用原先的內容指派和 self 顯示設定。
 
 儲存的 note 可加 `targets: {group_ids: [], device_ids: []}`。兩個 ID 陣列各最多 100 筆，ID 為 1–128 字元的 ASCII `[A-Za-z0-9_-]`，保存時去重；指定群組或指定裝置任一命中即可，但仍須通過目前裝置／群組授權。指定對象的提醒不會成為伺服器 local 行事曆來源，也不列入群組內容的可指派清單。日期、range／daily、星期與 enabled 都使用管理時區判定，與鬧鐘的 `Asia/Taipei` 規則分開。
 
@@ -103,7 +107,7 @@ EE04 電子紙桌鐘支援本機每日鬧鐘、RTC 保時、配對後同步鬧�
 
 桌鐘可在此端點與 self 模式的 `GET /api/status` 加上 `X-WebClock-Event-Kinds: 1`，取得 `events[].kind`（`reminder` 或 `calendar`）。未要求時沿用原格式。指定群組或單台裝置的提醒只透過相符的裝置身分傳送；每台桌鐘可在本機選擇要顯示的類別。
 
-表單拒絕不存在或其他 owner 的目標。`/api/backup` 的 version 1 `notes` 只保留一般提醒與 `targets`。完整主機備份保留原資料，歷史還原照舊撤銷裝置憑證。
+表單拒絕不存在或其他 owner 的目標。`/api/backup` 的 version 1 `notes` 保留 `audience` 與 `targets`，匯入會核對發布權限。完整主機備份保留原資料，歷史還原照舊撤銷裝置憑證。
 
 ## 啟動與目錄
 

@@ -1,12 +1,12 @@
 # Mobile API 與離線同步
 
-Server 使用同一份鬧鐘、群組和裝置資料提供 Web 管理與手機管理。手機自己的鬧鐘由手機儲存和執行。確認 Server 是否支援此介面時，讀取 `GET /api/health` 的 `mobile_api_version`。
+Server 使用同一份鬧鐘、備忘、群組和裝置資料提供 Web 管理與手機管理。手機自己的鬧鐘由手機儲存和執行。確認 Server 是否支援此介面時，讀取 `GET /api/health` 的 `mobile_api_version`。
 
 ## 授權
 
 以下管理路徑以 `/api/v1/mobile` 為前綴。`POST /auth/token` 使用既有管理入口的授權與 CSRF，本文為 `{"name":"我的手機"}`，可選 `expires_in` 秒數。成功回 201，`client.token` 只顯示一次。受管理模式必須先登入，憑證只代表授權當下的管理帳號。自用模式沿用原有可信任管理入口。
 
-其餘 Mobile API 使用 `Authorization: Bearer <token>`。可用 `GET /me` 確認帳號和有效期，`POST /auth/revoke` 撤銷自己的憑證。管理者也可透過既有程式憑證清單撤銷。此憑證授權管理該帳號的鬧鐘、裝置和群組。裝置與程式控制 API 各用自己的憑證。傳輸須為 HTTPS，或由主機明確啟用的可信任內網 HTTP。私有回應使用 `no-store`。Home Assistant App 須經授權的 Ingress 管理入口。
+其餘 Mobile API 使用 `Authorization: Bearer <token>`。可用 `GET /me` 確認帳號和有效期，`POST /auth/revoke` 撤銷自己的憑證。管理者也可透過既有程式憑證清單撤銷。此憑證授權管理該帳號的鬧鐘、裝置和群組，也能依帳號權限送出備忘。裝置與程式控制 API 各用自己的憑證。傳輸須為 HTTPS，或由主機明確啟用的可信任內網 HTTP。私有回應使用 `no-store`。Home Assistant App 須經授權的 Ingress 管理入口。
 
 ## 管理端點
 
@@ -20,6 +20,7 @@ Server 使用同一份鬧鐘、群組和裝置資料提供 Web 管理與手機�
 | `PATCH /devices/{id}/authorization` | 移組、停用及恢復。傳 `{"group_id":null}` 可移回未分組。須帶 `If-Match`。 |
 | `GET/PATCH /devices/{id}/display-settings`、`GET/PATCH /devices/{id}/content-settings` | 讀取、調整單台裝置設定。PATCH 沿用既有本文的 `revision`。 |
 | `POST /devices/{id}/sync` | 傳 `{"action":"sync"}`，以 202 回覆已排入。待確認的重複請求共用同一指令 ID。 |
+| `GET/POST /reminders` | 共用備忘。由 `GET /targets` 的 `memo_audiences` 判斷可用對象。先讀取日期和版本，再送出。詳見[備忘傳送](#備忘傳送)。 |
 | `GET/POST /devices/{id}/reminders` | `/targets` 回傳 `desk_reminders: true` 時支援。GET 回傳裝置的 `display_date`。POST 傳 `text` 與此次送出所確認的 `display_date`。建立成功回 201，當天同一裝置已有相同的有效備忘時回 200。送出的日期已變更則回 409 `reminder_day_changed`。成功回應含 `reminder`。 |
 | `GET/POST /groups`、`GET/PATCH/DELETE /groups/{id}`、`GET /groups/{id}/members` | 群組管理和成員查詢。單筆修改及刪除須帶 `If-Match`。 |
 | `GET/POST/DELETE /groups/{id}/invite` | 舊版 App 使用的群組配對碼。已有有效碼時，另建回 409。關閉須帶 GET 傳回的 ETag。 |
@@ -36,6 +37,13 @@ App 透過 `POST /devices/pairing-code` 傳送 `{"capacity":1}` 建立配對碼�
 群組 ID 和已配對裝置 ID 由 Server 產生。名稱可以重複，改名、移組和停用保留 ID。撤銷後重新加入取得新 ID。Schema 2 裝置仍自行提供 ID，現有 ESP 韌體用硬體 MAC 產生。舊入口拒絕使用已配對的裝置 ID。
 
 手機提醒只接受帳號持有且授權有效的配對裝置。Server 將提醒保存到既有文字提醒清單，依目標裝置的有效顯示時區限定在當天。成功回應確認 Server 已儲存，桌鐘會透過既有顯示同步取得內容。
+
+## 備忘傳送
+
+1. `GET /targets` 的 `memo_audiences` 包含 `paired`（此帳號所有已配對裝置）和 `selected`（指定群組或裝置）。有權公開的帳號另有 `public`。舊 Server 沒有此欄位時，維持原有單台裝置入口。
+2. `GET /reminders` 取得管理端的 `display_date` 與 `revision`。送出時須帶 `If-Match: "<revision>"`。公開備忘可由任何能開啟這台 Server 時鐘頁面的人讀取。
+3. `POST /reminders` 傳入 `{"text":"訪客將於三點抵達","display_date":"2026-12-13","audience":"paired"}`。日期請換成剛才讀到的值。僅 `selected` 須另外傳 `"targets":{"group_ids":["group-id"],"device_ids":[]}`，至少選一個有效對象。共用備忘在管理端當天結束時停止顯示。
+4. 新增成功回 201，使用最新版本送出相同的有效備忘回 200，兩者都含 `reminder`。缺少版本回 428，版本衝突回 409 `revision_conflict`，請先在管理頁確認結果。跨日回 409 `reminder_day_changed`，取得新日期後須重新確認。無公開權限回 403。離線或發生衝突時不自動重送。
 
 ## 裝置同步
 
