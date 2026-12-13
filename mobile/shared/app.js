@@ -157,12 +157,19 @@
     }
 
     const emptyCache = () => ({ targets: { devices: [], groups: [] }, devices: [], groups: [], schedules: [] });
-    function clearServerData(next, keepAlarms = false) {
+    function clearServerData(next, decision) {
+        const paused = decision?.state === 'paused';
+        const keepAlarms = paused && decision.keep.includes('alarms');
         const schedules = keepAlarms ? next.cache.schedules : [];
         next.cache = { ...emptyCache(), schedules };
         if (!keepAlarms) {
             next.defaults = { phone: next.defaults.phone ?? true };
-            next.alarms = next.alarms.filter(item => item.phone && !item.deleted).map(item => ({ ...item, remote: null }));
+            next.alarms = next.alarms.flatMap(item => {
+                const remote = item.remote;
+                // A pending creation belongs to this phone until the same link receives its server ID.
+                if (paused && remote && !remote.id && !remote.base && (remote.desired || remote.flight)) return [item];
+                return item.phone && !item.deleted ? [{ ...item, remote: null }] : [];
+            });
         }
     }
 
@@ -187,7 +194,7 @@
     function alarmCount(journal) {
         const ids = new Set(journal.cache.schedules.map(item => item.id));
         for (const alarm of journal.alarms) {
-            if (alarm.remote) ids.add(alarm.remote.id || 'draft:' + alarm.id);
+            if (alarm.remote?.id) ids.add(alarm.remote.id);
         }
         return ids.size;
     }
@@ -263,7 +270,7 @@
                     next.retentionBlocked = false;
                     delete next.retentionChallenge;
                     if (restricted) {
-                        clearServerData(next, decision.state === 'paused' && decision.keep.includes('alarms'));
+                        clearServerData(next, decision);
                         next.retentionReview = decision.state === 'paused';
                     }
                     if (changed) delete next.retentionAck;

@@ -37,6 +37,11 @@ async function phone(linked = true, memoAudiences, { initial, decision, configur
             } else if (this.privateFailure) return fail(...this.privateFailure(req));
             else if (this.failure) return fail(this.failure);
             else if (req.route === '/alarms' && req.method === 'GET') result = { schedules: this.schedules };
+            else if (req.route === '/alarms' && req.method === 'POST') {
+                const schedule = { ...req.body.schedule, id: 'created', revision: 'acked' };
+                this.schedules = [...this.schedules, schedule];
+                result = { schedule, revision: schedule.revision };
+            }
             else if (req.route.startsWith('/alarms/') && req.method === 'PATCH') {
                 const id = req.route.split('/').at(-1);
                 const schedule = { ...this.schedules.find(item => item.id === id), ...req.body, revision: 'acked' };
@@ -108,6 +113,30 @@ const alarmJournal = () => ({
 const privateCalls = requests => requests.filter(req => req.op === 'api' && req.route !== '/retention');
 
 for (const ios of [false, true]) {
+    test(`clearing received alarms keeps unsent local drafts private until resume (${ios ? 'iOS' : 'Android'} bridge)`, async () => {
+        const initial = alarmJournal();
+        const desired = { ...sync.shape(remoteSchedule), name: 'Offline draft' };
+        initial.alarms.push({ ...initial.alarms[0], id: 'new', name: desired.name, phone: false,
+            remote: { id: null, base: null, desired, flight: null, issue: null } });
+        const p = await phone(true, null, { initial, decision: retention('paused', 'a', []), ios });
+        const ack = p.requests.find(req => req.route === '/retention' && req.method === 'POST');
+        assert.equal(ack.body.counts.alarms, 0);
+        assert.deepEqual(privateCalls(p.requests), []);
+        assert.doesNotMatch(p.node.innerHTML, /Offline draft|Read-only alarm/);
+        assert.deepEqual(p.bridge.journal.cache.schedules, []);
+        assert.deepEqual(p.bridge.journal.alarms[1]?.remote.desired, desired);
+
+        const resumed = await phone(true, null, { initial: p.bridge.journal, decision: retention('active', 'b'), ios });
+        const sends = privateCalls(resumed.requests).filter(req => req.method === 'POST');
+        assert.equal(sends.length, 1);
+        assert.equal(sends[0].body.schedule.name, desired.name);
+        assert.equal(resumed.bridge.journal.cache.schedules.find(item => item.id === 'created').name, desired.name);
+
+        const revoked = await phone(true, null, { initial: p.bridge.journal, decision: retention('revoked', 'c', []), ios });
+        assert.deepEqual(privateCalls(revoked.requests), []);
+        assert.deepEqual(revoked.bridge.journal.alarms.map(item => item.name), ['Phone alarm']);
+    });
+
     test(`pause preserves the linked scope and queue through local edits and idle checks (${ios ? 'iOS' : 'Android'} bridge)`, async () => {
         const initial = alarmJournal();
         const p = await phone(true, null, { initial, decision: retention('paused', 'a'), ios });
