@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from webclock.services.retention import valid_policy
+from webclock.services.retention import invalidate_credentials, valid_policy
 from webclock.services.storage import load_json, save_json, storage_lock
 
 
@@ -226,9 +226,7 @@ class AuthService:
         data.update(session_secret=secrets.token_urlsafe(32),
                     generation=data['generation'] + 1, sessions={})
         if devices:
-            data['invite_secret'] = secrets.token_urlsafe(32)
-            for field in ('control_secret', 'control_not_before', 'mode_policy'):
-                data.pop(field, None)
+            invalidate_credentials(data)
         if data['mode'] == 'self' and data['accounts']:
             data['explicit_self_generation'] = data['generation']
         else:

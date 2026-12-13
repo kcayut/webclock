@@ -43,7 +43,7 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
         state = retention.status(auth().state(), row)
         if request.endpoint == 'mobile.retention':
             g.retention_row = row
-        elif state != 'active':
+        elif state != 'active' and not (state == 'paused' and request.endpoint == 'mobile.revoke'):
             raise ControlError('sync_' + state, 403)
         client = clients._public(row)
         g.mobile_authenticated = mobile
@@ -109,7 +109,8 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
             raise ControlError('invalid_request')
         return jsonify(client=credentials().create(owner(), auth().mode(), dict(data, scopes=[MOBILE_SCOPE]))), 201
 
-    app.extensions['webclock_mobile_revoke'] = lambda client: credentials().revoke(client['owner_id'], client['id'])
+    app.extensions['webclock_mobile_revoke'] = lambda client: credentials().revoke(
+        client['owner_id'], client['id'], mobile_self=True)
 
     def create_mobile_alarm(data, validate):
         client = dict(g.control_client, scopes=['schedules:write'])

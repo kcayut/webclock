@@ -189,14 +189,16 @@ from unittest.mock import patch
 with patch('webclock.services.portable_backup.recover', side_effect=AssertionError('restore ran')):
     import app
 '''
-        for notes in (saved_notes, saved_notes / 'notes.json', state, alias):
+        report = state / 'retention-reports.json'
+        for notes in (saved_notes, saved_notes / 'notes.json', state, alias, report, report / 'notes.json'):
             with self.subTest(notes=notes):
                 result = subprocess.run([sys.executable, '-c', script],
                                         cwd=Path(__file__).resolve().parents[1],
                                         env=dict(environment, NOTES_FILE=str(notes)),
                                         capture_output=True, text=True, timeout=30)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('NOTES_FILE overlaps the reserved ringtones.json path', result.stderr)
+                name = report.name if notes == report or report in notes.parents else saved_notes.name
+                self.assertIn('NOTES_FILE overlaps the reserved ' + name + ' path', result.stderr)
                 self.assertEqual(saved_notes.read_bytes(), raw)
 
     def test_cold_start_recovers_display_without_downgrading_authorization(self):

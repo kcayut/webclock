@@ -575,6 +575,76 @@ class ModeSpacesTest(unittest.TestCase):
         self.assertEqual(self.switch(self.admin, self.a).status_code, 200)
         self.assertEqual(self.call(self.anonymous, path, 'POST', change).status_code, 409)
 
+    def test_manual_pause_survives_ineligible_edits_and_paused_phone_can_revoke_itself(self):
+        device, identity = self.group_device(self.member)
+        key = 'device:' + identity['device_id']
+        phone = self.call(self.member, '/api/v1/mobile/auth/token', 'POST', dict(name='Phone')).json['client']
+        headers = {'Authorization': 'Bearer ' + phone['token']}
+        change = {key: dict(state='paused')}
+        self.assertEqual(self.review(self.admin, self.review(self.admin), decisions=change).status_code, 200)
+        self.assertEqual(self.switch(self.admin, self.a).status_code, 200)
+        change[key]['keep'] = ['memos']
+        self.assertEqual(self.review(self.anonymous, self.review(self.anonymous),
+                                     decisions=change, confirm_clear=True).status_code, 200)
+        self.assertEqual(self.call(self.anonymous, '/api/v1/mobile/auth/revoke', 'POST', {},
+                                   headers=headers).status_code, 200)
+        self.assertEqual(self.switch(self.anonymous, self.a, 'managed').status_code, 200)
+        self.assertEqual(self.call(device, '/api/v2/device/display').json['code'], 'sync_paused')
+        self.assertEqual(self.call(device, '/api/v2/device/retention').json['keep'], ['memos'])
+        self.assertEqual(self.call(self.anonymous, '/api/v1/mobile/me', headers=headers).status_code, 401)
+
+    def test_leave_and_restore_preserve_unconfirmed_clears_without_granting_access(self):
+        from scripts.backup_clock import invalidate_restored_authorization
+        from webclock.services.portable_backup import _paths, BackupError
+        from scripts.update_clock import protected_paths
+        for notes in (self.root / 'retention-reports.json', self.root / 'retention-reports.json' / 'notes.json'):
+            with self.assertRaises(BackupError):
+                _paths(self.root, notes)
+            with self.assertRaises(RuntimeError):
+                protected_paths(self.folder, (self.root, notes))
+        device, identity = self.group_device(self.member)
+        phone = self.call(self.member, '/api/v1/mobile/auth/token', 'POST', dict(name='Phone')).json['client']
+        key = 'device:' + identity['device_id']
+        view = self.review(self.admin)
+        self.assertEqual(self.review(self.admin, view, decisions={key: dict(state='revoked')},
+                                     confirm_clear=True).status_code, 200)
+        self.assertEqual(self.call(device, '/api/v2/device/leave', 'POST', {}).status_code, 200)
+        pending = next(row for row in self.review(self.admin)['inventory'] if row['key'] == key)
+        self.assertTrue(pending['detached'])
+        self.assertIsNone(pending['cleared_at'])
+        self.assertNotIn('scope_changed_at', self.auth.state())
+        before = self.auth.state()
+        invalidate_restored_authorization(self.root, before)
+        self.assertNotEqual(self.auth.state()['control_secret'], before['control_secret'])
+        self.login(self.admin, 'admin', PASSWORD)
+        rows = {row['key']: row for row in self.review(self.admin)['inventory']}
+        self.assertEqual(rows[key]['current'], 'revoked')
+        self.assertTrue(rows[key]['detached'])
+        self.assertEqual(rows['client:' + phone['id']]['current'], 'retired')
+        self.assertEqual(self.call(self.anonymous, '/api/v1/mobile/me',
+                         headers={'Authorization': 'Bearer ' + phone['token']}).status_code, 401)
+        self.assertEqual(self.switch(self.admin, self.a).status_code, 200)
+        self.assertIn(key, self.auth.state()['mode_policy'])
+
+    def test_clear_ack_requires_explicit_zero_counts_for_reported_data(self):
+        device, identity = self.group_device(self.admin)
+        key = 'device:' + identity['device_id']
+        path = '/api/v2/device/retention'
+        state = self.call(device, path).json
+        ack = dict(state='active', revision=state['revision'], counts=dict(memos=1, alarms=2))
+        self.assertEqual(self.call(device, path, 'POST', ack).status_code, 200)
+        self.assertEqual(self.review(self.admin, self.review(self.admin), decisions={key: dict(state='revoked')},
+                                     confirm_clear=True).status_code, 200)
+        state = self.call(device, path).json
+        for counts in ({}, dict(alarms=0), dict(memos=1, alarms=0)):
+            ack.update(state='revoked', revision=state['revision'], counts=counts)
+            self.assertEqual(self.call(device, path, 'POST', ack).status_code, 400)
+        ack['counts'] = dict(alarms=0, memos=0)
+        self.assertEqual(self.call(device, path, 'POST', ack).status_code, 200)
+        row = self.review(self.admin)['inventory'][0]
+        self.assertEqual(row['counts'], ack['counts'])
+        self.assertTrue(row['reported_current'] and row['cleared_at'])
+
     def test_clock_can_detect_mode_without_upgrading_a_rejected_credential(self):
         path = '/api/v2/device/identity'
         header = 'X-WebClock-Deployment-Mode'

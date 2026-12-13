@@ -28,6 +28,7 @@ from webclock.services.display_settings import DEFAULT_NIGHT, validate_settings
 from webclock.services.control_access_service import ControlAccessService
 from webclock.services.control_service import read_control_requests
 from webclock.services.event_service import read_events
+from webclock.services.retention import invalidate_credentials, valid_policy
 
 
 FORMAT = 'webclock-host-backup'
@@ -267,18 +268,15 @@ def invalidate_restored_authorization(state, target_auth):
             raise ValueError('Device authorization state is missing its owner authorization data.')
         return
     auth['session_secret'] = secrets.token_urlsafe(32)
-    auth['invite_secret'] = secrets.token_urlsafe(32)
-    for name in ('control_secret', 'control_not_before', 'mode_policy'):
-        auth.pop(name, None)
+    if not valid_policy(auth):
+        raise ValueError('Invalid mode retention data. Keep the service stopped.')
+    invalidate_credentials(auth)
     auth['generation'] = max(auth['generation'], (target_auth or {}).get('generation', 0)) + 1
     auth['sessions'] = {}
     if 'setup_code' in auth:
         auth['setup_code'] = None
     if auth['mode'] == 'self' and auth.get('accounts'):
         auth['explicit_self_generation'] = auth['generation']
-    # Historical events must not fire when a restored account resumes.
-    if 'scope_changed_at' in auth:
-        auth['scope_changed_at'] = int(datetime.now(timezone.utc).timestamp() * 1000)
     revoke_restored_access(state)
     if updater.is_protected(auth):
         marker = state / 'auth-required'

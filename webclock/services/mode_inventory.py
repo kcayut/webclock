@@ -78,6 +78,9 @@ def inventory(directory, state, target, access, data, clients, contents):
         if kind == 'device' and device.get('last_seen'):
             last_seen = max(last_seen, int(datetime.fromisoformat(device['last_seen']).timestamp() * 1000))
         cleared = item and item['cleared_at']
+        if cleared:
+            known = cleared
+            report = dict(counts={k: 0 for k in item['cleared']})
         pending = (kind != 'api' and not reason and not cleared and (item or current == 'paused')
                    and report.get('revision') != view['revision'])
         entries.append(dict(key=subject, kind=kind, id=identifier, owner_id=owner,
@@ -87,7 +90,19 @@ def inventory(directory, state, target, access, data, clients, contents):
                             public_memos=kind != 'api' and view['public_memos'],
                             last_seen=last_seen or None, online=0 <= now - last_seen < 120000 if last_seen else None,
                             counts=report.get('counts'), reported_at=known, pending=bool(pending),
+                            reported_current=bool(cleared or report.get('revision') == view['revision']),
+                            detached=bool(reason and current == 'revoked' and kind != 'api'),
                             cleared_at=cleared or None, **details))
+    for subject, item in state.get('mode_policy', {}).items():
+        if subject in subjects or item['state'] != 'revoked' or item['kind'] == 'api':
+            continue
+        # A legacy leave/unpair response is not evidence that the local copy was erased.
+        identifier = subject.split(':', 1)[1]
+        owner = item['owner_id']
+        entries.append(dict(key=subject, kind=item['kind'], id=identifier, owner_id=owner,
+                            username=state['accounts'].get(owner, {}).get('username'), name=identifier,
+                            current='revoked', recommended='revoked', locked=True, can_sync=False, detached=True,
+                            pending=False, cleared_at=item['cleared_at'] or None, keep=[], public_memos=False))
     history = access._load_unpaired(data)
     for identifier, device in observed.items():
         if identifier not in data['devices'] and identifier not in history:
@@ -136,6 +151,10 @@ def plan(auth, entries, subjects, changes, confirmed):
             keep, public = list(retention.CATEGORIES), True
         elif state == 'revoked':
             keep, public = [], False
-        policies[key] = retention.decision(subjects[key], state, keep, public,
-                                          resume=state == 'paused' and not entry['can_sync'])
+        manual_pause = previous and previous['state'] == 'paused' and not previous['resume']
+        policies[key] = retention.decision(subjects[key], entry['kind'], state, keep, public,
+                                          resume=state == 'paused' and not entry['can_sync'] and not manual_pause)
+    detached = sorted((k for k in policies if k not in subjects), key=lambda k: policies[k]['changed_at'])
+    for subject in detached[:-200]:
+        del policies[subject]
     return policies, totals

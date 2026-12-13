@@ -67,7 +67,8 @@ SETTINGS_FILE = str(STATE_DIR / 'settings.json')
 CACHE_DURATION = 300
 
 _notes_path = Path(NOTES_FILE).resolve()
-for _reserved_name in ('ringtones.json', voice.SETTINGS_FILENAME, voice_providers.FILENAME, 'manual_note_sequence.json'):
+for _reserved_name in ('ringtones.json', voice.SETTINGS_FILENAME, voice_providers.FILENAME, 'manual_note_sequence.json',
+                       'retention-reports.json'):
     _reserved_path = STATE_DIR.resolve() / _reserved_name
     if any(_notes_path == path or _notes_path in path.parents or path in _notes_path.parents
            for path in (_reserved_path, _reserved_path.resolve())):

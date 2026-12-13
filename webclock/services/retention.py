@@ -7,6 +7,7 @@ from .storage import load_json, revision, save_json, storage_lock
 
 CATEGORIES = ('display', 'memos', 'calendar', 'alarms', 'ringtones')
 STATES = ('active', 'paused', 'revoked')
+REPORTS_FILE = 'retention-reports.json'
 _activity = {}
 
 
@@ -42,7 +43,11 @@ def valid_policy(auth):
     for subject, item in policies.items():
         if (not isinstance(subject, str) or not re.fullmatch(r'(device|client):[A-Za-z0-9_-]{1,128}', subject)
                 or not isinstance(item, dict)
-                or set(item) != {'binding', 'state', 'keep', 'public_memos', 'resume', 'revision', 'cleared_at', 'changed_at'}
+                or set(item) != {'binding', 'owner_id', 'kind', 'state', 'keep', 'public_memos', 'resume',
+                                 'revision', 'cleared_at', 'changed_at', 'cleared'}
+                or item['kind'] not in ('device', 'mobile', 'api')
+                or not isinstance(item['owner_id'], str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', item['owner_id'])
+                or not valid_keep(item['cleared']) or bool(item['cleared']) != bool(item['cleared_at'])
                 or item['state'] not in STATES or not valid_keep(item['keep'])
                 or any(type(item[field]) is not bool for field in ('public_memos', 'resume'))
                 or any(not isinstance(item[field], str) or not re.fullmatch(r'[a-f0-9]{64}', item[field])
@@ -66,8 +71,10 @@ def eligible(auth, row):
 def policy(auth, row):
     item = auth.get('mode_policy', {}).get(key(row))
     if item and item['binding'] != binding(row):
-        # An ID alone must never authorize a replacement credential.
-        raise ValueError('Mismatched mode decision')
+        # Cold restore removes device digests. Retain only the historical revocation.
+        if not (item['state'] == 'revoked' and item['owner_id'] == row['owner_id']
+                and 'credential_digest' in row and row['credential_digest'] is None):
+            raise ValueError('Mismatched mode decision')
     return item
 
 
@@ -80,8 +87,20 @@ def status(auth, row):
     return 'active'
 
 
-def decision(row, state, keep=(), public_memos=False, resume=False):
-    return dict(binding=binding(row), state=state, keep=list(keep), public_memos=public_memos,
+def invalidate_credentials(auth):
+    # A cold restore must retain evidence of pending clears without preserving any access.
+    auth['invite_secret'] = secrets.token_urlsafe(32)
+    auth['scope_changed_at'] = int(time.time() * 1000)
+    if 'control_secret' in auth:
+        auth['control_secret'] = secrets.token_urlsafe(32)
+        auth['control_not_before'] = auth['scope_changed_at']
+        auth['mode_policy'] = {k: item for k, item in auth.get('mode_policy', {}).items()
+                               if item['state'] == 'revoked'}
+
+
+def decision(row, kind, state, keep=(), public_memos=False, resume=False):
+    return dict(binding=binding(row), owner_id=row['owner_id'], kind=kind, cleared=[],
+                state=state, keep=list(keep), public_memos=public_memos,
                 resume=resume, revision=secrets.token_hex(32), changed_at=int(time.time() * 1000), cleared_at=0)
 
 
@@ -105,7 +124,7 @@ def valid_counts(counts):
 
 
 def reports(directory):
-    path = directory / 'retention-reports.json'
+    path = directory / REPORTS_FILE
     if path.is_symlink():
         raise ValueError('Unsafe device report path')
     rows = load_json(path, {})
@@ -136,7 +155,15 @@ def exchange(service, row, data=None):
             raise ValueError('Invalid retained counts')
         if view['state'] == 'revoked':
             # Persist terminal acknowledgement with the policy, never in disposable telemetry.
-            item['cleared_at'] = view['server_timestamp']
+            try:
+                previous = reports(service.path.parent).get(key(row), {})
+            except (ValueError, OSError):
+                previous = {}
+            required = {k for k, v in previous.get('counts', {}).items()
+                        if v and previous.get('binding') == binding(row)}
+            if not counts or required - set(counts):
+                raise ValueError('Explicit zero counts are required to acknowledge removal')
+            item.update(cleared_at=view['server_timestamp'], cleared=sorted(counts))
             save_json(service.path, auth)
         else:
             directory = service.path.parent
@@ -147,5 +174,5 @@ def exchange(service, row, data=None):
                 entries[key(row)] = dict(record, at=view['server_timestamp'])
                 if len(entries) > 4096:
                     del entries[min(entries, key=lambda k: entries[k]['at'])]
-                save_json(directory / 'retention-reports.json', entries)
+                save_json(directory / REPORTS_FILE, entries)
         return dict(status='acknowledged'), 200

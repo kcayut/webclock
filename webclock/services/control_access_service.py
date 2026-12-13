@@ -152,12 +152,13 @@ class ControlAccessService:
                     clients.append(client)
             return clients
 
-    def revoke(self, owner_id, client_id):
+    def revoke(self, owner_id, client_id, *, mobile_self=False):
         with storage_lock:
-            self._binding(owner_id)
+            if not mobile_self:
+                self._binding(owner_id)
             state = self._load()
             row = state['clients'].get(client_id) if isinstance(client_id, str) else None
-            if row is None or row['owner_id'] != owner_id:
+            if row is None or row['owner_id'] != owner_id or (mobile_self and row['scopes'] != [MOBILE_SCOPE]):
                 raise ControlAccessError('client_not_found', 'Program credential not found.', 404)
             del state['clients'][client_id]
             save_json(self.path, state)
