@@ -10,6 +10,17 @@
 | [setup/](setup/pair.py) | 電腦端 USB 配對工具 |
 | [tests/](tests/) | 核心、同步與配對測試 |
 
+## 連接桌鐘
+
+| 使用情境 | 建議操作 |
+|---|---|
+| 第一次加入 WebClock | 在桌鐘開啟「手機設定 (BLE)」，App 選「裝置 → 新增裝置」，可一起設定 Wi-Fi。 |
+| 日常使用 | 桌鐘透過 Wi-Fi 連到 Server。管理與同步不需要手機留在旁邊。 |
+| 更換路由器或暫時離線 | App 選「裝置 → 附近桌鐘設定」，掃碼後在桌鐘確認。可單獨換網路、校時或調整本機每日鬧鐘。 |
+| 沒有藍牙或相機 | 沿用設定熱點、手動配對或 USB。自建區網 CA 請用支援該憑證的 App 掃碼或 USB 配對。 |
+
+[手機配對與備援步驟](../mobile/README.md#用手機配對桌鐘)涵蓋兩種機型。WebClock 藍牙設定由使用者在桌鐘上手動開啟，每次使用獨立的 QR Code。RLCD 的 Muse 語音配對有自己的選單與授權。
+
 ## 設定每台桌鐘的顯示內容
 
 首次開機預設使用 **English**。RLCD 在 **Device settings → Language** 選擇語言。EE04 在 **Display settings → Language** 按 **●** 循環切換語言。各台獨立儲存語言，網頁傳來的提醒與行事曆標題保留原文。[RLCD 三語畫面](rlcd-clock/languages.png) · [EE04 三語畫面](ee04-clock/languages.png)

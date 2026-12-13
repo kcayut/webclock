@@ -84,7 +84,7 @@ rlcd_check_backup && rlcd_esptool write-flash --flash-mode keep --flash-freq kee
 
 首次開機使用英文。用 **右鍵** 翻到 **Device settings**，按 **左鍵** 開選單後選 **Language** 更換語言。時鐘頁短按 **左鍵** 可選 **Set time**，鬧鐘頁短按 **左鍵** 可開啟鬧鐘設定。[各頁面的操作](使用手冊.md#切換頁面)
 
-首次配網時，在桌鐘選「裝置設定 → 連線 → Wi-Fi → 用手機設定 Wi-Fi」並掃描畫面上的 QR Code。也可透過 USB 配網。完成新版分割表的 USB 升級後，可用相同密碼及 YAML，執行 `esphome run firmware/rlcd-clock/clock.yaml --device <桌鐘區網 IP>` 進行 OTA。[RLCD 使用手冊](使用手冊.md#配網與-usb-配對)
+首次配網時，在桌鐘選「裝置設定 → 連線 → 手機設定 (BLE)」。用 [WebClock App](../../mobile/README.md#用手機配對桌鐘) 掃碼，可一次完成 Wi-Fi 和伺服器配對。也可在「連線 → Wi-Fi → 用手機設定 Wi-Fi」使用熱點，或透過 USB 配網。完成新版分割表的 USB 升級後，可用相同密碼及 YAML，執行 `esphome run firmware/rlcd-clock/clock.yaml --device <桌鐘區網 IP>` 進行 OTA。[RLCD 使用手冊](使用手冊.md#配網與-usb-配對)
 
 ## 語音喚醒與測試
 
