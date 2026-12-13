@@ -140,15 +140,17 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         if can_stop:
             matched, command = voice_actions.stop_phrase(text, sources)
             if matched:
-                return {'kind': 'stop', 'command': command}
-        if sources or not actions or time.monotonic() - started >= 8:
-            return None
+                return {'kind': 'stop', 'command': command}, 'fixed'
+        if sources or not actions:
+            return None, None
         decision = voice_actions.basic_decision(text, actions)
         if decision is not None:
-            return decision
+            return decision, 'fixed'
+        if time.monotonic() - started >= 8:
+            return {'kind': 'expired'}, None
         model_actions = voice_actions.model_catalogue(text, actions, other_names(g.device_identity) if other_names else ())
         if not model_actions:
-            return {'kind': 'unsupported'}
+            return {'kind': 'unsupported'}, None
         verify_current()
         with upload_window():
             try:
@@ -157,7 +159,9 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 app.logger.warning('Voice command parsing failed (%s)', type(exc).__name__)
                 decision = {'kind': 'model_unavailable'}
         verify_current()
-        return decision
+        if decision is None:
+            return {'kind': 'clarify'}, None
+        return decision, 'ollama' if llm and llm.provider == 'ollama' else 'llm'
 
     def recent_recordings():
         scope = recording_scope()
@@ -395,11 +399,12 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             text = text[:2000]
             clip_id = uuid4().hex
             outcome = {}
+            parser = None
             if manifest is not None and too_long:
                 outcome = {'intent': 'unsupported'}
             elif manifest is not None and text and not failure:
-                decision = resolve_action(text, actions, sources, can_stop, started, spoken_at,
-                                          verify_current, models.get('llm'))
+                decision, parser = resolve_action(text, actions, sources, can_stop, started, spoken_at,
+                                                  verify_current, models.get('llm'))
                 if decision is not None:
                     kind = decision['kind']
                     if kind == 'stop':
@@ -421,6 +426,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             if command:
                 command.update(id=clip_id, voice_id=turn_id, version=1)
                 metadata['command'] = {'action': command['action'], 'status': 'pending'}
+            if parser:
+                metadata['parser'] = parser
             if result_item:
                 metadata['item'] = result_item
             if intent:
@@ -523,7 +530,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             return '', 202
         receipt.generating = True
         try:
-            if not receipt.time_text:
+            if not receipt.time_text and metadata.get('parser') == 'llm':
                 with upload_window():
                     try:
                         phrase = voice_actions.model_feedback(facts, receipt.language, fallback, backend=models.get('llm'))

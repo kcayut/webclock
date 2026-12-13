@@ -31,12 +31,9 @@ EXAMPLES = {
         'tts': {'provider': 'deepseek', 'api_key_env': 'DEEPSEEK_API_KEY', 'voices': {'zh': 'stella'}},
     },
     'local': {
-        'llm': {'provider': 'openai-compatible', 'base_url': 'http://127.0.0.1:11434/v1',
-                'model': 'your-installed-llm'},
+        'llm': {'provider': 'ollama', 'base_url': 'http://127.0.0.1:11434', 'model': 'qwen2.5:1.5b-instruct'},
         'stt': {'provider': 'wyoming', 'url': 'tcp://127.0.0.1:10300'},
-        'tts': {'provider': 'openai-compatible', 'base_url': 'http://127.0.0.1:8880/v1',
-                'model': 'your-installed-tts', 'voices': {'zh': 'your-chinese-voice',
-                                                         'en': 'your-english-voice', 'ja': 'your-japanese-voice'}},
+        'tts': {'provider': 'off'},
     },
 }
 
@@ -89,7 +86,12 @@ def validate_backend(role, config):
         return value
 
     allowed = {'provider', 'api_key_env'}
-    if provider == 'openai-compatible':
+    if provider == 'ollama' and role == 'llm':
+        allowed = {'provider', 'base_url'}
+        base, path, key_env = field('base_url'), 'api/chat', ''
+        if urlsplit(base).path not in ('', '/'):
+            raise ValueError('Expected the root Ollama URL')
+    elif provider == 'openai-compatible':
         allowed.add('base_url')
         base, path = field('base_url'), PATHS[role]
         key_env = field('api_key_env') if 'api_key_env' in config else ''
@@ -102,10 +104,10 @@ def validate_backend(role, config):
         raise ValueError('Invalid voice API key environment variable')
     validate_url(base, authenticated=bool(key_env))
     endpoint = urlsplit(base)
-    if endpoint.scheme == 'http' and endpoint.hostname != 'localhost':
+    if (endpoint.scheme == 'http' or provider == 'ollama') and endpoint.hostname != 'localhost':
         address = ipaddress.ip_address(endpoint.hostname)
         if not any(address in network for network in LOCAL_NETWORKS):
-            raise ValueError('HTTP voice backends must use a private network')
+            raise ValueError('Expected a local voice backend')
     model = ''
     if provider != 'deepseek' or role == 'llm':
         allowed.add('model')
