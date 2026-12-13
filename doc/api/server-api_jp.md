@@ -54,7 +54,9 @@ managed は管理 session、両モードの書き込みは CSRF が必要です�
 
 display・alarms は `schema_version: 3`、`identity`、config・schedule・holiday revision、ミリ秒 `server_timestamp`、最大 300 秒の `lease` を返します。identity は owner・device・group ID、認証世代、割り当て revision、`identity_revision` を含みます。304 を含む応答の直前に現在の認証と内容範囲を再確認し、I/O 中の範囲変更は古い内容ではなく 409 `display_scope_changed` を返します。ETag 応答は `private, no-cache` と `Vary: Cookie, Authorization` を使い、304 は `X-WebClock-Server-Timestamp`、`X-WebClock-Lease-Expires-At`、`X-WebClock-Identity-Revision` で期限を更新します。参加・identity 応答は `no-store` です。
 
-非公開キャッシュは端末認証の範囲で分離します。401・403、認証の変更、期限切れで非公開予定・ブラウザーアラームを消去し、通信エラー時はその実行中の期限内データだけを維持できます。アラームはグループの表示タイムゾーンと独立して `Asia/Taipei` で計算します。連動参照元が欠ける場合は該当アラームを除外し、毎日発音へ戻しません。ESP の 7 日間オフライン発生一覧や、旧 iPad・ロック画面音声・実機検収を意味する機能ではありません。
+端末にコピーを保持できる場合は、表示とアラームの取得時に `X-WebClock-Retention: 1` を指定します。`403 sync_paused` または `403 sync_revoked` を受けたら非公開データの読み書きを止め、同じ端末の認証情報で `GET /api/v2/device/retention` を確認します。端末と所有者が一致し、`paused` の場合に限り、`keep` で許可された取得済みの項目を表示期限まで保持できます。`public_memos` が真なら現在の公開メモを別途取得できます。保存または削除を確認してから、同じパスに `state`、`revision`、空でない `counts` を POST します。削除した項目は 0 件と明記し、409 の場合は最新の設定を確認します。
+
+非公開キャッシュは端末別に管理します。その他の認証エラー、認証の変更、期限切れで非公開予定・ブラウザーアラームを消去し、通信エラー時はその実行中の期限内データだけを維持できます。アラームはグループの表示タイムゾーンと独立して `Asia/Taipei` で計算します。連動参照元が欠ける場合は該当アラームを除外し、毎日発音へ戻しません。ESP の 7 日間オフライン発生一覧や、旧 iPad・ロック画面音声・実機検収を意味する機能ではありません。
 
 [繁體中文](server-api.md) · [English](server-api_en.md) · **日本語** · [README](../../README_jp.md)
 

@@ -22,7 +22,7 @@ def main(argv=None):
     setup = actions.add_parser('setup', help='Explicitly enable managed mode on a stopped installation.')
     setup.add_argument('--username', required=True)
     setup.add_argument('--enable-managed', '--enable-managed-test', dest='enable_managed', action='store_true',
-                       help='Enable administrator login and require each display to join with its own code. '
+                       help='Enable administrator login and keep enrolled displays. Use setup-code to review connections on the web. '
                             '--enable-managed-test remains a compatible alias.')
     recovery = actions.add_parser('reset-password', help='Recover an existing administrator; revoke all login sessions.')
     recovery.add_argument('--username', help='Existing administrator username; defaults to the original administrator.')
@@ -45,7 +45,7 @@ def main(argv=None):
                   '. Enter it at /setup over HTTPS (or explicitly enabled trusted-LAN HTTP).')
             return 0
         if args.action == 'setup' and not args.enable_managed:
-            parser.error('setup requires --enable-managed; existing displays must join with a code after restart')
+            parser.error('setup requires --enable-managed. Only displays without their own credentials need a new code.')
         # Never put a password on the command line, environment, or stdout.
         password = getpass.getpass('New administrator password (at least 12 characters): ')
         if password != getpass.getpass('Confirm password: '):

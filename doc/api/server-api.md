@@ -52,6 +52,17 @@ Home Assistant 的安裝與卡片操作見 [Home Assistant 指南](../home-assis
 
 瀏覽器先完成 prepare → identity Cookie 確認，再送 join。待加入秘密成功後成為同一裝置憑證，避免遺失成功回應時重複扣額；code 不寫入 URL 或瀏覽器儲存。`webclock_device` 是 host-only、HttpOnly、SameSite=Lax、路徑 `/api/v2/device` 的 Cookie，managed 預設要求 HTTPS；主機明確啟用內網 HTTP 時也可使用。HTTPS Cookie 使用 Secure，HTTP Cookie 不設 Secure，其餘授權限制相同。上述瀏覽器 prepare／join／leave 不接受 Bearer；其他裝置端點接受獨立裝置 Bearer，不能使用管理 session 或舊共用 `DEVICE_API_TOKEN`。Cookie 寫入須同來源與 CSRF；有效裝置 Bearer 通過認證後可免 Cookie CSRF，但仍檢查 Origin，不開放跨來源讀取。
 
+<a id="retention"></a>
+### 切換模式時保留已取得的副本
+
+網頁時鐘和原生顯示裝置使用原有裝置憑證，手機使用[手機憑證](mobile-api.md#連線暫停與恢復)。舊版用戶端仍可依原契約讀取有效的私人內容。一般斷線照原有租約處理，不能自行轉為保留狀態。
+
+1. 支援保留的顯示端在 `display` 與 `browser-alarms` 請求加上 `X-WebClock-Retention: 1`，取得 `retention_revision`。只保留行事曆（`kind=calendar`）及私人備忘（`kind=reminder` 且 `audience=paired`），依 `visible_until` 到期移除，`null` 表示沒有指定終止時間。公開備忘不寫入私人副本。
+2. `GET /api/v2/device/retention` 回傳 `state`、`revision`、`owner_id`、`device_id`、`keep`、`public_memos`、`server_timestamp`。登入 Cookie 或其他裝置的權限不能代用。裝置身分、伺服器、憑證和使用者須符合本機副本。手機以 `client_id` 代替 `device_id`。
+3. `active` 允許正常授權範圍內的操作。收到 `403 sync_paused` 或 `403 sync_revoked`，即停止私人讀寫並查詢決定。只有 `paused` 可依 `keep` 篩選已下載內容。若 `public_memos` 為真，顯示端可另外讀取 `GET /api/time?memos=1`。`revoked` 要清除這組授權的副本和待送操作。
+4. `POST /api/v2/device/retention` 提交 `state`、最新的 `revision` 和非空的 `counts`。只回報已套用的類別與筆數，包含 `display`（0 或 1）、`memos`、`calendar`、`alarms`、`ringtones`。不支援的欄位可省略。之前回報有資料而本次要求清除的類別須明確回報 0。儲存或移除失敗時保留待確認狀態，稍後重試。
+5. 成功回傳 `{"status":"acknowledged"}`。決定已變更回 `409 retention_changed`，須重新取得決定。確認撤銷後舊憑證不再能查詢，需重新配對。副本筆數由用戶端回報，伺服器無法驗證裝置儲存媒體或第三方備份。
+
 ### 非瀏覽器加入（Home Assistant）
 
 | 路徑 | 方法與用途 |
@@ -68,7 +79,7 @@ Home Assistant 的安裝與卡片操作見 [Home Assistant 指南](../home-assis
 
 display／browser-alarms 回 `schema_version: 3`、`identity`、`config_revision`、`schedule_revision`、`holiday_revision`、Unix 毫秒 `server_timestamp` 與最長 300 秒的 `lease`。身份含 owner／device／group、憑證世代、指派 revision 與 `identity_revision`。每次回應（含 304）前重新確認目前授權與內容範圍；I/O 期間範圍變更回 409 `display_scope_changed`，不送出舊內容。ETag 回應使用 `private, no-cache`、`Vary: Cookie, Authorization`，304 以 `X-WebClock-Server-Timestamp`、`X-WebClock-Lease-Expires-At`、`X-WebClock-Identity-Revision` 續期；加入／身份回應為 `no-store`。
 
-私人快取依裝置身份隔離；401／403、身份改變或租期到期會清除私人事件與網頁鬧鐘。短暫網路錯誤只能沿用尚未過期的本次資料。鬧鐘依 `Asia/Taipei` 計算，顯示時區另依群組設定；聯動來源缺失會排除相應鬧鐘，不退回每天響鈴。此流程未提供 ESP 的七天離線觸發清單，也不代表舊 iPad、鎖屏音訊或硬體已驗收。
+一般私人快取依裝置身分隔離。收到 `403 sync_paused` 時，立即停止舊授權並依[保留決定](#retention)處理。其他 401／403、身分變更或租期到期會清除私人事件與網頁鬧鐘。單純的網路錯誤只能沿用尚未過期的本次資料。鬧鐘依 `Asia/Taipei` 計算，顯示時區另依群組設定；聯動來源缺失會排除相應鬧鐘，不退回每天響鈴。此流程未提供 ESP 的七天離線觸發清單，也不代表舊 iPad、鎖屏音訊或硬體已驗收。
 
 **繁體中文** · [English](server-api_en.md) · [日本語](server-api_jp.md) · [回到 README](../../README.md)
 

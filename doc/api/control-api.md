@@ -13,7 +13,7 @@ Home Assistant、ESP 或 AI agent 可用同一套 HTTP API 建立、修改、刪
 | 傳輸 | 信任的區網可使用 HTTP；公開網路使用 HTTPS | 預設 HTTPS；主機可明確允許可信任內網 HTTP（見[連線設定](../operations/accounts-and-https.md#https)） |
 | 授權範圍 | 安裝實例的 owner、指定 scope 與資源 | 目前 owner、managed 模式、指定 scope 與資源 |
 
-即使 self 管理頁在可信任區網不需登入，程式寫入 API 仍必須帶憑證。顯示裝置 token、六碼加入碼、`DEVICE_API_TOKEN`、管理頁 Cookie 都不能取代程式憑證。切換模式會使原有憑證失效，即使切回也需重新核發。清單中的 `mode_changed: true` 表示該憑證因切換失效。HA App 的 self 儲存模式與 WebClock managed 登入是不同模式。
+即使 self 管理頁在可信任區網不需登入，程式寫入 API 仍必須帶憑證。顯示裝置 token、六碼加入碼、`DEVICE_API_TOKEN`、管理頁 Cookie 都不能取代程式憑證。憑證只在核發時的模式與帳號有效。切換後保留摘要、授權範圍與到期日。清單可用 `sync_state` 分辨 `paused` 與 `revoked`，這兩種狀態也會回傳舊版欄位 `mode_changed: true`。暫停期間讀寫回 `403 sync_paused`，恢復條件後可沿用未到期的金鑰。手動暫停須先在「模式與帳號」恢復。收到 `sync_revoked` 時停止重試並清理程式管理的副本。已撤銷、過期或因歷史還原失效的憑證需要重新核發。HA App 的 self 儲存模式與 WebClock managed 登入是不同模式。
 
 在管理頁「程式存取」(`/integrations`) 建立及撤銷憑證；進階管理也可呼叫 `POST /api/v1/control-clients` 核發；`GET /api/v1/control-clients` 列出；`DELETE /api/v1/control-clients/<id>` 撤銷。這些管理操作使用管理身分、CSRF 與入口限制。核發內容範例：
 

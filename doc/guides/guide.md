@@ -6,9 +6,9 @@
 
 ## 管理員登入與裝置授權
 
-既有自架安裝保持原模式。**還沒有管理員**時，依[首次啟用步驟](../installation.md#enable-managed)停止寫入並備份，再由主機建立管理員；也可用[一次性設定碼](../installation.md#web-setup)，經 HTTPS 在 `/setup` 完成。首次啟用 managed 後，舊名稱、能力、ACK 與內容保留，但舊自報 ID／共用 token 不會升格為裝置授權；顯示端須以六碼重新加入。
+既有自架安裝保持原模式。**還沒有管理員**時，依[首次啟用步驟](../installation.md#enable-managed)停止寫入並備份，再由主機建立管理員；也可用[一次性設定碼](../installation.md#web-setup)，經 HTTPS 在 `/setup` 完成。首次啟用 managed 後，舊名稱、能力、ACK 與內容保留，已有獨立裝置憑證的時鐘可沿用原配對。只有自報 ID 或共用 token 的舊裝置須以新六碼加入。
 
-**已有管理員**時，從「模式與帳號」(`/mode`) 切換 self／managed，不要重新執行首次設定。切 self 須選定主要使用者、重新驗證 admin 密碼、預覽並確認共用管理；其他帳號休眠。例如選 B 後，self 期間只管理 B 的內容；切回 managed 後，B 的修改保留，A 仍使用原帳密與原資料。詳細步驟見[雙向切換](../installation.md#mode-switch)，忘記管理員密碼則走[主機密碼復原](../installation.md#account-recovery)。登入最多 8 小時，登出不撤銷獨立裝置憑證。
+**已有管理員**時，從「模式與帳號」(`/mode`) 切換 self／managed，不要重新執行首次設定。切 self 須選定主要使用者、重新驗證 admin 密碼、預覽並確認共用管理；其他帳號休眠。例如選 B 後，self 期間只管理 B 的內容；切回 managed 後，B 的修改保留，A 仍使用原帳密與原資料。切換前可依使用者與裝置篩選，逐項選擇正常同步、保留並暫停或撤銷。離線裝置會在重新連線後收到決定。只想換人登入時，請用「我的帳號 → 切換帳號」。詳細步驟見[雙向切換](../operations/accounts-and-https.md#mode-switch)，忘記管理員密碼則走[主機密碼復原](../installation.md#account-recovery)。登入最多 8 小時，登出不撤銷獨立裝置憑證。
 
 帳密模式下，未加入裝置可顯示時間、日期和公開備忘。私人事件與鬧鐘需要裝置授權，管理登入不能替代裝置認證。六碼也不能登入管理員。儲存與授權邊界見 [B0–B1 契約](../development/b0-b1-contract.md)，現行端點見[裝置 API](../api/server-api.md)。
 
@@ -53,7 +53,7 @@ WebClock 最初為初代 iPad mini 設計，時鐘頁以舊平板能穩定顯示
 - `/`：時鐘頁。
 - `/admin`：顯示設定、行事曆、文字提醒、備份與還原。
 - `/schedules`：網頁鬧鐘與裝置同步狀態。
-- `/mode`：模式切換；managed 的 admin 也可建立、停用或封存成員帳號。
+- `/mode`：切換模式、盤點授權及確認清除進度。managed 的 admin 也可管理成員與角色。
 - `/setup`：使用主機一次性設定碼建立第一位管理員；已有帳號不能重複設定。
 
 Docker 預設使用主機的 `80` 連接埠；Linux 安裝腳本與手動執行預設為 `5000`。完整的快速安裝命令在 [安裝指南](../installation.md)。`.env` 的基本設定如下：
