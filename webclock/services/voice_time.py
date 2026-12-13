@@ -334,6 +334,7 @@ _WHEN = (rf'(?P<day>今天|今日|明天|明日|後天|后天|每天|每日|每(
          rf'{_ASIAN_PERIOD}(?:{_CLOCK}|{_SPOKEN_CLOCK})')
 _ALARM_PHRASES = tuple(re.compile(pattern) for pattern in (
     rf'{_PREFACE}(?:設定|设定|設置|设置|設|设|訂|订)(?:一[個个])?{_WHEN}的?[鬧闹][鐘钟]',
+    rf'{_PREFACE}在?{_WHEN}(?:[設设][定置]?|訂)(?:一[個个])?[鬧闹][鐘钟]',
     rf'{_PREFACE}{_WHEN}(?:叫我(?:起床)?|叫醒我|喊我起床)',
     rf'{_ASIAN_DAY}(?:の)?{_ASIAN_PERIOD}(?:{_CLOCK}|{_SPOKEN_CLOCK})(?:に|の)'
     r'(?:アラーム|目覚まし)を(?:セット|設定)(?:して(?:ください)?)?',
@@ -361,35 +362,93 @@ def literal_alarm(transcript):
         match = phrase.fullmatch(text)
         if not match:
             continue
-        fields = match.groupdict()
-        day, after = fields['day'], fields.get('after')
-        if day and after:
-            return None
-        if fields.get('spoken_hour'):
-            hour = _number(fields['spoken_hour'])
-            minute = 30 if fields['half'] else _number(fields['spoken_minute'] or '0')
-            if hour > 23 or minute > 59:
-                raise VoiceTimeError('Invalid clock time')
-        else:
-            hour, minute = int(fields['hour']), int(fields['minute'])
-        result = {'hour': hour, 'minute': minute}
-        if fields.get('weekday'):
-            result['weekday'] = _ZH_WEEKDAY_DIGITS.index(fields['weekday'].replace('天', '日'))
-            if fields['week'] in ('下', '這', '这', '本'):
-                result['week'] = 'next' if fields['week'] == '下' else 'this'
-        elif (day or after) in _SPOKEN_DAYS:
-            result['day'] = _SPOKEN_DAYS[day or after]
-        elif day and not fields['period'] and 1 <= hour <= 12:
-            return None
-        period = (fields['period'] or '').replace('.', '')
-        if period == '中午' and result['hour'] != 12:
-            return None
-        if period:
-            result['period'] = 'pm' if period == '中午' else _SPOKEN_PERIODS[period]
-        params = {'time': result}
-        if day and day not in _SPOKEN_DAYS and (not fields.get('weekday') or fields['week'] == '每'):
-            # A split transcription like 每 週三 must never silently become a one-off alarm.
-            if not repeat_rule(params, transcript):
-                raise VoiceTimeError('Unclear repeat rule')
-        return params
+        return _alarm_parameters(match.groupdict(), transcript)
     return None
+
+
+def _alarm_parameters(fields, transcript):
+    day, after = fields['day'], fields.get('after')
+    if day and after:
+        return None
+    if fields.get('spoken_hour'):
+        hour = _number(fields['spoken_hour'])
+        minute = 30 if fields['half'] else _number(fields['spoken_minute'] or '0')
+        if hour > 23 or minute > 59:
+            raise VoiceTimeError('Invalid clock time')
+    else:
+        hour, minute = int(fields['hour']), int(fields['minute'])
+    result = {'hour': hour, 'minute': minute}
+    if fields.get('weekday'):
+        result['weekday'] = _ZH_WEEKDAY_DIGITS.index(fields['weekday'].replace('天', '日'))
+        if fields['week'] in ('下', '這', '这', '本'):
+            result['week'] = 'next' if fields['week'] == '下' else 'this'
+    elif (day or after) in _SPOKEN_DAYS:
+        result['day'] = _SPOKEN_DAYS[day or after]
+    elif day and not fields['period'] and 1 <= hour <= 12:
+        return None
+    period = (fields['period'] or '').replace('.', '')
+    if (period == '中午' and hour != 12) or (period in ('晚上', '晚間', '晚间', '早上') and hour == 12):
+        raise VoiceTimeError('Specify an unambiguous time near noon or midnight')
+    if period:
+        result['period'] = 'pm' if period == '中午' else _SPOKEN_PERIODS[period]
+    params = {'time': result}
+    if day and day not in _SPOKEN_DAYS and (not fields.get('weekday') or fields['week'] == '每'):
+        # A split transcription like 每 週三 must never silently become a one-off alarm.
+        if not repeat_rule(params, transcript):
+            raise VoiceTimeError('Unclear repeat rule')
+    return params
+
+
+_CLOCK_SLOT = re.compile(rf'(?<![0-9零〇一二三四五六七八九十:]){_WHEN}(?![0-9零〇一二三四五六七八九十:])')
+_DAY_SLOT = re.compile('|'.join(sorted(_SPOKEN_DAYS, key=len, reverse=True)))
+_EN_NUMBERS = 'zero one two three four five six seven eight nine ten eleven twelve'.split()
+
+
+def _spoken_text(text):
+    text = ' '.join(without_quoted_text(text).casefold().split())
+    text = _compact(text).replace('明早', '明天早上').replace('明晚', '明天晚上').replace('今晚', '今天晚上')
+    return re.sub(r'\b(?:' + '|'.join(_EN_NUMBERS) + r')\b', lambda m: str(_EN_NUMBERS.index(m[0])), text)
+
+
+def spoken_duration(transcript):
+    """Verify a single duration in a non-literal request."""
+    text = _spoken_text(transcript)
+    text = re.sub(r'([0-9]+) and a half minutes?\b', r'\1 minutes 30 seconds', text)
+    text = re.sub(r'(\d+) minutes?(?: and)?\b', r'\1分', text)
+    text = _compact(re.sub(r'(\d+) seconds?\b', r'\1秒', text))
+    matches = list(re.finditer(_DURATION, text))
+    if not matches and not re.search(r'\d|半|分鐘|分钟|秒|小[時时]|\b(?:seconds?|minutes?|hours?)\b', text):
+        return None
+    if len(matches) != 1 or re.search(r'[百千萬万.,點点0-9一二三四五六七八九十]$', text[:matches[0].start()]):
+        raise VoiceTimeError('Specify a single duration')
+    return literal_timer('倒數' + matches[0][0])
+
+
+def check_item_time(transcript, arguments):
+    """Only let a model fill date, time and duration fields backed by the request."""
+    text = _spoken_text(transcript)
+    start = arguments.get('time', {})
+    minutes = arguments.get('duration_minutes', start.get('offset_minutes'))
+    if minutes is not None and minutes * 60 != spoken_duration(transcript):
+        raise VoiceTimeError('Duration differs from speech')
+    if bool(arguments.get('all_day')) != bool(re.search(r'全天|整天|終日|\ball[ -]day\b', text)):
+        raise VoiceTimeError('Check the event type')
+    days = [_SPOKEN_DAYS[day] for day in _DAY_SLOT.findall(text)]
+    specs = [start] + ([arguments['end']] if 'end' in arguments else [])
+    if days != [spec['day'] for spec in specs if 'day' in spec]:
+        raise VoiceTimeError('Date differs from speech')
+    if re.findall(r'\d{4}-\d{2}-\d{2}', text) != [spec['date'] for spec in specs if 'date' in spec]:
+        raise VoiceTimeError('Date differs from speech')
+    # Normalize English spoken hours to the same slots as 07:00.
+    text = re.sub(r'\b(?:at|for) (\d{1,2})(?=\s*(?:[ap]\.?m\.?\b|tomorrow\b|today\b|$))', r'\1:00', text)
+    text = re.sub(r'(\d{1,2}:\d\d)\s*([ap])\.?m\.?\b', lambda m: ('上午' if m[2] == 'a' else '下午') + m[1], text)
+    matches = list(_CLOCK_SLOT.finditer(text))
+    if len(matches) != sum('hour' in spec for spec in specs):
+        raise VoiceTimeError('Specify all requested clock times')
+    for match, spec in zip(matches, specs):
+        params = _alarm_parameters(match.groupdict(), transcript)
+        if not params or any(params['time'].get(key) != spec.get(key)
+                             for key in ('hour', 'minute', 'period', 'weekday', 'week')):
+            raise VoiceTimeError('Time differs from speech')
+    if not matches and any(key in start for key in ('weekday', 'week')):
+        raise VoiceTimeError('Specify a clock time for the weekday')

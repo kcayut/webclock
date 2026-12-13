@@ -137,10 +137,15 @@ def normalized_phrase(text):
 
 
 _UNSAFE_REQUEST = re.compile(
-    r"不要|不用|不必|不准|不想|別|别|取消|刪除|删除|移除|關掉|关掉|關閉|关闭|忽略|然[後后]|[並并]且|接著|同時|同时|"
-    r"桌[鐘钟]|[裝装]置|[時时][鐘钟]|[這这那另]一?[台臺]|所有|全[部體体]|[廚厨]房|臥室|卧室|客[廳厅]|書房|书房|"
-    r"\b(?:never|not|don't|cancel|delete|remove|ignore|then|devices?|clocks?|all (?:rooms?|displays?))\b|"
+    r"不|別|别|[沒没]有|取消|修改|更改|改[成到為为]|延[後后到]|刪除|删除|移除|關掉|关掉|關閉|关闭|忽略|然[後后]|[並并]且|接著|同時|同时|"
+    r"桌[鐘钟]|[裝装]置|[時时][鐘钟]|[這这那另]一?[台臺]|所有|全[部體体]|"
+    r"\b(?:never|not|don['’]t|cancel|delete|remove|ignore|then|move|change|reschedule|devices?|clocks?|all (?:rooms?|displays?))\b|"
     r"しない|やめて|消して|削除|キャンセル|無視|そして|時計|端末|デバイス"
+)
+_ROOM = re.compile(r'[廚厨]房|臥室|卧室|客[廳厅]|[書书]房|\b(?:kitchen|bedroom|living room|study)\b|台所|寝室|リビング')
+_CREATE = re.compile(
+    r'[設设訂订]|新增|[建創创]立|添加|安排|叫我|叫醒我|提醒我|記下|记下|'
+    r'\b(?:set|create|schedule|add|remind me|wake me)\b|セット|追加|登録|起こして'
 )
 _MODEL_TOOLS = {
     'alarm': r'[鬧闹][鐘钟]|叫醒|叫我|アラーム|目覚まし|\b(?:alarm|wake)\b',
@@ -164,7 +169,8 @@ _MODEL_OPERATIONS = {
 def model_catalogue(text, actions, other_names):
     """Limit free-form parsing to one requested, advertised feature on the speaking clock."""
     phrase = normalized_phrase(voice_time.without_quoted_text(text))
-    if any((name := normalized_phrase(label)) and name in phrase for label in other_names):
+    destination = re.split(r'提醒我|\bremind me to\b', phrase, maxsplit=1)[0]
+    if _ROOM.search(destination) or any((name := normalized_phrase(label)) and name in destination for label in other_names):
         return {}
     if _UNSAFE_REQUEST.search(phrase) or re.search(r'[?？]|嗎$|吗$|ですか$', text.strip(' 。.!！')):
         return {}
@@ -172,6 +178,10 @@ def model_catalogue(text, actions, other_names):
         return {}
     families = [name for name, pattern in _MODEL_TOOLS.items() if re.search(pattern, phrase)]
     if len(families) != 1:
+        return {}
+    if families[0] + '.create' in ITEM_ACTIONS and (
+            not _CREATE.search(phrase) or re.search(r'查[詢询]|有[幾几]|有[沒没]有|[幾几][個个]|是否|'
+                                                    r'\b(?:what|when|which|is there|do i have)\b', phrase)):
         return {}
     if families[0] == 'alarm' and not re.search(
             r'[0-9一二三四五六七八九十兩两]+(?:[:點点時时分]|\s*(?:am|pm|minutes?))|'
@@ -188,7 +198,7 @@ def model_catalogue(text, actions, other_names):
 
 
 def stop_phrase(text, sources):
-    source = STOP_COMMANDS.get(normalized_phrase(text))
+    source = None if re.search(r'[?？]', text) else STOP_COMMANDS.get(normalized_phrase(text))
     if source is None:
         return False, None
     active = sources - {'alarm'} if source == 'prompt' else sources
@@ -198,6 +208,7 @@ def stop_phrase(text, sources):
 
 
 def basic_decision(text, actions):
+    text = re.sub(r'^\s*(?:在|用)[這这][台臺](?:桌[鐘钟]|[時时][鐘钟]|[裝装]置)\s*', '', text)
     phrase = normalized_phrase(text)
     action, arguments = FIXED_COMMANDS.get(phrase, (None, None))
     if re.search(r'[?？]', text) and action != 'clock.speak_time':
@@ -253,6 +264,25 @@ def parse_model_decision(value, actions):
     return value
 
 
+def matches_request(text, decision):
+    """A schema-valid model answer can still change what the user said."""
+    if not decision or decision['kind'] != 'call':
+        return True
+    action, args = decision['action'], decision['arguments']
+    try:
+        if action == 'timer.start':
+            return voice_time.spoken_duration(text) == args.get('duration_seconds')
+        if action in ITEM_ACTIONS:
+            if 'title' in args and normalized_phrase(args['title']) not in normalized_phrase(text):
+                return False
+            voice_time.check_item_time(text, args)
+        if action == 'display.show_page':
+            return any(page in normalized_phrase(text) for page in PAGES[args['page']])
+    except voice_time.VoiceTimeError:
+        return False
+    return True
+
+
 def _unique_fields(pairs):
     value = dict(pairs)
     if len(value) != len(pairs):
@@ -267,8 +297,12 @@ def _local_decision(text, actions, backend):
     # All parameters (including durations) must come from the literal parser.
     phrase = normalized_phrase(text)
     choices = [name for name, schema in actions.items() if not schema['parameters']]
-    if 'timer.start' in actions and not re.search(r'\d|分|秒|半|小[時时]|時間|\b(?:seconds?|minutes?|hours?)\b', phrase):
-        choices.append('timer.start')
+    if 'timer.start' in actions:
+        try:
+            if voice_time.spoken_duration(phrase) is None:
+                choices.append('timer.start')
+        except voice_time.VoiceTimeError:
+            return {'kind': 'clarify'}
     if not choices or len(phrase) > 160:
         return {'kind': 'clarify'}
     options = choices + ['clarify', 'unsupported']

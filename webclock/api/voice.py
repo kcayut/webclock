@@ -161,6 +161,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         verify_current()
         if decision is None:
             return {'kind': 'clarify'}, None
+        if not voice_actions.matches_request(text, decision):
+            decision = {'kind': 'clarify'}
         return decision, 'ollama' if llm and llm.provider == 'ollama' else 'llm'
 
     def recent_recordings():
