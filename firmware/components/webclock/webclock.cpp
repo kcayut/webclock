@@ -668,29 +668,21 @@ void WebClock::start_server_unpair(bool local_only) {
 }
 
 PhonePairState WebClock::unpair_server_(bool remote, bool local_only) {
-  nvs_handle_t store;
-  if (nvs_open("desk_usb", NVS_READWRITE, &store) != ESP_OK) return PhonePairState::Storage;
   const auto notify = [&]() {
     return request(server_url_ + "/api/v2/device/token/unpair", display_token_, server_ca_, "{}",
                    "", HTTP_METHOD_POST, false, true);
   };
   if (!local_only && !remote) {
     const auto response = notify();
-    if (response.status != 200 || parse(response)["status"] != "unpaired") {
-      nvs_close(store);
+    if (response.status != 200 || parse(response)["status"] != "unpaired")
       return response.status == 404 ? PhonePairState::Server : PhonePairState::Network;
-    }
   }
-  auto error = nvs_erase_key(store, "phone_attempt");
-  // Legacy control credentials may be shared. Forget the local copy, never revoke other clients.
-  if (error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND) error = nvs_set_str(store, "profile", "unpaired");
-  const bool saved = error == ESP_OK && nvs_commit(store) == ESP_OK;
-  nvs_close(store);
-  if (!saved) return PhonePairState::Storage;
-  if (!erase_retention()) ESP_LOGW(TAG, "Cannot erase retained desk data during unpair");
-  desk_access_ = DeskAccess::Checking;
+  desk_access_ = DeskAccess::Revoked;
   queue_ticker_(std::make_unique<DeskTicker>(), millis(), 0, millis());
-  publish_(nullptr, false);
+  if (!publish_(nullptr, false, {}, {}, true, true) || !erase_retention() || !forget_display_credential_()) {
+    desk_access_ = DeskAccess::Checking;
+    return PhonePairState::Storage;
+  }
   if (remote) notify();
   if (local_only) return PhonePairState::UnpairedLocally;
   return remote ? PhonePairState::UnpairedByServer : PhonePairState::Unpaired;
@@ -991,6 +983,8 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, DeskConsumedSkip &s
   const bool was_standalone = state.binding == 0;
   if (!desk_loaded_) restore_desk_(state, legacy_value);
   if (control_paused_) daily_waiting_ = true;
+  // A detached daily slot has no server row to poll. The next explicit edit starts a new generation.
+  else if (daily_sync_allowed() && desk_journal_.alarm.detached()) daily_waiting_ = false;
   if (daily_sync_allowed() && desk_storage_ready_ && daily_sync_ && binding_ && desk_journal_.alarm.binding != binding_) {
     DeskJournal next = desk_journal_;
     const bool unbound = next.alarm.binding == 0;
@@ -1154,19 +1148,18 @@ bool WebClock::clear_bound_daily_() {
   return true;
 }
 
-bool WebClock::forget_mode_credential_() {
+bool WebClock::forget_display_credential_() {
   nvs_handle_t store;
   if (nvs_open("desk_usb", NVS_READWRITE, &store) != ESP_OK) return false;
   auto error = nvs_erase_key(store, "phone_attempt");
   bool saved = error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND;
-  if (saved && usb_desk_only_ && !control_token_.empty()) {
+  if (saved && usb_desk_only_ && !display_token_.empty() && !control_token_.empty()) {
     // A display revocation cannot retire the independent USB grant or adopt the display's CA.
     saved = store_pairing(store, "profile", remaining_control_profile(control_server_(), control_token_));
   } else if (saved) {
     saved = nvs_set_str(store, "profile", "unpaired") == ESP_OK && nvs_commit(store) == ESP_OK;
   }
   nvs_close(store);
-  if (saved) phone_pair_state_ = PhonePairState::UnpairedByServer;
   return saved;
 }
 
@@ -1210,7 +1203,8 @@ void WebClock::refresh_retention_(bool &reported, bool &named, std::string &pend
   if (reply == RetentionReply::Retry) return;
   if (reply == RetentionReply::Reject) {
     if (state == DeskAccess::Revoked) {
-      if (response.status == 401 && retained_applied_) forget_mode_credential_();
+      if (response.status == 401 && retained_applied_ && forget_display_credential_())
+        phone_pair_state_ = PhonePairState::UnpairedByServer;
       return;
     }
     desk_access_ = DeskAccess::Checking;
@@ -1373,8 +1367,10 @@ void WebClock::report_retention_() {
     if (result != RetentionAck::Complete) return;
     acknowledged_retention_ = std::move(body);
   }
-  if (policy.state == DeskAccess::Revoked && !forget_mode_credential_())
-    ESP_LOGW(TAG, "Cannot forget revoked desk credential");
+  if (policy.state == DeskAccess::Revoked) {
+    if (forget_display_credential_()) phone_pair_state_ = PhonePairState::UnpairedByServer;
+    else ESP_LOGW(TAG, "Cannot forget revoked desk credential");
+  }
 }
 
 bool WebClock::sync_phone_alarms_(bool &reported) {

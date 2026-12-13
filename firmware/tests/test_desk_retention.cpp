@@ -145,6 +145,16 @@ int main() {
   const auto revoked_daily = without_received_daily(bound, {480, 0}, true);
   assert(revoked_daily.alarm.value == 480 && !revoked_daily.alarm.binding && !revoked_daily.count);
   assert(!revoked_daily.pending[0].value);
+  DeskJournal detached;
+  detached.alarm.binding = 99;
+  detached.alarm.generation = 3;
+  detached.alarm.base = -2;
+  assert(detached.alarm.detached());
+  detached = without_received_daily(detached, {1920, 12345}, false);
+  assert(detached.alarm.detached() && detached.alarm.value == 480 && !detached.alarm.skip);
+  assert(detached.save(1840, 0, true));
+  assert(!detached.alarm.detached() && detached.alarm.generation == 4);
+  assert(detached.count == 1 && detached.pending[0].generation == 4 && detached.pending[0].binding == 99);
   JsonDocument alarms;
   const auto stamp = paused.server_ms / 1000;
   alarms["issued_at"] = paused.server_ms;

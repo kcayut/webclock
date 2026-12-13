@@ -133,7 +133,7 @@ class WebClock : public Component {
   void report_retention_();
   void observe_voice_error_(int status, const JsonDocument &doc) const;
   bool check_access_error_(int status, const JsonDocument &doc);
-  bool forget_mode_credential_();
+  bool forget_display_credential_();
   std::atomic<DeskAccess> desk_access_{DeskAccess::Active};
   mutable std::atomic<bool> retention_notice_{false};
   std::atomic<bool> control_paused_{false};

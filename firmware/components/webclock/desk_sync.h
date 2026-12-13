@@ -26,9 +26,10 @@ struct LegacyDeskAlarm {
 
 struct DeskAlarm : LegacyDeskAlarm {
   int skip{0}, base_skip{0};  // Exact epoch minutes, zero means no skip.
-  bool matches(int next) const { return base != -2 && value == next; }
+  bool detached() const { return base == -2; }
+  bool matches(int next) const { return !detached() && value == next; }
   void save(int next, int next_skip = 0) {
-    if (base == -2) { ++generation; base = -1; }
+    if (detached()) { ++generation; base = -1; }
     skip = next_skip;
     value = next;
   }
@@ -198,7 +199,7 @@ template<class Call>
 bool sync_daily(DeskAck &ack, const std::string &device, std::string &item_id, int now_minute, Call call,
                 bool allow_write = true) {
   const auto &state = ack.sent;
-  if (state.base == -2 || state.value < 0 || state.value >= 2880 ||
+  if (state.detached() || state.value < 0 || state.value >= 2880 ||
       !ensure_mirror(device, state.generation, item_id, call)) return false;
   auto &result = ack.remote;
   JsonDocument body, doc;

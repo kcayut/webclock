@@ -105,7 +105,11 @@ inline DeskJournal without_received_daily(const DeskJournal &old, DailySetting l
     // Keep local edits and their sequence without re-creating a slot or uploading the standalone alarm.
     clean.alarm.binding = old.alarm.binding;
     clean.alarm.generation = old.alarm.generation;
-    if (old.alarm.base == -2) clean.alarm.base = -2;
+    if (old.alarm.detached()) {
+      clean.alarm.base = -2;
+      clean.alarm.value %= 1440;
+      clean.alarm.skip = 0;
+    }
     clean.sequence = old.sequence;
     clean.count = old.count;
     std::copy_n(old.pending.begin(), old.count, clean.pending.begin());
