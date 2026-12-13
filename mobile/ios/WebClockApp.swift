@@ -162,7 +162,7 @@ struct ClockView: UIViewRepresentable {
                 return try await ClockServer.connect(input)
             case "unlink":
                 cancelDeskPairing()
-                try ClockServer.unlink()
+                try await ClockServer.unlink(input)
                 return NSNull()
             case "api":
                 return try await ClockServer.request(input)

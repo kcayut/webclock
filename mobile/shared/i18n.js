@@ -1,5 +1,11 @@
 (() => {
     const messages = {
+        "請掃描可信任的 HTTPS 管理頁「新增裝置 → 連結手機 App」或安裝主機上的 pairing.html。": ["Scan the QR code in Add device → Link a phone on your trusted HTTPS server, or use pairing.html on the host.","信頼する HTTPS 管理画面の「端末を追加 → スマートフォンを連携」またはインストール先の pairing.html を読み取ってください。"],
+        "此裝置不提供逐筆鬧鐘回報": ["This device does not report individual alarm delivery","この端末はアラームごとの受信結果を報告しません"],
+        "伺服器已接受配對碼，請查看裝置的連線狀態。": ["The server accepted the code. Check the device’s connection status.","サーバーがコードを受け付けました。端末の接続状態を確認してください。"],
+        "僅清除此手機": ["Remove from this phone only","このスマートフォンからのみ削除"],
+        "重試": ["Retry","再試行"],
+        "未能確認伺服器已撤銷授權。僅清除此手機後，請在伺服器的程式存取頁撤銷舊憑證。": ["Could not confirm revocation. If you remove only the local link, revoke the old credential in Program access on the server.","認証の取り消しを確認できません。この端末からのみ削除する場合は、サーバーのプログラムアクセスで古い認証情報を取り消してください。"],
         '送出備忘': ['Send memo', 'メモを送信'],
         '備忘內容': ['Memo text', 'メモの内容'],
         '送出': ['Send', '送信'],

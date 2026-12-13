@@ -71,7 +71,18 @@ enum ClockServer {
         guard SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess else { throw ClockFailure(code: "storage") }
     }
 
-    static func unlink() throws {
+    static func unlink(_ input: [String: Any]) async throws {
+        if let link = try credential() {
+            guard let scope = input["scope"] as? [String: Any], scope["url"] as? String == link.url,
+                  scope["owner"] as? String == link.owner, scope["client"] as? String == link.client
+            else { throw ClockFailure(code: "scope") }
+            if input["localOnly"] as? Bool != true {
+                let result = try await send(method: "POST", url: link.url + mobile + "/auth/revoke",
+                                            token: link.token, body: [:], anchor: try link.ca.map(certificate))
+                guard result["status"] as? String == "revoked" else { throw ClockFailure(code: "invalid") }
+                guard try credential()?.client == link.client else { throw ClockFailure(code: "scope") }
+            }
+        }
         let result = SecItemDelete(key as CFDictionary)
         guard result == errSecSuccess || result == errSecItemNotFound else { throw ClockFailure(code: "storage") }
     }
@@ -101,8 +112,9 @@ enum ClockServer {
         let prefix = "WEBCLOCK-SERVER:"
         guard raw.utf8.count <= 1280, raw.hasPrefix(prefix),
               let profile = (try? JSONSerialization.jsonObject(with: Data(raw.dropFirst(prefix.count).utf8))) as? [String: String],
-              profile.count == 2, let url = profile["url"], url == (try? baseURL(url)),
-              let address = URLComponents(string: url), let host = address.host, localHost(host),
+              let url = profile["url"], url == (try? baseURL(url)) else { throw ClockFailure(code: "invalid") }
+        if profile.count == 1 { return profile }
+        guard profile.count == 2, let address = URLComponents(string: url), let host = address.host, localHost(host),
               address.path.isEmpty, (1...65535).contains(address.port ?? 443),
               let ca = profile["ca"] else { throw ClockFailure(code: "invalid") }
         _ = try certificate(ca)

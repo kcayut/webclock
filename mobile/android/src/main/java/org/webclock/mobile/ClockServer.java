@@ -117,7 +117,9 @@ final class ClockServer {
         if (raw == null || raw.length() > 1280 || !raw.startsWith(prefix)) throw new Failure("invalid");
         JSONObject profile = new JSONObject(raw.substring(prefix.length()));
         String url = profile.getString("url");
-        if (profile.length() != 2 || !baseURL(url).equals(url)) throw new Failure("invalid");
+        if (!baseURL(url).equals(url)) throw new Failure("invalid");
+        if (profile.length() == 1) return profile;
+        if (profile.length() != 2) throw new Failure("invalid");
         URI address = URI.create(url);
         if (!address.getRawPath().isEmpty() || address.getPort() == 0 || !localHost(address.getHost()))
             throw new Failure("invalid");
@@ -168,9 +170,9 @@ final class ClockServer {
         String qr = args.optString("localProfile");
         if (!qr.isEmpty()) {
             JSONObject local = localProfile(qr);
-            if (!base.equals(local.getString("url")) || (saved != null && !ca.equals(local.getString("ca"))))
+            if (!base.equals(local.getString("url")) || (saved != null && !ca.equals(local.optString("ca"))))
                 throw new Failure("scope");
-            ca = local.getString("ca");
+            ca = local.optString("ca");
         }
         String user = args.optString("username").trim();
         String pass = args.optString("password");
@@ -221,7 +223,16 @@ final class ClockServer {
             input.optJSONObject("body"), input.optString("match"), null, null, saved.optString("ca"));
     }
 
-    void unlink() throws Failure {
+    void unlink(JSONObject input) throws Exception {
+        JSONObject saved = credentials();
+        if (saved != null) {
+            if (!matchesScope(saved, input.optJSONObject("scope"))) throw new Failure("scope");
+            if (!input.optBoolean("localOnly")) {
+                JSONObject result = send("POST", saved.getString("url") + MOBILE + "/auth/revoke",
+                    saved.getString("token"), new JSONObject(), null, null, null, saved.optString("ca"));
+                if (!"revoked".equals(result.optString("status"))) throw new Failure("invalid");
+            }
+        }
         if (!context.getSharedPreferences(KEY, Context.MODE_PRIVATE).edit().remove("link").commit()) {
             throw new Failure("storage");
         }

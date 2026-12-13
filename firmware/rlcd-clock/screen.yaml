@@ -760,7 +760,7 @@
   }
   if (tools.screen == Tools::Pairing) {
     header(server_settings_title(), Menu::Settings);
-    const bool paired = service.voice_paired();
+    const bool paired = service.has_desk_time_source();
     it.print(386, header_y + 21, id(compact_title), ink, TextAlign::CENTER_RIGHT,
         paired ? language("Paired", "已配對", "設定済み") : language("Not paired", "尚未配對", "未ペアリング"));
     const int address_lines = paired

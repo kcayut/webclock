@@ -14,6 +14,7 @@ from flask import Flask, g, jsonify
 from scripts import install_check, local_tls, security_settings, update_clock
 from scripts.updater_service import Updater
 from webclock.api.groups import groups_api
+from webclock.api.management import desk_connection
 from webclock.api.security import register_security
 from webclock.csrf import register_csrf
 from webclock.services import security_activity
@@ -38,6 +39,59 @@ class SecuritySettingsTest(TestCase):
             'PORT=443\n  WEBCLOCK_TLS_CERT=tls/local/cert.pem\n'
             '  WEBCLOCK_TLS_KEY=tls/local/key.pem\nWEBCLOCK_UPDATE_HOST=192.168.1.20\n'
             'WEBCLOCK_UPDATE_CA=tls/local/ca.pem\nWEBCLOCK_ALLOW_HTTP=0\nDEVICE_API_TOKEN=example\n')
+
+    def test_only_the_https_listener_matching_the_local_ca_can_supply_a_desk_profile(self):
+        app = Flask(__name__)
+        config = {'WEBCLOCK_TLS_CERT': str(self.ca / 'cert.pem'), 'WEBCLOCK_UPDATE_CA': str(self.ca / 'ca.pem')}
+        with patch.dict('os.environ', config, clear=True):
+            with app.test_request_context('/schedules', base_url='https://192.168.1.20'):
+                self.assertEqual(desk_connection(), json.loads((self.ca / 'pairing.json').read_text()))
+                with patch.dict('os.environ', {'WEBCLOCK_HA_APP': '1'}):
+                    self.assertIsNone(desk_connection())
+                with patch.dict('os.environ', {'WEBCLOCK_UPDATE_CA': str(self.ca / 'key.pem')}):
+                    self.assertIsNone(desk_connection())
+            for origin in ('http://192.168.1.20', 'https://192.168.1.21', 'https://192.168.1.20/api/hassio_ingress/secret'):
+                with app.test_request_context('/schedules', base_url=origin):
+                    self.assertIsNone(desk_connection())
+        with patch.dict('os.environ', {}, clear=True), app.test_request_context('/', base_url='https://clock.example'):
+            self.assertEqual(desk_connection(), {'url': 'https://clock.example'})
+
+    def test_usb_pairing_follows_a_verified_intermediate_to_the_root(self):
+        from datetime import datetime, timedelta, timezone
+        import base64
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        def issue(host, issuer=None):
+            name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, host)])
+            key = ec.generate_private_key(ec.SECP256R1())
+            parent, signer = (issuer[0].subject, issuer[1]) if issuer else (name, key)
+            now = datetime.now(timezone.utc)
+            ca = not host.endswith('.local')
+            builder = (x509.CertificateBuilder().subject_name(name).issuer_name(parent).public_key(key.public_key())
+                       .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+                       .serial_number(x509.random_serial_number())
+                       .add_extension(x509.BasicConstraints(ca, None), True)
+                       .add_extension(x509.KeyUsage(not ca, False, False, False, False, ca, ca, False, False), True)
+                       .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
+                       .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signer.public_key()), False))
+            if not ca:
+                builder = builder.add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), False)
+            return builder.sign(signer, hashes.SHA256()), key
+
+        root = issue('Test root')
+        intermediate = issue('Test intermediate', root)
+        leaf = issue('clock.local', intermediate)
+        chain = self.project / 'chain.pem'
+        ca = self.project / 'root.pem'
+        ca.write_bytes(root[0].public_bytes(serialization.Encoding.PEM))
+        chain.write_bytes(b''.join(cert.public_bytes(serialization.Encoding.PEM) for cert, _ in (leaf, intermediate)))
+        with patch.dict('os.environ', {'WEBCLOCK_TLS_CERT': str(chain), 'WEBCLOCK_UPDATE_CA': str(ca)}, clear=True), \
+                Flask(__name__).test_request_context('/', base_url='https://clock.local'):
+            self.assertEqual(base64.b64decode(desk_connection()['ca']), root[0].public_bytes(serialization.Encoding.DER))
+            chain.write_bytes(leaf[0].public_bytes(serialization.Encoding.PEM))
+            self.assertIsNone(desk_connection())
 
     def payload(self, mode, **values):
         return dict({'mode': mode, 'source': 'existing', 'http_port': 80, 'hostname': '',

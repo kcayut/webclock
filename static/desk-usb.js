@@ -63,10 +63,12 @@ if (typeof document !== "undefined") (() => {
     const invite = $("desk-usb-invite");
     const inviteField = $("desk-usb-invite-field");
     const base = (window.webclockBase || location.origin).replace(/\/$/, "");
-    const eligible = location.protocol === "https:" && window.isSecureContext && Boolean(navigator.serial);
+    const profile = JSON.parse($("desk-connection").textContent);
+    const trusted = profile && profile.url === base && !base.includes("/api/hassio_ingress/");
+    const eligible = trusted && location.protocol === "https:" && window.isSecureContext && Boolean(navigator.serial);
     const opener = $("desk-usb-open");
     const path = "/api/v1/devices/pairing-code";
-    const canCopyManual = location.protocol === "https:" && !base.includes("/api/hassio_ingress/");
+    const canCopyManual = trusted && !profile.ca;
     const createCode = $("pairing-create"), closeCode = $("pairing-close");
     const validCode = value => /^[A-HJKM-NP-Z2-9]{6}$/.test(value);
     const fmt = (key, values) => t(key).replace(/\{(\w+)\}/g, (_, key) => values[key]);
@@ -74,7 +76,7 @@ if (typeof document !== "undefined") (() => {
 
     if (!eligible) {
         const reason = $("pairing-browser-status");
-        const key = location.protocol === "https:" ? "desk_usb_browser" : "desk_usb_https";
+        const key = location.protocol !== "https:" ? "desk_usb_https" : !trusted ? "desk_usb_profile" : "desk_usb_browser";
         opener.disabled = true;
         reason.setAttribute("data-schedule-i18n", key);
         reason.textContent = t(key);
@@ -100,8 +102,7 @@ if (typeof document !== "undefined") (() => {
         return result;
     }
 
-    function drawQr(text) {
-        const container = $('pairing-qr');
+    function drawQr(text, container = $('pairing-qr')) {
         if (!container) return;
         container.replaceChildren();
         if (!window.qrcode || !text) return;
@@ -136,6 +137,10 @@ if (typeof document !== "undefined") (() => {
             $('pairing-copy-status').textContent = t('group_code_qr_failed');
         }
     }
+
+    if (trusted) $("pairing-phone").addEventListener("toggle", event => {
+        if (event.target.open) drawQr("WEBCLOCK-SERVER:" + JSON.stringify(profile), $("pairing-phone-qr"));
+    });
 
     function renderPairingCode() {
         const live = activeCode?.status === "active" && Date.parse(activeCode.expires_at) > Date.now();
@@ -294,7 +299,7 @@ if (typeof document !== "undefined") (() => {
             const code = await getCode(entered);
             signal.throwIfAborted();
             submitted = true;
-            await send("PAIR " + JSON.stringify({url: base, group: "", code}));
+            await send("PAIR " + JSON.stringify({...profile, group: "", code}));
             const review = await receive(new Set(["PAIR_REVIEW", "PAIR_BUSY", "INVALID"]), 6000, signal);
             if (review !== "PAIR_REVIEW") {
                 submitted = false;

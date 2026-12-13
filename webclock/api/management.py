@@ -2,7 +2,15 @@
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
+import base64
+import ipaddress
+import os
 import uuid
+
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
+from cryptography.hazmat.primitives.serialization import Encoding
 
 from flask import Blueprint, abort, current_app, g, jsonify, render_template, request
 
@@ -14,6 +22,35 @@ from webclock.services.schedule_service import BROWSER_SOUNDS, TAIPEI, available
 from webclock.services import ringtones
 from webclock.services.storage import revision, storage_lock
 from webclock.translations.schedules import SCHEDULE_TRANSLATIONS
+
+
+def desk_connection():
+    """Only offer a trust anchor from the HTTPS listener serving this page."""
+    if not request.is_secure or request.script_root or os.getenv('WEBCLOCK_HA_APP') == '1':
+        return None
+    url = request.host_url.rstrip('/')
+    ca = os.getenv('WEBCLOCK_UPDATE_CA')
+    if not ca or not os.getenv('WEBCLOCK_TLS_CERT'):
+        return {'url': url}
+    try:
+        host = request.host.split(':')[0].lower()
+        if host.endswith('.local'):
+            name = x509.DNSName(host)
+        else:
+            ip = ipaddress.IPv4Address(host)
+            if not any(ip in ipaddress.ip_network(net) for net in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')):
+                return None
+            name = x509.IPAddress(ip)
+        roots = x509.load_pem_x509_certificates(Path(ca).read_bytes())
+        leaf, *intermediates = x509.load_pem_x509_certificates(Path(os.environ['WEBCLOCK_TLS_CERT']).read_bytes())
+        verifier = PolicyBuilder().store(Store(roots)).build_server_verifier(name)
+        root = verifier.verify(leaf, intermediates)[-1]
+        encoded = base64.b64encode(root.public_bytes(Encoding.DER)).decode('ascii')
+        if not root.extensions.get_extension_for_class(x509.BasicConstraints).value.ca or len(encoded) > 640:
+            return None
+        return {'url': url, 'ca': encoded}
+    except (OSError, ValueError, TypeError, VerificationError, UnsupportedAlgorithm, x509.ExtensionNotFound):
+        return None
 
 
 def taipei_now():
@@ -120,7 +157,7 @@ def management_api(state_directory, holidays, template_context, calendar_events=
         context['default_alarm_sound'] = available_alarm_sound(context['default_alarm_sound'], clips)
         return render_template('schedules.html', schedule_translations=SCHEDULE_TRANSLATIONS[context['language']],
                                schedule_languages=SCHEDULE_TRANSLATIONS, browser_sounds=BROWSER_SOUNDS,
-                               ringtones=clips, **context)
+                               ringtones=clips, desk_connection=desk_connection(), **context)
 
     @api.route('/api/v1/calendar-events')
     def calendar_event_catalog():

@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='management.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='time-inputs.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='schedules.css') }}">
+    <script id="desk-connection" type="application/json">{{ desk_connection|tojson }}</script>
     <script id="schedule-i18n" type="application/json">{{ schedule_languages|tojson }}</script>
     <script defer src="{{ url_for('static', filename='time-format.js') }}"></script>
     <script defer src="{{ url_for('static', filename='time-inputs.js') }}"></script>
@@ -189,6 +190,13 @@
                 <a id="devices-tab-history" href="#device-history" data-device-section="history" data-schedule-i18n="device_history">{{ t.device_history }}</a>
             </nav>
             <section id="devices-panel-add" class="device-pairing-page" aria-labelledby="devices-tab-add" data-tab-group="devices" data-management-tab-panel="add" hidden>
+                {% if desk_connection %}
+                <details class="panel" id="pairing-phone">
+                    <summary data-schedule-i18n="pairing_phone">{{ t.pairing_phone }}</summary>
+                    <p data-schedule-i18n="pairing_scan">{{ t.pairing_scan }}</p>
+                    <div class="group-code-qr" id="pairing-phone-qr"></div>
+                </details>
+                {% endif %}
                 <section id="device-pairing-code" class="panel" aria-labelledby="pairing-code-title">
                     <h2 id="pairing-code-title" data-schedule-i18n="group_invite_title">{{ t.group_invite_title }}</h2>
                     <p data-schedule-i18n="device_pairing_code_hint">{{ t.device_pairing_code_hint }}</p>

@@ -327,6 +327,7 @@
             else if (waiting) status = alarm.remote.issue ? '裝置狀態未確認' : '等待伺服器同步';
             else if (!alarmDevices) status = '裝置狀態未確認';
             else if (!device.enabled || !device.group_enabled || device.rejoin_required) status = '裝置目前無法接收排程';
+            else if (['browser', 'homeassistant'].includes(device.device_type)) status = '此裝置不提供逐筆鬧鐘回報';
             else if (offer?.schedules[id] === version && version) {
                 status = offer.unsupported_schedule_ids.includes(id) ? '裝置不支援此排程' : ({
                     pending: '等待裝置同步', clock_not_ready: '裝置時間尚未校準',
@@ -641,20 +642,20 @@
             back + '</form>';
     }
 
-    function keepDeskInvite(code, expiresAt, revision) {
+    function keepDeskInvite(code, expiresAt, revision, invite) {
         // An already deployed Server can validate a code even when its Mobile API cannot read the deadline.
         const localDeadline = Date.now() + 600_000;
         const expires = expiresAt === undefined ? localDeadline : Math.min(Date.parse(expiresAt), localDeadline);
         if (!/^[A-HJKM-NP-Z2-9]{6}$/.test(code) || !Number.isFinite(expires) || expires <= Date.now())
             throw new Error(t('配對碼無效或已到期。請重新開始。'));
-        deskPairing = { client: state.profile.client, revision, expires,
+        deskPairing = { client: state.profile.client, revision, expires, id: invite?.id, used: invite?.used,
             value: JSON.stringify({ url: state.profile.url, group: '', code }) };
     }
 
     async function issueDeskPairingCode() {
         try {
             const issued = await api('POST', deskPairingCodePath, { capacity: 1 });
-            keepDeskInvite(issued.code, issued.expires_at, issued.revision);
+            keepDeskInvite(issued.code, issued.expires_at, issued.revision, issued);
             return true;
         } catch (error) {
             if (error.code !== 'invite_is_active') throw error;
@@ -676,21 +677,49 @@
         }
     }
 
+    async function checkDeskEnrollment() {
+        const draft = deskPairing;
+        if (!draft?.id || !draft.submitted || !connected() || draft.client !== state.profile.client) return;
+        let invite;
+        try { ({ invite } = await api('GET', deskPairingCodePath)); }
+        catch (error) {
+            if (error.code === 'network' && draft.uncertain) return;
+            throw error;
+        }
+        if (deskPairing !== draft || !connected() || draft.client !== state.profile.client || tool !== 'pair-desk') return;
+        if (invite?.id === draft.id && invite.used > draft.used) {
+            deskPairing = null;
+            tool = null;
+            notice = t('伺服器已接受配對碼，請查看裝置的連線狀態。');
+            void sync(true);
+        } else if (invite?.id !== draft.id || invite.status !== 'active') {
+            deskPairing = null;
+            notice = t('配對碼無效或已到期。請重新開始。');
+        }
+    }
+
     async function scanDeskPairing() {
         if (!connected() || !deskPairing || deskPairing.client !== state.profile.client || deskPairing.expires <= Date.now()) {
             deskPairing = null;
             notice = t('配對碼無效或已到期。請重新開始。');
             return;
         }
+        await checkDeskEnrollment();
+        if (!deskPairing) return;
         try {
+            deskPairing.submitted = true;
             await call('scanDeskPairing', { value: deskPairing.value, expires: deskPairing.expires, scope: state.profile });
             deskPairing.revision = null;
             deskPairing.sent = true;
+            deskPairing.uncertain = false;
             deskPairManual = false;
         } catch (error) {
             if (['desk_scan_cancelled', 'desk_scan_unavailable', 'desk_hotspot_failed'].includes(error.code))
                 await cancelDeskInvite();
-            else if (deskPairing) deskPairing.revision = null;
+            else if (deskPairing) {
+                deskPairing.revision = null;
+                deskPairing.uncertain = error.code === 'desk_portal_failed';
+            }
             if (error.code === 'desk_invite_expired') deskPairing = null;
             if (error.code !== 'desk_scan_cancelled') notice = message(error.code);
         }
@@ -700,6 +729,10 @@
             (connected() ? safe(state.profile.url) : state.profile ? t('連結已暫停。手機鬧鐘可獨立使用。') : t('未連結。手機鬧鐘可獨立使用。')) +
             '</p>' + (connected() ? '<div class="actions">' + button(t('暫停連結'), 'pause') +
                 button(t('重新授權'), 'show-link') + '</div>' : state.profile ? button(t('移除連結'), 'confirm-unlink') : '') +
+            (tool === 'unlink-failed' ? '<div class="notice"><p>' +
+                t('未能確認伺服器已撤銷授權。僅清除此手機後，請在伺服器的程式存取頁撤銷舊憑證。') +
+                '</p>' + button(t('重試'), 'unlink') + button(t('僅清除此手機'), 'unlink-local', '', 'link danger') +
+                button(t('取消'), 'cancel-unlink') + '</div>' : '') +
             (tool === 'confirm-unlink' ? '<div class="notice"><p>' + t('手機鬧鐘及已寫入伺服器的鬧鐘都會保留。') + '</p>' +
                 '<div class="actions">' + button(t('移除這個伺服器連結'), 'unlink', '', 'link danger') +
                 button(t('取消'), 'cancel-unlink') + '</div></div>' : '') +
@@ -708,7 +741,7 @@
                 safe(state.profile?.url || localServer?.url) + '"' + (state.profile || localServer ? ' readonly' : '') + '></label>' +
                 (state.profile ? '' : localServer ? button(t('清除掃碼的伺服器'), 'clear-local-server') :
                     button(t('掃描伺服器 QR Code'), 'scan-local-server') + '<p class="meta">' +
-                    t('區網伺服器請掃描從安裝主機取得的 pairing.html。') + '</p>') +
+                    t('請掃描可信任的 HTTPS 管理頁「新增裝置 → 連結手機 App」或安裝主機上的 pairing.html。') + '</p>') +
                 '<label>' + t('帳號') + '<input name="username" autocomplete="username"></label><label>' + t('密碼') + '<input name="password" type="password" autocomplete="current-password"></label>' +
                 '<p class="meta">' + t('自用模式可留空帳號與密碼。') + '</p><button type="submit" class="primary">' + t('連結伺服器') + '</button></form>' +
                 '<div class="server-download"><div><p class="meta">' + t('還沒有管理伺服器？請從 GitHub 安裝 WebClock Server 1.8.2 以上版本。') + '</p>' +
@@ -1161,6 +1194,8 @@
             deskPairManual = false;
             existingDeskInvite = false;
             deskInviteToReplace = null;
+            if (deskPairing?.submitted && !deskPairing.id) deskPairing = null;
+            await checkDeskEnrollment();
         } else if (task === 'close-desk-pair') {
             await cancelDeskInvite();
             tool = null;
@@ -1202,18 +1237,26 @@
             if (!connected() || deskPairing?.client !== state.profile.client || deskPairing.expires <= Date.now()) {
                 throw new Error(t('配對碼無效或已到期。請重新開始。'));
             }
+            await checkDeskEnrollment();
+            if (!deskPairing) return;
             await call('copyDeskPairing', { value: deskPairing.value, expires: deskPairing.expires });
             deskPairing.revision = null;
+            deskPairing.submitted = true;
             notice = t('已複製配對資料。');
         }
         else if (task === 'pause') await persist(next => { next.profile.paused = true; });
         else if (task === 'confirm-unlink') tool = task;
         else if (task === 'cancel-unlink') tool = null;
-        else if (task === 'unlink') {
+        else if (task === 'unlink' || task === 'unlink-local') {
             if (refreshWork || state.alarms.some(item => outstanding(item) || item.remote?.issue)) {
                 throw new Error(t('還有待同步紀錄。請恢復連結並處理後再移除。'));
             }
-            await call('unlink');
+            try { await call('unlink', { scope: state.profile, localOnly: task === 'unlink-local' }); }
+            catch (error) {
+                if (task === 'unlink-local' || ['storage', 'scope'].includes(error.code)) throw error;
+                tool = 'unlink-failed';
+                return;
+            }
             await persist(next => {
                 next.profile = null;
                 next.defaults = {};
@@ -1341,7 +1384,7 @@
             else if (existingDeskInvite) {
                 const { invite } = await api('GET', deskPairingCodePath);
                 if (invite?.status !== 'active') throw new Error(t('配對碼無效或已到期。請重新開始。'));
-                keepDeskInvite(data.get('code').toUpperCase(), invite.expires_at);
+                keepDeskInvite(data.get('code').toUpperCase(), invite.expires_at, null, invite);
             } else if (!await issueDeskPairingCode()) return;
             deskPairManual = submitter?.name === 'manual';
             if (!deskPairManual) await scanDeskPairing();
@@ -1534,6 +1577,18 @@
         else return false;
         return true;
     };
+    let checkingEnrollment = false;
+    setInterval(async () => {
+        if (busy || checkingEnrollment || document.hidden || tool !== 'pair-desk' || !deskPairing?.submitted ||
+            deskPairing.expires <= Date.now()) return;
+        checkingEnrollment = true;
+        try {
+            await checkDeskEnrollment();
+            if (!deskPairing && !busy) draw();
+        } catch { /* The phone may still be on the desk hotspot. */ }
+        finally { checkingEnrollment = false; }
+    }, 4000);
+
     // shortcut: retry while open and when foregrounded, adopt native background transfers if closed-app uploads are required.
     setInterval(() => {
         if (busy || document.hidden) return;

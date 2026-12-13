@@ -545,30 +545,9 @@ PhonePairState WebClock::unpair_server_(bool remote, bool local_only) {
     }
   }
   auto error = nvs_erase_key(store, "phone_attempt");
-  if (error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND) {
-    if (!control_token_.empty()) {
-      const auto &url = control_server_();
-      unsigned char encoded_ca[max_pairing_ca + 1]{};
-      size_t encoded_size = 0;
-      if (url == server_url_ && !server_ca_.empty() &&
-          mbedtls_base64_encode(encoded_ca, sizeof(encoded_ca), &encoded_size,
-              reinterpret_cast<const unsigned char *>(server_ca_.data()), server_ca_.size()) != 0) {
-        nvs_close(store);
-        return PhonePairState::Storage;
-      }
-      const auto control_profile = json::build_json([&](JsonObject root) {
-        root["url"] = url;
-        root["control"] = control_token_;
-        root["display"] = "";
-        root["local_http"] = url.starts_with("http://");
-        if (encoded_size) root["ca"] = std::string(reinterpret_cast<const char *>(encoded_ca), encoded_size);
-      });
-      error = nvs_set_str(store, "profile", control_profile.c_str());
-    } else {
-      error = nvs_erase_key(store, "profile");
-    }
-  }
-  const bool saved = (error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(store) == ESP_OK;
+  // Legacy control credentials may be shared. Forget the local copy, never revoke other clients.
+  if (error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND) error = nvs_set_str(store, "profile", "unpaired");
+  const bool saved = error == ESP_OK && nvs_commit(store) == ESP_OK;
   nvs_close(store);
   if (!saved) return PhonePairState::Storage;
   publish_(nullptr, false);

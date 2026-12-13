@@ -58,10 +58,14 @@ template<class Service> void restore(Service *service) {
   if (nvs_get_str(h, "profile", nullptr, &size) == ESP_OK && size && size <= max_frame+1) {
     saved.resize(size);
     if (nvs_get_str(h, "profile", saved.data(), &size) != ESP_OK) saved.clear();
+    else saved.resize(size - 1);
   }
   nvs_close(h);
   JsonDocument doc;
-  if (!saved.empty() && !deserializeJson(doc,saved.c_str()) && valid(doc)) {
+  // An explicit unlink must also mask old credentials compiled into a factory image.
+  if (saved == "unpaired") {
+    service->set_usb_desk_profile("", "", "", "", "");
+  } else if (!saved.empty() && !deserializeJson(doc,saved.c_str()) && valid(doc)) {
     service->set_usb_desk_profile(doc["url"].as<std::string>(), doc["control"].as<std::string>(),
                                   doc["display"].as<std::string>(), doc["control_url"] | "", doc["ca"] | "");
   }

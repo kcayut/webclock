@@ -300,7 +300,7 @@ esphome:
                 return true;
               }
               if (tools.link_screen()) {
-                const auto action = tools.link_key(key, id(service_clock).voice_paired());
+                const auto action = tools.link_key(key, id(service_clock).has_desk_time_source());
                 switch (action) {
                   case Tools::LinkAction::DisconnectWifi:
                     id(wifi_enabled) = false;

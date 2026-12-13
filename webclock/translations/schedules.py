@@ -2,6 +2,9 @@
 
 SCHEDULE_TRANSLATIONS = {
     "zh-TW": {
+        "pairing_phone": "連結手機 App",
+        "pairing_scan": "在 App 設定中選「掃描伺服器 QR Code」，核對網址後連結。",
+        "desk_usb_profile": "此入口無法提供桌鐘信任資料，請使用直接的 HTTPS 網址或桌面 USB 工具。",
         "device_pairing_manual_https": '要複製手動配對資料，請從桌鐘能連線的 HTTPS 網址開啟此頁。',
         "device_pairing_code_hint": '裝置會先配對到此伺服器。配對完成後，可在裝置清單指派群組。',
         "device_pairing_manual_hint": '在桌鐘開啟手動配對，將這份資料貼到配對網頁。桌鐘須信任此伺服器的 HTTPS 憑證。',
@@ -314,6 +317,9 @@ SCHEDULE_TRANSLATIONS = {
         'device_rejoin_required': '憑證已失效，請移除授權後使用新配對碼重新加入。',
     },
     "en": {
+        "pairing_phone": "Link a phone",
+        "pairing_scan": "In app settings, scan this server QR code and verify the address before linking.",
+        "desk_usb_profile": "Open the direct HTTPS address or use the desktop USB tool to supply the clock’s trust settings.",
         "device_pairing_manual_https": 'Open this page at an HTTPS address the desk clock can reach to copy manual pairing details.',
         "device_pairing_code_hint": 'Pair the device to this server, then assign a group from the device list.',
         "device_pairing_manual_hint": 'Open Manual pairing on the desk clock and paste these details into its pairing page. The clock must trust this server’s HTTPS certificate.',
@@ -626,6 +632,9 @@ SCHEDULE_TRANSLATIONS = {
         'device_rejoin_required': 'The credential is no longer valid. Remove access, then use a new join code to rejoin.',
     },
     "ja": {
+        "pairing_phone": "スマートフォンを連携",
+        "pairing_scan": "アプリの設定でサーバーのQRコードを読み取り、アドレスを確認して連携してください。",
+        "desk_usb_profile": "直接の HTTPS アドレスを開くか、デスクトップ USB ツールをお使いください。",
         "device_pairing_manual_https": '手動ペアリング情報をコピーするには、時計から接続できるHTTPSアドレスでこのページを開きます。',
         "device_pairing_code_hint": '端末をこのサーバーとペアリングしてから、端末一覧でグループを割り当てます。',
         "device_pairing_manual_hint": '時計で手動ペアリングを開き、この情報を入力ページに貼り付けます。時計がサーバーのHTTPS証明書を信頼している必要があります。',

@@ -21,7 +21,7 @@ esphome:
       then:
         - lambda: |-
             deskusb::restore(id(service_clock));
-            deskclock::menu.server_paired = id(service_clock).voice_paired();
+            deskclock::menu.server_paired = id(service_clock).has_desk_time_source();
     - priority: ${rtc_restore_priority}
       then:
         - lambda: |-

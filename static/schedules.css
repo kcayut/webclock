@@ -207,6 +207,7 @@ button.schedule-toggle { position: relative; flex: 0 0 54px; width: 54px; min-he
 #group-code { display: block; color: var(--tint-ink); font-size: 38px; letter-spacing: .16em; font-family: ui-monospace, monospace; }
 .group-code-content { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
 .group-code-qr { flex: 0 0 180px; width: 180px; max-width: 100%; padding: 8px; border-radius: 8px; background: #fff; }
+#pairing-phone-qr { width: 360px; }
 .group-code-qr:empty { display: none; }
 .group-code-qr svg { display: block; width: 100%; height: auto; }
 .group-code-details { flex: 1 1 240px; min-width: 0; }

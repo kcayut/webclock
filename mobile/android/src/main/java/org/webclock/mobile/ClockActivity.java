@@ -184,7 +184,7 @@ public final class ClockActivity extends Activity {
                             Object result = switch (args.getString("op")) {
                                 case "link" -> server.link(args);
                                 case "api" -> server.request(args);
-                                default -> { server.unlink(); yield null; }
+                                default -> { server.unlink(args); yield null; }
                             };
                             reply(id, result);
                         }
