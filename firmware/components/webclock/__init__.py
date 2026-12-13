@@ -4,7 +4,9 @@ from urllib.parse import urlsplit
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import output, time
-from esphome.components.esp32 import include_builtin_idf_component
+from esphome.components.esp32 import (
+    add_idf_sdkconfig_option, include_builtin_idf_component, request_bluetooth, request_software_coexistence,
+)
 from esphome.const import CONF_ID
 
 DEPENDENCIES = ["esp32", "wifi", "psram", "time", "output", "display"]
@@ -61,6 +63,14 @@ async def to_code(config):
     cg.add(var.set_buzzer(await cg.get_variable(config["buzzer_id"])))
     if "desk_sync" in config:
         cg.add_define("USE_WEBCLOCK_DESK")
+        include_builtin_idf_component("bt")
+        include_builtin_idf_component("esp_coex")
+        request_bluetooth()
+        request_software_coexistence()
+        add_idf_sdkconfig_option("CONFIG_BT_NIMBLE_ENABLED", True)
+        add_idf_sdkconfig_option("CONFIG_BT_NIMBLE_MAX_CONNECTIONS", 1)
+        add_idf_sdkconfig_option("CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE", 8192)
+        add_idf_sdkconfig_option("CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL", True)
         cg.add(var.set_desk_tokens(config["desk_sync"]["control_token"], config["desk_sync"]["display_token"]))
     for key in ("server_url", "api_token", "device_name", "volume_limit"):
         cg.add(getattr(var, "set_" + key)(config[key]))

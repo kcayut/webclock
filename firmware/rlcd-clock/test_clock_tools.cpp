@@ -318,6 +318,15 @@ int main() {
   }
   assert(action(Context::BackOnly, Gesture::BootTap) == Action::None);
   assert(action(Context::BackOnly, Gesture::KeyHold) == Action::Back);
+  assert(action(Context::PairingReview, Gesture::BootTap) == Action::Confirm);
+  assert(action(Context::PairingReview, Gesture::KeyHold) == Action::Back);
+  rlcd_buttons::Press press_state;
+  press_state.begin(false, 1000, Context::PairingReview);
+  assert(press_state.release(1100, true, Context::PairingReview) == Gesture::BootTap);
+  press_state.begin(false, 1000, Context::PairingReview);
+  assert(press_state.release(1800, false, Context::PairingReview) == Gesture::KeyHold);
+  press_state.begin(false, 1000, Context::PairingReview);
+  assert(press_state.release(1100, true, Context::Ringing) == Gesture::None);
   assert(action(Context::ConfirmBack, Gesture::BootTap) == Action::Confirm);
   assert(action(Context::ConfirmBack, Gesture::KeyHold) == Action::Back);
   assert(action(Context::PairingGuide, Gesture::BootTap) == Action::NextPairingPage);
@@ -325,7 +334,6 @@ int main() {
   assert(action(Context::Ringing, Gesture::BootTap) == Action::Confirm);
   assert(action(Context::Ringing, Gesture::KeyHold) == Action::None);
   assert(action(Context::StopPrompt, Gesture::KeyHold) == Action::Back);
-  rlcd_buttons::Press press_state;
   press_state.begin(false, 100);
   assert(press_state.release(200, false) == Gesture::None);
   press_state.begin(true, 300);
@@ -487,7 +495,12 @@ int main() {
     assert(guide.pairing_guide_page == 0);
   }
   tools.screen = Tools::Connection;
-  tools.row = Tools::WifiEntry;
+  tools.sync_requested = UINT32_MAX - 1000;
+  assert(tools.sync_feedback(500) && !tools.sync_feedback(1500));
+  tools.row = Tools::BleEntry;
+  assert(tools.link_key(Menu::Confirm) == LinkAction::SetupBle);
+  tools.link_key(Menu::Select);
+  assert(tools.row == Tools::WifiEntry);
   assert(tools.link_key(Menu::Confirm) == LinkAction::None && tools.screen == Tools::Wifi);
   assert(tools.link_key(Menu::Confirm) == LinkAction::DisconnectWifi);
   tools.link_key(Menu::Select);

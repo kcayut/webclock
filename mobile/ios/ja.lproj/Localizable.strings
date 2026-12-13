@@ -7,4 +7,4 @@
 "alarm_id" = "アラーム識別子";
 "desk_scan_title" = "卓上時計の QR コードを読み取る";
 "server_scan_title" = "サーバーの QR コードを読み取る";
-"desk_scan_sending" = "ペアリング情報を送信中…";
+"desk_scan_sending" = "卓上時計の設定を送信中…";

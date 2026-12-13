@@ -87,7 +87,8 @@ struct ClockView: UIViewRepresentable {
             Task {
                 let response: [String: Any]
                 do {
-                    if input["op"] as? String == "scanDeskPairing", data.count > 2048 {
+                    if let op = input["op"] as? String, ["scanDeskPairing", "scanDeskSettings"].contains(op),
+                       data.count > 2048 {
                         throw DeskPairingFailure.unavailable
                     }
                     response = ["ok": true, "result": try await perform(input)]
@@ -135,6 +136,15 @@ struct ClockView: UIViewRepresentable {
                 defer { deskPairing = nil }
                 let raw = try await scanner.run(from: presenter)
                 return ["url": try ClockServer.localProfile(raw)["url"] ?? "", "value": raw]
+            case "scanDeskSettings":
+                guard deskPairing == nil, let presenter = web?.window?.rootViewController else {
+                    throw DeskPairingFailure.unavailable
+                }
+                let pairing = DeskPairing(settings: try DeskBluetoothSettings(input, pairing: false))
+                deskPairing = pairing
+                defer { deskPairing = nil }
+                _ = try await pairing.run(from: presenter)
+                return [String: Any]()
             case "scanDeskPairing":
                 let details = try DeskPairingInvite(value: input["value"], expires: input["expires"])
                 guard deskPairing == nil, let scope = input["scope"] as? [String: Any],
@@ -143,7 +153,8 @@ struct ClockView: UIViewRepresentable {
                 let invite = try DeskPairingInvite(value: input["value"], expires: input["expires"], ca: ca)
                 let scopeIsCurrent = { ClockServer.matchesPairingProfile(scope, url: invite.url) }
                 guard scopeIsCurrent() else { throw DeskPairingFailure.unavailable }
-                let pairing = DeskPairing(invite: invite, scopeIsCurrent: scopeIsCurrent)
+                let settings = try DeskBluetoothSettings(input, pairing: true)
+                let pairing = DeskPairing(invite: invite, settings: settings, scopeIsCurrent: scopeIsCurrent)
                 deskPairing = pairing
                 defer { deskPairing = nil }
                 _ = try await pairing.run(from: presenter)

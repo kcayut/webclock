@@ -46,6 +46,9 @@ class WebClock : public Component {
   void set_usb_desk_profile(const std::string &url, const std::string &control, const std::string &display,
                             const std::string &control_url, const std::string &ca);
   void start_phone_pairing(PhonePairing pairing);
+  bool pending_phone_wifi(PhonePairing &pairing, bool &accepted) const;
+  static bool finish_phone_wifi(bool accepted);
+  static std::string wifi_origin(const std::string &ssid, const std::string &psk);
   void start_server_unpair(bool local_only = false);
   PhonePairState phone_pair_state() const { return phone_pair_state_.load(); }
   bool desk_tick(DeskAlarm &state, int legacy_value, DeskConsumedSkip &server_skip, DeskRingOverride &ring_override);

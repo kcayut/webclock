@@ -13,14 +13,14 @@
 #include <esp_wifi_ap_get_sta_list.h>
 #include <lwip/sockets.h>
 #include <cctype>
-#include <mbedtls/gcm.h>
-#include <mbedtls/md.h>
-#include <mbedtls/sha256.h>
+#include "esphome/components/webclock/ble_settings.h"
+#include "esphome/components/webclock/qr_packet.h"
 
 namespace deskphone {
 using esphome::webclock::PhonePairing;
 using esphome::webclock::PhonePairState;
 using esphome::webclock::WebClock;
+namespace ble = esphome::webclock::ble;
 
 inline const char *text(deskclock::Language lang, const char *en, const char *zh, const char *ja) {
   return lang == deskclock::Language::TraditionalChinese ? zh : lang == deskclock::Language::Japanese ? ja : en;
@@ -40,7 +40,7 @@ inline const char *unpair_title(deskclock::Language lang) {
 class Portal {
  public:
   enum Stage { Closed, Waiting, Closing, Review, UnpairConfirm, UnpairLocalConfirm, Connecting, Result,
-               WifiApply, WifiConnecting, WifiResult };
+               WifiApply, WifiConnecting, WifiResult, BleWaiting, BleResult };
   enum class PairingMode { Either, App, Manual };
   static constexpr char ssid[] = "WebClock-Pair";
   static constexpr char host[] = "192.168.4.1";
@@ -49,10 +49,12 @@ class Portal {
   std::string password;
 
   bool active() const { return stage != Closed; }
-  bool setting_wifi() const { return wifi_ != nullptr; }
+  bool setting_wifi() const { return wifi_ && !bluetooth_; }
+  bool ble_review() const { return bluetooth_ && stage == Review && pairing_.url.empty(); }
   bool manual_pairing() const { return pairing_mode_ == PairingMode::Manual; }
   const char *heading(deskclock::Language lang, const char *phone_title = nullptr) const {
     if (unpair_) return unpair_title(lang);
+    if (bluetooth_) return deskclock::translate(lang, deskclock::Text::BleSetup);
     if (usb_) return deskclock::translate(lang, deskclock::Text::UsbPair);
     if (manual_pairing()) return manual_title(lang);
     return phone_title ? phone_title : title(lang);
@@ -66,17 +68,44 @@ class Portal {
   }
   void enable_captive() { captive_ = true; }
   static void enable_saved_wifi(esphome::wifi::WiFiComponent &wifi) {
-    if (!wifi.is_disabled()) return;
-    // Starting with no in-memory STA selects ESPHome's persistent provisioning key.
-    wifi.clear_sta();
-    wifi.enable();
+    if (wifi.is_disabled()) ble::reload_wifi(wifi);
   }
   const char *address() const { return address_; }
-  std::string review_url() const { return pairing_.url.substr(review_offset_, 104); }
+  std::string review_wifi() const {
+    return bluetooth_ && stage == Review ? next_wifi_.get_ssid().str() : "";
+  }
+  std::string review_url() const {
+    if (!ble_review()) return pairing_.url.substr(review_offset_, 104);
+    if (ble_alarm_ != ble::KEEP_ALARM) {
+      char value[24];
+      snprintf(value, sizeof(value), "%02u:%02u  %s", unsigned(ble_alarm_ % 1440 / 60),
+               unsigned(ble_alarm_ % 60), ble_alarm_ >= 1440 ? "ON" : "OFF");
+      return value;
+    }
+    if (!next_wifi_.get_ssid().empty()) return {};
+    const time_t sample = ble_time_;
+    struct tm local{};
+    char time[32]{};
+    if (localtime_r(&sample, &local)) strftime(time, sizeof(time), "%Y-%m-%d %H:%M", &local);
+    return time;
+  }
   bool review_has_more() const { return review_offset_ + 104 < pairing_.url.size(); }
   const char *review_hint(deskclock::Language lang) const {
+    if (ble_review()) return text(lang, "● Save   × Back", "● 儲存   × 返回", "● 保存   × 戻る");
     return review_has_more() ? text(lang, "● Next   × Back", "● 下一頁   × 返回", "● 次へ   × 戻る")
                              : text(lang, "● Pair   × Back", "● 確認配對   × 返回", "● ペアリング   × 戻る");
+  }
+
+  void open_ble(uint32_t now) {
+    if (active()) return;
+    if (wifi_) clear_wifi_();
+    usb_ = unpair_ = wifi_required_ = false;
+    bluetooth_ = true;
+    pairing_mode_ = PairingMode::App;
+    pairing_ = {};
+    result = PhonePairState::Network;
+    deadline_ = now + 300000;
+    stage = ble::open(password) ? BleWaiting : BleResult;
   }
 
   void open(bool wifi_connected, deskclock::Language language, uint32_t now, PairingMode mode = PairingMode::Either) {
@@ -146,8 +175,7 @@ class Portal {
     password.resize(12);
     for (auto &letter : password) letter = alphabet[esp_random() & 31];
     if (serve_app) {
-      const auto material = std::string("WebClock QR pairing v1\n") + password;
-      if (mbedtls_sha256(reinterpret_cast<const uint8_t *>(material.data()), material.size(), native_key_.data(), 0) != 0) {
+      if (!esphome::webclock::qr_key(password, native_key_)) {
         stop_network_(error);
         return;
       }
@@ -243,6 +271,79 @@ class Portal {
     }
   }
 
+  void resume(WebClock &clock, esphome::wifi::WiFiComponent &wifi, bool &enabled) {
+    bool accepted = false;
+    PhonePairing pending;
+    if (!clock.pending_phone_wifi(pending, accepted)) return;
+    enable_saved_wifi(wifi);
+    const bool installed = ble::matches_wifi(wifi, pending);
+    const auto current = wifi.get_sta();
+    const auto action = ble::resume_action(pending, accepted, installed, wifi_origin_(current));
+    if (action == ble::Resume::Superseded || action == ble::Resume::VerifyCurrent) {
+      // Preserve later provisioning, but still look up a join whose reply may have been lost.
+      if (accepted) WebClock::finish_phone_wifi(true);
+      if (accepted || current.get_ssid().empty()) {
+        if (!enabled) wifi.disable();
+        return;
+      }
+      next_wifi_ = current;
+    } else if (accepted) {
+      if (action == ble::Resume::Complete || ble::commit_wifi(wifi, pending, wifi_origin_)) {
+        enabled = true;
+        WebClock::finish_phone_wifi(true);
+      } else if (!enabled) wifi.disable();
+      return;
+    } else {
+      next_wifi_.set_ssid(pending.wifi_ssid);
+      next_wifi_.set_password(pending.wifi_psk);
+    }
+    bluetooth_ = true;
+    wifi_ = &wifi;
+    wifi_enabled_ = &enabled;
+    pairing_ = std::move(pending);
+    result = PhonePairState::Network;
+    stage = WifiApply;
+  }
+
+  bool confirm_ble(WebClock &clock, esphome::wifi::WiFiComponent &wifi, bool &wifi_enabled,
+                   esphome::webclock::DeskAlarm &alarm, bool &write_rtc) {
+    if (stage != Review || !bluetooth_ || review_has_more()) return confirm(clock);
+    ble::close();
+    stage = BleResult;
+    if (int32_t(millis() - deadline_) >= 0) return true;
+    if (ble_alarm_ != ble::KEEP_ALARM) {
+      // Repeating a received edit must preserve any pending skip.
+      result = alarm.matches(ble_alarm_) || clock.save_desk_alarm(alarm, ble_alarm_, 0, esphome::webclock::DeskEdit::Set)
+          ? PhonePairState::Saved : PhonePairState::Storage;
+      return true;
+    }
+    const bool changing_wifi = !next_wifi_.get_ssid().empty();
+    if (ble_time_ && ((!changing_wifi && pairing_.url.empty()) || ::time(nullptr) < 1704067200)) {
+      timeval t{static_cast<time_t>(ble_time_ + (millis() - received_at_) / 1000), 0};
+      if (settimeofday(&t, nullptr) != 0) { result = PhonePairState::Clock; return true; }
+      write_rtc = true;
+    }
+    if (changing_wifi) {
+      wifi_ = &wifi;
+      wifi_enabled_ = &wifi_enabled;
+      enable_saved_wifi(wifi);
+      if (!pairing_.url.empty()) {
+        if (wifi.has_sta() && wifi.get_sta().get_ssid().empty()) ble::reload_wifi(wifi);
+        pairing_.wifi_origin = wifi_origin_(wifi.get_sta());
+      }
+      stage = WifiApply;
+    } else if (pairing_.url.empty()) {
+      result = PhonePairState::Saved;
+    } else if (wifi.is_connected()) {
+      stage = Review;
+      return confirm(clock);
+    } else {
+      wifi_required_ = true;
+      stage = Result;
+    }
+    return true;
+  }
+
   bool confirm(WebClock &clock) {
     if (stage == Review) {
       if (review_has_more()) { review_offset_ += 104; return true; }
@@ -254,7 +355,7 @@ class Portal {
       stage = Connecting;
     } else if (offers_local_unpair()) {
       stage = UnpairLocalConfirm;
-    } else if (stage == WifiResult || (stage == Result && !restart_pending())) close();
+    } else if (stage == BleResult || stage == WifiResult || (stage == Result && !restart_pending())) close();
     else return false;
     return true;
   }
@@ -270,6 +371,14 @@ class Portal {
       }
     }
     if (stage == WifiConnecting) restore_wifi_();
+    if (!pairing_.resume_id.empty()) WebClock::finish_phone_wifi(false);
+    if (bluetooth_) {
+      ble::close();
+      bluetooth_ = false;
+      next_wifi_ = {};
+      ble_time_ = 0;
+      ble_alarm_ = ble::KEEP_ALARM;
+    }
     pairing_ = {};
     stop_network_(Closed);
   }
@@ -293,6 +402,32 @@ class Portal {
       result = state;
       stage = Result;
       remote_storage_alert_ = true;
+      return true;
+    }
+    if (stage == BleWaiting) {
+      std::string body;
+      if (!ble::take(body)) {
+        if (int32_t(now - deadline_) < 0) return false;
+        close();
+        return true;
+      }
+      password.clear();
+      ble::Settings settings;
+      if (!settings.decode(body) ||
+          (!settings.pairing.empty() && !decode_pairing_(settings.pairing, pairing_))) {
+        stage = BleResult;
+        return true;
+      }
+      ble_alarm_ = settings.alarm;
+      ble_time_ = settings.timestamp;
+      if (!settings.ssid.empty()) {
+        next_wifi_.set_ssid(std::string(settings.ssid));
+        next_wifi_.set_password(std::string(settings.psk));
+      }
+      received_at_ = now;
+      review_offset_ = 0;
+      deadline_ = now + 120000;
+      stage = Review;
       return true;
     }
     if (stage == Review && int32_t(now - deadline_) >= 0) {
@@ -351,22 +486,51 @@ class Portal {
       return true;
     }
     if (stage == WifiConnecting) {
-      if (wifi_->is_connected()) {
-        wifi_->save_wifi_sta(next_wifi_.get_ssid(), next_wifi_.get_password());
-        *wifi_enabled_ = true;
+      wifi_ap_record_t ap{};
+      if (wifi_->is_connected() && esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
+          next_wifi_.get_ssid() == reinterpret_cast<const char *>(ap.ssid)) {
+        if (bluetooth_ && !pairing_.url.empty()) {
+          pairing_.wifi_ssid = next_wifi_.get_ssid().str();
+          pairing_.wifi_psk = next_wifi_.get_password().str();
+          clock.start_phone_pairing(pairing_);
+          pairing_.code.clear();
+          stage = Connecting;
+          return true;
+        }
+        save_wifi_();
         result = PhonePairState::Saved;
       } else if (int32_t(now - deadline_) >= 0) {
         restore_wifi_();
       } else return false;
       next_wifi_ = {};
       stage = WifiResult;
+      if (!pairing_.resume_id.empty()) {
+        pairing_ = {};
+        close();
+      }
       return true;
     }
     if (stage == Connecting && state != PhonePairState::Connecting) {
+      const bool recovering = !pairing_.resume_id.empty();
       result = state;
+      if (bluetooth_ && wifi_) {
+        if (state == PhonePairState::Saved) {
+          if (ble::commit_wifi(*wifi_, pairing_, wifi_origin_)) {
+            *wifi_enabled_ = true;
+            WebClock::finish_phone_wifi(true);
+          } else result = PhonePairState::Storage;
+        } else {
+          restore_wifi_();
+          if (state != PhonePairState::Network && state != PhonePairState::Storage && state != PhonePairState::Clock)
+            WebClock::finish_phone_wifi(false);
+        }
+        pairing_ = {};
+        clear_wifi_();
+      }
       if (result == PhonePairState::UnpairedByServer) unpair_ = true;
       stage = Result;
       deadline_ = now + (unpair_ ? 3600 : 1800);
+      if (recovering && !restart_pending()) close();
       return true;
     }
     return false;
@@ -377,6 +541,19 @@ class Portal {
   }
 
   const char *status(deskclock::Language lang) const {
+    if (stage == BleWaiting) return text(lang, "Scan in WebClock App", "用 WebClock App 掃碼", "アプリで読み取る");
+    if (stage == BleResult) {
+      if (result == PhonePairState::Saved) return text(lang, "Saved", "已儲存", "保存しました");
+      if (result == PhonePairState::Storage) return deskclock::translate(lang, deskclock::Text::AlarmNotSaved);
+      return text(lang, "Retry BLE or use USB", "重試 BLE 或改用 USB", "BLE を再試行、または USB");
+    }
+    if (ble_review()) {
+      if (ble_alarm_ != ble::KEEP_ALARM) return deskclock::translate(lang, deskclock::Text::DailyAlarm);
+      if (!next_wifi_.get_ssid().empty()) return text(lang, "Set up Wi-Fi?", "設定 Wi-Fi？", "Wi-Fi を設定しますか？");
+      return text(lang, "Use phone time?", "使用手機時間？", "スマホの時刻に設定？");
+    }
+    if (bluetooth_ && stage == Review && !next_wifi_.get_ssid().empty())
+      return text(lang, "Check Wi-Fi and Server", "確認 Wi-Fi 和伺服器", "Wi-Fi とサーバーを確認");
     if (stage == WifiApply || stage == WifiConnecting)
       return text(lang, "Connecting to Wi-Fi…", "正在連接 Wi-Fi…", "Wi-Fi に接続中…");
     if (stage == WifiResult)
@@ -416,7 +593,9 @@ class Portal {
   }
 
  private:
-  bool usb_{false}, unpair_{false}, remote_storage_alert_{false};
+  bool usb_{false}, unpair_{false}, remote_storage_alert_{false}, bluetooth_{false};
+  uint16_t ble_alarm_{ble::KEEP_ALARM};
+  uint32_t ble_time_{0}, received_at_{0};
   bool restart_pending() const {
     return result == PhonePairState::Saved || result == PhonePairState::Unpaired ||
            result == PhonePairState::UnpairedByServer || result == PhonePairState::UnpairedLocally;
@@ -471,6 +650,15 @@ class Portal {
   enum class StopState { Done, Working, Failed };
   std::atomic<StopState> stopped_{StopState::Done};
   Stage after_close_ = Closed;
+
+  static std::string wifi_origin_(const esphome::wifi::WiFiAP &ap) {
+    return WebClock::wifi_origin(ap.get_ssid().str(), ap.get_password().str());
+  }
+
+  void save_wifi_() {
+    wifi_->save_wifi_sta(next_wifi_.get_ssid(), next_wifi_.get_password());
+    *wifi_enabled_ = true;
+  }
 
   void restore_wifi_() {
     wifi_->disable();
@@ -623,11 +811,7 @@ class Portal {
       return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi settings");
     const auto ssid = body.substr(5, separator - 5);
     const auto psk = body.substr(separator + 6, body.size() - separator - 8);
-    if (ssid.empty() || ssid.size() > 32 || ssid.find_first_of("\r\n") != ssid.npos ||
-        ssid.find('\0') != ssid.npos || (!psk.empty() && (psk.size() < 8 || psk.size() > 64)) ||
-        !std::all_of(psk.begin(), psk.end(), [psk](unsigned char c) {
-          return psk.size() == 64 ? std::isxdigit(c) : c >= 32 && c <= 126;
-        }))
+    if (!esphome::webclock::ble::valid_wifi(ssid, psk))
       return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi name or password");
     Message message{};
     memcpy(message.ssid, ssid.data(), ssid.size());
@@ -730,18 +914,9 @@ class Portal {
     const auto *bytes = reinterpret_cast<const uint8_t *>(data);
     const size_t size = req->content_len - overhead;
     uint8_t plain[esphome::webclock::max_pairing_payload];
-    mbedtls_gcm_context gcm;
-    mbedtls_gcm_init(&gcm);
-    const bool authenticated = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, portal.native_key_.data(), 256) == 0 &&
-        mbedtls_gcm_auth_decrypt(&gcm, size, bytes, nonce_size, nullptr, 0, bytes + nonce_size + size,
-                                tag_size, bytes + nonce_size, plain) == 0;
-    mbedtls_gcm_free(&gcm);
-    if (!authenticated) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
-    std::string receipt("WebClock QR pairing ACK v1\n");
-    receipt.append(data, nonce_size);
     uint8_t digest[32];
-    if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), portal.native_key_.data(), portal.native_key_.size(),
-                        reinterpret_cast<const uint8_t *>(receipt.data()), receipt.size(), digest) != 0) return ESP_FAIL;
+    if (!esphome::webclock::open_qr_packet(portal.native_key_, bytes, req->content_len, plain, digest))
+      return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
     constexpr char hex[] = "0123456789abcdef";
     char ack[65]{};
     for (size_t i = 0; i < sizeof(digest); ++i) {

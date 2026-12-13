@@ -14,6 +14,30 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class DeskPairingProtocolTest {
+    @Test public void sealsBluetoothSettingsAndValidatesTheBinaryReceipt() throws Exception {
+        String qr = "WEBCLOCK-BLE:1:WCAB2345:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assertEquals("WCAB2345", DeskPairingProtocol.bleName(qr));
+        assertNull(DeskPairingProtocol.bleName(qr + "\n"));
+        assertNull(DeskPairingProtocol.bleName(qr.replace('A', 'I')));
+        var invite = DeskPairingProtocol.payload("https://clock.example", "", "AB2345", "");
+        var data = DeskPairingProtocol.blePayload("Cafe", "abcdefgh", 0xffff, 1800000000, invite);
+        var hex = HexFormat.of();
+        var packet = DeskPairingProtocol.seal(data, qr, hex.parseHex("000102030405060708090a0b"));
+        assertEquals("006b000102030405060708090a0becd34ddf2c41417d1db98fa335e52810e2d88924b9d5c27b"
+            + "c2405002827b8bd2ef2d71d9eec52965fbcd56637d838d022a9e03ea853c6f7e50f8fee206e9"
+            + "6d6c192b701acdc657cb0a924dbd05ff9339d76af7f584da1e3e63dbb39e593263", hex.formatHex(packet.frame()));
+        var ack = hex.parseHex("f6dac3f6831ca3dd1d404b480f88d90b");
+        assertTrue(packet.acceptsBle(ack));
+        ack[0]++;
+        assertFalse(packet.acceptsBle(ack));
+        assertFalse(packet.acceptsBle(new byte[15]));
+        assertArrayEquals(hex.parseHex("010000076200000000"),
+            DeskPairingProtocol.blePayload("", "", 1890, 0, new byte[0]));
+        assertThrows(IllegalArgumentException.class, () -> DeskPairingProtocol.blePayload("", "", 1890, 0, invite));
+        assertThrows(IllegalArgumentException.class, () ->
+            DeskPairingProtocol.blePayload("家".repeat(11), "", 0xffff, 1800000000, invite));
+    }
+
     @Test public void acceptsOnlyTheDeskWifiQr() {
         String qr = "WIFI:T:WPA;S:WebClock-Pair;P:ABCDLF234567;;";
         assertEquals("ABCDLF234567", DeskPairingProtocol.password(qr));

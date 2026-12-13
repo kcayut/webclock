@@ -12,6 +12,29 @@ enum DeskPairingProtocolTests {
         precondition(DeskPairingPacket.password(in: qr.replacingOccurrences(of: "JKMN", with: "JKMO")) == nil)
 
         let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let bleQR = "WEBCLOCK-BLE:1:WCAB2345:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        precondition(DeskPairingPacket.bleName(in: bleQR) == "WCAB2345")
+        precondition(DeskPairingPacket.bleName(in: bleQR + "\n") == nil)
+        precondition(DeskPairingPacket.bleName(in: bleQR.replacingOccurrences(of: "A", with: "I")) == nil)
+        let settings = try DeskBluetoothSettings(["ssid": "Cafe", "psk": "abcdefgh"], pairing: true)
+        let nearby = Data(#"{"url":"https://clock.example","group":"","code":"AB2345"}"#.utf8)
+        let bytes = try settings.payload(invite: nearby, now: now)
+        precondition(bytes == Data([1,4,8,255,255,0x6b,0x49,0xd2,0]) + Data("Cafeabcdefgh".utf8) + nearby)
+        let ble = try DeskPairingPacket(payload: bytes, password: bleQR)
+        let bleKey = SymmetricKey(data: SHA256.hash(data: Data("WebClock QR pairing v1\n\(bleQR)".utf8)))
+        let bleOpened = try AES.GCM.open(AES.GCM.SealedBox(combined: ble.frame.dropFirst(2)), using: bleKey)
+        precondition(bleOpened == bytes && ble.frame.prefix(2) == Data([0,107]))
+        let signed = Data("WebClock QR pairing ACK v1\n".utf8) + ble.body.prefix(12)
+        var receiptBytes = Data(HMAC<SHA256>.authenticationCode(for: signed, using: bleKey).prefix(16))
+        precondition(ble.acceptsBle(receiptBytes))
+        receiptBytes[0] ^= 1
+        precondition(!ble.acceptsBle(receiptBytes) && !ble.acceptsBle(receiptBytes.dropLast()))
+        let alarm = try DeskBluetoothSettings(["mode": "alarm", "alarm": 1890], pairing: false)
+        let alarmBytes = try alarm.payload(invite: Data(), now: now)
+        precondition(alarmBytes == Data([1,0,0,7,0x62,0,0,0,0]))
+        rejects(.bluetooth) { try alarm.payload(invite: nearby, now: now) }
+        rejects(.bluetooth) { try DeskBluetoothSettings(["mode": "alarm", "alarm": true], pairing: false) }
+        rejects(.bluetooth) { try DeskBluetoothSettings(["ssid": String(repeating: "家", count: 11), "psk": ""], pairing: true) }
         let expiry = 1_800_000_600_000
         let value = #"{"url":"https://clock.example:8443/server","group":"0123456789abcdef0123456789abcdef","code":"ABCD23"}"#
         let invite = try DeskPairingInvite(value: value, expires: expiry, now: now)

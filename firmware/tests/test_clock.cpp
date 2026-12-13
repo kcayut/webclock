@@ -5,9 +5,115 @@
 #include <cassert>
 #include "phone_pairing.h"
 #include "desk_link.h"
+#include "desk_sync.h"
+#include "ble_settings.h"
+
+namespace ble = esphome::webclock::ble;
+
+static void test_ble_recovery() {
+  struct TestWifi {
+    struct Profile {
+      std::string ssid, psk;
+      const auto &get_ssid() const { return ssid; }
+      const auto &get_password() const { return psk; }
+    } active, saved;
+    bool disabled{true}, fail{false};
+    int saves{0};
+    bool is_disabled() const { return disabled; }
+    void clear_sta() { active = {}; }
+    void enable() { disabled = false; active = saved; }
+    void disable() { disabled = true; }
+    Profile get_sta() const { return active; }
+    void save_wifi_sta(const std::string &name, const std::string &password) {
+      ++saves;
+      active = {name, password};
+      if (!fail) saved = active;
+    }
+  };
+  JsonDocument attempt;
+  attempt["url"] = "https://clock.example";
+  attempt["attempt"] = std::string(32, 'a');
+  esphome::webclock::PhonePairing staged{"https://clock.example", "", "AB2345"};
+  ble::stage_wifi(attempt, staged);
+  assert(attempt["wifi"].isNull());
+  staged.wifi_ssid = "Cafe";
+  staged.wifi_psk = "abcdefgh";
+  staged.wifi_origin = std::string(64, 'b');
+  ble::stage_wifi(attempt, staged);
+  std::string flash;
+  serializeJson(attempt, flash);
+  assert(flash.find("AB2345") == std::string::npos);
+  JsonDocument restored;
+  assert(!deserializeJson(restored, flash));
+  esphome::webclock::PhonePairing pending;
+  assert(ble::pending_wifi(restored, pending) && pending.code.empty() && pending.resume_id == std::string(32, 'a'));
+  using Resume = ble::Resume;
+  assert(ble::resume_action(pending, false, false, staged.wifi_origin) == Resume::VerifyIdentity);
+  assert(ble::resume_action(pending, true, false, staged.wifi_origin) == Resume::SaveWifi);
+  assert(ble::resume_action(pending, true, false, "newer network") == Resume::Superseded);
+  assert(ble::resume_action(pending, false, false, "newer network") == Resume::VerifyCurrent);
+  auto origin = [&](const TestWifi::Profile &ap) {
+    return ap.ssid == "Old" && ap.psk == "old-wifi" ? staged.wifi_origin : "newer network";
+  };
+  TestWifi boot;
+  boot.saved = {"Old", "old-wifi"};
+  boot.fail = true;
+  assert(!ble::commit_wifi(boot, pending, origin) && boot.saved.ssid == "Old");
+  boot.fail = false;
+  assert(ble::commit_wifi(boot, pending, origin) && boot.saved.ssid == "Cafe" && boot.saved.psk == "abcdefgh");
+  assert(ble::resume_action(pending, true, ble::matches_wifi(boot, pending), "installed") == Resume::Complete);
+  assert(ble::commit_wifi(boot, pending, origin) && boot.saves == 2);
+  boot.saved = {"USB", "new-secret"};
+  assert(ble::commit_wifi(boot, pending, origin) && boot.saves == 2 && boot.active.ssid == "USB");
+  boot.saved = {"Old", "new-secret"};
+  assert(ble::commit_wifi(boot, pending, origin) && boot.saves == 2 && boot.active.psk == "new-secret");
+  boot.saved = {};
+  assert(!ble::commit_wifi(boot, pending, origin) && boot.saves == 2);
+  restored["url"] = "http://clock.example";
+  assert(!ble::pending_wifi(restored, pending));
+  restored.remove("wifi");
+  assert(!ble::pending_wifi(restored, pending));
+}
 
 int main() {
   using namespace deskclock;
+  test_ble_recovery();
+  ble::Settings settings;
+  std::string wifi("\x01\x04\x08\xff\xff\0\0\0\0", 9);
+  assert(!settings.decode(wifi));
+  wifi += "Cafeabcdefgh";
+  assert(settings.decode(wifi) && settings.ssid == "Cafe" && settings.psk == "abcdefgh");
+  assert(!settings.decode(wifi.substr(0, wifi.size() - 1)));
+  std::string combined("\1\4\x08\xff\xff\x6b\x49\xd2\0", 9);
+  const std::string invite = R"({"url":"https://clock.example","group":"","code":"AB2345"})";
+  combined += "Cafeabcdefgh" + invite;
+  assert(settings.decode(combined) && settings.ssid == "Cafe" && settings.psk == "abcdefgh" &&
+         settings.alarm == ble::KEEP_ALARM && settings.timestamp == 1800000000 && settings.pairing == invite);
+  assert(!ble::valid_wifi("abc\r\n", "") && !ble::valid_wifi("abc", "short"));
+  assert(!ble::valid_wifi("abc", std::string(64, 'g')) && ble::valid_wifi("abc", std::string(64, 'a')));
+  wifi[3] = 0;
+  assert(!settings.decode(wifi));  // No simultaneous alarm and network changes.
+  std::string alarm_packet("\1\0\0\7\x62\0\0\0\0", 9);
+  assert(settings.decode(alarm_packet) && settings.alarm == 1890);
+  esphome::webclock::DeskAlarm daily;
+  daily.save(1890, 12345);
+  assert(daily.matches(settings.alarm) && daily.skip == 12345 && !daily.matches(450));
+  daily.base = -2;
+  assert(!daily.matches(settings.alarm));
+  assert(!settings.decode(alarm_packet + "{}"));
+  assert(!settings.decode(std::string("\1\0\0\x0b\x40\0\0\0\0", 9)));
+  assert(settings.decode(std::string("\1\0\0\xff\xff\x69\0\0\0", 9)));
+  assert(!settings.decode(std::string("\2\0\0\xff\xff\x69\0\0\0", 9)));
+  ble::Frame frame;
+  uint8_t packet[20] = {0, 37};
+  assert(!frame.append(packet, 2));
+  assert(frame.append(packet, 20) && !frame.complete());
+  assert(!frame.append(packet, 20));
+  assert(frame.append(packet, 19) && frame.complete());
+  assert(!frame.append(packet, 1));
+  frame.size = 0;
+  packet[0] = 0xff;
+  assert(!frame.append(packet, 20));
   esphome::webclock::DeskLink link;
   assert(!link.recent(0) && !link.restricted());
   for (auto expected : {5000u, 15000u, 30000u, 60000u, 120000u, 300000u, 300000u})
@@ -223,14 +329,17 @@ int main() {
   assert(restored.page_by(1) && restored.page == Menu::Clock);
   Menu legacy;
   legacy.open_page();
-  assert(legacy.screen == Menu::List && legacy.row_count() == 6);
+  assert(legacy.screen == Menu::List && legacy.row_count() == 7);
+  legacy.next();
+  legacy.next();
+  assert(legacy.item == Menu::BleSetup);
   legacy.item = Menu::Display;
   legacy.next(); assert(legacy.item == Menu::AlarmDuration);
   legacy.next(); assert(legacy.item == Menu::PhonePair);
   legacy.next(); assert(legacy.item == Menu::Time);
   legacy.server_paired = true;
   legacy.item = Menu::PhonePair;
-  legacy.next(); assert(legacy.row_count() == 7 && legacy.item == Menu::UnpairServer);
+  legacy.next(); assert(legacy.row_count() == 8 && legacy.item == Menu::UnpairServer);
   legacy.next(); assert(legacy.item == Menu::Time);
   legacy.open_preferences();
   assert(legacy.option == Menu::UiLanguage && legacy.row_label(0, prefs, lang) == "Language  English");

@@ -8,6 +8,7 @@ namespace esphome::webclock {
 
 struct PhonePairing {
   std::string url, group, code, ca{};
+  std::string wifi_ssid{}, wifi_psk{}, wifi_origin{}, resume_id{};  // Local only, never sent to the server.
 };
 
 struct PhonePairAttempt {
@@ -50,8 +51,7 @@ inline bool local_pairing_url(std::string_view url) {
       (octets[0] == 192 && octets[1] == 168);
 }
 
-inline bool valid_phone_pairing(const PhonePairing &pairing) {
-  constexpr std::string_view alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+inline bool valid_phone_target(const PhonePairing &pairing) {
   const std::string_view url = pairing.url;
   if (!url.starts_with("https://") || url.size() > 320 || url.back() == '/' ||
       url.find_first_of("@?#\\") != std::string_view::npos) return false;
@@ -63,7 +63,12 @@ inline bool valid_phone_pairing(const PhonePairing &pairing) {
   if (authority.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]") !=
       std::string_view::npos) return false;
   return valid_pairing_ca(pairing.ca) && (pairing.ca.empty() || local_pairing_url(url)) &&
-         (pairing.group.empty() || pairing_id(pairing.group)) && pairing.code.size() == 6 &&
+         (pairing.group.empty() || pairing_id(pairing.group));
+}
+
+inline bool valid_phone_pairing(const PhonePairing &pairing) {
+  constexpr std::string_view alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  return valid_phone_target(pairing) && pairing.code.size() == 6 &&
          pairing.code.find_first_not_of(alphabet) == std::string::npos;
 }
 

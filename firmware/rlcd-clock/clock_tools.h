@@ -232,15 +232,17 @@ struct Tools {
   };
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, RemoteAlarmEntry, MuteAlarms, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
-  enum ConnectionRow { WifiEntry, PairingEntry, DownloadEntry, ConnectionRowCount };
+  enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, ConnectionRowCount };
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
   enum PairingRow { UsbEntry, PhoneEntry, ManualPairingEntry, UnpairEntry, PairingRowCount };
-  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, PairUsb, PairPhone, PairManually, Unpair };
+  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, SetupBle, PairUsb, PairPhone, PairManually, Unpair };
   Screen screen = Closed;
   Menu::Page page = Menu::World;
   Menu::Page visibility_page = Menu::Clock;
   uint8_t row = 0, field = 0, selected_city = 0;
   uint8_t pairing_guide_page = 0;
+  uint32_t sync_requested = 0;
+  bool sync_feedback(uint32_t now) const { return sync_requested && now - sync_requested < 2500; }
   size_t memo_page = 0;
   std::string remote_alarm_id;
   uint32_t selected_wake = 0;
@@ -365,7 +367,8 @@ struct Tools {
                          screen == Wifi ? int(WifiRowCount) : paired ? int(PairingRowCount) : int(UnpairEntry);
         row = (row + 1) % rows;
       } else if (screen == Connection) {
-        static constexpr Screen entries[] = {Wifi, Pairing, GetServer};
+        if (row == BleEntry) return LinkAction::SetupBle;
+        static constexpr Screen entries[] = {Connection, Wifi, Pairing, GetServer};
         screen = entries[row];
         row = 0;
       } else if (screen == Wifi) {

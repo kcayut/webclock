@@ -2,6 +2,11 @@ substitutions:
   rtc_restore_priority: "-100"
   daily_alarm_window: "6"
 
+esp32:
+  framework:
+    components:
+      - espressif/qrcode==0.2.0
+
 esphome:
   name_add_mac_suffix: true
   min_version: 2026.9.1
@@ -14,6 +19,7 @@ esphome:
     - ${core_src}/rtc.h
     - ${core_src}/usb_profile.h
     - ${core_src}/phone_portal.h
+    - ${core_src}/wifi_qr.h
     - <esp_pm.h>
     - <sys/time.h>
   on_boot:
@@ -22,6 +28,10 @@ esphome:
         - lambda: |-
             deskusb::restore(id(service_clock));
             deskclock::menu.server_paired = id(service_clock).has_desk_time_source();
+    # Read saved Wi-Fi after its setup (250), before the WebClock worker starts (200).
+    - priority: 240
+      then:
+        - lambda: deskphone::portal.resume(*id(service_clock), *id(desk_wifi), id(wifi_enabled));
     - priority: ${rtc_restore_priority}
       then:
         - lambda: |-
@@ -90,6 +100,7 @@ time:
       - script.execute: write_rtc
 
 globals:
+  - {id: wifi_enabled, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: ui_language, type: deskclock::Language, restore_value: yes, initial_value: 'deskclock::Language::English'}
   - {id: display_options, type: deskclock::DisplayPrefs, restore_value: yes}
   - {id: alarm_value, type: int, restore_value: yes, initial_value: '420'}
@@ -210,7 +221,12 @@ script:
             // Require a reply after the physical confirmation so a disconnected browser cannot authorize a join.
             if (deskusb::reviewing && portal.stage == deskphone::Portal::Review && !portal.review_has_more())
               deskusb::request_confirmation(millis());
-            else if (portal.confirm(*id(service_clock))) id(dirty) = true;
+            else {
+              bool save_time = false;
+              if (portal.confirm_ble(*id(service_clock), *id(desk_wifi), id(wifi_enabled), id(daily_alarm), save_time))
+                id(dirty) = true;
+              if (save_time) id(write_rtc).execute();
+            }
             return;
           }
           if (deskusb::active()) return;
@@ -263,6 +279,9 @@ script:
               }
               case deskclock::Menu::Usb:
                 id(begin_usb_pairing).execute();
+                break;
+              case deskclock::Menu::BleSetup:
+                deskphone::portal.open_ble(millis());
                 break;
               case deskclock::Menu::PhonePair:
                 id(begin_phone_pairing).execute();

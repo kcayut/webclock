@@ -33,6 +33,12 @@
     };
     line(30, portal.heading(lang));
     line(105, portal.status(lang));
+    if (portal.stage == deskphone::Portal::BleWaiting) {
+      if (!rlcd_wifi::draw_qr(it, ink, paper, portal.password, x(400), y(145), y(264)))
+        line(221, "USB");
+      hint(Text::BackMenu);
+      return;
+    }
     if (portal.stage == deskphone::Portal::Waiting) {
       line(169, deskphone::Portal::ssid);
       line(230, std::string(deskphone::text(lang, "Password ", "密碼 ", "パスワード ")) + portal.password);
@@ -41,6 +47,14 @@
     } else if (portal.stage == deskphone::Portal::Review) {
       const auto url = portal.review_url();
       for (size_t i = 0; i < url.size(); i += 26) line(159 + 52 * (i / 26), url.substr(i, 26));
+      const auto network = portal.review_wifi();
+      if (!network.empty()) {
+        const int top = url.empty() ? 159 : 352;
+        line(top, network);
+        size_t pos = 0;
+        for (int i = 0; i < 26 && pos < network.size(); ++i) deskclock::next_char(network, pos);
+        if (pos < network.size()) line(top + 36, network.substr(pos));
+      }
       line(427, portal.review_hint(lang));
       return;
     } else if (portal.stage == deskphone::Portal::UnpairLocalConfirm) {
@@ -54,7 +68,8 @@
       line(427, deskphone::text(lang, "● Clear device   × Back", "● 刪除本機配對   × 返回", "● 端末だけ解除   × 戻る"));
       return;
     }
-    if (portal.stage == deskphone::Portal::Waiting || portal.stage == deskphone::Portal::Result) hint(Text::BackMenu);
+    if (portal.stage == deskphone::Portal::Waiting || portal.stage == deskphone::Portal::Result ||
+        portal.stage == deskphone::Portal::WifiResult || portal.stage == deskphone::Portal::BleResult) hint(Text::BackMenu);
     return;
   }
   if (deskusb::active() && !sounding) {
@@ -100,7 +115,8 @@
       const int row = 146 + slot * (menu.preferences() ? 65 : 55);
       if (i == menu.selected())
         it.print(x(205), y(row), id(label), ink, TextAlign::CENTER_LEFT, ">");
-      if (menu.screen == deskclock::Menu::List && (i == deskclock::Menu::PhonePair || i == deskclock::Menu::UnpairServer))
+      if (menu.screen == deskclock::Menu::List && (i == deskclock::Menu::BleSetup ||
+          i == deskclock::Menu::PhonePair || i == deskclock::Menu::UnpairServer))
         deskclock::draw_line(it, *id(ticker_atlas), menu.row_label(i, prefs, lang), 0, y(row - 16), ink, x(245), cell_scale);
       else it.print(x(245), y(row), id(label), ink, TextAlign::CENTER_LEFT, menu.row_label(i, prefs, lang).c_str());
     }

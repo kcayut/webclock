@@ -5,6 +5,7 @@ import Foundation
 enum DeskPairingFailure: String, Error {
     case cancelled = "desk_scan_cancelled"
     case unavailable = "desk_scan_unavailable"
+    case bluetooth = "desk_ble_unavailable"
     case hotspot = "desk_hotspot_failed"
     case portal = "desk_portal_failed"
     case expired = "desk_invite_expired"
@@ -44,6 +45,49 @@ struct DeskPairingInvite {
     }
 }
 
+struct DeskBluetoothSettings {
+    let ssid, psk: Data
+    let alarm: UInt16
+
+    init(_ input: [String: Any], pairing: Bool) throws {
+        let mode = pairing ? "pair" : input["mode"] as? String
+        if mode == "wifi" || (pairing && (input["ssid"] != nil || input["psk"] != nil)) {
+            guard let name = input["ssid"] as? String, let password = input["psk"] as? String,
+                  (1...32).contains(name.utf8.count), !name.utf8.contains(where: { [0, 10, 13].contains($0) }),
+                  password.isEmpty || password.range(of: #"\A(?:[ -~]{8,63}|[0-9a-fA-F]{64})\z"#,
+                                                        options: .regularExpression) != nil else {
+                throw DeskPairingFailure.bluetooth
+            }
+            ssid = Data(name.utf8)
+            psk = Data(password.utf8)
+        } else {
+            guard pairing || mode == "clock" || mode == "alarm" else { throw DeskPairingFailure.bluetooth }
+            ssid = Data()
+            psk = Data()
+        }
+        if mode == "alarm" {
+            guard let value = input["alarm"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+                  let minutes = UInt16(exactly: value.doubleValue), minutes < 2880 else {
+                throw DeskPairingFailure.bluetooth
+            }
+            alarm = minutes
+        } else {
+            alarm = .max
+        }
+    }
+
+    func payload(invite: Data, now: Date = Date()) throws -> Data {
+        let timestamp = alarm == .max ? now.timeIntervalSince1970.rounded(.down) : 0
+        guard invite.count <= 1280, (alarm == .max || invite.isEmpty),
+              let seconds = UInt32(exactly: timestamp), alarm != .max || (1704067200..<4102444800).contains(seconds)
+        else { throw DeskPairingFailure.bluetooth }
+        var data = Data([1, UInt8(ssid.count), UInt8(psk.count)])
+        withUnsafeBytes(of: alarm.bigEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: seconds.bigEndian) { data.append(contentsOf: $0) }
+        return data + ssid + psk + invite
+    }
+}
+
 struct DeskPairingPacket {
     static let ssid = "WebClock-Pair"
     private static let qrPrefix = "WIFI:T:WPA;S:\(ssid);P:"
@@ -54,6 +98,20 @@ struct DeskPairingPacket {
         let password = qr.dropFirst(qrPrefix.count).dropLast(2)
         guard password.range(of: #"\A[A-HJ-NP-Z2-9]{12}\z"#, options: .regularExpression) != nil else { return nil }
         return String(password)
+    }
+
+    static func bleName(in qr: String) -> String? {
+        guard qr.range(of: #"\AWEBCLOCK-BLE:1:WC[A-HJ-NP-Z2-9]{6}:[A-HJ-NP-Z2-9]{32}\z"#,
+                       options: .regularExpression) != nil else { return nil }
+        return String(qr.split(separator: ":")[2])
+    }
+
+    var frame: Data { Data([UInt8(body.count >> 8), UInt8(body.count & 255)]) + body }
+
+    func acceptsBle(_ value: Data) -> Bool {
+        let digest = HMAC<SHA256>.authenticationCode(for: receipt, using: key)
+        guard value.count == 16 else { return false }
+        return zip(value, digest).reduce(UInt8.zero) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
     let body: Data

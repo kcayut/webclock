@@ -24,8 +24,6 @@ packages:
 esp32:
   partitions: partitions.csv
   framework:
-    components:
-      - espressif/qrcode==0.2.0
     sdkconfig_options:
       CONFIG_ESP_WIFI_SOFTAP_SUPPORT: "y"
       CONFIG_LWIP_DHCPS: "y"
@@ -54,7 +52,6 @@ esphome:
     - calendar.h
     - clock_tools.h
     - home.h
-    - wifi_qr.h
     - ticker_metrics.h
     - voice_ui.h
     - muse.h
@@ -102,8 +99,10 @@ esphome:
               if (portal.active()) {
                 if (portal.stage == deskphone::Portal::Waiting && !portal.setting_wifi()) return Context::PairingGuide;
                 if (portal.stage == deskphone::Portal::WifiConnecting) return Context::BackOnly;
-                if (portal.stage == deskphone::Portal::WifiResult) return Context::ConfirmBack;
-                if (portal.stage == deskphone::Portal::Review || portal.stage == deskphone::Portal::UnpairConfirm ||
+                if (portal.stage == deskphone::Portal::WifiResult || portal.stage == deskphone::Portal::BleResult)
+                  return Context::ConfirmBack;
+                if (portal.stage == deskphone::Portal::Review) return Context::PairingReview;
+                if (portal.stage == deskphone::Portal::UnpairConfirm ||
                     portal.stage == deskphone::Portal::UnpairLocalConfirm) return Context::ConfirmBack;
                 if (portal.stage == deskphone::Portal::Result)
                   return portal.result == deskphone::PhonePairState::Saved ? Context::Unavailable : Context::ConfirmBack;
@@ -221,7 +220,8 @@ esphome:
                          rlcd_tools::server_clock.active(id(desk_wifi).is_connected(), millis()))
                   tools.screen = Tools::ServerTime;
                 if (tools.screen != Tools::Closed) {
-                  tools.row = tools.screen == Tools::LanguageSettings ? static_cast<uint8_t>(id(ui_language)) : 0;
+                  tools.row = tools.screen == Tools::LanguageSettings ? static_cast<uint8_t>(id(ui_language)) :
+                      tools.screen == Tools::Connection && id(service_clock).has_desk_time_source() ? Tools::WifiEntry : 0;
                   return true;
                 }
               }
@@ -303,19 +303,22 @@ esphome:
                 const auto action = tools.link_key(key, id(service_clock).has_desk_time_source());
                 switch (action) {
                   case Tools::LinkAction::DisconnectWifi:
-                    id(wifi_enabled) = false;
-                    id(desk_wifi).disable();
+                    id(wifi_enabled) = !id(wifi_enabled);
+                    if (id(wifi_enabled)) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
+                    else id(desk_wifi).disable();
                     break;
                   case Tools::LinkAction::ReconnectWifi:
-                    if (!id(wifi_enabled) || !id(desk_wifi).is_connected()) {
+                    if (!id(wifi_enabled) || !id(desk_wifi).is_connected() || !id(service_clock).has_desk_time_source()) {
                       id(wifi_enabled) = true;
                       id(desk_wifi).disable();
                       deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
                     } else {
                       id(service_clock).request_sync();
+                      tools.sync_requested = millis();
                     }
                     break;
                   case Tools::LinkAction::SetupWifi: id(begin_wifi_settings).execute(); break;
+                  case Tools::LinkAction::SetupBle: deskphone::portal.open_ble(millis()); break;
                   case Tools::LinkAction::PairUsb:
                     tools.pairing_guide_page = 0;
                     id(begin_usb_pairing).execute();
@@ -570,7 +573,6 @@ globals:
     type: rlcd_tools::Prefs
     restore_value: yes
   - {id: show_wifi, type: bool, restore_value: yes, initial_value: 'true'}
-  - {id: wifi_enabled, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: visible_pages, type: uint8_t, restore_value: yes, initial_value: '0xff'}
   - {id: show_muse_page, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: muse_idle_minutes, type: uint8_t, restore_value: yes, initial_value: '30'}
@@ -617,7 +619,8 @@ interval:
           previous_sync = link.recent(seconds);
           if (tools.link_screen()) {
             static uint32_t previous_status = 0;
-            const auto status = (link.age(seconds) / 60) * 4 + 2 * connected + link.restricted();
+            const auto status = (link.age(seconds) / 60) * 8 + 4 * tools.sync_feedback(millis()) +
+                                2 * connected + link.restricted();
             if (status != previous_status) id(dirty) = true;
             previous_status = status;
           }
@@ -681,7 +684,7 @@ binary_sensor:
           if (controls == rlcd_buttons::Context::MusePage) {
             rlcd_muse::muse.key_down(millis(), rlcd_buttons::hints_visible);
             id(muse_key_hold).execute();
-          } else if (rlcd_buttons::muse_menu(controls)) {
+          } else if (rlcd_buttons::muse_menu(controls) || controls == rlcd_buttons::Context::PairingReview) {
             rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible, millis(), controls);
           } else {
             rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible, millis());
@@ -691,7 +694,8 @@ binary_sensor:
       - lambda: |-
           using rlcd_buttons::Gesture;
           const auto controls = rlcd_buttons::context();
-          if (rlcd_buttons::key_press.down && rlcd_buttons::muse_menu(rlcd_buttons::key_press.context_at_press)) {
+          const auto pressed = rlcd_buttons::key_press.context_at_press;
+          if (rlcd_buttons::key_press.down && (rlcd_buttons::muse_menu(pressed) || pressed == rlcd_buttons::Context::PairingReview)) {
             const auto gesture = rlcd_buttons::key_press.release(millis(), false, controls);
             if (gesture == Gesture::KeyHold) id(desk_back).execute();
             else id(onboard_button).execute(int(gesture));

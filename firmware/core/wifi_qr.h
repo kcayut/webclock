@@ -1,9 +1,13 @@
 #pragma once
 
+#include <esp_log.h>
 #include <qrcode.h>
 #include <string>
 
 namespace rlcd_wifi {
+// The encoder logs the entire payload at INFO, including the one-time setup key.
+static_assert(CONFIG_LOG_MAXIMUM_LEVEL < ESP_LOG_INFO, "QR setup requires ESP-IDF INFO logs compiled out");
+
 template<class Display, class Color>
 bool draw_qr(Display &display, Color ink, Color paper, const std::string &payload, int center, int top, int width) {
   struct Drawing {

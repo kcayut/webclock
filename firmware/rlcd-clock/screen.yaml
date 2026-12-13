@@ -56,7 +56,8 @@
         language("Next page", "下一頁", "次へ");
   const char *portal_action = nullptr;
   if (portal.stage == deskphone::Portal::Review)
-    portal_action = portal.review_has_more() ? language("Next page", "下一頁", "次へ") :
+    portal_action = portal.ble_review() ? language("Save", "儲存", "保存") :
+        portal.review_has_more() ? language("Next page", "下一頁", "次へ") :
         language("Confirm pairing", "確認配對", "ペアリング");
   else if (portal.stage == deskphone::Portal::UnpairConfirm)
     portal_action = language("Confirm unpair", "確認解除", "解除を確定");
@@ -66,7 +67,8 @@
     portal_action = language("Clear pairing", "刪除本機配對", "端末だけ解除");
   const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
   const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation;
-  const bool show_button_hints = rlcd_buttons::hints_visible && controls != Context::Unavailable;
+  const bool show_button_hints = controls == Context::PairingReview ||
+      (rlcd_buttons::hints_visible && controls != Context::Unavailable);
   constexpr int button_hint_top = 8, button_hint_step = 14;
   const int button_hint_height = show_button_hints ? 24 + (tap_left && hold_left ? button_hint_step : 0) : 0;
   const int hint_height = voice_response ? button_hint_height + 28 : std::max(button_hint_height, voice.listening ? 28 : 0);
@@ -528,6 +530,13 @@
     header(portal.setting_wifi() ? language("Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定") :
         portal.heading(lang, phone_app_pairing_title), Menu::PageCount,
         !portal.setting_wifi() && portal.stage == deskphone::Portal::Waiting);
+    if (portal.stage == deskphone::Portal::BleWaiting) {
+      const int top = header_y + 42;
+      if (!rlcd_wifi::draw_qr(it, ink, paper, portal.password, 200, top, 268 - top))
+        body_text(200, 150, "USB", 376, true);
+      it.print(200, 282, id(compact_title), ink, TextAlign::CENTER, portal.status(lang));
+      return;
+    }
     if (portal.stage == deskphone::Portal::Waiting) {
       const auto payload = rlcd_wifi::wifi_payload(portal.network_name(), portal.password);
       if (portal.setting_wifi()) {
@@ -566,6 +575,10 @@
         it.print(12, body_y(92 + 30 * (i / 26)), w <= 376 ? id(compact_label) : id(portal_url), ink,
                  TextAlign::CENTER_LEFT, segment.c_str());
       }
+      const auto network = portal.review_wifi();
+      if (!network.empty())
+        rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), rlcd_home::fit_message<20>(network, 376),
+                                    12, url.empty() ? body_y(104) : 235, ink);
       it.line(12, 258, 387, 258, ink);
     } else {
       body_text(12, 59, portal.status(lang));
@@ -757,21 +770,23 @@
   }
   if (tools.screen == Tools::Connection) {
     header(connection_title(), Menu::Settings);
-    option(44, "Wi-Fi", tools.row == Tools::WifiEntry);
-    option(97, server_settings_title(), tools.row == Tools::PairingEntry);
-    option(150, rlcd_tools::server_download_title(lang), tools.row == Tools::DownloadEntry);
+    const char *rows[]{tr(Text::BleSetup), "Wi-Fi", server_settings_title(), rlcd_tools::server_download_title(lang)};
+    const int first = header_y + 41;
+    const int step = (235 - first) / Tools::ConnectionRowCount;
+    for (int i = 0; i < Tools::ConnectionRowCount; ++i)
+      draw_option(first + i * step, step - 2, rows[i], tools.row == i, nullptr, true);
     const auto status = !service.has_desk_time_source() ? language("Not paired", "尚未配對", "未ペアリング") :
         link.restricted() ? language("Check pairing", "請確認配對", "ペアリングを確認") :
         !wifi_on ? language("Wi-Fi paused", "Wi-Fi 已暫停", "Wi-Fi 停止中") :
         wifi_connected && link.recent(uptime) ? language("Server connected", "伺服器已連線", "サーバーに接続済み") :
         language("Auto reconnect", "自動重新連線", "自動で再接続");
-    it.print(200, body_y(220), id(compact_label), ink, TextAlign::CENTER, status);
+    it.print(200, 250, id(compact_label), ink, TextAlign::CENTER, status);
     const auto age = link.age(uptime);
     if (age < 60)
-      it.print(200, body_y(250), id(compact_title), ink, TextAlign::CENTER,
+      it.print(200, 282, id(compact_title), ink, TextAlign::CENTER,
                language("Synced within 1 min", "上次同步 < 1 分鐘", "最終同期 < 1 分"));
     else if (age != UINT32_MAX)
-      it.printf(200, body_y(250), id(compact_title), ink, TextAlign::CENTER,
+      it.printf(200, 282, id(compact_title), ink, TextAlign::CENTER,
                 language("Last sync %u min ago", "上次同步 %u 分鐘前", "最終同期 %u 分前"), unsigned(age / 60));
     return;
   }
@@ -798,15 +813,18 @@
   }
   if (tools.screen == Tools::Wifi) {
     header("Wi-Fi", Menu::Settings);
-    const auto status = wifi_connected ? language("Wi-Fi connected", "Wi-Fi 已連線", "Wi-Fi 接続済み") :
+    const auto status = wifi_connected && tools.sync_feedback(frame_time) ?
+        language("Syncing…", "正在同步…", "同期中…") :
+        wifi_connected ? language("Wi-Fi connected", "Wi-Fi 已連線", "Wi-Fi 接続済み") :
         !id(wifi_enabled) ? language("Wi-Fi paused", "Wi-Fi 已暫停", "Wi-Fi 停止中") :
         id(desk_wifi).has_sta() ? language("Wi-Fi connecting", "Wi-Fi 連線中", "Wi-Fi 接続中") :
         language("No saved Wi-Fi", "尚未儲存 Wi-Fi", "保存済み Wi-Fi なし");
     body_text(200, 66, status, 376, true);
-    option(99, language("Disconnect Wi-Fi", "中斷連線", "Wi-Fi を切断"), tools.row == Tools::DisconnectEntry);
+    option(99, id(wifi_enabled) ? language("Disconnect Wi-Fi", "中斷連線", "Wi-Fi を切断") :
+        language("Enable Wi-Fi", "開啟 Wi-Fi", "Wi-Fi を開始"), tools.row == Tools::DisconnectEntry, nullptr, 48, true);
     option(151, wifi_connected && service.has_desk_time_source() ? language("Sync now", "重新同步", "再同期") :
-        language("Reconnect to saved Wi-Fi", "重新連接上次的 Wi-Fi", "前回の Wi-Fi に再接続"), tools.row == Tools::ReconnectEntry);
-    option(203, language("Set up Wi-Fi with phone", "用手機設定 Wi-Fi", "スマホで Wi-Fi を設定"), tools.row == Tools::SetupWifiEntry);
+        language("Reconnect to saved Wi-Fi", "重新連接上次的 Wi-Fi", "前回の Wi-Fi に再接続"), tools.row == Tools::ReconnectEntry, nullptr, 48, true);
+    option(203, language("Set up Wi-Fi with phone", "用手機設定 Wi-Fi", "スマホで Wi-Fi を設定"), tools.row == Tools::SetupWifiEntry, nullptr, 48, true);
     return;
   }
   if (tools.voice_screen()) {
@@ -960,7 +978,7 @@
     for (int slot = 0, i = page * rows_per_page; slot < rows_per_page && i < count; ++slot, ++i) {
       const int top = 44 + slot * 53;
       const auto item = menu.preferences() ? Menu::Count : menu.list_item(i);
-      if (const auto *label = settings_label(item)) option(top, label, i == menu.selected());
+      if (const auto *label = settings_label(item)) option(top, label, i == menu.selected(), nullptr, 48, true);
       else option(top, menu.row_label(i, prefs, lang).c_str(), i == menu.selected());
     }
     return;
@@ -1212,7 +1230,7 @@
     tool_header(menu.page);
     constexpr int rows = std::size(Menu::rlcd_items);
     for (int i = 0; i < rows; ++i)
-      option(44 + i * 42, settings_label(Menu::rlcd_items[i]), false, nullptr, 37);
+      option(44 + i * 42, settings_label(Menu::rlcd_items[i]), false, nullptr, 37, true);
     page_dots();
     return;
   }

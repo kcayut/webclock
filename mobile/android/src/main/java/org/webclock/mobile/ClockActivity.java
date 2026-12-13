@@ -171,7 +171,7 @@ public final class ClockActivity extends Activity {
                             failure(id, error);
                         }
                     });
-                    case "scanDeskPairing" -> runOnUiThread(() -> {
+                    case "scanDeskPairing", "scanDeskSettings" -> runOnUiThread(() -> {
                         if (web != null) deskPairing.start(args, code -> {
                             try {
                                 if (code != null) throw new ClockServer.Failure(code);

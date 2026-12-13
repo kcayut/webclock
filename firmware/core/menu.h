@@ -37,7 +37,7 @@ struct DisplayPrefs {
 
 struct Menu {
   enum Item {
-    Time, Alarm, Usb, Display, AlarmDuration, PhonePair, UnpairServer, StatusBar, Connection, PageVisibility,
+    Time, Alarm, BleSetup, Usb, Display, AlarmDuration, PhonePair, UnpairServer, StatusBar, Connection, PageVisibility,
     LanguageSelection, VoiceSettings, Count
   };
   enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
@@ -127,7 +127,7 @@ struct Menu {
   void close() { screen = Home; }
 
   std::string row_label(int row, const DisplayPrefs &p, Language language) const {
-    static constexpr Text items[] = {Text::SetTime, Text::DailyAlarm, Text::UsbPair, Text::Display,
+    static constexpr Text items[] = {Text::SetTime, Text::DailyAlarm, Text::BleSetup, Text::UsbPair, Text::Display,
                                      Text::AlarmDuration, Text::PhonePair, Text::UnpairServer};
     if (!preferences()) {
       const auto entry = list_item(row);

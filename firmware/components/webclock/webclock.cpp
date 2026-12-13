@@ -1,4 +1,7 @@
 #include "webclock.h"
+#ifdef USE_WEBCLOCK_DESK
+#include "ble_settings.h"
+#endif
 #include "sync_codec.h"
 #include "esphome/components/json/json_util.h"
 #include "esphome/core/helpers.h"
@@ -502,6 +505,54 @@ void WebClock::set_usb_desk_profile(const std::string &url, const std::string &c
   if (!display.empty() && (control.empty() || !control_url.empty())) phone_alarm_sync_ = true;
 }
 
+std::string WebClock::wifi_origin(const std::string &ssid, const std::string &psk) {
+  return fingerprint(ssid, psk);
+}
+
+static esp_err_t read_attempt(nvs_handle_t store, JsonDocument &doc) {
+  size_t size = 0;
+  auto error = nvs_get_str(store, "phone_attempt", nullptr, &size);
+  if (error != ESP_OK) return error;
+  if (!size || size > 2400) return ESP_FAIL;
+  std::string data(size, '\0');
+  error = nvs_get_str(store, "phone_attempt", data.data(), &size);
+  if (error != ESP_OK) return error;
+  return deserializeJson(doc, data.c_str()) ? ESP_FAIL : ESP_OK;
+}
+
+static bool store_pairing(nvs_handle_t store, const char *key, const JsonDocument &doc) {
+  std::string value;
+  return !doc.overflowed() && serializeJson(doc, value) && nvs_set_str(store, key, value.c_str()) == ESP_OK &&
+         nvs_commit(store) == ESP_OK;
+}
+
+bool WebClock::pending_phone_wifi(PhonePairing &pairing, bool &accepted) const {
+  nvs_handle_t store;
+  if (nvs_open("desk_usb", NVS_READONLY, &store) != ESP_OK) return false;
+  JsonDocument doc;
+  const bool pending = read_attempt(store, doc) == ESP_OK && ble::pending_wifi(doc, pairing);
+  nvs_close(store);
+  accepted = pending && !display_token_.empty() && pairing.url == server_url_ && display_token_ == (doc["token"] | "");
+  return pending;
+}
+
+bool WebClock::finish_phone_wifi(bool accepted) {
+  nvs_handle_t store;
+  if (nvs_open("desk_usb", NVS_READWRITE, &store) != ESP_OK) return false;
+  JsonDocument doc;
+  const auto status = read_attempt(store, doc);
+  bool ok = status == ESP_ERR_NVS_NOT_FOUND || status == ESP_OK;
+  if (status == ESP_OK && doc["wifi"].is<JsonObject>()) {
+    if (accepted) ok = nvs_erase_key(store, "phone_attempt") == ESP_OK && nvs_commit(store) == ESP_OK;
+    else {
+      doc.remove("wifi");
+      ok = store_pairing(store, "phone_attempt", doc);
+    }
+  }
+  nvs_close(store);
+  return ok;
+}
+
 void WebClock::start_phone_pairing(PhonePairing pairing) {
   auto state = phone_pair_state();
   if (state == PhonePairState::Connecting || state == PhonePairState::Saved ||
@@ -580,7 +631,9 @@ void WebClock::phone_pair_entry_(void *arg) {
 }
 
 PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
-  if (!valid_phone_pairing(pairing)) return PhonePairState::Invitation;
+  const bool recovering = !pairing.resume_id.empty();
+  if (recovering ? !pairing_id(pairing.resume_id) || !valid_phone_target(pairing) : !valid_phone_pairing(pairing))
+    return PhonePairState::Invitation;
   if (!clock_->utcnow().is_valid()) return PhonePairState::Clock;
   std::string ca;
   if (!decode_local_ca(pairing.ca, ca)) return PhonePairState::Invitation;
@@ -601,10 +654,6 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
       (!usb_desk_only_ || (control_server_() == pairing.url && ca != server_ca_)))) return PhonePairState::Existing;
   nvs_handle_t store;
   if (nvs_open("desk_usb", NVS_READWRITE, &store) != ESP_OK) return PhonePairState::Storage;
-  const auto save = [&](const char *key, const JsonDocument &doc) {
-    std::string value;
-    return serializeJson(doc, value) && nvs_set_str(store, key, value.c_str()) == ESP_OK && nvs_commit(store) == ESP_OK;
-  };
   const auto forget_attempt = [&]() {
     const auto error = nvs_erase_key(store, "phone_attempt");
     return error == ESP_ERR_NVS_NOT_FOUND || (error == ESP_OK && nvs_commit(store) == ESP_OK);
@@ -616,6 +665,16 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
              attempt.token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") ==
                  std::string::npos;
     };
+    const auto persist_attempt = [&]() {
+      JsonDocument pending;
+      pending["url"] = pairing.url;
+      pending["attempt"] = attempt.id;
+      pending["token"] = attempt.token;
+      if (pairing.group.empty()) pending["code_fingerprint"] = fingerprint(attempt.token, pairing.code);
+      if (!pairing.ca.empty()) pending["ca"] = pairing.ca;
+      ble::stage_wifi(pending, pairing);
+      return store_pairing(store, "phone_attempt", pending);
+    };
     const auto prepare_attempt = [&](const std::string &token) -> std::optional<PhonePairState> {
       const auto response = post("/token/prepare", token, token.empty() ? "{}" : R"({"restart":true})");
       if (response.status == 200) return PhonePairState::Pending;
@@ -625,13 +684,7 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
       const auto prepared = parse(response);
       attempt = {prepared["attempt_id"].as<std::string>(), prepared["token"].as<std::string>()};
       if (!valid_attempt()) return PhonePairState::Network;
-      JsonDocument pending;
-      pending["url"] = pairing.url;
-      pending["attempt"] = attempt.id;
-      pending["token"] = attempt.token;
-      if (pairing.group.empty()) pending["code_fingerprint"] = fingerprint(attempt.token, pairing.code);
-      if (!pairing.ca.empty()) pending["ca"] = pairing.ca;
-      if (!save("phone_attempt", pending)) return PhonePairState::Storage;
+      if (!persist_attempt()) return PhonePairState::Storage;
       return std::nullopt;
     };
     const auto save_identity = [&](JsonVariantConst identity) {
@@ -644,25 +697,30 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
       profile["display"] = attempt.token;
       profile["local_http"] = false;
       if (!pairing.ca.empty()) profile["ca"] = pairing.ca;
-      if (!save("profile", profile)) return PhonePairState::Storage;
-      forget_attempt();
+      if (!store_pairing(store, "profile", profile)) return PhonePairState::Storage;
+      if (pairing.wifi_ssid.empty()) forget_attempt();
       return PhonePairState::Saved;
     };
-    char saved[1600];
-    size_t size = sizeof(saved);
-    const auto stored = nvs_get_str(store, "phone_attempt", saved, &size);
+    JsonDocument doc;
+    const auto stored = read_attempt(store, doc);
     if (stored == ESP_OK) {
-      JsonDocument doc;
-      if (deserializeJson(doc, saved)) return PhonePairState::Storage;
       if (pairing.url != (doc["url"] | "") || pairing.ca != (doc["ca"] | "")) return PhonePairState::Pending;
       attempt = {doc["attempt"].as<std::string>(), doc["token"].as<std::string>()};
       if (!valid_attempt()) return PhonePairState::Storage;
+      if (recovering && attempt.id != pairing.resume_id) return PhonePairState::Pending;
       const auto response = request(base + "/identity", attempt.token, ca);
       const auto identity = parse(response);
       if (response.status == 403) return PhonePairState::Existing;
+      // Boot recovery may look up a previously authorized join, never issue a new one.
+      if (recovering) {
+        if (response.status == 200 && identity["status"] == "active") return save_identity(identity["identity"]);
+        return response.status == 401 ? PhonePairState::Invitation : PhonePairState::Network;
+      }
       const auto stored_code = doc["code_fingerprint"] | "";
       const bool same_code = *stored_code ? pairing.group.empty() && fingerprint(attempt.token, pairing.code) == stored_code
                                           : !pairing.group.empty();
+      if (same_code && (!pairing.wifi_ssid.empty() || !doc["wifi"].isNull()) && !persist_attempt())
+        return PhonePairState::Storage;
       if (response.status == 200 && identity["status"] == "active")
         return same_code ? save_identity(identity["identity"]) : PhonePairState::Existing;
       // Replace an unfinished attempt when the code changes. The server enforces this atomically with join.
@@ -671,7 +729,7 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
       if (!same_code) {
         if (const auto status = prepare_attempt(attempt.token)) return *status;
       }
-    } else if (stored != ESP_ERR_NVS_NOT_FOUND) {
+    } else if (stored != ESP_ERR_NVS_NOT_FOUND || recovering) {
       return PhonePairState::Storage;
     }
     for (int retry = 0; retry < 2; ++retry) {

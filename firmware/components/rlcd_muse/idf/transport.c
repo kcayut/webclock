@@ -316,6 +316,10 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
   return rc;
 }
 
+// Share the one NimBLE host. A WebClock session has its own GAP callback and never owns a Muse link.
+extern bool webclock_ble_register(void);
+extern bool webclock_ble_poll(bool available);
+
 static void advertise(void) {
   const bool pairing = pairing_open();
   const bool visible = atomic_load(&page_on) && (pairing || atomic_load(&paired));
@@ -323,6 +327,7 @@ static void advertise(void) {
     if (!visible) setup_disconnect(NULL);
     return;
   }
+  if (webclock_ble_poll(!visible)) return;
   if (ble_gap_adv_active()) {
     if (visible && advertising_pairing == pairing) return;
     if (ble_gap_adv_stop() != 0) return;
@@ -577,9 +582,17 @@ static void start(void) {
     atomic_store(&failed, true);
     return;
   }
+  if (!webclock_ble_register()) ESP_LOGW("muse", "WebClock BLE setup unavailable");
   mg_ble_configure_host();
   ble_hs_cfg.sync_cb = synced;
   nimble_port_freertos_init(host);
+}
+
+bool webclock_ble_use_muse(void) {
+  // Without a token, leave Muse dormant until its normal post-setup reboot.
+  if (!sdk_token[0]) return false;
+  if (!started && !atomic_load(&failed)) start();
+  return true;
 }
 
 void muse_page(bool active) {

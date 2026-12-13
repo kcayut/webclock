@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreBluetooth
 import Network
 import NetworkExtension
 import SwiftUI
@@ -10,6 +11,13 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
     private static var applyingHotspot = false
 
     private let invite: DeskPairingInvite?
+    private let settings: DeskBluetoothSettings?
+    private var radio: CBCentralManager?
+    private var desk: CBPeripheral?
+    private var characteristic: CBCharacteristic?
+    private var bluetoothQR: String?
+    private var bluetoothFrame = Data()
+    private var offset = 0
     private let scopeIsCurrent: () -> Bool
     private var reply: CheckedContinuation<String, Error>?
     private var timer: Task<Void, Never>?
@@ -22,8 +30,10 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
     private var selected: NWConnection?
     private var response = Data()
 
-    init(invite: DeskPairingInvite? = nil, scopeIsCurrent: @escaping () -> Bool = { true }) {
+    init(invite: DeskPairingInvite? = nil, settings: DeskBluetoothSettings? = nil,
+         scopeIsCurrent: @escaping () -> Bool = { true }) {
         self.invite = invite
+        self.settings = settings
         self.scopeIsCurrent = scopeIsCurrent
     }
 
@@ -55,7 +65,7 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
         let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
             recognizesMultipleItems: true, isGuidanceEnabled: true, isHighlightingEnabled: true)
         scanner.delegate = self
-        scanner.title = MobileLanguage.text(invite == nil ? "server_scan_title" : "desk_scan_title")
+        scanner.title = MobileLanguage.text(settings == nil ? "server_scan_title" : "desk_scan_title")
         addCancel(to: scanner)
         let modal = UINavigationController(rootViewController: scanner)
         modal.modalPresentationStyle = .fullScreen
@@ -92,12 +102,13 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
         guard scanner === source else { return }
         for item in items {
             guard case .barcode(let barcode) = item, let qr = barcode.payloadStringValue else { continue }
-            if invite == nil {
+            if settings == nil {
                 guard (try? ClockServer.localProfile(qr)) != nil else { continue }
                 finish(.success(qr))
                 return
             }
-            guard let password = DeskPairingPacket.password(in: qr) else { continue }
+            let password = DeskPairingPacket.password(in: qr)
+            if password == nil && DeskPairingPacket.bleName(in: qr) == nil { continue }
             guard checkInvite() else { return }
             scanner = nil
             source.stopScanning()
@@ -105,7 +116,14 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
             progress.title = MobileLanguage.text("desk_scan_title")
             addCancel(to: progress)
             modal?.setViewControllers([progress], animated: false)
-            joinHotspot(password: password)
+            if let password {
+                guard invite != nil, settings?.ssid.isEmpty == true else { finish(.failure(.bluetooth)); return }
+                joinHotspot(password: password)
+            } else {
+                bluetoothQR = qr
+                setTimeout(45, failure: .bluetooth)
+                radio = CBCentralManager(delegate: self, queue: .main)
+            }
             return
         }
     }
@@ -244,6 +262,7 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
 
     private func checkInvite() -> Bool {
         guard reply != nil else { return false }
+        if invite == nil { return settings != nil }
         guard let invite, invite.expires > Date() else { finish(.failure(.expired)); return false }
         guard scopeIsCurrent() else { finish(.failure(.unavailable)); return false }
         return true
@@ -266,7 +285,7 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
 
     private func finish(_ result: Result<String, DeskPairingFailure>) {
         guard let reply else { return }
-        let mayHaveSent = selected != nil
+        let mayHaveSent = selected != nil || (offset > 0 && offset == bluetoothFrame.count)
         self.reply = nil
         timer?.cancel()
         timer = nil
@@ -276,6 +295,15 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
         scanner = nil
         modal?.dismiss(animated: true)
         modal = nil
+        radio?.delegate = nil
+        desk?.delegate = nil
+        if radio?.isScanning == true { radio?.stopScan() }
+        if let desk { radio?.cancelPeripheralConnection(desk) }
+        radio = nil
+        desk = nil
+        characteristic = nil
+        bluetoothQR = nil
+        bluetoothFrame = Data()
         connections.forEach { $0.cancel() }
         connections.removeAll()
         selected = nil
@@ -285,5 +313,96 @@ final class DeskPairing: NSObject, DataScannerViewControllerDelegate {
         hotspotConfigured = false
         Self.active = nil
         reply.resume(with: result.mapError { mayHaveSent && $0 != .expired ? .portal : $0 })
+    }
+}
+
+// The QR carries a short-lived secret. Only the random 8-character name is advertised.
+extension DeskPairing: @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
+    private static let serviceID = CBUUID(string: "e621e329-2952-4cf8-9695-c47562aaee01")
+    private static let packetID = CBUUID(string: "e621e329-2952-4cf8-9695-c47562aaee02")
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        guard central === radio else { return }
+        switch central.state {
+        case .unknown, .resetting: break
+        case .poweredOn: central.scanForPeripherals(withServices: [Self.serviceID])
+        default: finish(.failure(.bluetooth))
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard central === radio, desk == nil, let qr = bluetoothQR,
+              let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String,
+              name == DeskPairingPacket.bleName(in: qr) else { return }
+        central.stopScan()
+        desk = peripheral
+        peripheral.delegate = self
+        central.connect(peripheral)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard peripheral === desk else { return }
+        peripheral.discoverServices([Self.serviceID])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        if peripheral === desk { finish(.failure(.bluetooth)) }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        if peripheral === desk { finish(.failure(.bluetooth)) }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard peripheral === desk else { return }
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == Self.serviceID }) else {
+            finish(.failure(.bluetooth))
+            return
+        }
+        peripheral.discoverCharacteristics([Self.packetID], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard peripheral === desk, packet == nil, checkInvite() else { return }
+        guard error == nil, service.uuid == Self.serviceID, let qr = bluetoothQR, let settings,
+              let value = service.characteristics?.first(where: { $0.uuid == Self.packetID }),
+              value.properties.contains([.read, .write]) else { finish(.failure(.bluetooth)); return }
+        do {
+            let payload = try settings.payload(invite: invite?.payload ?? Data())
+            let packet = try DeskPairingPacket(payload: payload, password: qr)
+            self.packet = packet
+            bluetoothFrame = packet.frame
+            characteristic = value
+            writeNext(peripheral, value)
+        } catch { finish(.failure(.bluetooth)) }
+    }
+
+    private func writeNext(_ peripheral: CBPeripheral, _ value: CBCharacteristic) {
+        guard UIApplication.shared.applicationState == .active else { finish(.failure(.cancelled)); return }
+        if let invite, invite.expires <= Date() { finish(.failure(.expired)); return }
+        if offset == bluetoothFrame.count {
+            peripheral.readValue(for: value)
+            return
+        }
+        let end = min(offset + 20, bluetoothFrame.count)
+        let data = bluetoothFrame.subdata(in: offset..<end)
+        offset = end
+        peripheral.writeValue(data, for: value, type: .withResponse)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor value: CBCharacteristic, error: Error?) {
+        guard peripheral === desk, value === characteristic else { return }
+        if error == nil { writeNext(peripheral, value) }
+        else { finish(.failure(.bluetooth)) }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor value: CBCharacteristic, error: Error?) {
+        guard peripheral === desk, value === characteristic else { return }
+        guard error == nil, let data = value.value, packet?.acceptsBle(data) == true else {
+            finish(.failure(.bluetooth))
+            return
+        }
+        finish(.success(""))
     }
 }

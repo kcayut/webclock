@@ -22,6 +22,7 @@
     let editor = null;
     let deviceDetail = null;
     let tool = null;
+    let nearbyMode = 'wifi';
     let localServer = null;
     let notice = '';
     let syncNotice = '';
@@ -100,6 +101,7 @@
         invalid_login: t('帳號、密碼或手機憑證無法驗證。'),
         desk_scan_unavailable: t(state?.profile?.local_https ? '目前無法使用相機掃碼。請允許相機權限，或改用電腦和 USB 配對。' :
             '目前無法使用相機掃碼。請允許相機權限，或使用瀏覽器配對。'),
+        desk_ble_unavailable: t('請允許相機與藍牙權限，並掃描桌鐘「手機設定 (BLE)」的 QR Code。'),
         desk_hotspot_failed: t('無法加入桌鐘 Wi-Fi。請重新開啟桌鐘的手機 App 配對再掃碼。'),
         desk_portal_failed: t(state?.profile?.local_https ? '無法確認桌鐘收到資料。請查看桌鐘畫面，或改用電腦和 USB 配對。' :
             '無法確認桌鐘收到資料。請查看桌鐘畫面，或使用瀏覽器配對。'),
@@ -241,7 +243,9 @@
             if (error.code === 'network' || [408, 429, 502, 503, 504].includes(error.status)) {
                 retryAt = performance.now() + [15000, 30000, 60000, 120000, 300000][Math.min(networkFailures++, 4)];
             } else if (!offersOnly || error.status === 401 || error.status === 403 || error.code === 'unauthorized') {
-                networkFailures = retryAt = 0;
+                networkFailures = 0;
+                retryAt = error.status === 401 || error.status === 403 || error.code === 'unauthorized'
+                    ? performance.now() + 300000 : 0;
                 syncNotice = message(error.code);
             }
         } finally {
@@ -552,9 +556,65 @@
             button(t('已確認伺服器未建立'), 'reset-creation');
     }
 
+    function wifiFields(optional = false) {
+        const fields = '<div class="wifi-fields"><label>' + t('Wi-Fi 名稱（2.4 GHz）') +
+            '<input name="ssid" maxlength="32" autocapitalize="off" autocomplete="off" spellcheck="false"' +
+            (optional ? '' : ' required') + '></label><label>' + t('Wi-Fi 密碼') +
+            '<input type="password" name="psk" autocomplete="new-password" maxlength="64"></label>' +
+            '<p class="meta">' + t('僅透過藍牙送到桌鐘。開放網路請留空密碼。') + '</p></div>';
+        return optional ? '<details class="alarm-advanced"><summary>' + t('一起設定 Wi-Fi（新桌鐘）') +
+            '</summary>' + fields + '</details>' : fields;
+    }
+
+    function deskWifi(data, required = false) {
+        const ssid = data.get('ssid') || '', psk = data.get('psk') || '';
+        if (!required && !ssid && !psk) return {};
+        if (!ssid || /[\0\r\n]/.test(ssid) || new TextEncoder().encode(ssid).length > 32 ||
+            (psk && !/^(?:[ -~]{8,63}|[0-9a-fA-F]{64})$/.test(psk)))
+            throw new Error(t('請確認 Wi-Fi 名稱在 32 位元組內，密碼為 8 至 63 個英數符號或 64 位十六進位數。'));
+        return { ssid, psk };
+    }
+
+    function nearbyView() {
+        const modes = { wifi: t('設定 Wi-Fi'), clock: t('校正時間'), alarm: t('每日鬧鐘') };
+        return '<form class="panel" data-form="nearby"><h2>' + t('附近桌鐘設定') + '</h2>' +
+            '<p class="meta">' + t('在桌鐘開啟「手機設定 (BLE)」，掃碼後在桌鐘確認。無須連上伺服器。') + '</p>' +
+            '<div class="actions">' + Object.entries(modes).map(([mode, label]) =>
+                '<button type="button" class="link" data-task="nearby" data-value="' + mode +
+                '" aria-pressed="' + (nearbyMode === mode) + '">' + label + '</button>').join('') + '</div>' +
+            (nearbyMode === 'wifi' ? wifiFields() : nearbyMode === 'alarm' ?
+                '<label>' + t('鬧鐘時間') + '<input type="time" name="time" required></label><label>' +
+                t('每天響鈴') + '<input type="checkbox" name="enabled" checked></label>' :
+                '<p class="meta">' + t('用手機校正桌鐘，保留桌鐘的時區。') + '</p>') +
+            '<button type="submit" class="primary">' + t('掃描桌鐘 QR Code') + '</button>' +
+            button(t('返回裝置'), 'close-nearby') + '</form>';
+    }
+
+    async function scanDeskSettings(data) {
+        const settings = { mode: nearbyMode };
+        if (nearbyMode === 'wifi') Object.assign(settings, deskWifi(data, true));
+        if (nearbyMode === 'alarm') {
+            const time = data.get('time');
+            if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error(t('請輸入有效資料。'));
+            const [hours, minutes] = time.split(':').map(Number);
+            settings.alarm = hours * 60 + minutes + (data.has('enabled') ? 1440 : 0);
+        }
+        try {
+            await call('scanDeskSettings', settings);
+            tool = null;
+            notice = t('設定已送到桌鐘，請在桌鐘核對後確認。');
+        } catch (error) {
+            if (error.code === 'desk_scan_cancelled') return;
+            if (error.code === 'desk_portal_failed') notice = t('請先查看桌鐘是否收到設定，再決定是否重試。');
+            else notice = message('desk_ble_unavailable');
+        }
+    }
+
     function devicesView() {
+        if (tool === 'nearby') return nearbyView();
+        const nearby = button(t('附近桌鐘設定'), 'nearby', 'wifi');
         if (!connected()) return '<div class="panel"><h2>' + t('連結 WebClock Server') + '</h2><p class="meta">' + t('連結後可管理桌鐘與群組。') + '</p>' +
-            button(t('前往設定'), 'screen', 'settings') + '</div>';
+            button(t('前往設定'), 'screen', 'settings') + nearby + '</div>';
         if (tool === 'pair-desk') return deskPairingView();
         const availableGroups = state.cache.groups.filter(group => group.enabled === true);
         const cards = type => state.cache[type].map(item => {
@@ -596,10 +656,11 @@
         }).join('');
         return (networkFailures ? '<p class="meta">' + t('連線恢復後會自動同步。') + '</p>' : '') +
             '<div class="actions">' + button(t('新增裝置'), 'pair-desk') + button(t('重新整理'), 'refresh') +
-            button(t('新增群組'), 'new-group') + '</div>' +
+            button(t('新增群組'), 'new-group') + (networkFailures ? nearby : '') + '</div>' +
             (tool === 'new-group' ? '<form class="panel" data-form="group"><label>' + t('群組名稱') + '<input name="name" required maxlength="60"></label>' +
                 '<button class="primary" type="submit">' + t('建立群組') + '</button></form>' : '') +
             '<h2 class="section-title">' + t('裝置') + '</h2>' + (cards('devices') || '<p class="empty">' + t('目前沒有裝置') + '</p>') +
+            (networkFailures ? '' : nearby) +
             '<h2 class="section-title">' + t('群組') + '</h2>' + (cards('groups') || '<p class="empty">' + t('目前沒有群組') + '</p>');
     }
 
@@ -612,6 +673,7 @@
                 '<p>' + status + '</p>') + back + '</div>';
         }
         const heading = '<h2>' + t('新增裝置') + '</h2>';
+        const scanHint = t('在桌鐘開啟「手機設定 (BLE)」再掃碼。已連上 Wi-Fi 的舊版桌鐘可選「手機 App 配對」。');
         const canIssueCode = state.cache.targets.device_pairing_code === true;
         if (available) {
             const panel = '<section class="panel">' + heading;
@@ -625,9 +687,10 @@
                 t('貼上資料並送出。') + '</li><li>' +
                 t('在桌鐘核對伺服器網址。RLCD 按右鍵，EE04 按中鍵確認。') + '</li></ol>' + actions + '</section>';
             return panel + '<p>' +
-                t(deskPairing.sent ? '已送到桌鐘。請在桌鐘核對伺服器網址並確認，再返回裝置清單查看。' :
-                    '桌鐘連上家中 Wi-Fi 後，開啟「手機 App 配對」，用 App 掃碼。') + '</p>' +
-                button(t(deskPairing.sent ? '重新掃描' : '掃描桌鐘 QR Code'), 'scan-desk-pair', '', deskPairing.sent ? 'link' : 'primary') +
+                (deskPairing.sent ? t('已送到桌鐘。請在桌鐘核對伺服器網址並確認，再返回裝置清單查看。') : scanHint) + '</p><form data-form="rescan-desk-pair">' +
+                (deskPairing.withWifi ? wifiFields() + button(t('沿用桌鐘的 Wi-Fi'), 'use-desk-wifi') : wifiFields(true)) +
+                '<button type="submit" class="' + (deskPairing.sent ? 'link' : 'primary') + '">' +
+                t(deskPairing.sent ? '重新掃描' : '掃描桌鐘 QR Code') + '</button></form>' +
                 (state.profile.local_https ? '<p class="meta">' + t('無法掃碼時，可用電腦透過 USB 配對。') + '</p>' :
                     button(t('使用瀏覽器配對'), 'manual-desk-pair')) + actions + '</section>';
         }
@@ -638,9 +701,9 @@
             (existingDeskInvite || !canIssueCode ? '<label>' + t('配對碼') + '<input name="code" required maxlength="6" autocomplete="off" ' +
                 'autocapitalize="characters" spellcheck="false" pattern="[A-HJ-KM-NP-Z2-9a-hj-km-np-z]{6}"></label>' : '') +
             '<p class="meta">' + t('配對完成後，可在裝置清單指派群組。') + '</p>' +
-            '<p class="meta">' + t('桌鐘連上家中 Wi-Fi 後，開啟「手機 App 配對」，用 App 掃碼。') + '</p>' +
+            '<p class="meta">' + scanHint + '</p>' + wifiFields(true) +
             '<p class="meta">' + t(state.profile.local_https ? '無法掃碼時，可用電腦透過 USB 配對。' :
-                'EE04 或畫面沒有 QR Code 時，請使用瀏覽器配對。') + '</p>' +
+                '畫面沒有 QR Code 時，可使用瀏覽器配對。') + '</p>' +
             '<button type="submit" class="primary">' + t('掃描桌鐘 QR Code') + '</button>' +
             (state.profile.local_https ? '' : '<button type="submit" name="manual" value="1" class="link">' +
                 t('使用瀏覽器配對') + '</button>') +
@@ -705,7 +768,7 @@
         }
     }
 
-    async function scanDeskPairing() {
+    async function scanDeskPairing(wifi) {
         if (!connected() || !deskPairing || deskPairing.client !== state.profile.client || deskPairing.expires <= Date.now()) {
             deskPairing = null;
             notice = t('配對碼無效或已到期。請重新開始。');
@@ -715,13 +778,14 @@
         if (!deskPairing) return;
         try {
             deskPairing.submitted = true;
-            await call('scanDeskPairing', { value: deskPairing.value, expires: deskPairing.expires, scope: state.profile });
+            deskPairing.withWifi = !!wifi.ssid;
+            await call('scanDeskPairing', { value: deskPairing.value, expires: deskPairing.expires, scope: state.profile, ...wifi });
             deskPairing.revision = null;
             deskPairing.sent = true;
             deskPairing.uncertain = false;
             deskPairManual = false;
         } catch (error) {
-            if (['desk_scan_cancelled', 'desk_scan_unavailable', 'desk_hotspot_failed'].includes(error.code))
+            if (['desk_scan_cancelled', 'desk_scan_unavailable', 'desk_hotspot_failed', 'desk_ble_unavailable'].includes(error.code))
                 await cancelDeskInvite();
             else if (deskPairing) {
                 deskPairing.revision = null;
@@ -1194,7 +1258,14 @@
             await toggle(ref, true, { localDate, remoteAt });
         } else if (task === 'permission') await status(true);
         else if (task === 'refresh') void sync(true);
-        else if (task === 'pair-desk') {
+        else if (task === 'nearby') {
+            tool = task;
+            nearbyMode = value;
+            focus = '[data-task="nearby"][aria-pressed="true"]';
+        } else if (task === 'close-nearby') {
+            tool = null;
+            focus = '[data-task="nearby"]';
+        } else if (task === 'pair-desk') {
             tool = 'pair-desk';
             if (!deskPairing || deskPairing.client !== state.profile?.client || deskPairing.expires <= Date.now())
                 deskPairing = null;
@@ -1214,7 +1285,7 @@
             deskPairManual = false;
             existingDeskInvite = false;
         }
-        else if (task === 'scan-desk-pair') await scanDeskPairing();
+        else if (task === 'use-desk-wifi' && deskPairing) deskPairing.withWifi = false;
         else if (task === 'scan-local-server') {
             try { localServer = await call('scanLocalServer'); }
             catch (error) {
@@ -1387,7 +1458,14 @@
             reminderDraft = '';
             notice = t('已送出到「{device}」，等待桌鐘同步。', { device: nameFor('devices', id) });
             focus = '[data-task="send-reminder"]';
+        } else if (kind === 'nearby') {
+            await scanDeskSettings(data);
+        } else if (kind === 'rescan-desk-pair') {
+            await scanDeskPairing(deskWifi(data, deskPairing?.withWifi));
         } else if (kind === 'pair-desk') {
+            const wifi = deskWifi(data);
+            if (wifi.ssid && submitter?.name === 'manual')
+                throw new Error(t('一起設定 Wi-Fi 時，請選擇掃描桌鐘 QR Code。'));
             const canIssueCode = state.cache.targets.device_pairing_code === true;
             if (!canIssueCode) keepDeskInvite(data.get('code').toUpperCase());
             else if (existingDeskInvite) {
@@ -1396,7 +1474,7 @@
                 keepDeskInvite(data.get('code').toUpperCase(), invite.expires_at, null, invite);
             } else if (!await issueDeskPairingCode()) return;
             deskPairManual = submitter?.name === 'manual';
-            if (!deskPairManual) await scanDeskPairing();
+            if (!deskPairManual) await scanDeskPairing(wifi);
         } else if (kind === 'group') {
             const name = data.get('name').trim();
             if (!name) throw new Error(t('請輸入群組名稱。'));
@@ -1579,6 +1657,7 @@
         if (presetDrag) { finishPresetDrag(false); return true; }
         if (editor) void run(() => activate('close', ''));
         else if (tool === 'send-reminder') void run(() => activate('close-reminder', ''));
+        else if (tool === 'nearby') void run(() => activate('close-nearby', ''));
         else if (tool === 'pair-desk') void run(() => activate('close-desk-pair', ''));
         else if (cityQuery !== null) void run(() => activate('city-close', ''));
         else if (presetEditor) void run(() => activate('timer-preset-close', ''));

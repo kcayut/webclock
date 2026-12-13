@@ -26,6 +26,7 @@ struct LegacyDeskAlarm {
 
 struct DeskAlarm : LegacyDeskAlarm {
   int skip{0}, base_skip{0};  // Exact epoch minutes, zero means no skip.
+  bool matches(int next) const { return base != -2 && value == next; }
   void save(int next, int next_skip = 0) {
     if (base == -2) { ++generation; base = -1; }
     skip = next_skip;

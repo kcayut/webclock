@@ -46,6 +46,7 @@ import java.util.function.Consumer;
 final class DeskPairing {
     private static final String CANCELLED = "desk_scan_cancelled";
     private static final String UNAVAILABLE = "desk_scan_unavailable";
+    private static final String BLE = "desk_ble_unavailable";
     private static final String HOTSPOT = "desk_hotspot_failed";
     private static final String PORTAL = "desk_portal_failed";
     private static final String EXPIRED = "desk_invite_expired";
@@ -58,7 +59,7 @@ final class DeskPairing {
     private static final String WIFI_PERMISSION = Build.VERSION.SDK_INT >= 33
         ? Manifest.permission.NEARBY_WIFI_DEVICES : Manifest.permission.ACCESS_FINE_LOCATION;
 
-    private enum Stage { CHECKING, PERMISSION, SCANNING, JOINING, POSTING }
+    private enum Stage { CHECKING, PERMISSION, SCANNING, JOINING, BLUETOOTH, POSTING }
 
     private static final class Session {
         final int request;
@@ -69,6 +70,9 @@ final class DeskPairing {
         final long deadline;
         final Consumer<String> reply;
         Stage stage = Stage.CHECKING;
+        String qr, ssid = "", psk = "";
+        int alarm = DeskPairingProtocol.KEEP_ALARM;
+        DeskBluetooth bluetooth;
         Runnable timeout;
         Runnable pendingForegroundAction;
         ConnectivityManager.NetworkCallback callback;
@@ -154,7 +158,7 @@ final class DeskPairing {
         Session session = active;
         if (session == null) return;
         // Consent can cover the clock during JOINING. HTTP starts only after it returns to the foreground.
-        if (session.stage == Stage.POSTING && !focusedAndResumed) cancel();
+        if ((session.stage == Stage.POSTING || session.stage == Stage.BLUETOOTH) && !focusedAndResumed) cancel();
         else continueInForeground(session);
     }
 
@@ -181,6 +185,26 @@ final class DeskPairing {
         }
         if (!canInteract()) {
             reply.accept(CANCELLED);
+            return;
+        }
+        if ("scanDeskSettings".equals(args.optString("op"))) {
+            Session local = new Session(nextRequest++, null, null, new byte[0],
+                System.currentTimeMillis() + 300_000, 300_000, reply);
+            switch (args.optString("mode")) {
+                case "wifi" -> {
+                    if (!readWifi(local, args) || local.ssid.isEmpty()) { reply.accept(BLE); return; }
+                }
+                case "alarm" -> {
+                    if (!(args.opt("alarm") instanceof Integer alarm) || alarm < 0 || alarm >= 2880) {
+                        reply.accept(BLE);
+                        return;
+                    }
+                    local.alarm = alarm;
+                }
+                case "clock" -> {}
+                default -> { reply.accept(BLE); return; }
+            }
+            begin(local);
             return;
         }
         Object expiry = args.opt("expires");
@@ -217,11 +241,25 @@ final class DeskPairing {
             String ca = server.deskPairingCA(url, args.optJSONObject("scope"));
             byte[] payload = DeskPairingProtocol.payload(url, group, code, ca);
             session = new Session(nextRequest++, url, args.optJSONObject("scope"), payload, expires, expires - now, reply);
-            activity.registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+            if ((args.has("ssid") || args.has("psk")) && !readWifi(session, args)) throw new IllegalArgumentException();
         } catch (Exception invalid) {
             reply.accept(UNAVAILABLE);
             return;
         }
+        begin(session);
+    }
+
+    private static boolean readWifi(Session session, JSONObject args) {
+        if (!(args.opt("ssid") instanceof String ssid) || !(args.opt("psk") instanceof String psk)
+            || ssid.isEmpty() || ssid.length() > 32 || psk.length() > 64) return false;
+        session.ssid = ssid;
+        session.psk = psk;
+        return true;
+    }
+
+    private void begin(Session session) {
+        try { activity.registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF)); }
+        catch (RuntimeException unavailable) { session.reply.accept(UNAVAILABLE); return; }
         active = session;
         arm(session, SCAN_MS, UNAVAILABLE);
         session.work = executor.submit(() -> {
@@ -236,7 +274,7 @@ final class DeskPairing {
 
     private boolean scopeMatches(Session session) {
         try {
-            return server.hasDeskPairingScope(session.url, session.scope);
+            return session.url == null || server.hasDeskPairingScope(session.url, session.scope);
         } catch (Exception unavailable) {
             return false;
         }
@@ -256,17 +294,17 @@ final class DeskPairing {
             finish(session, UNAVAILABLE);
             return;
         }
-        if (!wifiEnabled()) {
-            finish(session, HOTSPOT);
-            return;
-        }
         List<String> missing = new ArrayList<>();
-        if (!granted(Manifest.permission.CAMERA)) missing.add(Manifest.permission.CAMERA);
-        if (!granted(WIFI_PERMISSION)) {
+        if (session.qr == null) {
+            if (!granted(Manifest.permission.CAMERA)) missing.add(Manifest.permission.CAMERA);
+        } else if (DeskPairingProtocol.bleName(session.qr) != null) {
+            for (String permission : List.of(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT))
+                if (!granted(permission)) missing.add(permission);
+        } else if (!granted(WIFI_PERMISSION)) {
             if (Build.VERSION.SDK_INT < 33) missing.add(Manifest.permission.ACCESS_COARSE_LOCATION);
             missing.add(WIFI_PERMISSION);
         }
-        if (missing.isEmpty()) openScanner(session);
+        if (missing.isEmpty()) connect(session);
         else {
             session.stage = Stage.PERMISSION;
             activity.requestPermissions(missing.toArray(new String[0]), session.request);
@@ -278,11 +316,45 @@ final class DeskPairing {
         if (session == null || session.request != request || session.stage != Stage.PERMISSION) return false;
         if (current(session)) {
             if (cancelled) finish(session, CANCELLED);
-            else if (!granted(Manifest.permission.CAMERA)) finish(session, UNAVAILABLE);
-            else if (!granted(WIFI_PERMISSION)) finish(session, HOTSPOT);
-            else inForeground(session, () -> openScanner(session));
+            else inForeground(session, () -> connect(session));
         }
         return true;
+    }
+
+    private void connect(Session session) {
+        if (session.qr == null) {
+            if (granted(Manifest.permission.CAMERA)) openScanner(session);
+            else finish(session, UNAVAILABLE);
+            return;
+        }
+        String name = DeskPairingProtocol.bleName(session.qr);
+        if (name == null) {
+            if (wifiEnabled() && granted(WIFI_PERMISSION)) {
+                session.stage = Stage.JOINING;
+                join(session, DeskPairingProtocol.password(session.qr));
+            } else finish(session, HOTSPOT);
+            return;
+        }
+        if (!granted(Manifest.permission.BLUETOOTH_SCAN) || !granted(Manifest.permission.BLUETOOTH_CONNECT)) {
+            finish(session, BLE);
+            return;
+        }
+        session.stage = Stage.BLUETOOTH;
+        arm(session, JOIN_MS, BLE);
+        session.bluetooth = new DeskBluetooth(activity, main, () -> {
+            if (!scopeMatches(session)) throw new IllegalStateException();
+            long seconds = session.alarm == DeskPairingProtocol.KEEP_ALARM ? System.currentTimeMillis() / 1000 : 0;
+            byte[] data = DeskPairingProtocol.blePayload(session.ssid, session.psk, session.alarm, seconds, session.payload);
+            try {
+                byte[] nonce = new byte[12];
+                new SecureRandom().nextBytes(nonce);
+                return DeskPairingProtocol.seal(data, session.qr, nonce);
+            } catch (java.security.GeneralSecurityException failure) {
+                throw new IllegalStateException(failure);
+            } finally { java.util.Arrays.fill(data, (byte) 0); }
+        }, () -> current(session) && canInteract(), success -> finish(session, success ? null : BLE));
+        try { session.bluetooth.start(name); }
+        catch (RuntimeException unavailable) { finish(session, BLE); }
     }
 
     private void openScanner(Session session) {
@@ -306,11 +378,15 @@ final class DeskPairing {
             finish(session, CANCELLED);
             return;
         }
-        String password = result == Activity.RESULT_OK && data != null &&
+        String qr = result == Activity.RESULT_OK && data != null &&
             ScanOptions.QR_CODE.equals(data.getStringExtra(Intents.Scan.RESULT_FORMAT))
-            ? DeskPairingProtocol.password(data.getStringExtra(Intents.Scan.RESULT)) : null;
-        if (password == null) finish(session, UNAVAILABLE);
-        else inForeground(session, () -> join(session, password));
+            ? data.getStringExtra(Intents.Scan.RESULT) : null;
+        if (DeskPairingProtocol.bleName(qr) == null) {
+            if (DeskPairingProtocol.password(qr) == null) { finish(session, UNAVAILABLE); return; }
+            if (session.url == null || !session.ssid.isEmpty()) { finish(session, BLE); return; }
+        }
+        session.qr = qr;
+        inForeground(session, () -> requestPermissions(session));
     }
 
     private void join(Session session, String password) {
@@ -455,12 +531,15 @@ final class DeskPairing {
         activity.unregisterReceiver(screenOff);
         main.removeCallbacks(session.timeout);
         if (session.stage == Stage.SCANNING) activity.finishActivity(session.request);
+        if (session.bluetooth != null) session.bluetooth.close();
+        session.qr = session.ssid = session.psk = null;
         if (session.callback != null) connectivity.unregisterNetworkCallback(session.callback);
         if (session.work != null) session.work.cancel(true);
         HttpURLConnection connection = session.connection;
         if (connection != null) connection.disconnect();
         if (session.remaining() <= 0) session.reply.accept(EXPIRED);
-        else if (error != null && session.stage == Stage.POSTING) session.reply.accept(PORTAL);
+        else if (error != null && (session.stage == Stage.POSTING ||
+            (session.bluetooth != null && session.bluetooth.submitted()))) session.reply.accept(PORTAL);
         else session.reply.accept(error);
     }
 }

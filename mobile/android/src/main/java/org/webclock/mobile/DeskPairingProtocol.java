@@ -1,5 +1,6 @@
 package org.webclock.mobile;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -14,6 +15,29 @@ final class DeskPairingProtocol {
     static final String SSID = "WebClock-Pair";
     private static final Pattern QR = Pattern.compile("WIFI:T:WPA;S:" + SSID + ";P:([A-HJ-NP-Z2-9]{12});;");
     private static final byte[] HEX = "0123456789abcdef".getBytes(StandardCharsets.US_ASCII);
+
+    static final int KEEP_ALARM = 0xffff;
+    private static final Pattern BLE_QR = Pattern.compile("WEBCLOCK-BLE:1:(WC[A-HJ-NP-Z2-9]{6}):[A-HJ-NP-Z2-9]{32}");
+
+    static String bleName(String qr) {
+        if (qr == null) return null;
+        var match = BLE_QR.matcher(qr);
+        return match.matches() ? match.group(1) : null;
+    }
+
+    static byte[] blePayload(String ssid, String password, int alarm, long seconds, byte[] invite) {
+        byte[] name = ssid.getBytes(StandardCharsets.UTF_8), psk = password.getBytes(StandardCharsets.UTF_8);
+        if (name.length > 32 || ssid.indexOf(0) >= 0 || ssid.contains("\n") || ssid.contains("\r") ||
+            (!password.isEmpty() && (ssid.isEmpty() || !password.matches("[ -~]{8,63}|[0-9a-fA-F]{64}"))) ||
+            invite.length > 1280 || (alarm != KEEP_ALARM && (alarm < 0 || alarm >= 2880 ||
+                name.length != 0 || invite.length != 0 || seconds != 0)) ||
+            (alarm == KEEP_ALARM && (seconds < 1704067200L || seconds >= 4102444800L))) {
+            throw new IllegalArgumentException();
+        }
+        return ByteBuffer.allocate(9 + name.length + psk.length + invite.length).put((byte) 1)
+            .put((byte) name.length).put((byte) psk.length).putShort((short) alarm).putInt((int) seconds)
+            .put(name).put(psk).put(invite).array();
+    }
 
     static String password(String qr) {
         if (qr == null) return null;
@@ -30,6 +54,18 @@ final class DeskPairingProtocol {
     }
 
     record Packet(byte[] body, byte[] ack) {
+        byte[] frame() {
+            return ByteBuffer.allocate(body.length + 2).putShort((short) body.length).put(body).array();
+        }
+
+        boolean acceptsBle(byte[] value) {
+            if (value == null || value.length != 16) return false;
+            byte[] expected = new byte[16];
+            for (int i = 0; i < expected.length; i++)
+                expected[i] = (byte) ((Character.digit(ack[2 * i], 16) << 4) | Character.digit(ack[2 * i + 1], 16));
+            return MessageDigest.isEqual(expected, value);
+        }
+
         boolean accepts(byte[] response) {
             return MessageDigest.isEqual(ack, response);
         }

@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components.esp32 import (
     add_extra_build_file,
@@ -51,6 +52,7 @@ SDK_FILES = {
 }
 
 async def to_code(config):
+    cg.add_define("USE_WEBCLOCK_MUSE")
     include_builtin_idf_component("bt")
     include_builtin_idf_component("esp_coex")
     request_bluetooth()
