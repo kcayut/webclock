@@ -201,15 +201,19 @@ def read_schedules(directory):
         return validated
 
 
-def read_legacy_schedules(directory):
+def legacy_schedules(directory, rows):
     """Anonymous and schema-2 clients receive only legacy, globally shared alarms."""
     from .control_service import read_control_requests
+    private_ids = {row['item_id'] for row in read_control_requests(directory).values()
+                   if row['kind'] == 'schedules'}
+    # Keep program IDs private even if their receipt file is removed.
+    return [row for row in rows if row.get('type', 'alarm') == 'alarm' and 'targets' not in row
+            and row['id'] not in private_ids and not re.fullmatch(r'ctl_[0-9a-f]{48}', row['id'])]
+
+
+def read_legacy_schedules(directory):
     with storage_lock:
-        private_ids = {row['item_id'] for row in read_control_requests(directory).values()
-                       if row['kind'] == 'schedules'}
-        # Keep program IDs private even if their receipt file is removed.
-        return [row for row in read_schedules(directory) if 'targets' not in row and row['id'] not in private_ids
-                and not re.fullmatch(r'ctl_[0-9a-f]{48}', row['id'])]
+        return legacy_schedules(directory, read_schedules(directory))
 
 
 def save_schedules(directory, rows):

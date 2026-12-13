@@ -275,6 +275,60 @@ class ModeSpacesTest(unittest.TestCase):
         self.assertEqual(self.auth.path.read_bytes(), before)
         self.assertEqual(self.auth.mode(), 'managed')
 
+    def test_preview_tracks_audience_changes_without_disclosing_content(self):
+        self.note(self.member, 'B legacy')
+        self.memo_form(self.member, audience='paired', note_text='B paired')
+        self.memo_form(self.admin, audience='public', note_text='A public')
+        self.memo_form(self.admin, audience='public', note_text='A paused')
+        self.memo_form(self.admin, '/toggle/2')
+        directory = self.root / 'owners' / self.b
+        save_json(directory / 'schedules.json', [
+            dict(id='old', name='old', enabled=True), dict(id='targeted', targets={}),
+            dict(id='ctl_' + '1' * 48), dict(id='retired', type='announcement')])
+        preview = self.preview(self.admin, self.b)
+        self.assertEqual(preview['public_content'], [dict(owner_id=self.a, before=1, after=0)])
+        self.assertEqual(preview['shared_content'], dict(owner_id=self.b, reminders=1, sources=0,
+                                                         schedules=1, calendar_targets=0))
+        self.assertEqual(len(load_json(directory / 'schedules.json', [])), 4)
+        for private in ('B legacy', 'B paired', 'A public', 'A paused'):
+            self.assertNotIn(private, str(preview))
+        save_json(directory / 'schedules.json', [])
+        save_json(directory / 'calendar.json', dict(sources=[], local_display_enabled=False))
+        self.assertEqual(self.preview(self.admin, self.b)['shared_content']['reminders'], 0)
+        self.assertEqual(self.switch(self.admin, self.b).status_code, 200)
+        self.memo_form(self.anonymous, audience='public', note_text='B broadcast')
+        back = self.preview(self.anonymous, self.b, 'managed')
+        self.assertCountEqual(back['public_content'], [dict(owner_id=self.a, before=0, after=1),
+                                                      dict(owner_id=self.b, before=1, after=0)])
+
+    def test_heartbeat_does_not_expire_preview_but_content_and_access_changes_do(self):
+        self.note(self.admin, 'before')
+        preview = self.preview(self.admin, self.a)
+        self.note(self.admin, 'after')
+        self.assertEqual(self.switch(self.admin, self.a, preview=preview).json['code'], 'preview_changed')
+        preview = self.preview(self.admin, self.a)
+        device, identity = self.group_device(self.admin)
+        self.assertEqual(self.switch(self.admin, self.a, preview=preview).json['code'], 'preview_changed')
+        preview = self.preview(self.admin, self.a)
+        report = self.call(device, '/api/v2/device/status', 'POST',
+                           dict(device_type='browser', capabilities={'display': True}))
+        self.assertEqual(report.status_code, 200, report.text)
+        self.login(self.member, 'member', MEMBER_PASSWORD)
+        result = self.switch(self.admin, self.a, preview=preview)
+        self.assertEqual(result.status_code, 200, result.text)
+        data = self.folder / '.webclock-mode-backups-state' / result.json['backup_id'] / 'data/state'
+        self.assertIn(identity['device_id'], load_json(data / 'devices.json', {}))
+
+    def test_same_mode_is_rejected_before_backup_or_session_rotation(self):
+        data = dict(mode='managed', primary_owner_id=self.b, password=PASSWORD)
+        with patch('scripts.backup_clock.create_backup') as backup:
+            for path in ('preview', 'switch'):
+                result = self.call(self.admin, '/api/mode/' + path, 'POST', data)
+                self.assertEqual((result.status_code, result.json['code']), (409, 'mode_unchanged'))
+            backup.assert_not_called()
+        self.assertEqual(self.auth.owner_id(), self.a)
+        self.assertEqual(self.call(self.member, '/api/backup').status_code, 200)
+
     def test_member_crud_and_partial_import_stay_inside_space(self):
         self.note(self.admin, 'A hidden')
         self.note(self.member, 'B hidden')

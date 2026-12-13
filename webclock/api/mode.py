@@ -8,7 +8,8 @@ from flask import Blueprint, g, jsonify, render_template, request, session
 from webclock.auth import management_transport_allowed
 from webclock.services.auth_service import AuthError, AuthStateError
 from webclock.services.event_service import read_events
-from webclock.services.storage import revision, storage_lock
+from webclock.services.schedule_service import legacy_schedules
+from webclock.services.storage import load_json, revision, storage_lock
 
 
 def register_mode(app, auth, root, notes_file, content_directory, context, clear_cache, legacy_calendar=None):
@@ -49,45 +50,69 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
         state = service.state()
         if data.get('mode') not in ('self', 'managed'):
             raise AuthError('invalid_mode', 'Select a mode.')
+        if data['mode'] == state['mode']:
+            raise AuthError('mode_unchanged', 'Select a different mode.', 409)
         primary = data.get('primary_owner_id')
         account = state.get('accounts', {}).get(primary)
         if not account or not account['enabled']:
             raise AuthError('invalid_primary_owner', 'Select an enabled primary user.', 409)
-        from scripts.backup_clock import inventory
-        roots, layout = backup_roots()
-        files = {key: inventory(path) for key, path in roots.items()}
+        target = dict(state, mode=data['mode'], owner_id=primary)
+        before, after = service.public_publishers(state), service.public_publishers(target)
+        shared_owner = state['owner_id'] if state['mode'] == 'self' else primary
         access = app.extensions['webclock_mode_access']()._load()
-        spaces = []
-        from webclock.services.storage import load_json
+        # Compare the underlying content and permissions, even for same-count edits.
+        # Heartbeats, login sessions and usage logs belong only in the full backup.
+        scope = [state['mode'], state['owner_id'], data['mode'], primary, service.list_accounts(),
+                 access['groups'], access['devices'], access['invites'],
+                 load_json(service.path.parent / 'control-clients.json', {})]
+        spaces, public_content = [], []
         for owner, account in state['accounts'].items():
             directory = content_directory(owner)
-            notes = Path(notes_file()) if directory == auth().path.parent else directory / 'manual_notes.json'
+            notes_file_path = Path(notes_file()) if directory == service.path.parent else directory / 'manual_notes.json'
+            notes = load_json(notes_file_path, [])
+            schedules = load_json(directory / 'schedules.json', [])
+            events = read_events(directory)
             inherited_url = legacy_calendar() if legacy_calendar and owner == state['data_owner_id'] else ''
             calendar = load_json(directory / 'calendar.json', {'url': inherited_url})
             sources = calendar.get('sources', [])
+            scope.append([owner, notes, schedules, events, calendar, load_json(directory / 'settings.json', None)])
+            broadcasts = sum(row.get('audience') == 'public' and row.get('enabled', True) for row in notes)
+            if broadcasts and (owner in before or owner in after):
+                public_content.append(dict(owner_id=owner, before=broadcasts if owner in before else 0,
+                                           after=broadcasts if owner in after else 0))
+            if owner == shared_owner:
+                shared = dict(owner_id=owner,
+                    reminders=sum('targets' not in row and 'announcement_targets' not in row
+                                  and row.get('enabled', True) for row in notes)
+                        if calendar.get('local_display_enabled', True) else 0,
+                    sources=sum(row.get('display_enabled', True) for row in sources) + int(bool(calendar.get('url'))),
+                    calendar_targets=len(calendar.get('calendar_targets', [])),
+                    schedules=sum(row.get('enabled', True) for row in legacy_schedules(directory, schedules)))
             spaces.append(dict(owner_id=owner, username=account['username'], enabled=account['enabled'],
                 active=account['enabled'] and (data['mode'] == 'managed' or owner == primary),
                 settings=(directory / 'settings.json').exists(),
                 sources=len({row['id'] for row in sources}) + int(bool(calendar.get('url'))),
                 private_urls=sum(bool(row.get('url')) for row in sources) + int(bool(calendar.get('url'))),
-                reminders=len({row['id'] for row in load_json(notes, [])}),
-                schedules=len({row['id'] for row in load_json(directory / 'schedules.json', [])}),
-                events=len(read_events(directory)),
+                reminders=len(notes), schedules=len(schedules), events=len(events),
                 groups=sum(row['owner_id'] == owner for row in access['groups'].values()),
                 devices=sum(row['owner_id'] == owner for row in access['devices'].values())))
         return dict(mode=data['mode'], primary_owner_id=primary, generation=state['generation'], spaces=spaces,
-                    public_content=[], revision=revision([data['mode'], primary, files]))
+                    public_content=public_content, shared_content=shared, revision=revision([scope, shared]))
 
     @api.route('/mode')
     def page():
         service = auth()
-        if service.mode() == 'managed':
+        state = service.state()
+        accounts = []
+        if state['mode'] == 'managed':
             admin()
+            accounts = [dict(row, **service.account_actions(state, row['owner_id']))
+                        for row in service.list_accounts()]
         from webclock.translations.mode import MODE_TEXT
         view = context()
         return render_template('mode.html', **view, mode_text=MODE_TEXT[view['language']], mode_languages=MODE_TEXT,
-            mode=service.mode(), primary_owner_id=service.owner_id(),
-            accounts=service.list_accounts() if service.mode() == 'managed' else [])
+            mode=state['mode'], primary_owner_id=state['owner_id'],
+            initialized=bool(state['accounts']), accounts=accounts)
 
     @api.route('/api/mode/preview', methods=['POST'])
     def mode_preview():

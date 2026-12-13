@@ -285,6 +285,13 @@ class AuthService:
             save_json(self.path, data)
             return {'mode': data['mode'], 'owner_id': owner, 'username': data['accounts'][owner]['username']}
 
+    @staticmethod
+    def public_publishers(state):
+        if state['mode'] == 'self':
+            return [state['owner_id']]
+        return [owner for owner, account in state['accounts'].items()
+                if account['enabled'] and account['role'] == 'admin']
+
     def owner_active(self, owner_id):
         data = self.state()
         if not data['accounts']:
@@ -325,6 +332,11 @@ class AuthService:
             save_json(self.path, data)
             return self._public_account(account)
 
+    @staticmethod
+    def account_actions(state, owner_id):
+        protected = owner_id in (state['owner_id'], state['administrator_id'])
+        return dict(can_disable=not protected, can_delete=not protected and owner_id != state['data_owner_id'])
+
     def update_account(self, owner_id, *, enabled=None, role=None, password=None):
         if enabled is not None and type(enabled) is not bool:
             raise AuthError('invalid_enabled', 'Enabled must be a boolean.')
@@ -337,7 +349,7 @@ class AuthService:
             account = data['accounts'].get(owner_id)
             if not account or 'deleted_at' in account:
                 raise AuthError('account_not_found', 'Account not found.', 404)
-            if ((owner_id in (data['owner_id'], data['administrator_id']) and enabled is False)
+            if ((enabled is False and not self.account_actions(data, owner_id)['can_disable'])
                     or (owner_id == data['administrator_id'] and role == 'member')):
                 raise AuthError('primary_account_protected', 'The primary or recovery administrator must remain available.', 409)
             if enabled is not None:
@@ -358,7 +370,7 @@ class AuthService:
             self._require_managed(data)
             if owner_id not in data['accounts'] or 'deleted_at' in data['accounts'][owner_id]:
                 raise AuthError('account_not_found', 'Account not found.', 404)
-            if owner_id in (data['owner_id'], data['administrator_id'], data['data_owner_id']):
+            if not self.account_actions(data, owner_id)['can_delete']:
                 raise AuthError('primary_account_protected', 'Select an alternative primary data space before deletion.', 409)
             # Retain the data-space identity for complete backup/recovery.
             data['accounts'][owner_id].update(enabled=False, deleted_at=self.now())
@@ -408,8 +420,8 @@ class AuthService:
                 raise AuthError('invalid_primary_owner', 'Select an enabled primary account.', 409)
             if mode == 'self' and confirm_shared is not True:
                 raise AuthError('sharing_confirmation_required', 'Confirm that the selected data space will be managed by reachable network users.', 409)
-            if data['mode'] == mode and data['owner_id'] == primary_owner_id:
-                raise AuthError('mode_unchanged', 'The selected mode and primary account are already active.', 409)
+            if data['mode'] == mode:
+                raise AuthError('mode_unchanged', 'The selected mode is already active.', 409)
             data.update(mode=mode, owner_id=primary_owner_id, scope_changed_at=int(self.now() * 1000))
             self._rotate(data, devices=True)
             save_json(self.path, data)

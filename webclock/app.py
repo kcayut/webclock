@@ -417,11 +417,7 @@ def validate_note(note):
 
 
 def public_publishers():
-    state = auth_service().state()
-    if state['mode'] == 'self':
-        return [state['owner_id']]
-    return [owner for owner, account in state['accounts'].items()
-            if account['enabled'] and account['role'] == 'admin']
+    return AuthService.public_publishers(auth_service().state())
 
 
 def can_publish_memos():
