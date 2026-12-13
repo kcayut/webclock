@@ -263,6 +263,28 @@ function checkLegacyPage(failOptionalEditor, bootSettings) {
         legacy.renderList([{text: 'A'}, {text: 'B'}]);
         assert.equal(previous.cleared, true);
         assert.equal(ticks[ticks.length - 1].delay, 2000);
+        const displayRow = makeNode(), wrapper = makeNode();
+        displayRow.querySelector = () => wrapper;
+        displayRow.offsetWidth = 714;
+        let naturalWidth = 717;
+        Object.defineProperty(wrapper, 'offsetWidth', {get() {
+            return 20 + (naturalWidth - 20) * (parseFloat(wrapper.style.fontSize) || 100) / 100;
+        }});
+        legacy.applyScrolling(displayRow);
+        assert.equal(wrapper.style.fontSize, '99%');
+        assert.equal(displayRow.classList.contains('overflowing'), false);
+        naturalWidth = 1450;
+        legacy.applyScrolling(displayRow);
+        assert.equal(displayRow.classList.contains('overflowing'), true);
+        assert.equal(wrapper.style.webkitAnimationDuration, '2s');
+        legacy.window.matchMedia = () => ({matches: true});
+        legacy.applyScrolling(displayRow);
+        assert.equal(displayRow.classList.contains('overflowing'), false);
+        assert.equal(wrapper.style.fontSize, '48%');
+        delete legacy.window.matchMedia;
+        displayRow.offsetWidth = 1500;
+        legacy.applyScrolling(displayRow);
+        assert.equal(wrapper.style.fontSize, '');
         legacy.renderList([]);
         assert.equal(ticks[ticks.length - 1].cleared, true);
         legacy.applySettings(original);

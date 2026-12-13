@@ -71,30 +71,27 @@
             white-space: nowrap;
         }
 
-        .scrolling {
-            -webkit-animation: scroll-left 10s linear infinite;
-            animation: scroll-left 10s linear infinite;
-            padding-left: 100%;
+        .event-row.overflowing {
+            -webkit-justify-content: flex-start;
+            justify-content: flex-start;
+        }
+
+        .event-row.active.overflowing .event-content-wrapper {
+            position: relative;
+            -webkit-flex-shrink: 0;
+            flex-shrink: 0;
+            -webkit-animation: scroll-left linear infinite;
+            animation: scroll-left linear infinite;
         }
 
         @-webkit-keyframes scroll-left {
-            0% {
-                -webkit-transform: translateX(0);
-            }
-
-            100% {
-                -webkit-transform: translateX(-100%);
-            }
+            0%, 15% { left: 0; -webkit-transform: translateX(0); }
+            85%, 100% { left: 100%; -webkit-transform: translateX(-100%); }
         }
 
         @keyframes scroll-left {
-            0% {
-                transform: translateX(0);
-            }
-
-            100% {
-                transform: translateX(-100%);
-            }
+            0%, 15% { left: 0; transform: translateX(0); }
+            85%, 100% { left: 100%; transform: translateX(-100%); }
         }
 
         .event-row.active {
@@ -115,7 +112,7 @@
         @-webkit-keyframes enter-up { from { -webkit-transform: translateY(100%); } to { -webkit-transform: translateY(0); } }
         @keyframes enter-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
         @media (prefers-reduced-motion: reduce) {
-            .event-row, .event-row.active, .scrolling { -webkit-animation: none !important; animation: none !important; transition: none !important; }
+            .event-row, .event-row.active, .event-content-wrapper { -webkit-animation: none !important; animation: none !important; transition: none !important; }
         }
 
         .event-time {
@@ -1105,12 +1102,25 @@
             if (!row) return;
             var wrapper = row.querySelector('.event-content-wrapper');
             if (!wrapper) return;
-            if (wrapper.offsetWidth > row.offsetWidth) {
-                wrapper.classList.add('scrolling');
-            } else {
-                wrapper.classList.remove('scrolling');
+            row.classList.remove('overflowing');
+            wrapper.style.fontSize = '';
+            var width = row.offsetWidth, textWidth = wrapper.offsetWidth;
+            if (!width || textWidth <= width) return;
+            // Keep short overflows still, and fit a full scroll within this page.
+            var fit = Math.floor(100 * (width - 2) / textWidth);
+            if (fit >= 75 || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+                // The optional time label has a fixed gap that does not scale with the font.
+                do { wrapper.style.fontSize = Math.max(1, fit) + '%'; }
+                while (fit-- > 1 && wrapper.offsetWidth > width);
+                return;
             }
+            wrapper.style.webkitAnimationDuration = wrapper.style.animationDuration = activeSettings.message_duration + 's';
+            row.classList.add('overflowing');
         }
+
+        if (window.addEventListener) window.addEventListener('resize', function () {
+            applyScrolling(document.querySelector('.event-row.active'));
+        });
 
         function showNextEvent() {
             var items = document.querySelectorAll('.event-row');
