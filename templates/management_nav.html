@@ -3,6 +3,9 @@
 <script>
     try {
         document.documentElement.setAttribute('data-management-theme', window.localStorage.getItem('webclock-management-theme') === 'dark' ? 'dark' : 'light');
+        if (window.localStorage.getItem('webclock-management-sidebar') === 'icons') {
+            document.documentElement.setAttribute('data-sidebar', 'icons');
+        }
     } catch (error) {}
 </script>
 <script>if (document.documentElement.classList) document.documentElement.classList.add('webclock-js');</script>
@@ -12,20 +15,39 @@
 {% elif name == 'calendar' %}<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 11h16"/>
 {% elif name == 'alarms' %}<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>
 {% elif name == 'devices' %}<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8m-8 5h.01m4 0h.01"/>
-{% elif name == 'system' %}<path d="M4 21v-7M4 10V3m8 18v-9M12 8V3m8 18v-5M20 13V3M1 14h6M9 8h6m2 4h6"/>
 {% elif name == 'effects' %}<rect x="8" y="5" width="8" height="14" rx="2"/><path d="m5 7-2 3 2 4-2 3m16-10 2 3-2 4 2 3"/>
 {% elif name == 'sounds' %}<path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
 {% elif name == 'backup' %}<path d="M4 8v11c0 3 16 3 16 0V8M4 13c0 3 16 3 16 0"/><ellipse cx="12" cy="6" rx="8" ry="3"/>
 {% elif name == 'updates' %}<path d="M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 13 3M18 18A8 8 0 0 1 5 15"/>
-{% elif name == 'diagnostic-logs' %}<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8m-8 4h5"/>
+{% elif name == 'diagnostic-logs' %}<path d="M2 12h5l3-8 4 16 3-8h5"/>
 {% elif name == 'diagnostic-api' %}<path d="M4 4v16h16M8 15l4-5 4 2 4-6"/>
 {% elif name == 'integrations' %}<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8-8M16 6l2 2m-4 0 2 2"/>
 {% elif name == 'voice' %}<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11v1a6 6 0 0 0 12 0v-1M12 18v3m-3 0h6"/>
+{% elif name == 'security' %}<path d="M12 3 4 6v6c0 4 3 7 8 9 5-2 8-5 8-9V6z"/><path d="m9 12 2 2 4-4"/>
 {% elif name == 'mode' %}<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>
 {% elif name == 'about' %}<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>
 {% elif name == 'sun' %}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
 {% elif name == 'moon' %}<path d="M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z"/>
 {% endif %}</svg>
+{%- endmacro %}
+{% set audio = [('sounds', url_for('admin', _anchor='sounds'), 'management_sounds'),
+                ('effects', url_for('admin', _anchor='effects'), 'sounds_effects')] %}
+{% set access = [('mode', url_for('mode.page'), 'management_mode')] if mode_management_available else [] %}
+{% set maintenance = [('backup', url_for('admin', _anchor='backup'), 'management_backup')] %}
+{% set diagnostics = [] %}
+{% if system_management_available %}
+    {% set access = access + [('security', url_for('security.page'), 'management_security')] %}
+    {% set maintenance = maintenance + [('updates', url_for('updates.page'), 'management_updates')] %}
+    {% set diagnostics = [('diagnostic-logs', url_for('diagnostics.page', view='logs'), 'diagnostic_logs'),
+                          ('diagnostic-api', url_for('diagnostics.page', view='api'), 'diagnostic_api')] %}
+{% endif %}
+{% set sections = [(audio, 'management_audio'), (access, 'management_access'),
+                   (maintenance, 'management_maintenance'), (diagnostics, 'management_diagnostics')] %}
+{% macro nav_link(panel, path, key, grouped=false) -%}
+    <a href="{{ path }}" {% if grouped %}data-management-section="{{ panel }}"{% else %}data-management-link="{{ panel }}"{% endif %}>{{ nav_icon(panel) }}<span data-i18n="{{ key }}">{{ m[key] }}</span></a>
+{%- endmacro %}
+{% macro section_link(items, title) -%}
+    {% if items %}{{ nav_link(items[0][0], items[0][1], title if items|length > 1 else items[0][2], items|length > 1) }}{% endif %}
 {%- endmacro %}
 <a class="skip-link" href="#management-main"><span data-i18n="management_skip_content">{{ m.management_skip_content }}</span></a>
 <aside class="management-sidebar">
@@ -34,6 +56,11 @@
             <img src="{{ url_for('static', filename='brand/logo.svg', v=2) }}" width="38" height="38" alt="" aria-hidden="true">
             <span>WebClock</span>
         </a>
+        <button type="button" class="management-sidebar-toggle" id="management-sidebar-toggle" aria-expanded="true" aria-controls="management-menu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/></svg>
+            <span data-i18n="management_collapse">{{ m.management_collapse }}</span>
+            <span data-i18n="management_expand">{{ m.management_expand }}</span>
+        </button>
         <button type="button" class="management-menu-toggle" id="management-menu-toggle" aria-expanded="false" aria-controls="management-menu" data-i18n-aria-label="management_menu" aria-label="{{ m.management_menu }}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
             <span data-i18n="management_menu">{{ m.management_menu }}</span>
@@ -41,50 +68,41 @@
     </div>
     <div class="management-menu" id="management-menu">
     <nav class="management-navigation" data-i18n-aria-label="management_navigation" aria-label="{{ m.management_navigation }}">
-        {% for panel, path, key in [('calendar', url_for('admin', _anchor='calendar-title'), 'management_calendar'), ('alarms', url_for('server_api.management.management', _anchor='alarms'), 'management_alarms'), ('devices', url_for('server_api.management.management', _anchor='devices'), 'management_devices')] %}
-        <a href="{{ path }}" data-management-link="{{ panel }}">{{ nav_icon(panel) }}<span data-i18n="{{ key }}">{{ m[key] }}</span></a>
-        {% endfor %}
-        {% set system_current = request.endpoint in ('admin', 'updates.page', 'security.page', 'control_management.integrations', 'mode.page', 'diagnostics.page', 'voice.page') %}
-        <details class="management-nav-group"{% if system_current %} open{% endif %}>
-            <summary>{{ nav_icon('system') }}<span data-i18n="management_system">{{ m.management_system }}</span><svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
-            <div class="management-nav-children">
-                <a href="{{ url_for('admin', _anchor='display') }}" data-management-link="display">{{ nav_icon('display') }}<span data-i18n="management_display">{{ m.management_display }}</span></a>
-                <a href="{{ url_for('admin', _anchor='sounds') }}" data-management-link="sounds">{{ nav_icon('sounds') }}<span data-i18n="management_sounds">{{ m.management_sounds }}</span></a>
-                <a href="{{ url_for('admin', _anchor='effects') }}" data-management-link="effects">{{ nav_icon('effects') }}<span data-i18n="sounds_effects">{{ m.sounds_effects }}</span></a>
-                {% if system_management_available %}<a href="{{ url_for('voice.page') }}" data-management-link="voice">{{ nav_icon('voice') }}<span data-i18n="management_voice">{{ m.management_voice }}</span></a>{% endif %}
-                <a href="{{ url_for('admin', _anchor='backup') }}" data-management-link="backup">{{ nav_icon('backup') }}<span data-i18n="management_backup">{{ m.management_backup }}</span></a>
-                {% if system_management_available %}
-                <a href="{{ url_for('updates.page') }}" data-management-link="updates">{{ nav_icon('updates') }}<span data-i18n="management_updates">{{ m.management_updates }}</span></a>
-                <a href="{{ url_for('security.page') }}" data-management-link="security">{{ nav_icon('mode') }}<span data-i18n="management_security">{{ m.management_security }}</span></a>
-                {% for view in ('logs', 'api') %}
-                <a href="{{ url_for('diagnostics.page', view=view) }}" data-management-link="diagnostic-{{ view }}">{{ nav_icon('diagnostic-' + view) }}<span data-i18n="diagnostic_{{ view }}">{{ m['diagnostic_' + view] }}</span></a>
-                {% endfor %}
-                {% endif %}
-                <a href="{{ url_for('control_management.integrations') }}" data-management-link="integrations">{{ nav_icon('integrations') }}<span data-i18n="management_integrations">{{ m.management_integrations }}</span></a>
-                {% if mode_management_available %}<a href="{{ url_for('mode.page') }}" data-management-link="mode">{{ nav_icon('mode') }}<span data-i18n="management_mode">{{ m.management_mode }}</span></a>{% endif %}
-            </div>
-        </details>
+        <span class="management-nav-label" data-i18n="management_daily">{{ m.management_daily }}</span>
+        {{ nav_link('calendar', url_for('admin', _anchor='calendar-title'), 'management_calendar') }}
+        {{ nav_link('alarms', url_for('server_api.management.management', _anchor='alarms'), 'management_alarms') }}
+        {{ nav_link('devices', url_for('server_api.management.management', _anchor='devices'), 'management_devices') }}
+        <span class="management-nav-label" data-i18n="management_clock_prefs">{{ m.management_clock_prefs }}</span>
+        {{ nav_link('display', url_for('admin', _anchor='display'), 'management_display') }}
+        {{ section_link(audio, 'management_audio') }}
+        {% if system_management_available %}{{ nav_link('voice', url_for('voice.page'), 'management_voice') }}{% endif %}
+        <span class="management-nav-label" data-i18n="management_system">{{ m.management_system }}</span>
+        {{ section_link(access, 'management_access') }}
+        {{ nav_link('integrations', url_for('control_management.integrations'), 'management_integrations') }}
+        {{ section_link(maintenance, 'management_maintenance') }}
+        {{ section_link(diagnostics, 'management_diagnostics') }}
     </nav>
     <div class="management-sidebar-tools">
+        <a class="management-about-link" href="{{ url_for('admin', _anchor='about') }}" data-management-link="about">{{ nav_icon('about') }}<span data-i18n="management_about">{{ m.management_about }}</span></a>
         <button type="button" class="management-install-link" id="management-install-open" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-2"/></svg>
             <span data-i18n="management_install_app">{{ m.management_install_app }}</span>
         </button>
+        <div class="management-language">
+            <label for="management-language-select">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.4 3 14.6 0 18M12 3c-3 3.4-3 14.6 0 18"/></svg>
+                <span data-i18n="language">{{ m.language }}</span>
+            </label>
+            <select id="management-language-select" data-error="{{ m.settings_save_error }}">
+                {% for code, label in languages.items() %}<option value="{{ code }}" {% if code == language %}selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+        </div>
         <span id="management-theme-label" class="management-tool-label" data-i18n="management_theme">{{ m.management_theme }}</span>
         <div id="management-theme-toggle" class="management-theme-toggle" role="group" aria-labelledby="management-theme-label" aria-describedby="management-theme-hint">
             <button type="button" data-theme="light" aria-pressed="true" data-i18n-aria-label="management_theme_light" aria-label="{{ m.management_theme_light }}">{{ nav_icon('sun') }}</button>
             <button type="button" data-theme="dark" aria-pressed="false" data-i18n-aria-label="management_theme_dark" aria-label="{{ m.management_theme_dark }}">{{ nav_icon('moon') }}</button>
         </div>
         <p id="management-theme-hint" class="help" data-i18n="management_theme_hint">{{ m.management_theme_hint }}</p>
-        <label for="management-language-select">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.4 3 14.6 0 18M12 3c-3 3.4-3 14.6 0 18"/></svg>
-            <span data-i18n="language">{{ m.language }}</span>
-        </label>
-        <select id="management-language-select" data-error="{{ m.settings_save_error }}">
-            {% for code, label in languages.items() %}<option value="{{ code }}" {% if code == language %}selected{% endif %}>{{ label }}</option>{% endfor %}
-        </select>
-        <a class="management-about-link" href="{{ url_for('admin', _anchor='about') }}" data-management-link="about">{{ nav_icon('about') }}<span data-i18n="management_about">{{ m.management_about }}</span></a>
-        <p class="management-sidebar-footer">WebClock <span data-i18n="management_title">{{ m.management_title }}</span></p>
     </div>
     </div>
 </aside>
@@ -154,3 +172,8 @@
     {% endif %}
     <a class="button clock-link" href="{{ url_for('index') }}" target="_blank" rel="noopener"><span data-i18n="management_open_clock">{{ m.management_open_clock }}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
 </header>
+{% for items, title in sections if items|length > 1 %}
+<nav class="management-section-links" id="management-section-{{ items[0][0] }}" data-i18n-aria-label="{{ title }}" aria-label="{{ m[title] }}" hidden>
+    {% for panel, path, key in items %}{{ nav_link(panel, path, key) }}{% endfor %}
+</nav>
+{% endfor %}

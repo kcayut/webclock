@@ -109,6 +109,7 @@
     }
     var panels = document.querySelectorAll('[data-management-panel]');
     var links = document.querySelectorAll('[data-management-link]');
+    var sections = document.querySelectorAll('[data-management-section]');
     var aliases = {'calendar-title': 'calendar', 'calendar-list': 'calendar', 'notes-title': 'calendar',
         'devices-title': 'devices', 'device-add': 'devices', 'device-groups': 'devices', 'device-history': 'devices'};
     var initial = document.body.getAttribute('data-initial-panel');
@@ -160,20 +161,20 @@
             });
         });
     }
-    for (var n = 0; n < links.length; n++) {
-        links[n].addEventListener('click', function (event) {
-            if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            var selected = this.getAttribute('data-management-link');
-            for (var i = 0; i < panels.length; i++) {
-                if (panels[i].getAttribute('data-management-panel') !== selected) continue;
-                // A failed reminder POST is rendered at /add or /schedule/id. Keep its draft too.
-                event.preventDefault();
-                window.location.hash = this.getAttribute('href').split('#')[1];
-                showPanel(true);
-                return;
-            }
-        });
+    function navigate(event) {
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        var selected = this.getAttribute('data-management-link') || this.getAttribute('data-management-section');
+        for (var i = 0; i < panels.length; i++) {
+            if (panels[i].getAttribute('data-management-panel') !== selected) continue;
+            // A failed reminder POST is rendered at /add or /schedule/id. Keep its draft too.
+            event.preventDefault();
+            window.location.hash = this.getAttribute('href').split('#')[1];
+            showPanel(true);
+            return;
+        }
     }
+    for (var n = 0; n < links.length; n++) links[n].addEventListener('click', navigate);
+    for (var n = 0; n < sections.length; n++) sections[n].addEventListener('click', navigate);
     function showPanel(scroll) {
         var hash = window.location.hash.slice(1);
         if (hash === 'management-main') return;
@@ -205,18 +206,16 @@
             panels[j].classList.toggle('is-current', current);
             panels[j].hidden = !current;
         }
-        var activeGroup = null, groups = [];
         for (var k = 0; k < links.length; k++) {
-            var group = links[k].closest ? links[k].closest('details.management-nav-group') : null;
-            if (group && groups.indexOf(group) < 0) groups.push(group);
-            var active = links[k].getAttribute('data-management-link') === selected;
-            if (active) {
-                links[k].setAttribute('aria-current', 'page');
-                if (group) activeGroup = group;
-            } else links[k].removeAttribute('aria-current');
+            if (links[k].getAttribute('data-management-link') === selected) links[k].setAttribute('aria-current', 'page');
+            else links[k].removeAttribute('aria-current');
         }
-        // Only the group that contains the current item stays expanded.
-        for (var g = 0; g < groups.length; g++) groups[g].open = groups[g] === activeGroup;
+        for (var s = 0; s < sections.length; s++) {
+            var bar = document.getElementById('management-section-' + sections[s].getAttribute('data-management-section'));
+            bar.hidden = !bar.querySelector('[aria-current]');
+            if (bar.hidden) sections[s].removeAttribute('aria-current');
+            else sections[s].setAttribute('aria-current', 'true');
+        }
         if (scroll) window.scrollTo(0, 0);
     }
     window.addEventListener('hashchange', function () { showPanel(true); });
@@ -225,6 +224,18 @@
         window.requestAnimationFrame(function () { showPanel(true); });
     });
     showPanel(true);
+    var sidebarToggle = document.getElementById('management-sidebar-toggle');
+    if (sidebarToggle) {
+        var root = document.documentElement;
+        sidebarToggle.setAttribute('aria-expanded', String(root.getAttribute('data-sidebar') !== 'icons'));
+        sidebarToggle.addEventListener('click', function () {
+            var expand = root.getAttribute('data-sidebar') === 'icons';
+            var layout = expand ? 'full' : 'icons';
+            root.setAttribute('data-sidebar', layout);
+            sidebarToggle.setAttribute('aria-expanded', String(expand));
+            try { window.localStorage.setItem('webclock-management-sidebar', layout); } catch (error) {}
+        });
+    }
     var menuToggle = document.getElementById('management-menu-toggle');
     var sidebar = document.querySelector ? document.querySelector('.management-sidebar') : null;
     if (menuToggle && sidebar) {
@@ -238,7 +249,13 @@
         });
         var menuLinks = sidebar.querySelectorAll('a');
         for (var ml = 0; ml < menuLinks.length; ml++) {
-            menuLinks[ml].addEventListener('click', function () { setMenu(false); });
+            menuLinks[ml].addEventListener('click', function () {
+                setMenu(false);
+                this.setAttribute('data-visited', '');
+            });
+            menuLinks[ml].addEventListener('pointerleave', function () {
+                this.removeAttribute('data-visited');
+            });
         }
         if (document.addEventListener) {
             document.addEventListener('keydown', function (event) {

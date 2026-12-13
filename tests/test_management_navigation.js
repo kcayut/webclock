@@ -15,27 +15,33 @@ function checkNavigation(initial, names) {
             classList: {toggle: (key, on) => { if (on) classes.add(key); else classes.delete(key); }}};
     }
     const panels = names.map(name => element(name, 'data-management-panel'));
-    const systemGroup = {open: false};
-    const links = ['display', 'calendar', 'alarms', 'devices', 'backup'].map(name => {
-        const link = element(name, 'data-management-link');
-        link.closest = selector => selector === 'details.management-nav-group' && (name === 'display' || name === 'backup') ? systemGroup : null;
-        return link;
-    });
+    const links = ['display', 'calendar', 'alarms', 'devices', 'backup', 'sounds', 'effects', 'updates']
+        .map(name => element(name, 'data-management-link'));
+    const sections = ['sounds', 'backup'].map(name => element(name, 'data-management-section'));
+    const bars = {};
+    for (const [first, second] of [['sounds', 'effects'], ['backup', 'updates']]) {
+        bars['management-section-' + first] = {querySelector: () => links.find(link =>
+            [first, second].includes(link.getAttribute('data-management-link')) && link.getAttribute('aria-current'))};
+    }
     const events = {};
     let scrollY = 110;
     const frames = [];
     const window = {location: {hash: ''}, addEventListener: (name, fn) => { events[name] = fn; },
         requestAnimationFrame: fn => frames.push(fn), scrollTo(x, y) { scrollY = y; }};
-    const context = {window, document: {body: {getAttribute: () => initial}, getElementById: () => null,
+    const context = {window, document: {body: {getAttribute: () => initial}, getElementById: id => bars[id],
         querySelectorAll: selector => selector === '[data-management-panel]' ? panels
-            : selector === '[data-management-link]' ? links : []}};
+            : selector === '[data-management-link]' ? links : selector === '[data-management-section]' ? sections : []}};
     vm.runInNewContext(source, context);
     function selected(name) {
         assert.equal(panels.find(panel => !panel.hidden).getAttribute('data-management-panel'), name);
         assert.equal(panels.filter(panel => !panel.hidden).length, 1);
         assert.equal(links.find(link => link.getAttribute('aria-current')).getAttribute('data-management-link'), name);
-        if (name === 'display' || name === 'backup') assert.equal(systemGroup.open, true, 'A grouped current link must reveal its system group.');
-        else assert.equal(systemGroup.open, false, 'Groups without the current item must stay collapsed.');
+        const section = {sounds: 'sounds', effects: 'sounds', backup: 'backup', updates: 'backup'}[name];
+        for (const link of sections) {
+            const key = link.getAttribute('data-management-section');
+            assert.equal(bars['management-section-' + key].hidden, key !== section);
+            assert.equal(link.getAttribute('aria-current'), key === section ? 'true' : undefined);
+        }
         assert.ok(panels.every(panel => panel.draft === 'keep unsaved input'));
     }
     selected(initial);
@@ -44,10 +50,10 @@ function checkNavigation(initial, names) {
     frames.shift()();
     assert.equal(scrollY, 0);
     // Same-document links must preserve invalid POST drafts even when the URL is /add.
-    for (const link of links) {
+    for (const link of links.concat(sections)) {
         let prevented = false;
         link.handlers.click.call(link, {preventDefault: () => { prevented = true; }});
-        const target = link.getAttribute('data-management-link');
+        const target = link.getAttribute('data-management-link') || link.getAttribute('data-management-section');
         assert.equal(prevented, names.includes(target));
         if (prevented) {
             // Match the browser's leading # normalization on location.hash assignment.
@@ -68,7 +74,8 @@ function checkNavigation(initial, names) {
     window.location.hash = '#unknown'; events.hashchange(); selected(initial);
     window.location.hash = ''; events.hashchange(); selected(initial);
 }
-checkNavigation('display', ['display', 'calendar', 'backup']);
+checkNavigation('display', ['display', 'calendar', 'backup', 'sounds', 'effects']);
+checkNavigation('updates', ['updates']);
 checkNavigation('calendar', ['display', 'calendar', 'backup']); // Invalid reminder submission.
 checkNavigation('alarms', ['alarms', 'devices']);
 

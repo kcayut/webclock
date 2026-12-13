@@ -239,7 +239,7 @@ The query starts at the current minute so API latency does not skip an alarm tha
 
 The page offers 16 built-in tones and a `silent` mode. Six music tracks and six effects use WAV clips bundled with the server and looped with native Web Audio. Users must tap the bell and hear a confirmation after every page load. iOS may interrupt audio and timers when switching apps or tabs or locking the screen; keep the page visible and the screen on. Background or locked-screen alarms are not guaranteed.
 
-The visual alert pulses the red border every two seconds. Under System → Flash and vibration, users can choose a steady border, turn it off, or enable two short vibrations when ringing starts, and browsers with `prefers-reduced-motion` also use a steady border. Two separate taps dismiss only the current occurrence on the current page; schedules and other devices are unchanged.
+The visual alert pulses the red border every two seconds. Under Sound & effects → Flash and vibration, users can choose a steady border, turn it off, or enable two short vibrations when ringing starts, and browsers with `prefers-reduced-motion` also use a steady border. Two separate taps dismiss only the current occurrence on the current page; schedules and other devices are unchanged.
 
 ## Device API
 

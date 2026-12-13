@@ -54,7 +54,7 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 
 ### 設定語音模型
 
-在「系統 → 語音設定 → 模型設定」下載雲端或地端 JSON 範例。將檔案存為 `voice-providers.json`，放在伺服器的資料目錄，也就是 `settings.json` 所在目錄（預設 `webclock_state/`，可由 `WEBCLOCK_STATE_DIR` 指定）。三個階段可以混用不同服務，例如用 DeepSeek 解讀自然語句並讀出回覆，搭配區網 Wyoming 轉錄。
+在「時鐘設定 → 語音設定 → 模型設定」下載雲端或地端 JSON 範例。將檔案存為 `voice-providers.json`，放在伺服器的資料目錄，也就是 `settings.json` 所在目錄（預設 `webclock_state/`，可由 `WEBCLOCK_STATE_DIR` 指定）。三個階段可以混用不同服務，例如用 DeepSeek 解讀自然語句並讀出回覆，搭配區網 Wyoming 轉錄。
 
 ```json
 {

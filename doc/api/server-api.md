@@ -322,7 +322,7 @@ POST／PUT 的本文使用 `Content-Type: application/json`，布林值與整數
 
 頁面提供 16 種內建音色及 `silent` 靜音模式。六首樂曲與六種音效使用伺服器內附的 WAV，由原生 Web Audio 循環播放。鳥鳴、公雞、鐘聲及語音保留自然間隔。每次開頁需點小鈴鐺「啟用聲音」並聽到短音；相容舊 Safari 的 `webkitAudioContext`。iOS 需要使用者操作啟用音訊，切換 App、分頁或鎖屏也可能中斷音訊與計時，因此須保持時鐘頁在前景、螢幕開啟，不保證背景或鎖屏響鈴。[Apple Web Audio 說明](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/Using_HTML5_Audio_Video/PlayingandSynthesizingSounds/PlayingandSynthesizingSounds.html)、[MDN iOS 中斷行為](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/state#resuming_interrupted_play_states_in_ios_safari)
 
-視覺提示僅讓紅邊以每 2 秒一週期改變透明度；「系統 → 閃光與震動」可切換緩慢閃動、固定亮框或關閉邊框，並選擇在響鈴開始時短震兩下。支援 `prefers-reduced-motion` 的瀏覽器也會改為常亮。使用兩次分開的點擊關閉目前顯示頁的當次鬧鐘；同一次觸控產生的 touch／click 不當成兩次操作。關閉不修改排程，也不停止其他裝置。
+視覺提示僅讓紅邊以每 2 秒一週期改變透明度；「聲音與效果 → 閃光與震動」可切換緩慢閃動、固定亮框或關閉邊框，並選擇在響鈴開始時短震兩下。支援 `prefers-reduced-motion` 的瀏覽器也會改為常亮。使用兩次分開的點擊關閉目前顯示頁的當次鬧鐘；同一次觸控產生的 touch／click 不當成兩次操作。關閉不修改排程，也不停止其他裝置。
 
 ## 裝置 API
 
