@@ -1539,15 +1539,16 @@
     }
   }
   if (show_status_row) {
-    const int y = show_message ? 214 : show_time_wait ? 258 : 252;
+    const int y = show_message ? 214 : show_time_wait && !show_rule_change ? 258 : 252;
     if (show_alarm) {
-      const int x = 305;
-      page_icon(Menu::NextAlarms, x, y);
-      it.printf(x + 16, y, id(reading), ink, TextAlign::CENTER_LEFT, "%02d:%02d", saved_alarm % 1440 / 60, saved_alarm % 60);
+      const int x = show_rule_change ? 24 : 305;
+      const int alarm_y = show_rule_change ? 279 : y;
+      page_icon(Menu::NextAlarms, x, alarm_y);
+      it.printf(x + 16, alarm_y, id(reading), ink, TextAlign::CENTER_LEFT, "%02d:%02d", saved_alarm % 1440 / 60, saved_alarm % 60);
     }
     if (show_rule_change) {
       const char *notice = language("Alarm changed remotely", "遠端鬧鐘規則已變更", "サーバーでアラーム変更");
-      body_text(12, y, notice, 270);
+      it.print(200, y, id(compact_label), ink, TextAlign::CENTER, notice);
     } else if (!save_error && skipped) {
       auto next = ESPTime::from_epoch_local(int64_t(alarm.skip) * 60);
       body_text(12, y, std::string(tr(Text::Skipped)) + " " + next.strftime("%m/%d %H:%M"), 270);
@@ -1568,7 +1569,8 @@
       rlcd_home::draw_clipped(it, *id(ticker_atlas), carousel.time, x + 6, y, paper);
       x += w + 24;
     }
-    rlcd_home::draw_clipped(it, *id(ticker_atlas), message.text, x, y, ink);
+    constexpr int size = rlcd_home::Carousel::font_size;
+    rlcd_home::draw_clipped<size, true>(it, *id(ticker_atlas), message.text, x, y + (rlcd_home::tile_size - size) / 2, ink);
     it.end_clipping();
     it.printf(388, 277, id(reading), ink, TextAlign::CENTER_RIGHT, "%u / %u",
               unsigned(carousel.current + 1), unsigned(carousel.visible.size()));

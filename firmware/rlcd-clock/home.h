@@ -114,9 +114,11 @@ std::string_view take_ascii_line(std::string_view &remaining, int width) {
 
 struct Carousel {
   static constexpr int width = 376;
+  static constexpr int font_size = 30;
+  static constexpr uint32_t hold_ms = 1500, pixels_per_second = 48;
   std::vector<size_t> visible;
   size_t current{0};
-  uint32_t revision{0}, started{0};
+  uint32_t revision{0}, started{0}, duration{0};
   unsigned preferences{0};
   std::string time;
   int x{0}, y{0};
@@ -138,21 +140,26 @@ struct Carousel {
       started = now;
     }
     if (visible.empty()) return reset;
-    const uint32_t duration = data.message_seconds * 1000u;
-    const uint32_t advance = visible.size() == 1 ? 0 : (now - started) / duration;
+    const bool advance = !reset && now - started >= duration && (visible.size() > 1 || text_width > width);
     if (advance) {
-      current = (current + advance) % visible.size();
-      started += advance * duration;
+      current = (current + 1) % visible.size();
+      started = now;
     }
     if (reset || advance) {
       const auto &event = data.messages[visible[current]];
       time = reminder_time(event.time, prefs, language);
-      text_width = message_width(event.text) + (time.empty() ? 0 : message_width(time) + 24);
+      text_width = message_width<font_size>(event.text) + (time.empty() ? 0 : message_width(time) + 24);
+      duration = data.message_seconds * 1000u;
+      if (text_width > width) {
+        const uint32_t travel_ms = ((text_width - width) * 1000u + pixels_per_second - 1) / pixels_per_second;
+        duration = std::max(duration, hold_ms * 2 + travel_ms);
+      }
     }
     const uint32_t elapsed = now - started;
-    // The browser scrolls overflow from right to left over ten seconds.
     const int remaining = 500 - std::min<uint32_t>(500, elapsed);
-    const int next_x = text_width > width ? width - (width + text_width) * int(elapsed % 10000) / 10000
+    // Start with the first character visible. Keep the last one on screen before rotating.
+    const uint32_t moving = elapsed > hold_ms ? elapsed - hold_ms : 0;
+    const int next_x = text_width > width ? -std::min(text_width - width, int(moving * pixels_per_second / 1000))
                        : (width - text_width) / 2 + (data.transition == Data::Left ? width * remaining / 500 : 0);
     const int next_y = data.transition == Data::Up ? 45 * remaining / 500 : 0;
     const bool changed = reset || advance || next_x != x || next_y != y;
