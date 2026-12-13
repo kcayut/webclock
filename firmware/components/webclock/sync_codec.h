@@ -51,6 +51,10 @@ inline bool decode_schedules(JsonArrayConst rows, Snapshot &result, bool managed
                 : (!row["skip_holidays"].is<bool>() || row["type"] != "alarm")) return false;
     Schedule schedule;
     schedule.id = row["id"].as<std::string>();
+    const auto name = row["name"].as<JsonString>();
+    if (!name.isNull() && name.size() <= 480 &&
+        std::none_of(name.c_str(), name.c_str() + name.size(), [](unsigned char c) { return c < 32 || c == 127; }))
+      schedule.name.assign(name.c_str(), name.size());
     schedule.enabled = row["enabled"].as<bool>();
     schedule.skip_holidays = row["skip_holidays"].as<bool>();
     const std::string when = row["time"].as<std::string>();

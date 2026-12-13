@@ -27,6 +27,11 @@ int main() {
   assert(saved == 1440 && edit.field == Editor::Clock);
   assert(due(saved, 0, 0, 5, 100, 99));
   assert(!due(saved, 0, 0, 6, 100, 99));
+  assert(due(saved, 0, 0, 59, 100, 99, 0, 60));
+  assert(!due(saved, 0, 1, 0, 101, 99, 0, 60));
+  assert(!due(saved, 0, 0, 59, 100, 100, 0, 60));
+  assert(due(saved, 0, 0, 12, 100, 1540, 0, 60));  // Clock corrected to an earlier, distinct occurrence.
+  assert(!due(saved, 0, 0, 59, 100, 99, 100, 60));
   assert(!due(saved, 0, 0, 1, 100, 100));
   assert(!due(0, 0, 0, 1, 101, 100));
   assert(due(1441, 0, 1, 0, 101, 100)); // same day, reprogrammed for a later time

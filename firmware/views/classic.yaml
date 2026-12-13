@@ -40,7 +40,7 @@ interval:
           const bool sounding = id(ringing) || id(service_clock).is_ringing();
           const bool tick = ((home && !deskclock::menu.pages_enabled) || sounding) &&
                             deskclock::ticker.advance(text, millis(), deskclock::menu.pages_enabled ? 15 : deskclock::Ticker::columns);
-          if (id(dirty) || ((home || edit || sounding) && minute != previous_minute) || tick) {
+          if (id(dirty) || ((home || edit || sounding || deskclock::menu.pages_enabled) && minute != previous_minute) || tick) {
             id(dirty) = false;
             previous_minute = minute;
             id(panel).update();

@@ -21,7 +21,7 @@ namespace rlcd_audio {
 class AlarmAudio {
  public:
   bool update(float level, uint32_t now, esphome::speaker::Speaker &speaker, esphome::switch_::Switch &amp,
-              bool preview) {
+              bool preview, bool immediate = false) {
     if (active_ && preview_ && !preview && level > 0.0f) {
       // Discard queued preview audio so the real alarm starts with its own gain and the first sample.
       amp.turn_off();
@@ -53,7 +53,9 @@ class AlarmAudio {
       locked_ = lock_ && esp_pm_lock_acquire(lock_) == ESP_OK;
       speaker.set_audio_stream_info(esphome::audio::AudioStreamInfo(16, 1, SAMPLE_RATE));
       speaker.set_volume(0.75f);  // ES8311 unity gain; volume is applied once to PCM below.
-      if (!loading_) {
+      if (immediate) {
+        use_fallback();
+      } else if (!loading_) {
         if (!results_) results_ = xQueueCreate(1, sizeof(Clip));
         cancel_read_.store(false);
         if (results_) loading_ = xTaskCreate(load_card, TAG, 4096, this, 1, nullptr) == pdPASS;
@@ -63,6 +65,10 @@ class AlarmAudio {
       }
     }
 
+    if (active_ && immediate && !pcm_) {
+      if (loading_) cancel_read_.store(true);
+      use_fallback();
+    }
     if (loading_) {
       Clip result{};
       const bool in_time = now - started_ < LOAD_TIMEOUT_MS;

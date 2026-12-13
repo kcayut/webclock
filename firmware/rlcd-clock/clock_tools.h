@@ -3,8 +3,10 @@
 #include "local_alarm.h"
 #include "menu.h"
 #if __has_include("esphome/components/webclock/voice_protocol.h")
+#include "esphome/components/webclock/alarm_core.h"
 #include "esphome/components/webclock/voice_protocol.h"
 #else
+#include "alarm_core.h"
 #include "voice_protocol.h"
 #endif
 #include <array>
@@ -20,6 +22,39 @@ inline int daily_alarm_value(int saved, int legacy) {
   if (deskclock::Editor::valid(saved)) return saved;
   return deskclock::Editor::valid(legacy) ? legacy : 420;
 }
+
+inline esphome::webclock::AlarmOccurrence next_desk_alarm(int value, int skip, int last_minute, int64_t now,
+                                                          esphome::webclock::AlarmOccurrence remote) {
+  if (now <= 0) return {};
+  auto local = deskclock::next_daily_alarm(value, skip, now);
+  if (local && local / 60 == last_minute) local = deskclock::next_daily_alarm(value, skip, local + 1);
+  if (local && (!remote.stamp || local < remote.stamp)) return {local, {}};
+  return remote;
+}
+
+class AlarmChangeNotice {
+ public:
+  void trigger() { pending_ = true; }
+
+  bool show(uint32_t now) {
+    if (pending_) {
+      pending_ = false;
+      started_ = now;
+    }
+    return started_ && now - *started_ < 5000;
+  }
+
+  bool expire(uint32_t now) {
+    if (!started_ || now - *started_ < 5000) return false;
+    started_.reset();
+    return true;
+  }
+
+ private:
+  bool pending_{false};
+  std::optional<uint32_t> started_;
+};
+inline AlarmChangeNotice alarm_change_notice;
 
 inline const char *localized(Language lang, const char *english, const char *chinese, const char *japanese) {
   return lang == Language::TraditionalChinese ? chinese : lang == Language::Japanese ? japanese : english;
@@ -174,8 +209,8 @@ struct ServerClock {
     updated = now;
   }
 
-  bool waiting_for_first_sync(bool server_configured, bool wifi_enabled) const {
-    return server_configured && wifi_enabled && !synced_this_boot;
+  bool waiting_for_first_sync(bool server_configured, bool wifi_enabled, uint64_t uptime_ms) const {
+    return server_configured && wifi_enabled && !synced_this_boot && uptime_ms < 30000;
   }
 
   bool active(bool connected, uint32_t now) const {

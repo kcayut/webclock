@@ -25,7 +25,8 @@
     return rlcd_tools::localized(lang, en, zh, ja);
   };
   const bool wifi_on = id(wifi_enabled);
-  const bool waiting_server_time = rlcd_tools::server_clock.waiting_for_first_sync(service.has_desk_time_source(), wifi_on);
+  const bool waiting_server_time = rlcd_tools::server_clock.waiting_for_first_sync(
+      service.has_desk_time_source(), wifi_on, esp_timer_get_time() / 1000);
   const char *time_wait = waiting_server_time
       ? language("Waiting for server time", "等待伺服器校正時間", "サーバーの時刻同期待ち")
       : wifi_on ? language("Waiting for network time", "等待網路校時", "ネット時刻同期待ち")
@@ -35,7 +36,8 @@
   using rlcd_buttons::Gesture;
   const auto controls = rlcd_buttons::context();
   const bool tap_left = rlcd_buttons::action(controls, Gesture::KeyTap) != Action::None;
-  const bool muse_talk_hint = controls == Context::MusePage && muse_status() != MUSE_CONFIRM;
+  const bool muse_talk_hint = controls == Context::MusePage && muse_status() != MUSE_CONFIRM &&
+      rlcd_muse::muse.link_prompt() == rlcd_muse::LinkPrompt::Connected;
   const bool hold_left = rlcd_buttons::action(controls, Gesture::KeyHold) != Action::None || muse_talk_hint;
   const bool tap_right = rlcd_buttons::action(controls, Gesture::BootTap) != Action::None;
   const char *right_button = language("Right button", "右鍵", "右ボタン");
@@ -241,10 +243,10 @@
   };
   const int battery = prefs.battery ? rlcd_home::battery_bars(id(cell_voltage).state) : -1;
   const bool wifi_connected = wifi_on && id(desk_wifi).is_connected();
-  const bool audible = prefs.alarms && (alarm_enabled || id(ringing) || service.ring_volume() > 0 ||
-                       (now.is_valid() && service.next_phone_alarm(now.timestamp)));
-  const bool armed = prefs.alarms && (audible || service.is_ringing() ||
-                     (now.is_valid() && service.next_phone_alarm(now.timestamp, false)));
+  const int64_t minute_stamp = now.is_valid() ? now.timestamp - now.second : 0;
+  const bool local_alarm_sounding = id(ringing) && tools.alert_page == Menu::Clock;
+  const bool armed = prefs.alarms && (alarm_enabled || local_alarm_sounding || service.is_ringing() ||
+                     (minute_stamp && service.next_remote_alarm(minute_stamp, false).stamp));
   auto stroke = [&](int x1, int y1, int x2, int y2) {
     it.line(x1, y1, x2, y2, ink);
     const bool horizontal = std::abs(x2 - x1) >= std::abs(y2 - y1);
@@ -266,24 +268,13 @@
     stroke(wifi_x + 12, status_y - 2, wifi_x + 15, status_y + 1);
     it.filled_circle(wifi_x + 9, status_y + 4, 2, ink);
   }
-  constexpr int icon_slot = 23;
-  auto draw_alarm_status = [&](int x) {
-    const int y = status_y;
-    if (armed) {
-      page_icon(Menu::NextAlarms, x + 10, y);
-      x += icon_slot;
-    }
-    if (audible) {
-      it.filled_rectangle(x, y - 3, 5, 7, ink);
-      it.filled_triangle(x + 4, y, x + 10, y - 7, x + 10, y + 7, ink);
-      stroke(x + 13, y - 4, x + 15, y - 2);
-      stroke(x + 15, y - 2, x + 15, y + 2);
-      stroke(x + 15, y + 2, x + 13, y + 4);
-      stroke(x + 17, y - 7, x + 19, y - 4);
-      stroke(x + 19, y - 4, x + 19, y + 4);
-      stroke(x + 19, y + 4, x + 17, y + 7);
-    }
-  };
+  if (armed) page_icon(Menu::NextAlarms, 22, status_y);
+  const int status_text_x = armed ? 44 : 12;
+  if (!home_clock && !calendar_face) {
+    char time[6] = "--:--";
+    if (now.is_valid()) snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(now.hour), now.minute);
+    it.print(status_text_x, status_y, id(status_reading), ink, TextAlign::CENTER_LEFT, time);
+  }
   auto status_width = [&](const char *s, const auto &font) {
     int x, y, width, height;
     it.get_text_bounds(0, 0, s, font, TextAlign::TOP_LEFT, &x, &y, &width, &height);
@@ -311,9 +302,8 @@
     it.print(humidity_x, status_y, id(status_reading), ink, TextAlign::CENTER_LEFT, humidity);
     status_start = bulb - 7;
   }
-  const int calendar_alarm_x = status_start - 7 - icon_slot * (int(armed) + int(audible));
-  draw_alarm_status(calendar_face ? calendar_alarm_x : 12);
-  auto header = [&](const char *title, Menu::Page page = Menu::PageCount, bool compact = false) {
+  auto header = [&](const char *title, Menu::Page page = Menu::PageCount, bool compact = false,
+                    const char *side = nullptr) {
     const bool has_icon = page != Menu::PageCount;
     const int x = has_icon ? 43 : 12;
     if (has_icon) page_icon(page, 23, 21 + header_y);
@@ -325,6 +315,10 @@
       const auto &title_font = width <= title_right - x ? face : id(compact_title);
       it.start_clipping(x, header_y, title_right, 41 + header_y);
       it.print(x, 21 + header_y, title_font, ink, TextAlign::CENTER_LEFT, title);
+      if (side) {
+        const int side_x = x + status_width(title, title_font) + 17;
+        it.print(side_x, 21 + header_y, id(compact_title), ink, TextAlign::CENTER_LEFT, side);
+      }
       it.end_clipping();
     }
     if (*title || has_icon) it.line(12, 41 + header_y, 387, 41 + header_y, ink);
@@ -940,7 +934,8 @@
         switch (item) {
           case Muse::ModeMenu: return mode_label;
           case Muse::PairMenu: return pairing_label;
-          case Muse::TextVoice: return language("Text replies over Wi-Fi", "Wi-Fi 文字回覆", "Wi-Fi で文字応答");
+          case Muse::IdleMenu: return language("Idle return", "閒置返回", "無操作で戻る");
+          case Muse::TextVoice: return language("Text reply", "文字回覆", "文字応答");
           case Muse::BluetoothVoice: return language("Bluetooth voice", "藍牙語音", "Bluetooth 音声");
           case Muse::LiveVoice: return language("Live voice", "即時語音", "音声通話");
           case Muse::PairStatus: return language("Pairing status", "配對狀態", "登録状態");
@@ -963,10 +958,19 @@
                                            color, 0, 354);
         if (muse.screen == Muse::Modes && rows[i] == muse.mode())
           it.filled_circle(373, y + (height - 2) / 2, 4, color);
-        if (rows[i] == Muse::PairStatus) {
+        const char *state = nullptr;
+        std::string idle_state;
+        if (rows[i] == Muse::PairStatus) state = pairing_status;
+        if (rows[i] == Muse::IdleMenu) {
+          const auto minutes = id(muse_idle_minutes);
+          idle_state = minutes ? std::to_string(minutes) + language(" min", " 分鐘", " 分") :
+              language("Off", "關閉", "オフ");
+          state = idle_state.c_str();
+        }
+        if (state) {
           constexpr int status_size = 18;
-          const int x = 378 - rlcd_home::message_width<status_size>(pairing_status);
-          rlcd_home::draw_clipped<status_size, true>(it, atlas, pairing_status, x,
+          const int x = 378 - rlcd_home::message_width<status_size>(state);
+          rlcd_home::draw_clipped<status_size, true>(it, atlas, state, x,
                                                      y + (height - status_size - 2) / 2, color);
         }
       }
@@ -974,27 +978,27 @@
     }
 
     const auto face = muse.face();
-    const auto mode = muse.text_mode() ? language("Wi-Fi text", "Wi-Fi 文字回覆", "Wi-Fi 文字応答") :
+    const auto mode = muse.text_mode() ? language("Text reply", "文字回覆", "文字応答") :
         muse.live_mode() ? language("Live voice", "即時語音", "音声通話") :
         language("Bluetooth", "藍牙語音", "Bluetooth");
     const char *title = nullptr;
     const char *detail = nullptr;
     const char *prompt = nullptr;
-    const bool ready = muse.text_mode() ? muse.text_status() == MUSE_TEXT_READY : status == MUSE_READY;
+    const auto link = muse.link_prompt();
+    using Link = rlcd_muse::LinkPrompt;
     if (face == Muse::Listening) prompt = language("Listening", "聆聽中", "聴取中");
     else if (face == Muse::Speaking) prompt = language("Speaking", "語音回覆中", "応答を再生中");
     else if (muse.waiting()) prompt = language("Waiting for reply", "等待回覆", "応答待ち");
-    else if (ready && (!muse.live_mode() || live))
-      prompt = language("Hold to talk", "長按左鍵說話", "左長押し");
+    else if (link == Link::Connected) prompt = language("Hold to talk", "長按左鍵說話", "左長押し");
+    else if (link == Link::Offline) prompt = language("Offline", "未連接", "未接続");
     right_label(mode);
 
     if (muse.text_mode()) {
-      if (muse.text_status() == MUSE_TEXT_OFF) {
-        title = language("Connect the clock to Wi-Fi.", "請先讓桌鐘連上 Wi-Fi。", "時計を Wi-Fi に接続。");
-      } else if (muse.text_status() == MUSE_TEXT_CONNECTING) {
+      if (link == Link::Checking) {
         title = language("Connecting to Muse", "正在連線 Muse", "Muse に接続中");
-      } else if (muse.text_status() == MUSE_TEXT_UNAVAILABLE) {
+      } else if (link == Link::Offline) {
         title = language("Unable to reach Muse", "無法連上 Muse", "Muse に接続できません");
+        detail = language("Check the Wi-Fi connection.", "請確認桌鐘的 Wi-Fi 連線。", "時計の Wi-Fi 接続を確認。");
       } else if (face == Muse::Error) {
         title = language("Muse reply unavailable", "桌鐘未收到回覆", "時計に応答が届きません");
       }
@@ -1038,8 +1042,10 @@
           title = language("Muse connection error", "Muse 連線或儲存錯誤", "Muse の接続または保存エラー");
           break;
         default:
-          title = language("Connect Muse app", "等待 Muse App 連線", "Muse 接続待ち");
-          detail = language("Open Muse on your phone.", "請開啟手機上的 Muse App。", "スマホで Muse を開く。");
+          if (link != Link::Connected) {
+            title = language("Connect Muse app", "等待 Muse App 連線", "Muse 接続待ち");
+            detail = language("Open Muse on your phone.", "請開啟手機上的 Muse App。", "スマホで Muse を開く。");
+          }
           break;
       }
     }
@@ -1138,8 +1144,8 @@
     const int top = header_y;
     if (memo_list) {
       const char *title = language("All memos", "全部備忘", "メモ一覧");
-      constexpr int title_x = 8;
-      const int title_width = calendar_alarm_x - title_x - 4;
+      const int title_x = status_text_x;
+      const int title_width = status_start - title_x - 4;
       const auto &title_font = status_width(title, id(calendar_label)) <= title_width ?
           id(calendar_label) : id(calendar_subtitle);
       if (status_width(title, title_font) > title_width) title = language("Memos", "備忘", "メモ");
@@ -1312,17 +1318,46 @@
   }
 
   if (menu.page == deskclock::Menu::NextAlarms) {
-    header(tr(Text::Alarm), Menu::NextAlarms);
-    time_face(saved_alarm % 1440 / 60, saved_alarm % 60, 111);
-    std::string status = tr(alarm_enabled ? Text::AlarmOn : Text::AlarmOff);
-    const auto next_local = deskclock::next_daily_alarm(saved_alarm, alarm.skip, now.is_valid() ? now.timestamp : 0);
-    if (next_local) status += "  " + ESPTime::from_epoch_local(next_local).strftime("%m/%d");
-    ui_text(200, body_y(215), status.c_str(), 376, TextAlign::CENTER, ink);
-    if (const auto remote = service.next_phone_alarm(now.timestamp)) {
-      auto when = ESPTime::from_epoch_local(remote);
-      const std::string line = std::string(language("App alarm", "App 鬧鐘", "アプリのアラーム")) +
-                              "  " + when.strftime("%m/%d %H:%M");
-      it.print(200, body_y(258), id(compact_label), ink, TextAlign::CENTER, line.c_str());
+    const char *local_state = alarm_enabled ? language("Local on", "本機已啟用", "ローカル有効")
+                                           : language("Local off", "本機已停用", "ローカル無効");
+    header(tr(Text::Alarm), Menu::NextAlarms, false, local_state);
+    const auto upcoming = [&](int64_t after) {
+      return rlcd_tools::next_desk_alarm(alarm.value, alarm.skip, id(last_minute), after,
+                                        service.next_remote_alarm(after));
+    };
+    const auto first = minute_stamp ? upcoming(minute_stamp) : esphome::webclock::AlarmOccurrence{};
+    char time[6] = "--:--";
+    auto next = now;
+    if (first.stamp) {
+      next = ESPTime::from_epoch_local(first.stamp);
+      snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(next.hour), next.minute);
+    }
+    const int top = header_y + 49, bottom = body_y(193) - 15;
+    const int height = std::min(106, bottom - top);
+    const auto &face = *id(digits);
+    const int width = rlcd_home::time_width(face, time) * std::max(80, height) / 106;
+    rlcd_home::draw_time(it, face, time, (400 - width) / 2, (top + bottom - height) / 2, height, ink, width);
+    if (first.stamp) {
+      std::string label = std::string(language("Next", "下一次", "次回")) + "  " + next.strftime("%m/%d");
+      if (prefs.time_style == deskclock::DisplayPrefs::H12) label += std::string("  ") + tr(next.hour < 12 ? Text::Am : Text::Pm);
+      it.print(200, body_y(193), id(compact_label), ink, TextAlign::CENTER, label.c_str());
+      if (!first.name.empty()) {
+        constexpr int size = 22;
+        const auto name = rlcd_home::fit_message<size>(std::string(first.name), 376);
+        const int x = (400 - rlcd_home::message_width<size>(name)) / 2;
+        rlcd_home::draw_clipped<size>(it, *id(ticker_atlas), name, x, body_y(224) - size / 2, ink);
+      }
+      const auto second = upcoming(first.stamp + 1);
+      if (second.stamp) {
+        auto after = ESPTime::from_epoch_local(second.stamp);
+        const auto later_time = rlcd_home::reminder_time(after.strftime("%H:%M"), prefs, lang);
+        const std::string line = std::string(language("Then", "下下一次", "次の次")) + "  " +
+                                 after.strftime("%m/%d") + " " + later_time;
+        it.print(200, body_y(258), id(compact_label), ink, TextAlign::CENTER, line.c_str());
+      }
+    } else {
+      body_text(200, 202, now.is_valid() ? language("No upcoming alarm", "沒有待響的鬧鐘", "次回アラームなし") : time_wait,
+                376, true);
     }
     page_dots();
     return;
@@ -1340,7 +1375,8 @@
   const bool show_alarm = prefs.alarms && alarm_enabled;
   const bool skipped = show_alarm && valid && alarm.skip >= now.timestamp / 60;
   const bool show_time_wait = valid && waiting_server_time && !save_error;
-  const bool show_status_row = show_time_wait || show_alarm || (prefs.alarms && !save_error && alarm.base == -2);
+  const bool show_rule_change = !save_error && rlcd_tools::alarm_change_notice.show(frame_time);
+  const bool show_status_row = show_time_wait || show_alarm || show_rule_change;
   const int date_y = show_time ? (show_message ? (show_status_row ? 175 : 193) : 214) : body_y(137);
   if (show_time) {
     const int top = header_y + 6;
@@ -1415,7 +1451,7 @@
       page_icon(Menu::NextAlarms, x, y);
       it.printf(x + 16, y, id(reading), ink, TextAlign::CENTER_LEFT, "%02d:%02d", saved_alarm % 1440 / 60, saved_alarm % 60);
     }
-    if (!save_error && alarm.base == -2) {
+    if (show_rule_change) {
       const char *notice = language("Alarm changed remotely", "遠端鬧鐘規則已變更", "サーバーでアラーム変更");
       body_text(12, y, notice, 270);
     } else if (!save_error && skipped) {

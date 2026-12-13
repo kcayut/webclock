@@ -95,8 +95,9 @@ struct RingCancel {
 };
 inline RingCancel ring_cancel;
 
-inline bool due(int saved, int hour, int minute, int second, int stamp, int last_minute, int skip = 0) {
+inline bool due(int saved, int hour, int minute, int second, int stamp, int last_minute, int skip = 0,
+                int window = 6) {
   return Editor::valid(saved) && saved == 1440 + hour * 60 + minute &&
-         second < 6 && stamp > last_minute && stamp != skip;
+         second >= 0 && second < window && stamp != last_minute && stamp != skip;
 }
 }  // namespace deskclock

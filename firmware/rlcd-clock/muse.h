@@ -20,15 +20,16 @@ namespace rlcd_muse {
 class Muse {
  public:
   enum Screen { Home, Settings, Modes, Pairing, PairState, Forget, Token };
-  enum Row { ModeMenu, PairMenu, TextVoice, BluetoothVoice, LiveVoice, PairStatus, PairPhone, ForgetPhone, SetToken };
+  enum Row { ModeMenu, PairMenu, TextVoice, BluetoothVoice, LiveVoice, PairStatus, PairPhone, ForgetPhone, SetToken, IdleMenu };
   enum Face { Idle, Listening, Thinking, Speaking, Error };
   Screen screen = Home;
   size_t row = 0;
+  IdleReturn idle_return;
   static constexpr uint32_t hold_ms = 350;
   static constexpr uint32_t max_talk_ms = 30000;
 
   static std::span<const Row> rows(Screen screen, bool paired) {
-    static constexpr Row settings[] = {ModeMenu, PairMenu};
+    static constexpr Row settings[] = {ModeMenu, PairMenu, IdleMenu};
     static constexpr Row modes[] = {TextVoice, BluetoothVoice, LiveVoice};
     static constexpr Row pair[] = {PairStatus, PairPhone, SetToken};
     static constexpr Row unpair[] = {PairStatus, ForgetPhone, SetToken};
@@ -65,7 +66,13 @@ class Muse {
   void key_hold(uint32_t now) {
     if (screen != Home || !pressed_ || held_ || now - pressed_at_ < hold_ms) return;
     held_ = true;
-    if (hold_ready_ && !confirm_ && muse_status() != MUSE_CONFIRM) begin_talk(now);
+    if (confirm_ || muse_status() == MUSE_CONFIRM) return;
+    if (hold_ready_) {
+      begin_talk(now);
+    } else if (!transport_ready_ && muse_paired()) {
+      link_prompt_.show_offline(now);
+      if (text_mode()) muse_text_heartbeat();
+    }
   }
 
   // A release can open settings or confirm only the prompt visible when pressed.
@@ -92,9 +99,13 @@ class Muse {
     }
     muse_page(on_page && screen != Token && !text_mode());
     const bool text_online = text_mode() && wifi && muse_paired();
-    const bool text_open = text_online && on_page && screen == Home && audio_ready;
+    const bool text_open = text_online && on_page && screen == Home;
     if (talking_ && talk_over_wifi_ && !text_open) mic_on_.store(false);
     muse_text_network(text_open);
+    if (text_open && !talking_ && !waiting() && now - heartbeat_at_ >= 5000) {
+      heartbeat_at_ = now;
+      muse_text_heartbeat();
+    }
     const auto text_status = muse_text_status();
     if (text_status != text_status_)
       ESP_LOGI("muse", "Wi-Fi text connection state %u", static_cast<unsigned>(text_status));
@@ -118,7 +129,10 @@ class Muse {
         (text_mode() ? text_online : muse_voice_connected());
     const bool talk_ready = text_mode() ? text_status_ == MUSE_TEXT_READY :
         status == MUSE_READY && (!live_mode() || live);
+    transport_ready_ = talk_ready;
     hold_ready_ = can_play && talk_ready && !playing_;
+    if (on_page && screen == Home && muse_paired()) link_prompt_.update(talk_ready, now);
+    else link_prompt_ = {};
     if ((!can_play && (talking_ || reply_until_)) || (talking_ && !text_mode() && !talk_ready)) {
       end_talk(false, now);
     }
@@ -148,7 +162,8 @@ class Muse {
         (unsigned(talking_) << 16) | (unsigned(playing_) << 17) | (unsigned(reply_until_ != 0) << 18) |
         (frame << 19) | (unsigned(call) << 21) | (unsigned(text_mode()) << 24) |
         (unsigned(text_status_) << 25) | (unsigned(text_failed_) << 27) |
-        (unsigned(live_mode()) << 28) | (unsigned(live_pending()) << 29) : 0;
+        (unsigned(live_mode()) << 28) | (unsigned(live_pending()) << 29) |
+        (unsigned(link_prompt_.state()) << 30) : 0;
     const bool captions_changed = muse_captions(caption_width, &caption_version_, captions_);
     if (!caption_logged_ && captions_changed && captions_[0][0]) {
       ESP_LOGI("muse", "Live call subtitles received");
@@ -175,6 +190,11 @@ class Muse {
   bool talking() const { return talking_; }
   bool playing() const { return playing_; }
   bool waiting() const { return reply_until_ != 0; }
+  bool busy_for_idle_return() const {
+    const auto status = muse_status();
+    return pressed_ || talking() || waiting() || playing() || reply_queued() || live_pending() || call_active() ||
+           screen == Token || status == MUSE_PAIRING || status == MUSE_CONFIRM || status == MUSE_REGISTERING;
+  }
   muse_call_t call() const { return muse_call_state(); }
   bool call_active() const { return is_call_active(call()); }
   const char *caption(int line) const { return captions_[line]; }
@@ -182,7 +202,7 @@ class Muse {
   bool text_mode() const { return mode_ == TextVoice; }
   bool live_mode() const { return mode_ == LiveVoice; }
   bool live_pending() const { return live_request_ != 0; }
-  muse_text_status_t text_status() const { return text_status_; }
+  LinkPrompt::State link_prompt() const { return link_prompt_.state(); }
   const ReplyView &reply_view() const { return reply_view_; }
   bool reply_queued() const { return audio_ && uxQueueMessagesWaiting(audio_); }
   Face face() const {
@@ -366,11 +386,15 @@ class Muse {
       talking_ = true;
       mic_ended_.store(false);
       mic_on_.store(true);
-    } else if (text_mode()) text_failed_ = true;
+    } else {
+      link_prompt_.show_offline(now);
+      if (text_mode()) text_failed_ = true;
+    }
     xSemaphoreGive(mic_lock_);
   }
 
   void finish_capture(bool send, uint32_t now, bool lost) {
+    if (send) idle_return.touch(now);
     end_talk(send && (!talk_over_wifi_ || !lost), now);
     if (talk_over_wifi_ && lost) text_failed_ = true;
   }
@@ -444,6 +468,9 @@ class Muse {
   uint32_t live_request_ = 0;
   bool hold_ready_ = false, text_failed_ = false, talk_over_wifi_ = false;
   muse_text_status_t text_status_ = MUSE_TEXT_OFF;
+  LinkPrompt link_prompt_;
+  uint32_t heartbeat_at_ = 0;
+  bool transport_ready_ = false;
   bool text_full_ = false;
   uint32_t text_revision_ = 0;
   int reply_scroll_ = 0;

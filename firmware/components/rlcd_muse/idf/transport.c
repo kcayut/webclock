@@ -691,7 +691,7 @@ muse_status_t muse_status(void) {
   if (atomic_load(&storage_fault)) return MUSE_ERROR;
   if (!muse_paired()) return MUSE_UNPAIRED;
   if (!mg_ble_connected()) return MUSE_DISCONNECTED;
-  return mg_ble_ptt_ready() && muse_voice_connected() ? MUSE_READY : MUSE_CONNECTING;
+  return !mg_ble_stalled() && mg_ble_ptt_ready() && muse_voice_connected() ? MUSE_READY : MUSE_CONNECTING;
 }
 
 bool muse_talk_begin(void) {
@@ -871,6 +871,14 @@ void muse_text_network(bool available) {
   if (available) muse_hatch_test();
   else if (text_started)
     muse_hatch_config_changed();
+}
+
+void muse_text_heartbeat(void) {
+  if (!muse_wifi_connected()) return;
+  muse_hatch_status_t status;
+  muse_hatch_status(&status);
+  // The SDK pings active sockets and backs off failures, but parks a deliberately idle-closed session.
+  if (status.state == MUSE_HATCH_UNTESTED) muse_hatch_test();
 }
 
 muse_text_status_t muse_text_status(void) {

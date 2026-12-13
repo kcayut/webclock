@@ -5,6 +5,7 @@ substitutions:
   min_cpu: "80"
   # The I2C bus is ready before Wi-Fi and the first display refresh.
   rtc_restore_priority: "650"
+  daily_alarm_window: "60"
   digit_size: "140"
   label_size: "30"
   label_file: "NotoSansCJKtc-Medium-subset.otf"
@@ -173,6 +174,9 @@ esphome:
                     switch (item) {
                       case Muse::ModeMenu: muse.open_menu(Muse::Modes); break;
                       case Muse::PairMenu: muse.open_menu(Muse::Pairing); break;
+                      case Muse::IdleMenu:
+                        id(muse_idle_minutes) = rlcd_muse::IdleReturn::next_minutes(id(muse_idle_minutes));
+                        break;
                       case Muse::TextVoice:
                       case Muse::BluetoothVoice:
                       case Muse::LiveVoice:
@@ -398,8 +402,16 @@ esphome:
           const bool blocked = deskusb::active() || deskphone::portal.active();
           using Muse = rlcd_muse::Muse;
           auto &muse = rlcd_muse::muse;
-          const bool muse_page_open = deskclock::menu.page == Menu::Muse && !deskclock::menu.active() &&
-              tools.screen == rlcd_tools::Tools::Closed && !blocked && !sound.active();
+          auto &menu = deskclock::menu;
+          const bool muse_available = !menu.active() && tools.screen == rlcd_tools::Tools::Closed &&
+              !blocked && !sound.active();
+          if (muse.idle_return.elapsed(menu.page == Menu::Muse, millis(), id(muse_idle_minutes)) &&
+              muse_available && menu.page_visible(Menu::Clock) && !muse.busy_for_idle_return()) {
+            menu.page = Menu::Clock;
+            rlcd_buttons::hints_visible = false;
+            id(dirty) = true;
+          }
+          const bool muse_page_open = menu.page == Menu::Muse && muse_available;
           if (muse.screen == Muse::Token) {
             if (!muse_page_open || muse.token_expired(millis())) {
               muse.close_token();
@@ -532,6 +544,7 @@ globals:
   - {id: wifi_enabled, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: visible_pages, type: uint8_t, restore_value: yes, initial_value: '0xff'}
   - {id: show_muse_page, type: bool, restore_value: yes, initial_value: 'true'}
+  - {id: muse_idle_minutes, type: uint8_t, restore_value: yes, initial_value: '30'}
 
 font:
   - {file: "../views/fonts/Barlow-Bold.ttf", id: world_digits, size: 50, glyphs: '0123456789:-'}
@@ -539,7 +552,7 @@ font:
   - {file: "../views/fonts/Barlow-Bold.ttf", id: home_date, size: 48, glyphs: ' /0123456789FMSTWadehinorstuy'}
   - {file: "../views/fonts/Barlow-Bold.ttf", id: home_date_compact, size: 40, glyphs: '/0123456789'}
   - {file: "../views/fonts/Barlow-Bold.ttf", id: reading, size: 25, glyphs: ' %./0123456789:-C°'}
-  - {file: "../views/fonts/Barlow-Bold.ttf", id: status_reading, size: 20, glyphs: '%-./0123456789C°'}
+  - {file: "../views/fonts/Barlow-Bold.ttf", id: status_reading, size: 20, glyphs: '%-./0123456789:C°'}
   - {file: "${label_file}", id: compact_title, size: 20, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: compact_label, size: 24, glyphs: "${label_glyphs}"}
   - {file: "${label_file}", id: portal_url, size: 14, glyphs: "${label_glyphs}"}
@@ -560,11 +573,22 @@ interval:
       - lambda: |-
           const auto &tools = rlcd_tools::tools;
           using deskclock::Menu;
+          auto &notice = rlcd_tools::alarm_change_notice;
+          if (id(service_clock).take_desk_rule_change()) {
+            notice.trigger();
+            id(dirty) = true;
+          }
+          if (notice.expire(millis())) id(dirty) = true;
           static bool previous_wifi = false;
           const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();
           if (connected != previous_wifi) id(dirty) = true;
           previous_wifi = connected;
           auto &source = rlcd_tools::server_clock;
+          static bool previous_waiting = false;
+          const bool waiting = source.waiting_for_first_sync(id(service_clock).has_desk_time_source(),
+                                                             id(wifi_enabled), esp_timer_get_time() / 1000);
+          if (waiting != previous_waiting) id(dirty) = true;
+          previous_waiting = waiting;
           if (source.applied && !source.active(connected, millis())) {
             source.applied = false;
             if (!esp_sntp_enabled()) esp_sntp_init();
@@ -615,6 +639,7 @@ binary_sensor:
     on_press:
       - lambda: |-
           const auto controls = rlcd_buttons::context();
+          if (deskclock::menu.page == deskclock::Menu::Muse) rlcd_muse::muse.idle_return.touch(millis());
           if (controls == rlcd_buttons::Context::MusePage) {
             rlcd_muse::muse.key_down(millis(), rlcd_buttons::hints_visible);
             id(muse_key_hold).execute();
@@ -649,6 +674,7 @@ binary_sensor:
     on_press:
       - lambda: |-
           const auto controls = rlcd_buttons::context();
+          if (deskclock::menu.page == deskclock::Menu::Muse) rlcd_muse::muse.idle_return.touch(millis());
           rlcd_buttons::boot_press.begin(
               rlcd_buttons::hints_visible || controls == rlcd_buttons::Context::PairingGuide, millis(), controls);
           id(refresh_button_hints).execute();

@@ -1,8 +1,62 @@
 #pragma once
 
 #include "home.h"
+#include <optional>
 
 namespace rlcd_muse {
+
+class LinkPrompt {
+ public:
+  enum State { Checking, Connected, Offline };
+
+  State state() const { return state_; }
+
+  void update(bool ready, uint32_t now) {
+    if (!observed_at_ || observed_ != ready) {
+      observed_ = ready;
+      observed_at_ = now;
+    }
+    const auto stable_for = now - *observed_at_;
+    if (ready && stable_for >= 3000 && (state_ != Offline || now - offline_at_ >= 6000))
+      state_ = Connected;
+    if (!ready && stable_for >= 3000) show_offline(now);
+  }
+
+  void show_offline(uint32_t now) {
+    if (state_ == Offline) return;
+    state_ = Offline;
+    offline_at_ = now;
+  }
+
+ private:
+  State state_ = Checking;
+  bool observed_ = false;
+  std::optional<uint32_t> observed_at_;
+  uint32_t offline_at_ = 0;
+};
+
+class IdleReturn {
+ public:
+  static uint8_t next_minutes(uint8_t minutes) {
+    constexpr std::array<uint8_t, 6> choices{1, 5, 15, 30, 60, 0};
+    const auto current = std::find(choices.begin(), choices.end(), minutes);
+    return current == choices.end() ? 30 : choices[(current - choices.begin() + 1) % choices.size()];
+  }
+
+  void touch(uint32_t now) { last_action_ = now; }
+
+  bool elapsed(bool on_page, uint32_t now, uint8_t minutes) {
+    if (!on_page) {
+      last_action_.reset();
+      return false;
+    }
+    if (!last_action_) touch(now);
+    return minutes && now - *last_action_ >= uint32_t(minutes) * 60000u;
+  }
+
+ private:
+  std::optional<uint32_t> last_action_;
+};
 
 class ReplyView {
  public:

@@ -103,6 +103,9 @@ int main() {
   assert(ring.due && ring.volume == 100);
   assert(due(snapshot, monday + 5, monday - 60).due);
   assert(!due(snapshot, monday + 6, monday - 60).due);
+  assert(due(snapshot, monday + 59, monday - 60, 60).due);
+  assert(!due(snapshot, monday + 60, monday - 60, 60).due);
+  assert(!due(snapshot, monday + 59, monday, 60).due);
   assert(!due(snapshot, monday, monday).due);
   assert(!due(snapshot, monday, monday + 86400).due);  // Clock rollback must not replay.
   snapshot.schedules[0].volume = 0;
@@ -126,6 +129,24 @@ int main() {
   assert(!matches(snapshot, schedule, NON_MINUTE_SKIP));
   snapshot.schedules.clear();
   assert(!due(snapshot, monday, monday - 60).due);
+
+  Schedule weekly, dated;
+  weekly.name = "Weekly";
+  weekly.rule = Rule::WEEKDAYS;
+  weekly.weekdays = 1;
+  weekly.skipped = {monday, monday + 7 * 86400};
+  dated.name = "Date alarm";
+  dated.rule = Rule::DATES;
+  dated.dates = {day("2026-12-05"), day("2026-10-20")};
+  snapshot.schedules = {dated, weekly};
+  assert(!next_alarm(snapshot, monday));  // The service driver's seven-day forecast stays bounded.
+  const auto following = next_alarm_occurrence(snapshot, monday);
+  assert(following.stamp == monday + 14 * 86400 && following.name == "Weekly");
+  const auto later = next_alarm_occurrence(snapshot, following.stamp + 1);
+  assert(later.stamp == monday + 15 * 86400 && later.name == "Date alarm");
+  snapshot.schedules[0].silent = true;
+  assert(next_alarm_occurrence(snapshot, following.stamp + 1).stamp == monday + 21 * 86400);
+  assert(next_alarm_occurrence(snapshot, following.stamp + 1, false).stamp == later.stamp);
 
   Schedule short_ring, long_ring;
   short_ring.id = "short";

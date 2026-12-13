@@ -1,5 +1,6 @@
 substitutions:
   rtc_restore_priority: "-100"
+  daily_alarm_window: "6"
 
 esphome:
   name_add_mac_suffix: true
@@ -347,8 +348,8 @@ interval:
           auto now = id(wall).now();
           const bool valid = now.is_valid();
           const int stamp = valid ? now.timestamp / 60 : 0;
-          if (valid && id(last_minute) > stamp) id(last_minute) = 0;
-          if (valid && deskclock::due(id(daily_alarm).value, now.hour, now.minute, now.second, stamp, id(last_minute), id(daily_alarm).skip)) {
+          if (valid && deskclock::due(id(daily_alarm).value, now.hour, now.minute, now.second, stamp,
+                                     id(last_minute), id(daily_alarm).skip, ${daily_alarm_window})) {
             id(last_minute) = stamp;
             id(ring_start) = millis();
             const auto &override = id(desk_ring_override);

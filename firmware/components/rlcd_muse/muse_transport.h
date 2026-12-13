@@ -50,6 +50,7 @@ bool muse_captions(muse_caption_width_t width, uint32_t *version,
 typedef enum { MUSE_TEXT_NONE, MUSE_TEXT_REPLY, MUSE_TEXT_DONE, MUSE_TEXT_ERROR } muse_text_event_t;
 typedef enum { MUSE_TEXT_OFF, MUSE_TEXT_CONNECTING, MUSE_TEXT_READY, MUSE_TEXT_UNAVAILABLE } muse_text_status_t;
 void muse_text_network(bool available);
+void muse_text_heartbeat(void);
 muse_text_status_t muse_text_status(void);
 bool muse_text_begin(void);
 bool muse_text_pcm(const int16_t *pcm, size_t frames);

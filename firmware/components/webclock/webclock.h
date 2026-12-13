@@ -51,6 +51,11 @@ class WebClock : public Component {
   bool save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit kind);
   bool desk_save_error() const { return desk_save_error_; }
   void clear_desk_save_error() { desk_save_error_ = false; }
+  bool take_desk_rule_change() {
+    const bool changed = desk_rule_changed_;
+    desk_rule_changed_ = false;
+    return changed;
+  }
   const std::string &ticker() const { return ticker_.all; }
   const std::string &ticker(bool reminders, bool calendar) const { return ticker_.line(reminders, calendar); }
   const DeskTicker &desk_content() const { return ticker_; }
@@ -69,10 +74,12 @@ class WebClock : public Component {
   bool has_phone_alarms() const {
     return phone_alarm_sync_ && !display_token_.empty() && server_url_.starts_with("https://");
   }
-  bool phone_alarms_ready() const { return phone_alarms_ready_; }
-  int64_t next_phone_alarm(int64_t now, bool audible_only = true) const {
-    return phone_alarms_ready_ && snapshot_ ? next_alarm(*snapshot_, now, audible_only) : 0;
+  bool phone_alarms_ready() const { return has_phone_alarms() && remote_alarms_ready_; }
+  AlarmOccurrence next_remote_alarm(int64_t now, bool audible_only = true) const {
+    return remote_alarms_ready_ && snapshot_
+        ? next_alarm_occurrence(*snapshot_, std::max(now, last_fired_ + 1), audible_only) : AlarmOccurrence{};
   }
+  bool server_ring_late() const { return server_ring_late_; }
 #endif
  protected:
 #ifdef USE_WEBCLOCK_DESK
@@ -98,12 +105,13 @@ class WebClock : public Component {
   bool persist_desk_(const DeskJournal &journal, const char *key = "desk_alarm_v1");
   void restore_desk_(DeskAlarm &state, int legacy_value);
   DeskJournal desk_journal_;
-  bool desk_loaded_{false}, desk_storage_ready_{false}, desk_save_error_{false};
+  bool desk_loaded_{false}, desk_storage_ready_{false}, desk_save_error_{false}, desk_rule_changed_{false};
   std::string control_token_, display_token_, mirror_id_;
   DeskTicker ticker_;
   uint64_t binding_{0};
   uint32_t mirror_generation_{0}, ticker_deadline_{0};
-  bool phone_alarm_sync_{false}, phone_alarms_ready_{false}, alarm_page_dirty_{false}, rlcd_display_{false};
+  bool phone_alarm_sync_{false}, remote_alarms_ready_{false}, alarm_page_dirty_{false}, rlcd_display_{false};
+  bool server_ring_late_{false};
   uint32_t reminder_revision_{0};
   void (*desk_time_handler_)(int64_t, uint32_t) = nullptr;
   QueueHandle_t desk_out_{nullptr}, desk_in_{nullptr}, ticker_in_{nullptr};

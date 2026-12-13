@@ -230,8 +230,9 @@ void WebClock::loop() {
   const auto now = clock_->utcnow();
   if (updated) {
 #ifdef USE_WEBCLOCK_DESK
-    if (has_phone_alarms() && (!snapshot_ || !update.snapshot ||
-        snapshot_->schedule_revision != update.snapshot->schedule_revision)) alarm_page_dirty_ = true;
+    if ((rlcd_display_ || has_phone_alarms()) && (!snapshot_ || !update.snapshot ||
+        snapshot_->schedule_revision != update.snapshot->schedule_revision ||
+        snapshot_->holiday_revision != update.snapshot->holiday_revision)) alarm_page_dirty_ = true;
 #endif
     snapshot_.reset(update.snapshot);
     authorized_ = update.authorized;
@@ -245,8 +246,8 @@ void WebClock::loop() {
   }
   const bool ready = authorized_ && now.is_valid() && (!leased || alarm_lease_.clock_ready(tick, now.timestamp));
 #ifdef USE_WEBCLOCK_DESK
-  if (has_phone_alarms() && ready != phone_alarms_ready_) {
-    phone_alarms_ready_ = ready;
+  if (ready != remote_alarms_ready_) {
+    remote_alarms_ready_ = ready;
     alarm_page_dirty_ = true;
   }
 #endif
@@ -257,13 +258,20 @@ void WebClock::loop() {
   if (ready && snapshot_) {
     const int64_t stamp_now = leased ? (alarm_lease_.server_ms + uint32_t(tick - alarm_lease_.received)) / 1000
                                      : now.timestamp;
-    const auto ring = due(*snapshot_, stamp_now, last_fired_);
+    int alarm_window = DEFAULT_ALARM_WINDOW;
+#ifdef USE_WEBCLOCK_DESK
+    if (rlcd_display_) alarm_window = 60;
+#endif
+    const auto ring = due(*snapshot_, stamp_now, last_fired_, alarm_window);
     if (ring.due && (!leased || ring.volume)) {
       const int64_t stamp = stamp_now / 60 * 60;
       if (record_fire_(stamp)) {
         last_fired_ = stamp;
         active_rings_.start(*snapshot_, stamp, tick, leased);
         ring_started_ = tick;
+#ifdef USE_WEBCLOCK_DESK
+        server_ring_late_ = stamp_now - stamp >= 55;
+#endif
         ESP_LOGI(TAG, "Alarm started");
       } else {
         last_fired_ = stamp;  // Avoid retrying a failed flash write on every loop iteration.
@@ -777,6 +785,7 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, D
                 updated.base_skip != old.base_skip || updated.generation != old.generation;
     }
     if (!changed || persist_desk_(next)) {
+      if (rlcd_display_ && next.alarm.base == -2 && desk_journal_.alarm.base != -2) desk_rule_changed_ = true;
       desk_journal_ = next;
       last_minute = consumed;
       if (!ack.through && ack.sequence == next.sequence && next.alarm.binding == ack.poll.sent.binding &&

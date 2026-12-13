@@ -63,8 +63,8 @@ class Capture {
     View current = view_;
     current.history_revision = wake_log_.revision();
     current.pause_alarm = !suspended_ && sound_.pause_after_wake(local_sound_, now, local_stop_until_);
-    current.listening = !suspended_ && (current.state == Recording || current.pause_alarm ||
-        ((current.state == Offline || current.state == Unpaired) && now - started_ < 2000));
+    current.listening = !suspended_ &&
+        (current.state == Recording || (local_wake_only_ && wake_log_.recent(0).collecting));
     if (now >= feedback_until_) {
       current.confirmation = NoConfirmation;
       current.feedback = {};
@@ -100,6 +100,7 @@ class Capture {
     std::lock_guard guard(lock_);
     if (suspended_ || replay_input_) return;
     ++view_.wakes;
+    local_wake_only_ = false;
     wake_log_.begin(timestamp, buffer_ ? allocate_audio_ : nullptr);
     wake_recording_until_ = now + 4000;
     read_preroll_(preroll_size_, [this](const uint8_t *pcm, size_t size) { wake_log_.append(pcm, size); });
@@ -117,7 +118,8 @@ class Capture {
     view_.intent = VoiceIntent::None;
     started_ = now;
     captured_sound_ = sound_;
-    if (!connected || !clock_->voice_paired()) {
+    local_wake_only_ = !connected || !clock_->voice_paired();
+    if (local_wake_only_) {
       view_.state = connected ? Unpaired : Offline;
       return;
     }
@@ -166,7 +168,7 @@ class Capture {
     }
     const bool stop_only = captured_sound_.active();
     const size_t minimum = stop_only ? bytes_per_second * 7 / 10 : 2 * bytes_per_second;
-    const size_t quiet = stop_only ? bytes_per_second * 3 / 10 : bytes_per_second * 7 / 10;
+    const size_t quiet = stop_only ? bytes_per_second * 3 / 10 : bytes_per_second * 12 / 10;
     if (clip_size_ == clip_capacity || (stop_only && recorded_ >= 3 * bytes_per_second) ||
         (recorded_ >= minimum && recorded_ - last_voice_ >= quiet)) {
       view_.state = active_bytes_ >= esphome::webclock::voice_min_active_bytes ? Queued : Waiting;
@@ -304,7 +306,7 @@ class Capture {
   uint8_t *buffer_ = nullptr;
   size_t clip_size_ = 0, recorded_ = 0, last_voice_ = 0, active_bytes_ = 0, preroll_head_ = 0, preroll_size_ = 0;
   uint64_t started_ = 0, sent_ = 0, local_stop_until_ = 0;
-  bool suspended_ = false, replay_input_ = false, local_stop_pending_ = false;
+  bool suspended_ = false, replay_input_ = false, local_stop_pending_ = false, local_wake_only_ = false;
   VoiceSoundState sound_, captured_sound_, local_sound_;
   VoiceCommand pending_;
   VoicePcm pending_pcm_;

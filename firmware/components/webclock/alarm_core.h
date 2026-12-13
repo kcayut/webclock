@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace esphome {
@@ -11,6 +12,7 @@ namespace webclock {
 
 enum class Rule { DAILY, WEEKDAYS, DATES, WORKDAY, HOLIDAY };
 inline constexpr uint8_t DEFAULT_RING_MINUTES = 10;
+inline constexpr int DEFAULT_ALARM_WINDOW = 6;
 
 struct Schedule {
   std::string id;
@@ -24,6 +26,7 @@ struct Schedule {
   uint8_t ring_minutes{DEFAULT_RING_MINUTES};
   std::vector<int32_t> dates;   // Taipei civil dates as days since 1970-01-01.
   std::vector<int64_t> skipped;  // Exact UTC seconds; see NON_MINUTE_SKIP below.
+  std::string name;
 };
 
 struct Snapshot {
@@ -167,13 +170,13 @@ inline bool matches(const Snapshot &snapshot, const Schedule &schedule, int64_t 
   return false;
 }
 
-inline Ring due(const Snapshot &snapshot, int64_t now, int64_t last_fired) {
+inline Ring due(const Snapshot &snapshot, int64_t now, int64_t last_fired, int window = DEFAULT_ALARM_WINDOW) {
   Ring result;
   if (!alarm_detail::supported_time(now))
     return result;
   const int64_t minute = alarm_detail::floor_div(now, 60) * 60;
   // ponytail: aggregate same-minute alarms once; per-alarm playback needs a queue.
-  if (now - minute > 5 || last_fired >= minute)
+  if (now - minute >= window || last_fired >= minute)
     return result;
   for (const auto &schedule : snapshot.schedules) {
     if (matches(snapshot, schedule, minute)) {
@@ -232,19 +235,48 @@ class ActiveAlarms {
   }
 };
 
-inline int64_t next_alarm(const Snapshot &snapshot, int64_t now, bool audible_only = true) {
-  const auto first_day = alarm_detail::floor_div(now + 28800, 86400);
-  for (int offset = 0; offset <= 7; ++offset) {
-    int64_t next = 0;
-    for (const auto &schedule : snapshot.schedules) {
-      const auto stamp = (first_day + offset) * 86400 - 28800 + schedule.minute_of_day * 60;
-      if (stamp >= now && stamp <= now + 7 * 86400 && (!next || stamp < next) &&
-          (!audible_only || (!schedule.silent && schedule.volume)) &&
-          matches(snapshot, schedule, stamp)) next = stamp;
+struct AlarmOccurrence {
+  int64_t stamp{0};
+  std::string_view name;
+};
+
+inline AlarmOccurrence next_alarm_occurrence(const Snapshot &snapshot, int64_t now, bool audible_only = true,
+                                              int64_t horizon_days = std::numeric_limits<int32_t>::max()) {
+  if (!alarm_detail::supported_time(now)) return {};
+  constexpr int64_t day_seconds = 86400, taipei_offset = 28800;
+  const auto first_day = alarm_detail::floor_div(now + taipei_offset, day_seconds);
+  const auto limit = now + horizon_days * day_seconds;
+  AlarmOccurrence next;
+  for (const auto &schedule : snapshot.schedules) {
+    if (!schedule.enabled || schedule.minute_of_day >= 1440 ||
+        (audible_only && (schedule.silent || !schedule.volume))) continue;
+    const auto consider = [&](int64_t day) {
+      const auto stamp = day * day_seconds - taipei_offset + schedule.minute_of_day * 60;
+      if (stamp < now || stamp > limit || (next.stamp && stamp > next.stamp) ||
+          !matches(snapshot, schedule, stamp)) return false;
+      if (!next.stamp || stamp < next.stamp || (next.name.empty() && !schedule.name.empty()))
+        next = {stamp, schedule.name};
+      return true;
+    };
+    if (schedule.rule == Rule::DATES) {
+      for (const auto day : schedule.dates) consider(day);
+    } else {
+      const bool calendar = schedule.skip_holidays || schedule.rule == Rule::WORKDAY || schedule.rule == Rule::HOLIDAY;
+      const int64_t start = calendar ? std::max(first_day, int64_t(snapshot.holiday_start)) : first_day;
+      // Each skip can remove at most one occurrence from a daily or weekly rule.
+      const int64_t end = calendar ? int64_t(snapshot.holiday_start) + int64_t(snapshot.days.size()) - 1
+          : start + (schedule.rule == Rule::WEEKDAYS ? 7 : 1) * (int64_t(schedule.skipped.size()) + 1);
+      for (auto day = start; day <= end && day <= first_day + horizon_days; ++day) {
+        if (next.stamp && day > alarm_detail::floor_div(next.stamp + taipei_offset, day_seconds)) break;
+        if (consider(day)) break;
+      }
     }
-    if (next) return next;
   }
-  return 0;
+  return next;
+}
+
+inline int64_t next_alarm(const Snapshot &snapshot, int64_t now, bool audible_only = true) {
+  return next_alarm_occurrence(snapshot, now, audible_only, 7).stamp;
 }
 
 }  // namespace webclock

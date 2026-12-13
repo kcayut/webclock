@@ -107,8 +107,12 @@ script:
               if (muse.play(blocked || rlcd_voice::speech.active() || deskclock::menu.page != deskclock::Menu::Muse,
                             millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp))) return true;
               if (rlcd_voice::speech.update(blocked, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp))) return true;
-              const float level = std::max((id(ringing) || preview) ? 0.25f : 0.0f, id(service_clock).ring_volume());
-              return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview);
+              const auto &service = *id(service_clock);
+              const float level = std::max((id(ringing) || preview) ? 0.25f : 0.0f, service.ring_volume());
+              // Late alarms use the built-in tone immediately, without waiting for the card.
+              const bool immediate = (service.ring_volume() > 0 && service.server_ring_late()) ||
+                  (id(ringing) && rlcd_tools::tools.alert_page == deskclock::Menu::Clock && id(wall).now().second >= 55);
+              return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview, immediate);
           then:
             - delay: 20ms
 
@@ -134,8 +138,13 @@ interval:
           const auto current = rlcd_voice::capture.view(now);
           id(rlcd_alarm_speaker).set_paused(sounding && current.pause_alarm);
           const bool mic_running = id(rlcd_voice_mic).is_running();
-          if (current.listening != previous.listening || current.confirmation != previous.confirmation ||
-              current.feedback != previous.feedback || (rlcd_tools::tools.voice_diagnostics() &&
-              (current != previous || mic_running != previous_mic_running))) id(dirty) = true;
+          if (current.listening != previous.listening) {
+            // The timer pages normally defer dirty redraws until their next displayed second.
+            id(dirty) = false;
+            id(panel).update();
+          } else if (current.confirmation != previous.confirmation || current.feedback != previous.feedback ||
+                     (rlcd_tools::tools.voice_diagnostics() && (current != previous || mic_running != previous_mic_running))) {
+            id(dirty) = true;
+          }
           previous = current;
           previous_mic_running = mic_running;

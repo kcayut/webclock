@@ -14,10 +14,13 @@ int main(int argc, char **argv) {
   assert(decode(source.as<JsonObjectConst>(), snapshot));
   assert(snapshot.schedules.size() == 1 && snapshot.days.size() == 1826);
   assert(snapshot.schedules[0].ring_minutes == 10);
+  assert(snapshot.schedules[0].name == "起床");
   JsonDocument custom_ring(source);
   custom_ring["schedules"]["schedules"][0]["ring_duration_minutes"] = 3;
+  custom_ring["schedules"]["schedules"][0]["name"] = "\n";
   Snapshot custom_snapshot;
   assert(decode(custom_ring.as<JsonObjectConst>(), custom_snapshot) && custom_snapshot.schedules[0].ring_minutes == 3);
+  assert(custom_snapshot.schedules[0].name.empty());
   int64_t monday;
   assert(parse_skip("2026-10-05T07:30:00+08:00", monday));
   assert(due(snapshot, monday, 0).due);
