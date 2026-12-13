@@ -231,6 +231,8 @@ class WebClockHATest(unittest.IsolatedAsyncioTestCase):
         old_data = {'server_url': 'https://old-clock.example', 'device_token': 'o' * 43,
                     'device_id': 'old-device'}
         configured = entry(data=old_data, options={'emit_alarm_events': True, 'write_token': 'write-secret'})
+        # Release the serialized fragment after HA's final write, before Python tears down native modules.
+        self.addCleanup(configured.clear_storage_cache)
         with patch.object(self.hass.config_entries, 'async_setup', new=AsyncMock(return_value=True)):
             await self.hass.config_entries.async_add(configured)
         coordinator = WebClockCoordinator(self.hass, configured, self.client)
