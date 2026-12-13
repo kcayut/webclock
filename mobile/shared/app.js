@@ -36,6 +36,7 @@
     let deskInviteToReplace = null;
     let reminderDraft = '';
     let reminderDate = '';
+    let reminderRevision;
     let focus = '';
     let cityQuery = null;
     let timerDraft = null;
@@ -441,7 +442,7 @@
                 !state.cache.targets[type].some(item => item.id === id)).map(id => ({ id, name: nameFor(type, id) })));
             return options.map(item => '<label><input type="checkbox" name="' + key + '" value="' + safe(item.id) +
                 '"' + checked(selected[key]?.includes(item.id)) + '>' +
-                safe((type === 'groups' ? t('群組 ·') + ' ' : '') + item.name) + '</label>').join('');
+                safe((type === 'groups' ? t('群組 ·') + ' ' : '') + (item.name || item.id)) + '</label>').join('');
         }).join('');
     }
     const defaults = () => ({ phone: true, device_ids: [], group_ids: [], ...state.defaults });
@@ -610,12 +611,40 @@
         }
     }
 
+    const memoAudiences = () => state.cache.targets.memo_audiences || [];
+    const reminderRoute = (task = tool) => task === 'new-reminder' ? '/reminders' : '/devices/' + encode(deviceDetail.id) + '/reminders';
+    const reminderDeadline = () => t(tool === 'new-reminder' ? '顯示到 {date} 當天結束（依管理端時區）。' :
+        '顯示到 {date} 當天結束（依桌鐘時區）。', { date: reminderDate });
+
+    function reminderForm() {
+        const shared = tool === 'new-reminder';
+        const canPublish = memoAudiences().includes('public');
+        const recipients = shared ? '<label for="memo-audience">' + t('傳送對象') + '</label>' +
+            '<select name="audience" id="memo-audience">' +
+            '<option value="paired">' + t('所有已配對裝置') + '</option>' +
+            '<option value="selected">' + t('指定群組或裝置') + '</option>' +
+            (canPublish ? '<option value="public">' + t('所有畫面（公開廣播）') + '</option>' : '') + '</select>' +
+            '<p class="meta" data-audience="paired">' + t('此帳號的所有已配對裝置，包括日後加入的裝置。') + '</p>' +
+            (canPublish ? '<p class="danger" role="alert" data-audience="public" hidden>' +
+                t('任何能開啟這台伺服器時鐘頁面的人都能看到，含未配對畫面及其他帳號的裝置。') + '</p>' : '') +
+            '<fieldset class="targets" data-audience="selected" hidden disabled><legend>' + t('指定群組或裝置') +
+            '</legend>' + (targetInputs({}) || t('目前沒有裝置')) + '</fieldset>' : '';
+        return '<form class="desk-reminder" data-form="send-reminder">' + recipients +
+            '<label for="desk-reminder-text">' + t('備忘內容') + '</label>' +
+            '<textarea id="desk-reminder-text" name="text" maxlength="1000" rows="2" required>' +
+            safe(reminderDraft) + '</textarea>' +
+            '<p class="meta" data-deadline>' + safe(reminderDeadline()) + '</p>' +
+            '<div class="actions"><button type="submit" class="primary">' + t('送出') + '</button>' +
+            button(t('取消'), 'close-reminder') + '</div></form>';
+    }
+
     function devicesView() {
         if (tool === 'nearby') return nearbyView();
         const nearby = button(t('附近桌鐘設定'), 'nearby', 'wifi');
         if (!connected()) return '<div class="panel"><h2>' + t('連結 WebClock Server') + '</h2><p class="meta">' + t('連結後可管理桌鐘與群組。') + '</p>' +
             button(t('前往設定'), 'screen', 'settings') + nearby + '</div>';
         if (tool === 'pair-desk') return deskPairingView();
+        if (tool === 'new-reminder') return '<div class="panel"><h2>' + t('新增備忘') + '</h2>' + reminderForm() + '</div>';
         const availableGroups = state.cache.groups.filter(group => group.enabled === true);
         const cards = type => state.cache[type].map(item => {
             const selected = deviceDetail?.type === type && deviceDetail.id === item.id;
@@ -629,13 +658,7 @@
                 groupName].filter(Boolean).join(' · ')
                 : t('{count} 台裝置', { count: state.cache.devices.filter(d => d.group_id === item.id).length });
             return '<article class="panel"><h2>' + safe(item.name || item.id) + '</h2><p class="meta">' + safe(info) + '</p>' +
-                (sendingReminder ? '<form class="desk-reminder" data-form="send-reminder">' +
-                    '<label for="desk-reminder-text">' + t('備忘內容') + '</label>' +
-                    '<textarea id="desk-reminder-text" name="text" maxlength="1000" rows="2" required>' +
-                    safe(reminderDraft) + '</textarea>' +
-                    '<p class="meta">' + safe(t('顯示到 {date} 當天結束（依桌鐘時區）。', { date: reminderDate })) +
-                    '</p><div class="actions"><button type="submit" class="primary">' + t('送出') + '</button>' +
-                    button(t('取消'), 'close-reminder') + '</div></form>' :
+                (sendingReminder ? reminderForm() :
                     selected ? '<div class="actions">' + (item.revision ? button(t('改名'), 'rename', '') : '') +
                     (canSendReminder ? button(t('送出備忘'), 'send-reminder') : '') +
                     (paired && item.reported ? button(t('要求同步'), 'device-sync') : '') + '</div>' +
@@ -655,7 +678,8 @@
                     button(t('查看'), 'device', type + ':' + item.id)) + '</article>';
         }).join('');
         return (networkFailures ? '<p class="meta">' + t('連線恢復後會自動同步。') + '</p>' : '') +
-            '<div class="actions">' + button(t('新增裝置'), 'pair-desk') + button(t('重新整理'), 'refresh') +
+            '<div class="actions">' + button(t('新增裝置'), 'pair-desk') +
+            (memoAudiences().includes('paired') ? button(t('新增備忘'), 'new-reminder') : '') + button(t('重新整理'), 'refresh') +
             button(t('新增群組'), 'new-group') + (networkFailures ? nearby : '') + '</div>' +
             (tool === 'new-group' ? '<form class="panel" data-form="group"><label>' + t('群組名稱') + '<input name="name" required maxlength="60"></label>' +
                 '<button class="primary" type="submit">' + t('建立群組') + '</button></form>' : '') +
@@ -1349,16 +1373,17 @@
             tool = null;
         }
         else if (task === 'show-link' || task === 'rename' || task === 'new-group') tool = task;
-        else if (task === 'send-reminder') {
-            const { display_date } = await api('GET', '/devices/' + encode(deviceDetail.id) + '/reminders');
-            reminderDate = display_date;
+        else if (task === 'send-reminder' || task === 'new-reminder') {
+            const info = await api('GET', reminderRoute(task));
+            reminderDate = info.display_date;
+            reminderRevision = info.revision;
             tool = task;
             reminderDraft = '';
-            focus = '#desk-reminder-text';
+            focus = task === 'new-reminder' ? '#memo-audience' : '#desk-reminder-text';
         } else if (task === 'close-reminder') {
+            focus = '[data-task="' + tool + '"]';
             tool = null;
             reminderDraft = '';
-            focus = '[data-task="send-reminder"]';
         }
         else if (task === 'confirm-delete' || task === 'cancel-delete') editor.remove = task === 'confirm-delete';
         else if (task === 'delete') await deleteAlarm();
@@ -1441,23 +1466,43 @@
             await persist(next => { next.defaults = { ...targets, phone: data.has('phone') }; });
             notice = t('已儲存預設響鈴位置。');
         } else if (kind === 'send-reminder') {
-            const { id } = deviceDetail;
+            const shared = tool === 'new-reminder';
             const text = data.get('text').trim();
             if (!text) throw new Error(t('請輸入備忘內容。'));
+            const body = { text, display_date: reminderDate };
+            if (shared) {
+                body.audience = data.get('audience');
+                if (!memoAudiences().includes(body.audience))
+                    throw new Error(t('無法傳送給所選對象。請重新整理裝置清單並確認權限。'));
+                if (body.audience === 'selected') {
+                    body.targets = selectedTargets(data);
+                    if (!hasTargets(body.targets)) throw new Error(t('請選擇至少一個群組或裝置。'));
+                }
+            }
             try {
-                await api('POST', '/devices/' + encode(id) + '/reminders', { text, display_date: reminderDate });
+                await api('POST', reminderRoute(), body, reminderRevision);
             } catch (error) {
                 if (error.code === 'network') throw new Error(t('連不到伺服器。請連線後再送出。'));
-                if (error.code === 'reminder_day_changed')
-                    throw new Error(t('桌鐘的日期已變更。要在新日期顯示，請重新開啟「送出備忘」。'));
+                if (error.code === 'reminder_day_changed') {
+                    const info = await api('GET', reminderRoute());
+                    reminderDate = info.display_date;
+                    reminderRevision = info.revision;
+                    form.querySelector('[data-deadline]').textContent = reminderDeadline();
+                    throw new Error(t('日期已變更，請確認新的顯示日期再送出。'));
+                }
+                if (shared && error.code === 'revision_conflict')
+                    throw new Error(t('備忘清單已變更。請先確認是否已送出，再重新開啟「新增備忘」。'));
+                if (shared && [400, 403, 404].includes(error.status))
+                    throw new Error(t('無法傳送給所選對象。請重新整理裝置清單並確認權限。'));
                 if (error.code === 'device_authorization_revoked' || error.status === 404)
                     throw new Error(t('桌鐘目前無法接收備忘。請重新整理裝置清單。'));
                 throw error;
             }
+            notice = shared ? t('已送出備忘，等待時鐘同步。') :
+                t('已送出到「{device}」，等待桌鐘同步。', { device: nameFor('devices', deviceDetail.id) });
+            focus = '[data-task="' + tool + '"]';
             tool = null;
             reminderDraft = '';
-            notice = t('已送出到「{device}」，等待桌鐘同步。', { device: nameFor('devices', id) });
-            focus = '[data-task="send-reminder"]';
         } else if (kind === 'nearby') {
             await scanDeskSettings(data);
         } else if (kind === 'rescan-desk-pair') {
@@ -1614,6 +1659,16 @@
     });
     app.addEventListener('change', event => {
         if (event.target.dataset.toggle) void run(() => toggle(event.target.dataset.toggle, event.target.checked));
+        if (event.target.form?.dataset.form === 'send-reminder' && notice === t('請選擇至少一個群組或裝置。'))
+            event.target.form.querySelector('[data-error]')?.remove();
+        if (event.target.id === 'memo-audience') {
+            const form = event.target.form;
+            form.querySelectorAll('[data-audience]').forEach(element => {
+                element.hidden = element.dataset.audience !== event.target.value;
+                if (element.tagName === 'FIELDSET') element.disabled = element.hidden;
+            });
+            form.querySelector('[type="submit"]').textContent = event.target.value === 'public' ? t('公開廣播') : t('送出');
+        }
         if (event.target.matches('form[data-form="move"] select[name="group_id"]')) {
             const form = event.target.form;
             form.querySelector('button[type="submit"]').disabled = event.target.value === form.dataset.currentGroup;
@@ -1656,7 +1711,7 @@
         if (busy) return true;
         if (presetDrag) { finishPresetDrag(false); return true; }
         if (editor) void run(() => activate('close', ''));
-        else if (tool === 'send-reminder') void run(() => activate('close-reminder', ''));
+        else if (tool === 'send-reminder' || tool === 'new-reminder') void run(() => activate('close-reminder', ''));
         else if (tool === 'nearby') void run(() => activate('close-nearby', ''));
         else if (tool === 'pair-desk') void run(() => activate('close-desk-pair', ''));
         else if (cityQuery !== null) void run(() => activate('city-close', ''));

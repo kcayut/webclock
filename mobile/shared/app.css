@@ -98,8 +98,11 @@ input:not([type=checkbox]), select, textarea { min-width: 0; border: 1px solid v
 .panel .wifi-fields label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding-block: 6px; }
 .panel .wifi-fields label input:not([type=checkbox]) { width: 100%; max-width: 100%; }
 .wifi-fields .meta { margin-block: 5px 10px; }
+.desk-reminder select { width: 100%; }
+.desk-reminder fieldset { margin-top: 10px; border: 1px solid var(--rule); border-radius: 8px; }
 .desk-reminder textarea { display: block; width: 100%; resize: vertical; }
-.desk-reminder .meta { margin-block: 8px; }
+.desk-reminder .meta, .desk-reminder .danger { margin-block: 8px; }
+.desk-reminder .targets label { display: grid; grid-template-columns: auto minmax(0, 1fr); }
 input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; }
 .panel label input:not([type=checkbox]), .panel label select { max-width: 62%; }
 .panel label input[type=checkbox] { flex: none; }

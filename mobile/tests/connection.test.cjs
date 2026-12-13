@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-async function phone(linked = true) {
+async function phone(linked = true, memoAudiences) {
     const handlers = {}, timers = {}, requests = [];
     const node = {
         style: {}, classList: { toggle() {} }, contains: () => false, querySelector: () => null,
@@ -14,6 +14,8 @@ async function phone(linked = true) {
         cache: { devices: [], groups: [], schedules: [], targets: { devices: [], groups: [] } } };
     if (!linked) state.profile = null;
     const targets = { ...state.cache.targets, desk_pairing: true, device_pairing_code: true, alarm_ring_duration: true };
+    if (memoAudiences) Object.assign(targets, { memo_audiences: memoAudiences,
+        devices: [{ id: 'd', name: null }], groups: [{ id: 'g', name: 'Kitchen' }] });
     const bridge = { invite: null, count: 0, postMessage(input) {
         const req = JSON.parse(input);
         requests.push(req);
@@ -21,7 +23,9 @@ async function phone(linked = true) {
         if (req.op === 'load') result = state;
         if (req.op === 'api') {
             if (this.failure) return window.clockReply(req.id, { ok: false, code: this.failure });
-            if (req.route === '/devices/pairing-code') {
+            if (req.route === '/reminders') {
+                result = { display_date: '2026-12-05', revision: 'loaded' };
+            } else if (req.route === '/devices/pairing-code') {
                 if (this.offline) return window.clockReply(req.id, { ok: false, code: 'network' });
                 if (req.method === 'POST') this.invite = { id: String(++this.count), status: 'active', used: 0,
                     revision: 'v1', expires_at: new Date(Date.now() + 580000).toISOString(), code: this.count === 1 ? 'AB2345' : 'CD6789' };
@@ -41,7 +45,10 @@ async function phone(linked = true) {
     const context = { window, document: { body: node, documentElement: node, getElementById: () => node,
         addEventListener() {} }, navigator: { language: 'zh-TW' }, setInterval(fn, ms) { timers[ms] = fn; },
         setTimeout, clearTimeout, performance, TextEncoder,
-        FormData: class extends Map { constructor(form) { super(Object.entries(form.fields || {})); } },
+        FormData: class extends Map {
+            constructor(form) { super(Object.entries(form.fields || {})); }
+            getAll(name) { return this.get(name) || []; }
+        },
         ClockSync: require('../shared/sync.js'),
         ClockTools: require('../shared/clock-tools.js'), ClockI18n: require('../shared/i18n.js') };
     vm.runInNewContext(fs.readFileSync(require.resolve('../shared/app.js'), 'utf8'), context);
@@ -56,6 +63,46 @@ async function phone(linked = true) {
         pair(fields) { return this.submit('pair-desk', fields); }
     };
 }
+
+test('a shared memo requires server support and only an authorized publisher can broadcast', async () => {
+    const legacy = await phone();
+    await legacy.click('screen', 'devices');
+    assert.doesNotMatch(legacy.node.innerHTML, /new-reminder/);
+    const member = await phone(true, ['paired', 'selected']);
+    await member.click('screen', 'devices');
+    await member.click('new-reminder');
+    assert.doesNotMatch(member.node.innerHTML, /公開廣播|>null</);
+    assert.match(member.node.innerHTML, />d<\/label>/);
+    const submit = (p, params) => p.submit('send-reminder', { text: '  提醒  ', ...params });
+    const writes = p => p.requests.filter(r => r.method === 'POST');
+    await submit(member, { audience: 'public' });
+    await submit(member, { audience: 'selected' });
+    assert.equal(writes(member).length, 0);
+    await submit(member, { audience: 'selected', group_ids: ['g'], device_ids: ['d'] });
+    assert.deepEqual(writes(member)[0].body, { text: '提醒', display_date: '2026-12-05', audience: 'selected',
+        targets: { group_ids: ['g'], device_ids: ['d'] } });
+    const admin = await phone(true, ['paired', 'selected', 'public']);
+    await admin.click('screen', 'devices');
+    for (const audience of ['paired', 'public']) {
+        await admin.click('new-reminder');
+        assert.match(admin.node.innerHTML, /name="audience"[^>]*><option value="paired"/);
+        assert.match(admin.node.innerHTML, /所有畫面（公開廣播）/);
+        await submit(admin, { audience, group_ids: ['g'] });
+        const request = writes(admin).at(-1);
+        assert.equal(request.route, '/reminders');
+        assert.equal(request.match, 'loaded');
+        assert.deepEqual(request.body, { text: '提醒', display_date: '2026-12-05', audience });
+        assert.match(admin.node.innerHTML, /已送出備忘/);
+    }
+    await admin.click('new-reminder');
+    admin.bridge.failure = 'revision_conflict';
+    await submit(admin, { audience: 'public' });
+    assert.match(admin.node.innerHTML, /備忘清單已變更/);
+    assert.equal(writes(admin).length, 3);
+    admin.window.clockBack();
+    await admin.settle();
+    assert.doesNotMatch(admin.node.innerHTML, /name="audience"/);
+});
 
 test('offline retries stay quiet until the phone reconnects, without hiding authorization failures', async () => {
     const p = await phone();
