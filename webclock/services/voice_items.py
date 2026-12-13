@@ -58,8 +58,11 @@ def _save_voice_reminder(directory, records, key, target_id, title, due_date, sa
     return note['id']
 
 
-def execute_item(action, arguments, transcript, device, turn_id, now, language, *, target_id,
+def execute_item(action, arguments, transcript, device, turn_id, now, language, *,
                  directory, access, holidays, save_reminder, calendar_available):
+    if 'target' in arguments:
+        raise VoiceItemError('target_unavailable')
+    target_id = device['device_id']
     now = now.astimezone(TAIPEI)
     targets = dict(group_ids=[], device_ids=[target_id])
     title = arguments.get('title', '').strip()
@@ -82,8 +85,7 @@ def execute_item(action, arguments, transcript, device, turn_id, now, language, 
 
     if request_key in reminder_requests:
         raise ControlError('idempotency_conflict', 409)
-    creator_id = VOICE_CREATOR_PREFIX + target_id if action == 'calendar.create' else request_scope
-    client = dict(id=creator_id, owner_id=device['owner_id'],
+    client = dict(id=request_scope, owner_id=device['owner_id'],
                   scopes={'schedules:write', 'events:write', 'assignments:write'},
                   device_ids=[target_id], group_ids=[])
     control = ControlService(directory, client, access, holidays, None, ())

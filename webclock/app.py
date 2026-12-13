@@ -1998,25 +1998,12 @@ def save_mobile_memo(body, now):
                      audience=None if audience == 'selected' else audience, targets=targets, deduplicate=True)
 
 
-def voice_targets(device):
-    owner = device['owner_id']
-    with storage_lock:
-        access = group_service(read_only=True)
-        state = access._load()
-        names = {row['id']: row.get('name') for row in device_service().list()}
-        targets = []
-        for row in state['devices'].values():
-            try:
-                current = access._active_identity(state, row, owner)
-            except AccessError:
-                continue
-            identifier = current['device_id']
-            targets.append(dict(id=identifier, name=names.get(identifier) or '',
-                                identity_revision=current['identity_revision']))
-        return targets
+def other_clock_names(device):
+    ids = group_service(read_only=True).device_ids(device['owner_id']) - {device['device_id']}
+    return [row['name'] for row in device_service().list() if row['id'] in ids and row.get('name')] if ids else []
 
 
-def execute_voice_item(action, arguments, transcript, device, turn_id, now, language, *, target_id):
+def execute_voice_item(action, arguments, transcript, device, turn_id, now, language):
     with storage_lock:
         owner = device['owner_id']
         if owner != content_owner() or not auth_service().owner_active(owner):
@@ -2024,7 +2011,6 @@ def execute_voice_item(action, arguments, transcript, device, turn_id, now, lang
         access = group_service(read_only=True)
         try:
             source = access.management_identity(owner, device['device_id'])
-            access.management_identity(owner, target_id)
         except AccessError as error:
             raise voice_items.VoiceItemError('target_unavailable') from error
         if source['identity_revision'] != device['identity_revision']:
@@ -2032,7 +2018,7 @@ def execute_voice_item(action, arguments, transcript, device, turn_id, now, lang
         calendar_available = (action != 'calendar.create' or not any(row['id'] == NATIVE_CALENDAR_SOURCE
                               for row in load_calendar_settings()['sources']))
         return voice_items.execute_item(action, arguments, transcript, device, turn_id, now, language,
-            target_id=target_id, directory=content_directory(owner), access=access, holidays=holiday_service,
+            directory=content_directory(owner), access=access, holidays=holiday_service,
             save_reminder=save_device_reminder, calendar_available=calendar_available)
 
 
@@ -2176,7 +2162,7 @@ register_backup(app, auth_service, lambda: NOTES_FILE, lambda: {'url': ICAL_URL}
 register_diagnostics(app, diagnostics, auth_service, template_context)
 register_voice(app, auth_service, template_context, upload_window, content_directory,
                lambda: Path(SETTINGS_FILE).parent / voice_providers.FILENAME,
-               item_execute=execute_voice_item, targets_provider=voice_targets)
+               item_execute=execute_voice_item, other_names=other_clock_names)
 
 
 def collect_api_history():

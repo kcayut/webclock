@@ -4,9 +4,8 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import os
-import re
 import subprocess
-from threading import BoundedSemaphore, Event, Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread
 import time
 from uuid import uuid4
 
@@ -18,30 +17,6 @@ from webclock.services import voice, voice_actions, voice_providers, voice_tts
 from webclock.services.schedule_service import TAIPEI
 from webclock.services.storage import load_json, revision, save_json, storage_lock
 from webclock.translations.voice import VOICE_TEXT
-
-
-_ZH_CLOCK = r'(?:桌鐘|桌钟|裝置|装置|時鐘)'
-_JA_CLOCK = r'(?:時計|端末|デバイス)'
-_EN_CLOCK = r'(?:(?:desk )?clock|device)'
-_SELF_CLOCKS = {'這台', '這一台', '這台桌鐘', 'this clock', 'this device', 'この時計', 'この端末'}
-
-
-def clock_pattern(english, chinese, japanese):
-    return rf'\b(?:on|to|for) (?:the )?{english}\b|(?:在|給|给|到|讓|让)\s*{chinese}|{japanese}(?:に|で|へ)'
-
-
-_CLOCK_MENTION = re.compile(clock_pattern(
-    rf'(?!the {_EN_CLOCK}\b|this |my )[^。！？!?]{{1,100}}? {_EN_CLOCK}',
-    rf'[^。！？!?]{{0,100}}?{_ZH_CLOCK}', _JA_CLOCK,
-))
-
-
-def names_clock(text, candidate):
-    name = re.escape(candidate)
-    english = name if re.search(rf'\b{_EN_CLOCK}$', candidate) else rf"{name}(?:'s)? {_EN_CLOCK}"
-    chinese = name if re.search(rf'{_ZH_CLOCK}$', candidate) else rf'{name}\s*的?{_ZH_CLOCK}'
-    japanese = name if re.search(rf'{_JA_CLOCK}$', candidate) else rf'{name}の?{_JA_CLOCK}'
-    return re.search(clock_pattern(english, chinese, japanese), text)
 
 
 class VoiceSettingsChanged(Exception):
@@ -70,16 +45,13 @@ _FEEDBACK_DEFAULT = ('Done.', '已執行。', '完了しました。')
 
 
 def register_voice(app, auth, context, upload_window, owner_directory, providers_path, *,
-                   item_execute=None, targets_provider=None):
+                   item_execute=None, other_names=None):
     api = Blueprint('voice', __name__)
     test_lock = Lock()
     feedback_slots = BoundedSemaphore(2)
     preparations = {}
     recordings = deque(maxlen=8)
     turns = OrderedDict()
-    waiting = {}
-    connected_clocks = {}
-    pending_commands = {}
     backend_errors = (OSError, ValueError, RecursionError, subprocess.SubprocessError)
 
     def owner():
@@ -125,100 +97,26 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
     def recording_scope():
         return (settings_path(), g.diagnostic_scope, owner())
 
-    def clock_key(device_id):
-        return recording_scope(), device_id
-
-    def voice_target(device, label, text, *, accepts_target, title):
-        own = {'id': device['device_id'], 'identity_revision': device['identity_revision']}
-        name = voice_actions.normalized_phrase(label or '')
-        transcript = voice_actions.target_phrase(text, title)
-        if name in _SELF_CLOCKS and name in transcript:
-            name = ''
-        if not name and not _CLOCK_MENTION.search(transcript):
-            return own
-        targets = targets_provider(device) if targets_provider else []
-        marked = [(target, candidate) for target in targets
-                  if (candidate := voice_actions.normalized_phrase(target['name'])) and names_clock(transcript, candidate)]
-        if len(marked) > 1:
-            return None
-        if marked:
-            target, candidate = marked[0]
-            if not name and accepts_target:
-                return None
-            if not name or name == candidate or (candidate in name and names_clock(transcript, name)):
-                return target
-        if not name and any(phrase in transcript for phrase in _SELF_CLOCKS):
-            return own
-        return None
-
-    def prune_remote(now):
-        for key, (expires, _) in tuple(connected_clocks.items()):
-            if expires <= now:
-                connected_clocks.pop(key)
-        for key, job in tuple(pending_commands.items()):
-            if job['expires'] <= now:
-                job['progress']['status'] = 'expired'
-                pending_commands.pop(key)
-
-    def queue_timer(target, device, command, progress):
-        now = time.monotonic()
-        prune_remote(now)
-        key = clock_key(target['id'])
-        if connected_clocks.get(key, (0, None))[1] != target['identity_revision']:
-            return 'target_offline'
-        if key in pending_commands:
-            return 'target_busy'
-        pending_commands[key] = dict(command=command, progress=progress, expires=now + 10,
-                                     expires_at_ms=int(time.time() * 1000) + 10000,
-                                     target_revision=target['identity_revision'],
-                                     source_id=device['device_id'], source_revision=device['identity_revision'],
-                                     stamp=settings_stamp())
-        if key in waiting:
-            waiting[key].set()
-        return 'queued'
-
-    def dispatch_action(decision, device, text, turn_id, clip_id, spoken_at, language, deferred_feedback,
+    def dispatch_action(decision, device, text, turn_id, spoken_at, language, deferred_feedback,
                         verify_current, tts):
         action = decision['action']
-        arguments = dict(decision['arguments'])
-        target = voice_target(device, arguments.pop('target', None), text,
-                              accepts_target=action in voice_actions.ITEM_ACTIONS or action == 'timer.start',
-                              title=arguments.get('title'))
-        if target is None:
-            return {'intent': 'clarify'}
-        local = target['id'] == device['device_id']
+        arguments = decision['arguments']
 
         def run_local():
-            if not local:
-                return {'intent': 'unsupported'}
             return {'intent': 'call', 'command': {'action': action, 'arguments': arguments}}
 
         def save_item():
             if item_execute is None:
                 return {'intent': 'unsupported'}
             try:
-                item = item_execute(action, arguments, text, device, turn_id, spoken_at, language, target_id=target['id'])
+                item = item_execute(action, arguments, text, device, turn_id, spoken_at, language)
             except ValueError as exc:
                 return {'intent': getattr(exc, 'code', 'clarify')}
             except OSError:
                 return {'intent': 'save_failed'}
             return {'intent': 'saved', 'item': item}
 
-        def start_timer():
-            if local:
-                return run_local()
-            if 'duration_seconds' not in arguments:
-                return {'intent': 'clarify'}
-            handoff = dict(id=clip_id, voice_id=turn_id, version=1, action=action, arguments=arguments)
-            progress = {'action': action, 'status': 'pending', 'target_id': target['id']}
-            intent = queue_timer(target, device, handoff, progress)
-            if intent == 'queued':
-                return {'intent': intent, 'remote': progress, 'execution_identity': target['identity_revision']}
-            return {'intent': intent}
-
         def speak_time():
-            if not local:
-                return {'intent': 'unsupported'}
             time_text = voice_tts.time_text(datetime.now(TAIPEI), language)
             if deferred_feedback:
                 return {'intent': 'answered', 'time_text': time_text}
@@ -235,7 +133,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             return {'intent': 'call', 'command': {'action': action, 'arguments': {'pcm_b64': b64encode(speech).decode('ascii')}}}
 
         handlers = dict.fromkeys(voice_actions.ITEM_ACTIONS, save_item)
-        handlers.update({'timer.start': start_timer, 'clock.speak_time': speak_time})
+        handlers['clock.speak_time'] = speak_time
         return handlers.get(action, run_local)()
 
     def resolve_action(text, actions, sources, can_stop, started, spoken_at, verify_current, llm):
@@ -248,9 +146,9 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         decision = voice_actions.basic_decision(text, actions)
         if decision is not None:
             return decision
-        model_actions = {key: schema for key, schema in actions.items() if key != 'display.confirm'}
+        model_actions = voice_actions.model_catalogue(text, actions, other_names(g.device_identity) if other_names else ())
         if not model_actions:
-            return None
+            return {'kind': 'unsupported'}
         verify_current()
         with upload_window():
             try:
@@ -493,10 +391,13 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
 
         command = intent = result_item = feedback_id = answer = None
         if device is not None:
+            too_long = len(text) > 2000
             text = text[:2000]
             clip_id = uuid4().hex
             outcome = {}
-            if manifest is not None and text and not failure:
+            if manifest is not None and too_long:
+                outcome = {'intent': 'unsupported'}
+            elif manifest is not None and text and not failure:
                 decision = resolve_action(text, actions, sources, can_stop, started, spoken_at,
                                           verify_current, models.get('llm'))
                 if decision is not None:
@@ -509,11 +410,10 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                     elif time.monotonic() - started >= 12:
                         outcome = {'intent': 'expired'}
                     else:
-                        outcome = dispatch_action(decision, device, text, turn_id, clip_id, spoken_at, language_out,
+                        outcome = dispatch_action(decision, device, text, turn_id, spoken_at, language_out,
                                                   deferred_feedback, verify_current, models.get('tts'))
             command, intent = outcome.get('command'), outcome.get('intent')
-            result_item, remote = outcome.get('item'), outcome.get('remote')
-            execution_identity = outcome.get('execution_identity', device['identity_revision'])
+            result_item = outcome.get('item')
             if command and time.monotonic() - started >= (6 if sources else 12):
                 command, intent = None, 'expired'
             metadata = dict(id=clip_id, device_id=device['device_id'], device_name=device_name,
@@ -521,19 +421,17 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             if command:
                 command.update(id=clip_id, voice_id=turn_id, version=1)
                 metadata['command'] = {'action': command['action'], 'status': 'pending'}
-            if remote:
-                metadata['command'] = remote
             if result_item:
                 metadata['item'] = result_item
             if intent:
                 metadata['intent'] = intent
             answer = outcome.get('time_text')
             receipt = None
-            if deferred_feedback and (command or remote or result_item or answer):
+            if deferred_feedback and (command or result_item or answer):
                 receipt = FeedbackReceipt(device['identity_revision'], language_out, initial_settings_stamp,
                                           time.monotonic() + 30, answer or '')
                 feedback_id = clip_id
-            recordings.append((recording_scope(), metadata, recording, execution_identity, receipt))
+            recordings.append((recording_scope(), metadata, recording, device['identity_revision'], receipt))
         if failure:
             return error(failure, 502)
         result = dict(text=text, elapsed_ms=round((time.monotonic() - started) * 1000), provider=provider)
@@ -553,37 +451,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         authorize_owner()
         if request.method != 'GET':
             return '', 204
-        device = g.device_identity
-        manifest = request.headers.get('X-WebClock-Actions', '')
-        if targets_provider is None or manifest != '1 timer.start@1':
-            return error('invalid_actions', 400)
-        if settings()['provider'] == 'off':
-            return error('not_ready', 409)
-        key = clock_key(device['device_id'])
-        now = time.monotonic()
-        prune_remote(now)
-        if key in waiting or len(waiting) >= 128 or (key not in connected_clocks and len(connected_clocks) >= 128):
-            return error('busy', 409)
-        connected_clocks[key] = (now + 25, device['identity_revision'])
-        if key not in pending_commands:
-            waiting[key] = event = Event()
-            try:
-                with upload_window():
-                    event.wait(10)
-            finally:
-                waiting.pop(key, None)
-        authorize_owner()
-        if g.device_identity != device or settings()['provider'] == 'off':
-            return error('not_ready', 409)
-        prune_remote(time.monotonic())
-        job = pending_commands.pop(key, None)
-        if job is not None:
-            if (job['target_revision'] == device['identity_revision'] and job['stamp'] == settings_stamp()
-                    and any(target['id'] == job['source_id'] and target['identity_revision'] == job['source_revision']
-                            for target in targets_provider(device))):
-                return jsonify(command=job['command'], expires_at_ms=job['expires_at_ms'])
-            job['progress']['status'] = 'expired'
-        return '', 204
+        # Older clocks back off for a minute on not_ready instead of polling an empty queue every second.
+        return error('not_ready', 409)
 
     def receive_result():
         authorize_owner()
@@ -603,7 +472,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         for _, metadata, _, identity_revision, _ in recent_recordings():
             command = metadata.get('command')
             if (metadata['id'] == value['id'] and command and identity_revision == device['identity_revision']
-                    and command.get('target_id', metadata['device_id']) == device['device_id']):
+                    and metadata['device_id'] == device['device_id']):
                 result = {key: val for key, val in value.items() if key != 'id'}
                 if command['status'] == 'pending':
                     command.update(result)

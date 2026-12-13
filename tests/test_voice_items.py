@@ -49,10 +49,9 @@ class VoiceItemsTest(unittest.TestCase):
         clock.device_service().register({'id': identity['device_id'], 'name': name})
         return identity, attempt['token']
 
-    def execute(self, action, args, transcript, *, turn='a' * 32, target_id=None):
+    def execute(self, action, args, transcript, *, turn='a' * 32):
         with clock.app.test_request_context('/api/v2/device/voice', method='POST'):
-            return clock.execute_voice_item(action, args, transcript, self.source, turn, self.now, 'zh',
-                                            target_id=target_id or self.target['device_id'])
+            return clock.execute_voice_item(action, args, transcript, self.target, turn, self.now, 'zh')
 
     def display(self, token, path='display?week=1&month=1'):
         client = clock.app.test_client()
@@ -68,7 +67,9 @@ class VoiceItemsTest(unittest.TestCase):
         second = self.execute('alarm.create', args, '廚房設十點半鬧鐘')
         self.assertEqual(first, second)
         with self.assertRaisesRegex(ControlError, 'idempotency_conflict'):
-            self.execute('alarm.create', args, '臥室設十點半鬧鐘', target_id=self.source['device_id'])
+            self.execute('alarm.create', dict(args, title='Different request'), '臥室設十點半鬧鐘')
+        with self.assertRaisesRegex(VoiceItemError, 'target_unavailable'):
+            self.execute('alarm.create', dict(args, target=self.source['device_id']), '臥室設十點半鬧鐘', turn='f' * 32)
         self.assertEqual(first['starts_at'], '2026-10-05T22:30:00+08:00')
         self.assertEqual([row['rule'] for row in clock.read_schedules(self.root)], [{'dates': ['2026-10-05']}])
         self.assertEqual(clock.read_legacy_schedules(self.root), [])
@@ -98,7 +99,9 @@ class VoiceItemsTest(unittest.TestCase):
         result = self.execute('calendar.create', args, '傍晚六點行事曆新增 Private voice event')
         self.assertEqual(self.execute('calendar.create', args, '傍晚六點行事曆新增 Private voice event'), result)
         with self.assertRaisesRegex(ControlError, 'idempotency_conflict'):
-            self.execute('calendar.create', args, '臥室行事曆傍晚六點新增行程', target_id=self.source['device_id'])
+            self.execute('calendar.create', dict(args, title='Different request'), '臥室行事曆傍晚六點新增行程')
+        with self.assertRaisesRegex(VoiceItemError, 'target_unavailable'):
+            self.execute('calendar.create', dict(args, target=self.source['device_id']), '臥室行事曆傍晚六點新增行程', turn='f' * 32)
         regular = validate_event(dict(title='Public native event', owner_id=self.owner, creator_client_id='owner',
                                       start='2026-10-06T10:00:00+08:00', end='2026-10-06T11:00:00+08:00'))
         clock.save_events(self.root, clock.read_events(self.root) + [regular])
@@ -150,7 +153,9 @@ class VoiceItemsTest(unittest.TestCase):
         first = self.execute('reminder.create', args, '廚房新增提醒')
         self.assertEqual(self.execute('reminder.create', args, '廚房新增提醒'), first)
         with self.assertRaisesRegex(ControlError, 'idempotency_conflict'):
-            self.execute('reminder.create', args, '臥室新增提醒', target_id=self.source['device_id'])
+            self.execute('reminder.create', dict(args, title='Different request'), '臥室新增提醒')
+        with self.assertRaisesRegex(VoiceItemError, 'target_unavailable'):
+            self.execute('reminder.create', dict(args, target=self.source['device_id']), '臥室新增提醒', turn='f' * 32)
         with self.assertRaisesRegex(ControlError, 'idempotency_conflict'):
             self.execute('alarm.create', {'time': {'hour': 18, 'minute': 0}}, '設傍晚六點鬧鐘')
 
@@ -175,8 +180,6 @@ class VoiceItemsTest(unittest.TestCase):
             self.execute('calendar.create', {'title': 'Beyond calendar', 'time': {'date': '9999-12-31'}, 'all_day': True},
                          '新增全天行程', turn='d' * 32)
         self.access.revoke(self.owner, self.target['device_id'])
-        self.assertEqual(clock.voice_targets(self.source), [dict(id=self.source['device_id'], name='Bedroom',
-                             identity_revision=self.source['identity_revision'])])
         with self.assertRaisesRegex(VoiceItemError, 'target_unavailable'):
             self.execute('reminder.create', {'title': 'Should not save'}, '提醒事項', turn='e' * 32)
         self.assertEqual(len(clock.load_notes()), 1)

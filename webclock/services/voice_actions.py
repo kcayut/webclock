@@ -19,7 +19,6 @@ OPERATIONS = {
     'status': 'Read the phase and current count. Pomodoro also returns the stage and round.',
 }
 DURATION = {'type': 'integer', 'minimum': 1, 'maximum': 5999}
-TARGET = {'type': 'string', 'maxLength': 100, 'description': 'Exact words naming a physical desk clock, only if expressly named.'}
 TIME = {'type': 'object', 'properties': {
     'hour': {'type': 'integer', 'minimum': 0, 'maximum': 23},
     'minute': {'type': 'integer', 'minimum': 0, 'maximum': 59},
@@ -33,19 +32,19 @@ TIME = {'type': 'object', 'properties': {
 ITEM_ACTIONS = {
     'alarm.create': {
         'description': 'Create an alarm (鬧鐘, alarm, アラーム). Make it one-time by default. Repeat only when explicitly requested.',
-        'required': ['time'], 'parameters': {'time': TIME, 'target': TARGET,
+        'required': ['time'], 'parameters': {'time': TIME,
             'title': {'type': 'string', 'maxLength': 120},
             'repeat': {'enum': ['daily', 'weekly', 'weekdays', 'weekends']}},
     },
     'calendar.create': {
         'description': 'Create a native WebClock calendar event (行事曆, calendar event, カレンダー予定).',
-        'required': ['time', 'title'], 'parameters': {'time': TIME, 'end': TIME, 'target': TARGET,
+        'required': ['time', 'title'], 'parameters': {'time': TIME, 'end': TIME,
             'duration_minutes': {'type': 'integer', 'minimum': 1, 'maximum': 1440},
             'all_day': {'type': 'boolean'}, 'title': {'type': 'string', 'maxLength': 500}},
     },
     'reminder.create': {
         'description': 'Add a desk reminder (提醒事項, reminder, リマインダー). Omit time for a reminder for today.',
-        'required': ['title'], 'parameters': {'time': TIME, 'target': TARGET,
+        'required': ['title'], 'parameters': {'time': TIME,
             'title': {'type': 'string', 'maxLength': 1000}},
     },
 }
@@ -118,7 +117,7 @@ def catalogue(manifest):
             parameters = {}
             if action == 'timer.start':
                 parameters = {'duration_seconds': dict(DURATION, description='Optional seconds. Three and a half '
-                                  'minutes is 210. Omit for this clock default.'), 'target': TARGET}
+                                  'minutes is 210. Omit for this clock default.')}
             actions[action] = {'description': f'{description} {behavior}', 'parameters': parameters}
     return actions, 'sound.stop@1' in offered
 
@@ -135,14 +134,42 @@ def normalized_phrase(text):
     return ' '.join(normalized.strip(' .,!?:;。！？，、：；').split())
 
 
-def target_phrase(text, title):
-    text = normalized_phrase(voice_time.without_quoted_text(text))
-    name = re.escape(normalized_phrase(title or ''))
-    if not name:
-        return text
-    return re.sub(rf'\b(?:named|called|titled) {name}(?!\w)|'
-                  rf'(?:名[稱称字](?:是|叫[做作]?)|命名[為为])\s*{name}|'
-                  rf'{name}(?:という|って)(?:名前|名称)', ' ', text)
+_UNSAFE_REQUEST = re.compile(
+    r"不要|不用|不必|不准|不想|別|别|取消|刪除|删除|移除|關掉|关掉|關閉|关闭|忽略|然[後后]|[並并]且|接著|同時|同时|"
+    r"桌[鐘钟]|[裝装]置|[時时][鐘钟]|[這这那另]一?[台臺]|所有|全[部體体]|[廚厨]房|臥室|卧室|客[廳厅]|書房|书房|"
+    r"\b(?:never|not|don't|cancel|delete|remove|ignore|then|devices?|clocks?|all (?:rooms?|displays?))\b|"
+    r"しない|やめて|消して|削除|キャンセル|無視|そして|時計|端末|デバイス"
+)
+_MODEL_TOOLS = {
+    'alarm': r'[鬧闹][鐘钟]|叫醒|叫我|アラーム|目覚まし|\b(?:alarm|wake)\b',
+    'calendar': r'行事[曆历]|行程|日程|[會会][議议]|予定|カレンダー|\b(?:event|calendar|meeting)\b',
+    'reminder': r'提醒|備忘|备忘|リマインダ|メモ|\b(?:remind|reminder|memo)\b',
+    'timer': r'倒[數数]|[計计][時时]|タイマー|\b(?:timer|countdown)\b',
+    'pomodoro': r'番茄|[專专]注|ポモドーロ|集中|\b(?:pomodoro|focus)\b',
+    'stopwatch': r'[碼码]表|秒[錶表]|ストップウォッチ|\bstopwatch\b',
+    'display': r'畫面|画面|[頁页]面|切換|切换|切り替|\b(?:page|screen)\b',
+    'clock': r'幾點|几点|報時|报时|何時|\btime\b',
+}
+
+
+def model_catalogue(text, actions, other_names):
+    """Limit free-form parsing to one requested, advertised feature on the speaking clock."""
+    phrase = normalized_phrase(voice_time.without_quoted_text(text))
+    if any((name := normalized_phrase(label)) and name in phrase for label in other_names):
+        return {}
+    if _UNSAFE_REQUEST.search(phrase) or re.search(r'[?？]|嗎$|吗$|ですか$', text.strip(' 。.!！')):
+        return {}
+    if re.search(r'(?:鬧鐘|闹钟|叫醒|叫我).*(?:鬧鐘|闹钟|叫醒|叫我)|倒[數数].*倒[數数]|タイマー.*タイマー', phrase):
+        return {}
+    families = [name for name, pattern in _MODEL_TOOLS.items() if re.search(pattern, phrase)]
+    if len(families) != 1:
+        return {}
+    if families[0] == 'alarm' and not re.search(
+            r'[0-9一二三四五六七八九十兩两]+(?:[:點点時时分]|\s*(?:am|pm|minutes?))|'
+            r'\b(?:at|for) (?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|midnight)\b', phrase):
+        return {}
+    return {name: schema for name, schema in actions.items()
+            if name.startswith(families[0] + '.') and name != 'display.confirm'}
 
 
 def stop_phrase(text, sources):
@@ -261,8 +288,8 @@ def model_decision(text, actions, now=None, *, backend=None):
         '{"kind":"clarify"} if the tool or operation is ambiguous, or {"kind":"unsupported"} '
         'if unavailable. Accept Traditional Chinese, English and Japanese. Never invent arguments. '
         'Only return a call for an affirmative request to perform the listed action, never a negation or a question about existing items. '
-        'If a desk clock is explicitly requested as the destination, copy its exact name into target for supported actions, even if unfamiliar. '
-        'If no desk clock is named, omit target. Do not translate requests to turn off an alarm into timer actions. '
+        'Only this clock can be controlled. Reject other destinations or more than one action. '
+        'Do not translate requests to turn off an alarm into timer actions. '
         'Preserve relative dates and spoken hours without resolving them yourself. For an ambiguous 10:30 omit period. '
         'Distinguish a date or a single weekday from an explicitly repeated alarm. Omit repeat for a one-time request. '
         'For a weekly alarm with multiple listed days use repeat=weekly, and omit time.weekday unless a first date was specified. '
