@@ -146,9 +146,11 @@ _UNSAFE_REQUEST = re.compile(
     r"不|別|别|[沒没]有|取消|重[設设置]|歸零|归零|修改|更改|改[成到為为]|延[後后到]|刪除|删除|移除|關掉|关掉|關閉|关闭|忽略|然[後后]|[並并]且|接著|同時|同时|"
     r"桌[鐘钟]|[裝装]置|[時时][鐘钟]|[這这那另]一?[台臺]|所有|全[部體体]|"
     r"\b(?:never|not|don['’]t|cancel|delete|remove|ignore|then|reset|move|change|reschedule|devices?|clocks?|all (?:rooms?|displays?))\b|"
-    r"しない|やめて|消して|削除|キャンセル|無視|そして|時計|端末|デバイス"
+    r"怎[麼么樣样]|如何|為什麼|为什么|教我|教學|教学|[說说]明|[請请][問问]|想知道|如果|假如|"
+    r"\b(?:how|why|explain|teach|if|would happen|on (?:the )?\w+ unit)\b|"
+    r"しない|やめて|消して|削除|キャンセル|無視|そして|時計|端末|デバイス|やり方|方法|どうやって"
 )
-_ROOM = re.compile(r'[廚厨]房|臥室|卧室|客[廳厅]|[書书]房|\b(?:kitchen|bedroom|living room|study)\b|台所|寝室|リビング')
+_ROOM = r'(?:[廚厨]房|臥室|卧室|客[廳厅]|[書书]房|\b(?:kitchen|bedroom|living room|study)\b|台所|寝室|リビング)'
 _CREATE = re.compile(
     r'[設设訂订]|新增|[建創创]立|添加|安排|叫我|叫醒我|提醒我|記下|记下|'
     r'\b(?:set|create|schedule|add|remind me|wake me)\b|セット|追加|登録|起こして'
@@ -175,8 +177,10 @@ _MODEL_OPERATIONS = {
 def model_catalogue(text, actions, other_names):
     """Limit free-form parsing to one requested, advertised feature on the speaking clock."""
     phrase = normalized_phrase(voice_time.without_quoted_text(text))
-    destination = re.split(r'提醒我|\bremind me to\b', phrase, maxsplit=1)[0]
-    if _ROOM.search(destination) or any((name := normalized_phrase(label)) and name in destination for label in other_names):
+    # Ignore a location in the reminder body only when it is the destination of a trip.
+    destination = re.sub(r'(提醒我(?:去|到)|\bremind me to go to (?:the )?)' + _ROOM, ' ', phrase)
+    if re.search(_ROOM, destination) or any(
+            (name := normalized_phrase(label)) and name in destination for label in other_names):
         return {}
     if _UNSAFE_REQUEST.search(phrase) or re.search(r'[?？]|嗎$|吗$|ですか$', text.strip(' 。.!！')):
         return {}
@@ -198,9 +202,23 @@ def model_catalogue(text, actions, other_names):
         if len(operations) != 1:
             return {}
         name = f'{families[0]}.{operations[0]}'
-        return {name: actions[name]} if name in actions else {}
-    return {name: schema for name, schema in actions.items()
-            if name.startswith(families[0] + '.') and name != 'display.confirm'}
+        if name != 'timer.start' and operations[0] != 'status' and re.search(
+                r'分[鐘钟]?|小[時时]|秒(?![錶表])|時間|\b(?:seconds?|minutes?|hours?)\b', phrase):
+            return {}
+    elif families[0] == 'display':
+        if re.search(r'下一[頁页]|次のページ|\bnext (?:page|screen)\b', phrase):
+            name = 'display.next'
+        elif re.search(r'切[換换到]|[轉转]到|[開开][啟启]|切り替|\b(?:open|show|switch)\b', phrase):
+            name = 'display.show_page'
+        else:
+            return {}
+    elif families[0] == 'clock':
+        if not re.search(r'幾點|几点|報時|报时|何時|\b(?:tell|say|current|now)\b', phrase):
+            return {}
+        name = 'clock.speak_time'
+    else:
+        name = families[0] + '.create'
+    return {name: actions[name]} if name in actions else {}
 
 
 def stop_phrase(text, sources):
@@ -308,9 +326,9 @@ def _local_decision(text, actions, backend):
             if voice_time.spoken_duration(phrase) is None:
                 choices.append('timer.start')
         except voice_time.VoiceTimeError:
-            return {'kind': 'clarify'}
+            return None
     if not choices or len(phrase) > 160:
-        return {'kind': 'clarify'}
+        return None
     options = choices + ['clarify', 'unsupported']
     payload = {
         'model': backend.model, 'stream': False, 'keep_alive': '2m',

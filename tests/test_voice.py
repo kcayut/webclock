@@ -246,6 +246,10 @@ class VoiceSettingsTest(unittest.TestCase):
         model.return_value = response('{"action":"pomodoro.start"}', done=False)
         self.assertNotIn('command', self.device_voice(token, manifest, 270).json)
         model.reset_mock()
+        with voice_actions._OLLAMA_LOCK:
+            busy = self.device_voice(token, manifest, 275).json
+            self.assertEqual(busy['intent'], 'model_unavailable')
+            self.assertNotIn('command', busy)
         for index, text in enumerate(('明天早上七點叫我準備起床', '請開始倒數二百分鐘'), 271):
             stt.return_value = text
             self.assertEqual(self.device_voice(token, manifest, index).json['intent'], 'clarify')
@@ -432,7 +436,7 @@ class VoiceSettingsTest(unittest.TestCase):
         manifest = 'alarm.create@1,timer.start@1,reminder.create@1,calendar.create@1'
         spoken = '明天早上七點叫我準備起床'
         correct = {'day': 'tomorrow', 'hour': 7, 'minute': 0, 'period': 'am'}
-        for turn, (text, action, args) in enumerate((
+        invalid = (
             (spoken, 'alarm.create', {'time': dict(correct, hour=9)}),
             (spoken, 'alarm.create', {'time': dict(correct, minute=30)}),
             (spoken, 'alarm.create', {'time': dict(correct, day='day_after_tomorrow')}),
@@ -442,7 +446,15 @@ class VoiceSettingsTest(unittest.TestCase):
             ('我想要一個五分鐘的倒數', 'timer.start', {}),
             ('提醒我去書房讀書', 'reminder.create', {'title': '改作業'}),
             ('新增明天早上七點的會議', 'calendar.create', {'title': '會議', 'time': correct, 'duration_minutes': 90}),
-        ), 300):
+            ('五分鐘後提醒我喝水', 'reminder.create', {'title': '喝水'}),
+            ('安排明天上午九點到上午十點的會議', 'calendar.create',
+             {'title': '會議', 'time': {'hour': 9, 'minute': 0, 'period': 'am'}, 'end': dict(correct, hour=10)}),
+            ('安排明天上午九點的會議', 'calendar.create',
+             {'title': '會議', 'time': dict(correct, hour=9), 'end': {'offset_minutes': 600}}),
+            ('安排下週一的全天會議', 'calendar.create', {'title': '會議', 'time': {}, 'all_day': True}),
+            ('I need to start a timer for 1 hour and 5 minutes', 'timer.start', {'duration_seconds': 300}),
+        )
+        for turn, (text, action, args) in enumerate(invalid, 300):
             with self.subTest(text=text, args=args):
                 stt.return_value = text
                 model.return_value = {'kind': 'call', 'action': action, 'arguments': args}
@@ -450,18 +462,18 @@ class VoiceSettingsTest(unittest.TestCase):
                 self.assertEqual(result['intent'], 'clarify', result)
                 self.assertNotIn('command', result)
                 self.assertNotIn('item', result)
-        self.assertEqual(model.call_count, 9)
+        self.assertEqual(model.call_count, len(invalid))
         stt.return_value = '設定明天晚上十二點的鬧鐘'
-        self.assertEqual(self.device_voice(token, manifest, 310).json['intent'], 'clarify')
-        self.assertEqual(model.call_count, 9)
+        self.assertEqual(self.device_voice(token, manifest, 330).json['intent'], 'clarify')
+        self.assertEqual(model.call_count, len(invalid))
         self.assertEqual(read_schedules(self.root), [])
         self.assertFalse((self.root / 'manual_notes.json').exists())
         stt.return_value = spoken
         model.return_value = {'kind': 'call', 'action': 'alarm.create', 'arguments': {'time': correct}}
-        self.assertIn('T07:00:00', self.device_voice(token, manifest, 311).json['item']['starts_at'])
+        self.assertIn('T07:00:00', self.device_voice(token, manifest, 331).json['item']['starts_at'])
         stt.return_value = '提醒我去書房讀書'
         model.return_value = {'kind': 'call', 'action': 'reminder.create', 'arguments': {'title': '去書房讀書'}}
-        self.assertEqual(self.device_voice(token, manifest, 312).json['intent'], 'saved')
+        self.assertEqual(self.device_voice(token, manifest, 332).json['intent'], 'saved')
 
     @patch.object(voice_actions, 'model_decision')
     @patch.object(voice, 'wyoming', return_value='明天早上七點叫我準備起床')
@@ -646,7 +658,8 @@ class VoiceSettingsTest(unittest.TestCase):
         response = self.anonymous.post('/api/v2/device/status', json={'name': 'Kitchen', 'device_type': 'rlcd'},
                                        base_url=self.base, headers=headers)
         self.assertEqual(response.status_code, 200)
-        manifest = 'timer.start@1,alarm.create@1,reminder.create@1,calendar.create@1,display.show_page@1,pomodoro.start@1'
+        manifest = ('timer.start@1,alarm.create@1,reminder.create@1,calendar.create@1,'
+                    'display.show_page@1,display.next@1,pomodoro.start@1,stopwatch.start@1')
         for index, text in enumerate((
             '在廚房桌鐘設定明天早上七點的鬧鐘', '廚房倒數十分鐘', '给客厅的时钟设置提醒',
             'start a 20-second countdown on the Kitchen clock', "show the alarm screen on the Kitchen's clock",
@@ -657,6 +670,9 @@ class VoiceSettingsTest(unittest.TestCase):
             '先不開始倒數', '明天有七點的鬧鐘', '九點的會議改到十一點', '把提醒延到明天',
             'set a timer in the living room', '我不想要一個倒數', '我有沒有設定明天早上八點的鬧鐘',
             '我想要重設番茄鐘', '想要歸零倒數', '請在廚房的桌中開始番茄鐘',
+            '我想知道怎麼開始番茄鐘', '我想知道怎麼設定明天早上七點的鬧鐘',
+            'Remind me to drink water on the Kitchen unit', 'How do I start a timer', '教我設定七點的鬧鐘',
+            '我要開始二十分鐘的番茄鐘', 'start a stopwatch for five minutes', 'the page is blank',
         ), 10):
             with self.subTest(text=text[:60]):
                 stt.return_value = text
@@ -830,6 +846,24 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertIsNone(stt.call_args.args[-1])
         with self.assertRaises(ValueError):
             voice_providers.validate_backend('stt', dict(config['stt'], language='bad'))
+
+    @patch('webclock.api.voice.time')
+    @patch.object(voice, 'wyoming')
+    def test_expired_turn_cannot_issue_a_command_or_save_an_alarm(self, stt, timer):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        for turn, phrase in enumerate(('倒數兩分鐘', '設定明天早上七點的鬧鐘', '請幫我開始一輪專注'), 400):
+            def slow(*args):
+                timer.monotonic.return_value += 13
+                return phrase
+            timer.monotonic.return_value = turn * 20
+            stt.side_effect = slow
+            with patch.object(voice_actions, 'model_decision', side_effect=AssertionError('expired')):
+                response = self.device_voice(token, 'alarm.create@1,timer.start@1,pomodoro.start@1', turn).json
+            self.assertEqual(response['intent'], 'expired')
+            self.assertNotIn('command', response)
+            self.assertNotIn('item', response)
+        self.assertEqual(read_schedules(self.root), [])
 
     @patch.object(voice, 'wyoming', return_value='開始番茄鐘')
     def test_basic_commands_can_run_without_an_llm(self, backend):

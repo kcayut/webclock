@@ -285,14 +285,14 @@ def _number(text):
 _PREFACE = r'(?:請|请)?(?:幫我|帮我|給我|给我)?'
 _MINUTES = rf'(?P<minutes>{_NUMBER})分(?:鐘|钟)?'
 _SECONDS = rf'(?P<seconds>{_NUMBER})秒(?:鐘|钟)?'
-_DURATION = (rf'(?:{_MINUTES}(?:(?P<half>半)|{_SECONDS})?|(?P<only_seconds>{_NUMBER})秒(?:鐘|钟)?|'
+_DURATION = (rf'(?:(?P<hour_prefix>[一1][個个]?小[時时])?{_MINUTES}(?:(?P<half>半)|{_SECONDS})?|(?P<only_seconds>{_NUMBER})秒(?:鐘|钟)?|'
              r'(?P<half_minute>半分[鐘钟]?)|(?P<hours>(?:[一1][個个]?半?|半[個个]?)小[時时]))')
 _TIMER_PHRASES = tuple(re.compile(pattern) for pattern in (
     rf'{_PREFACE}(?:開始|开始|設定|设定|設置|设置|設|设)?(?:一[個个])?(?:倒[數数](?:計時|计时)?|計時|计时){_DURATION}',
     rf'{_PREFACE}(?:開始|开始|設定|设定|設置|设置|設|设){_DURATION}的?(?:倒[數数](?:計時|计时)?|計時器|计时器)',
     rf'{_DURATION}のタイマーを(?:セット|開始)(?:して(?:ください)?)?',
     r'(?:please )?(?:start|set) (?:a )?(?:timer|countdown) for '
-    r'(?:(?P<minutes>[0-9]{1,2}) minutes?(?: (?:and )?(?P<seconds>[0-9]{1,2}) seconds?)?|(?P<only_seconds>[0-9]{1,4}) seconds?)',
+    r'(?:(?P<hour_prefix>(?:one|1) hour (?:and )?)?(?P<minutes>[0-9]{1,2}) minutes?(?: (?:and )?(?P<seconds>[0-9]{1,2}) seconds?)?|(?P<only_seconds>[0-9]{1,4}) seconds?)',
 ))
 
 
@@ -323,6 +323,10 @@ def literal_timer(text):
             if hours.startswith('半'):
                 return 1800
             return 5400 if '半' in hours else 3600
+        if fields.get('hour_prefix'):
+            if minutes >= 60:
+                raise VoiceTimeError('Invalid timer minutes')
+            minutes += 60
         return minutes * 60 + seconds
     return None
 
@@ -412,45 +416,81 @@ def _spoken_text(text):
     return re.sub(r'\b(?:' + '|'.join(_EN_NUMBERS) + r')\b', lambda m: str(_EN_NUMBERS.index(m[0])), text)
 
 
+_DURATION_HINT = re.compile(r'小[時时]|[零〇一二三四五六七八九十兩两半0-9]分|分[鐘钟]|秒|時間|'
+                            r'\b(?:seconds?|minutes?|hours?)\b')
+
+
 def spoken_duration(transcript):
     """Verify a single duration in a non-literal request."""
     text = _spoken_text(transcript)
     text = re.sub(r'([0-9]+) and a half minutes?\b', r'\1 minutes 30 seconds', text)
+    text = re.sub(r'(\d+) hours?(?: and)?\b', r'\1小時', text)
     text = re.sub(r'(\d+) minutes?(?: and)?\b', r'\1分', text)
-    text = _compact(re.sub(r'(\d+) seconds?\b', r'\1秒', text))
+    text = re.sub(r'(\d+) seconds?\b', r'\1秒', text)
+    text = re.sub(r'(?<=[時分])\s+(?=\d)', '', text)
     matches = list(re.finditer(_DURATION, text))
-    if not matches and not re.search(r'\d|半|分鐘|分钟|秒|小[時时]|\b(?:seconds?|minutes?|hours?)\b', text):
+    if not matches and not _DURATION_HINT.search(text) and not re.search(r'\d|半', text):
         return None
-    if len(matches) != 1 or re.search(r'[百千萬万.,點点0-9一二三四五六七八九十]$', text[:matches[0].start()]):
+    if len(matches) != 1:
         raise VoiceTimeError('Specify a single duration')
-    return literal_timer('倒數' + matches[0][0])
+    match = matches[0]
+    before, after = text[:match.start()], text[match.end():]
+    if (re.search(r'[百千萬万.,點点0-9一二三四五六七八九十]$', before) or _DURATION_HINT.search(before + after)
+            or re.search(r'\d', before + after)):
+        raise VoiceTimeError('Unresolved duration')
+    return literal_timer('倒數' + match[0])
+
+
+def _spoken_dates(text):
+    dates = [(m.start(), {'day': _SPOKEN_DAYS[m[0]]}) for m in _DAY_SLOT.finditer(text)]
+    dates.extend((m.start(), {'date': m[0]}) for m in re.finditer(r'\d{4}-\d{2}-\d{2}', text))
+    if not _CADENCES['weekly'].search(text):
+        for day, pattern in enumerate(_WEEKDAYS):
+            for match in pattern.finditer(text):
+                when = {'weekday': day}
+                before = text[:match.start()].rstrip()
+                if before.endswith(('下', 'next', '来週')):
+                    when['week'] = 'next'
+                elif before.endswith(('本', '這', '这', 'this', '今週')):
+                    when['week'] = 'this'
+                dates.append((match.start(), when))
+    return [fields for _, fields in sorted(dates, key=lambda pair: pair[0])]
 
 
 def check_item_time(transcript, arguments):
-    """Only let a model fill date, time and duration fields backed by the request."""
+    """Check each spoken slot against its role, including fields omitted by a model."""
     text = _spoken_text(transcript)
     start = arguments.get('time', {})
-    minutes = arguments.get('duration_minutes', start.get('offset_minutes'))
-    if minutes is not None and minutes * 60 != spoken_duration(transcript):
-        raise VoiceTimeError('Duration differs from speech')
+    specs = [start] + ([arguments['end']] if 'end' in arguments else [])
+    if 'end' in arguments and (not arguments['end'] or 'offset_minutes' in arguments['end']):
+        raise VoiceTimeError('Use an explicit end time or a duration')
     if bool(arguments.get('all_day')) != bool(re.search(r'全天|整天|終日|\ball[ -]day\b', text)):
         raise VoiceTimeError('Check the event type')
-    days = [_SPOKEN_DAYS[day] for day in _DAY_SLOT.findall(text)]
-    specs = [start] + ([arguments['end']] if 'end' in arguments else [])
-    if days != [spec['day'] for spec in specs if 'day' in spec]:
-        raise VoiceTimeError('Date differs from speech')
-    if re.findall(r'\d{4}-\d{2}-\d{2}', text) != [spec['date'] for spec in specs if 'date' in spec]:
-        raise VoiceTimeError('Date differs from speech')
+    # A single stated date belongs to the start. An undated end is relative to that start.
+    dates = _spoken_dates(text)
+    fields = {'day', 'date'} if _CADENCES['weekly'].search(text) else _DATE_FIELDS | {'week'}
+    if len(dates) > len(specs):
+        raise VoiceTimeError('Too many dates')
+    for index, spec in enumerate(specs):
+        spoken = dates[index] if index < len(dates) else {}
+        if spoken != {key: spec[key] for key in fields & spec.keys()}:
+            raise VoiceTimeError('Date differs from speech')
     # Normalize English spoken hours to the same slots as 07:00.
     text = re.sub(r'\b(?:at|for) (\d{1,2})(?=\s*(?:[ap]\.?m\.?\b|tomorrow\b|today\b|$))', r'\1:00', text)
     text = re.sub(r'(\d{1,2}:\d\d)\s*([ap])\.?m\.?\b', lambda m: ('上午' if m[2] == 'a' else '下午') + m[1], text)
-    matches = list(_CLOCK_SLOT.finditer(text))
-    if len(matches) != sum('hour' in spec for spec in specs):
+    clocks = list(_CLOCK_SLOT.finditer(text))
+    if len(clocks) != sum('hour' in spec for spec in specs):
         raise VoiceTimeError('Specify all requested clock times')
-    for match, spec in zip(matches, specs):
+    if 'offset_minutes' in start and ('duration_minutes' in arguments or 'end' in arguments):
+        raise VoiceTimeError('Specify a single delay')
+    for match, spec in zip(clocks, specs):
         params = _alarm_parameters(match.groupdict(), transcript)
-        if not params or any(params['time'].get(key) != spec.get(key)
-                             for key in ('hour', 'minute', 'period', 'weekday', 'week')):
+        if not params or any(params['time'].get(key) != spec.get(key) for key in ('hour', 'minute', 'period')):
             raise VoiceTimeError('Time differs from speech')
-    if not matches and any(key in start for key in ('weekday', 'week')):
-        raise VoiceTimeError('Specify a clock time for the weekday')
+    remaining = _CLOCK_SLOT.sub(' ', text)
+    minutes = arguments.get('duration_minutes', start.get('offset_minutes'))
+    if minutes is not None or _DURATION_HINT.search(remaining):
+        delay = bool(re.search(r'[後后]|あと|\bin\b|\bfrom now\b', remaining))
+        if (minutes is None or delay != ('offset_minutes' in start) or
+                minutes * 60 != spoken_duration(remaining)):
+            raise VoiceTimeError('Duration differs from speech')

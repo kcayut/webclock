@@ -1,7 +1,8 @@
 from datetime import date, datetime
 import unittest
 
-from webclock.services.voice_time import VoiceTimeError, literal_alarm, repeat_rule, resolve_date, resolve_time
+from webclock.services.voice_time import (VoiceTimeError, check_item_time, literal_alarm, literal_timer, repeat_rule,
+                                           resolve_date, resolve_time, spoken_duration)
 
 
 class VoiceTimeTest(unittest.TestCase):
@@ -45,6 +46,22 @@ class VoiceTimeTest(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertIsNone(literal_alarm(text))
+
+    def test_model_times_preserve_start_end_and_duration(self):
+        tomorrow = {'day': 'tomorrow', 'hour': 9, 'minute': 0, 'period': 'am'}
+        check_item_time('安排明天上午九點到上午十點的會議', {
+            'time': tomorrow, 'end': {'hour': 10, 'minute': 0, 'period': 'am'}})
+        check_item_time('安排明天上午九點的會議，長度三十分鐘', {'time': tomorrow, 'duration_minutes': 30})
+        check_item_time('五分鐘後提醒我喝水', {'time': {'offset_minutes': 5}})
+        check_item_time('安排下週一的全天會議', {'time': {'weekday': 0, 'week': 'next'}, 'all_day': True})
+        check_item_time('add an event tomorrow at 9 am', {'time': tomorrow})
+        check_item_time('remind me to drink in five minutes', {'time': {'offset_minutes': 5}})
+        for text in ('倒數一小時五分鐘', 'start a timer for 1 hour and 5 minutes'):
+            self.assertEqual(literal_timer(text), 3900)
+            self.assertEqual(spoken_duration(text), 3900)
+        for text in ('one hour and five minutes and twenty minutes', '兩小時五分鐘', '3 days 5 minutes'):
+            with self.subTest(text=text), self.assertRaises(VoiceTimeError):
+                spoken_duration(text)
 
     def test_spoken_alarm_preserves_explicit_repeat_only(self):
         with self.assertRaises(VoiceTimeError):
