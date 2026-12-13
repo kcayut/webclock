@@ -7,6 +7,19 @@ from .storage import load_json, revision, save_json, storage_lock
 
 CATEGORIES = ('display', 'memos', 'calendar', 'alarms', 'ringtones')
 STATES = ('active', 'paused', 'revoked')
+_activity = {}
+
+
+def touch(row):
+    # Keep heartbeats in memory. Only actual changes in reported data need a disk write.
+    with storage_lock:
+        _activity[binding(row)] = int(time.time() * 1000)
+        if len(_activity) > 512:
+            del _activity[min(_activity, key=_activity.get)]
+
+
+def last_seen(row):
+    return _activity.get(binding(row), 0)
 
 
 def key(row):
@@ -29,11 +42,12 @@ def valid_policy(auth):
     for subject, item in policies.items():
         if (not isinstance(subject, str) or not re.fullmatch(r'(device|client):[A-Za-z0-9_-]{1,128}', subject)
                 or not isinstance(item, dict)
-                or set(item) != {'binding', 'state', 'keep', 'public_memos', 'resume', 'revision', 'cleared_at'}
+                or set(item) != {'binding', 'state', 'keep', 'public_memos', 'resume', 'revision', 'cleared_at', 'changed_at'}
                 or item['state'] not in STATES or not valid_keep(item['keep'])
                 or any(type(item[field]) is not bool for field in ('public_memos', 'resume'))
                 or any(not isinstance(item[field], str) or not re.fullmatch(r'[a-f0-9]{64}', item[field])
                        for field in ('binding', 'revision'))
+                or type(item['changed_at']) is not int or item['changed_at'] < 0
                 or type(item['cleared_at']) is not int or item['cleared_at'] < 0
                 or (item['cleared_at'] and item['state'] != 'revoked')
                 or (item['state'] == 'revoked' and (item['keep'] or item['public_memos'] or item['resume']))):
@@ -68,7 +82,7 @@ def status(auth, row):
 
 def decision(row, state, keep=(), public_memos=False, resume=False):
     return dict(binding=binding(row), state=state, keep=list(keep), public_memos=public_memos,
-                resume=resume, revision=secrets.token_hex(32), cleared_at=0)
+                resume=resume, revision=secrets.token_hex(32), changed_at=int(time.time() * 1000), cleared_at=0)
 
 
 def snapshot(auth, row):
@@ -84,12 +98,20 @@ def snapshot(auth, row):
     return result
 
 
+def valid_counts(counts):
+    return isinstance(counts, dict) and all(
+        k in CATEGORIES and type(v) is int and 0 <= v <= (1 if k == 'display' else 1000000)
+        for k, v in counts.items())
+
+
 def reports(directory):
     path = directory / 'retention-reports.json'
     if path.is_symlink():
         raise ValueError('Unsafe device report path')
     rows = load_json(path, {})
-    if not isinstance(rows, dict):
+    if (not isinstance(rows, dict) or len(rows) > 4096
+            or any(not isinstance(row, dict) or not valid_counts(row.get('counts'))
+                   or type(row.get('at')) is not int or row['at'] < 0 for row in rows.values())):
         raise ValueError('Invalid device reports')
     return rows
 
@@ -101,6 +123,7 @@ def exchange(service, row, data=None):
         item = policy(auth, row)
         if item and item['cleared_at']:
             return dict(code='authentication_required'), 401
+        touch(row)
         view = snapshot(auth, row)
         if data is None:
             return view, 200
@@ -109,9 +132,7 @@ def exchange(service, row, data=None):
         if data['revision'] != view['revision'] or data['state'] != view['state']:
             return dict(code='retention_changed'), 409
         counts = data['counts']
-        if (not isinstance(counts, dict)
-                or any(k not in CATEGORIES or type(v) is not int or not 0 <= v <= (1 if k == 'display' else 1000000)
-                       or (v and k not in view['keep']) for k, v in counts.items())):
+        if not valid_counts(counts) or any(v and k not in view['keep'] for k, v in counts.items()):
             raise ValueError('Invalid retained counts')
         if view['state'] == 'revoked':
             # Persist terminal acknowledgement with the policy, never in disposable telemetry.

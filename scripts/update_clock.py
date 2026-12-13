@@ -379,7 +379,7 @@ def authorization_state(state, required=False):
         fields = {'version', 'mode', 'owner_id', 'username', 'password_hash', 'session_secret',
                   'invite_secret', 'generation', 'sessions'}
         optional = {'accounts', 'administrator_id', 'data_owner_id', 'explicit_self_generation',
-                    'scope_changed_at', 'setup_code', 'control_secret', 'control_not_before', 'mode_policy'}
+                    'scope_changed_at', 'setup_code', 'control_secret', 'control_not_before', 'mode_policy', 'mode_history'}
         if (not isinstance(auth, dict) or not fields <= set(auth) or set(auth) - fields - optional
                 or type(auth.get('version')) is not int or auth['version'] != 1
                 or auth.get('mode') not in ('self', 'managed')

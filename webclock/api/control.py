@@ -39,6 +39,7 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
         row = clients.identify(token)
         if not row or (MOBILE_SCOPE in row['scopes']) != mobile:
             raise ControlError('authentication_required', 401)
+        retention.touch(row)
         state = retention.status(auth().state(), row)
         if request.endpoint == 'mobile.retention':
             g.retention_row = row

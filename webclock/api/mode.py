@@ -7,6 +7,8 @@ from flask import Blueprint, g, jsonify, render_template, request, session
 
 from webclock.auth import management_transport_allowed
 from webclock.services.auth_service import AuthError, AuthStateError
+from webclock.services.control_access_service import ControlAccessService, ControlAccessStateError
+from webclock.services.mode_inventory import inventory, plan
 from webclock.services.event_service import read_events
 from webclock.services.schedule_service import legacy_schedules
 from webclock.services.storage import load_json, revision, storage_lock
@@ -45,12 +47,14 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
         roots = data_roots(Path(root()), {'WEBCLOCK_STATE_DIR': str(state), 'NOTES_FILE': str(notes)})
         return roots, (state, notes)
 
-    def preview(data):
+    def preview(data, review=False):
         service = auth()
         state = service.state()
+        if review:
+            data = dict(data, mode=state['mode'], primary_owner_id=state['owner_id'])
         if data.get('mode') not in ('self', 'managed'):
             raise AuthError('invalid_mode', 'Select a mode.')
-        if data['mode'] == state['mode']:
+        if not review and data['mode'] == state['mode']:
             raise AuthError('mode_unchanged', 'Select a different mode.', 409)
         primary = data.get('primary_owner_id')
         account = state.get('accounts', {}).get(primary)
@@ -59,18 +63,22 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
         target = dict(state, mode=data['mode'], owner_id=primary)
         before, after = service.public_publishers(state), service.public_publishers(target)
         shared_owner = state['owner_id'] if state['mode'] == 'self' else primary
-        access = app.extensions['webclock_mode_access']()._load()
+        devices = app.extensions['webclock_mode_access']()
+        access = devices._load()
+        clients = ControlAccessService(service.path.parent / 'control-clients.json', service)._load()['clients']
+        policies = {key: item['revision'] for key, item in state.get('mode_policy', {}).items()}
+        contents = {}
         # Compare the underlying content and permissions, even for same-count edits.
         # Heartbeats, login sessions and usage logs belong only in the full backup.
         scope = [state['mode'], state['owner_id'], data['mode'], primary, service.list_accounts(),
-                 access['groups'], access['devices'], access['invites'],
-                 load_json(service.path.parent / 'control-clients.json', {})]
+                 access['groups'], access['devices'], access['invites'], clients, policies]
         spaces, public_content = [], []
         for owner, account in state['accounts'].items():
             directory = content_directory(owner)
             notes_file_path = Path(notes_file()) if directory == service.path.parent else directory / 'manual_notes.json'
             notes = load_json(notes_file_path, [])
             schedules = load_json(directory / 'schedules.json', [])
+            contents[owner] = (notes, schedules)
             events = read_events(directory)
             inherited_url = legacy_calendar() if legacy_calendar and owner == state['data_owner_id'] else ''
             calendar = load_json(directory / 'calendar.json', {'url': inherited_url})
@@ -96,8 +104,10 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
                 reminders=len(notes), schedules=len(schedules), events=len(events),
                 groups=sum(row['owner_id'] == owner for row in access['groups'].values()),
                 devices=sum(row['owner_id'] == owner for row in access['devices'].values())))
+        entries, subjects = inventory(service.path.parent, state, target, devices, access, clients, contents)
         return dict(mode=data['mode'], primary_owner_id=primary, generation=state['generation'], spaces=spaces,
-                    public_content=public_content, shared_content=shared, revision=revision([scope, shared]))
+                    public_content=public_content, shared_content=shared, inventory=entries,
+                    history=state.get('mode_history', []), revision=revision([scope, shared])), subjects
 
     @api.route('/mode')
     def page():
@@ -114,22 +124,33 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
             mode=state['mode'], primary_owner_id=state['owner_id'],
             initialized=bool(state['accounts']), accounts=accounts)
 
+    @api.after_request
+    def private_response(response):
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @api.post('/api/mode/review', defaults={'review': True})
     @api.route('/api/mode/preview', methods=['POST'])
-    def mode_preview():
+    def mode_preview(review=False):
         data = values()
         reauthenticate(data)
-        return jsonify(preview(data))
+        return jsonify(preview(data, review)[0])
 
+    @api.post('/api/mode/review/apply', defaults={'review': True})
     @api.route('/api/mode/switch', methods=['POST'])
-    def switch():
+    def switch(review=False):
         with storage_lock:
             data = values()
             identity = reauthenticate(data)
-            current = preview(data)
+            current, subjects = preview(data, review)
             if data.get('revision') != current['revision'] or data.get('generation') != current['generation']:
                 raise AuthError('preview_changed', 'Data changed; preview again.', 409)
-            if data['mode'] == 'self' and data.get('confirm_shared') is not True:
+            if not review and data['mode'] == 'self' and data.get('confirm_shared') is not True:
                 raise AuthError('shared_confirmation_required', 'Confirm shared management access.', 409)
+            policy, totals = plan(auth().state(), current['inventory'], subjects,
+                                  data.get('decisions', {}), data.get('confirm_clear'))
+            if review and not data.get('decisions'):
+                raise AuthError('invalid_decisions', 'Select at least one connection.')
             from scripts.backup_clock import create_backup
             roots, layout = backup_roots()
             parent = Path(os.environ.get('WEBCLOCK_MODE_BACKUP_DIR') or
@@ -140,12 +161,14 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
             if parent.stat().st_mode & 0o077:
                 raise OSError('Backup directory must be private (chmod 700)')
             backup = create_backup(parent / uuid4().hex, roots, layout)
-            result = auth().switch_mode(data['mode'], data['primary_owner_id'], admin_owner_id=identity,
+            result = auth().switch_mode(current['mode'], current['primary_owner_id'], admin_owner_id=identity,
                 password=data.get('password'), expected_generation=current['generation'],
-                confirm_shared=data.get('confirm_shared') is True)
+                confirm_shared=data.get('confirm_shared') is True, policy=policy, review=review,
+                audit=dict(totals, backup_id=backup.name))
             clear_cache()
-            session.clear()
-            return jsonify(**result, backup_id=backup.name)
+            if not review:
+                session.clear()
+            return jsonify(**result, backup_id=backup.name, totals=totals)
 
     @api.route('/api/accounts', methods=['GET', 'POST'])
     def accounts():
@@ -170,7 +193,7 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
         return jsonify(account=auth().update_account(owner_id, **data))
 
     def failure(error):
-        if isinstance(error, AuthStateError):
+        if isinstance(error, (AuthStateError, ControlAccessStateError)):
             return jsonify(code='auth_recovery_required'), 503
         if isinstance(error, OSError):
             return jsonify(code='storage_failure'), 500
@@ -180,6 +203,6 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
             response.headers['Retry-After'] = str(error.retry_after)
         return response
 
-    for error in (AuthError, AuthStateError, OSError, ValueError, KeyError, TypeError):
+    for error in (AuthError, AuthStateError, ControlAccessStateError, OSError, ValueError, KeyError, TypeError):
         api.register_error_handler(error, failure)
     app.register_blueprint(api)

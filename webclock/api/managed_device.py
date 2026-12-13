@@ -104,8 +104,9 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
     def identity_scope(identity):
         value = dict(identity)
         state = auth_provider().state()
-        if state.get('scope_changed_at'):
-            value['identity_revision'] = revision([value['identity_revision'], state['generation']])
+        item = state.get('mode_policy', {}).get('device:' + identity['device_id'], {})
+        if state.get('scope_changed_at') or item:
+            value['identity_revision'] = revision([value['identity_revision'], state['generation'], item.get('revision')])
         return value
 
     def cookie_path():

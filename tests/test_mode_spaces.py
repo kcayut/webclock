@@ -59,10 +59,10 @@ class ModeSpacesTest(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.text)
         return result.json
 
-    def switch(self, client, owner, mode='self', preview=None):
+    def switch(self, client, owner, mode='self', preview=None, **choices):
         preview = preview or self.preview(client, owner, mode)
         data = dict(mode=mode, primary_owner_id=owner, username='admin', password=PASSWORD,
-                    revision=preview['revision'], generation=preview['generation'], confirm_shared=True)
+                    revision=preview['revision'], generation=preview['generation'], confirm_shared=True, **choices)
         return self.call(client, '/api/mode/switch', 'POST', data)
 
     def group_device(self, client):
@@ -420,6 +420,116 @@ class ModeSpacesTest(unittest.TestCase):
         self.assertEqual(self.call(device, device_path).json['state'], 'active')
         self.assertEqual(self.call(self.anonymous, phone_path, headers=phone_headers).json['state'], 'active')
         self.assertEqual(self.call(self.anonymous, phone_path, 'POST', paused, headers=phone_headers).status_code, 409)
+
+    def review(self, client, preview=None, **choices):
+        data = dict(username='admin', password=PASSWORD, **choices)
+        if preview is None:
+            response = self.call(client, '/api/mode/review', 'POST', data)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json
+        data.update(generation=preview['generation'], revision=preview['revision'])
+        return self.call(client, '/api/mode/review/apply', 'POST', data)
+
+    def test_retained_subset_reports_and_explicit_recovery_without_new_pairing(self):
+        self.note(self.member, 'secret text')
+        device, identity = self.group_device(self.member)
+        key = 'device:' + identity['device_id']
+        path = '/api/v2/device/retention'
+        old = self.call(device, path).json
+        preview = self.preview(self.admin, self.a)
+        row = preview['inventory'][0]
+        self.assertEqual((row['key'], row['owner_id'], row['recommended']), (key, self.b, 'paused'))
+        self.assertEqual(row['assigned']['memos'], 1)
+        self.assertIsNone(row['counts'])
+        self.assertNotIn('secret text', str(preview))
+        self.assertNotIn('credential_digest', str(preview))
+        ack = dict(state=old['state'], revision=old['revision'], counts=dict(display=1, memos=1))
+        self.assertEqual(self.call(device, path, 'POST', ack).status_code, 200)
+        self.assertEqual(self.preview(self.admin, self.a)['inventory'][0]['counts'], ack['counts'])
+        pause = {key: dict(state='paused', keep=['memos'], public_memos=False)}
+        with patch('scripts.backup_clock.create_backup') as backup:
+            for changes, code in (({key: dict(state='active')}, 'invalid_decisions'),
+                                  ({key: dict(keep=['keys'])}, 'invalid_decisions'),
+                                  ({'device:forged': {}}, 'invalid_decisions'),
+                                  (pause, 'clear_confirmation_required')):
+                result = self.switch(self.admin, self.a, preview=preview, decisions=changes)
+                self.assertEqual(result.json['code'], code)
+            backup.assert_not_called()
+        response = self.switch(self.admin, self.a, preview=preview, decisions=pause, confirm_clear=True)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json['totals']['paused'], 1)
+        status = self.call(device, path).json
+        self.assertEqual((status['state'], status['keep'], status['public_memos']), ('paused', ['memos'], False))
+        view = self.review(self.anonymous)
+        self.assertTrue(view['inventory'][0]['pending'])
+        self.assertEqual(view['history'][0]['backup_id'], response.json['backup_id'])
+        ack.update(state='paused', revision=status['revision'])
+        self.assertEqual(self.call(device, path, 'POST', ack).status_code, 400)
+        ack['counts'] = dict(memos=1)
+        self.assertEqual(self.call(device, path, 'POST', ack).status_code, 200)
+        self.assertFalse(self.review(self.anonymous)['inventory'][0]['pending'])
+        self.assertEqual(self.switch(self.anonymous, self.a, 'managed',
+                                     decisions={key: dict(state='paused')}).status_code, 200)
+        self.login(self.admin, 'admin', PASSWORD)
+        self.assertEqual(self.call(device, '/api/v2/device/display').json['code'], 'sync_paused')
+        view = self.review(self.admin)
+        self.assertEqual(view['inventory'][0]['recommended'], 'paused')
+        resumed = self.review(self.admin, view, decisions={key: dict(state='active')})
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        self.assertEqual(self.call(self.admin, '/api/accounts').status_code, 200)
+        self.assertEqual(self.auth.state()['generation'], view['generation'])
+        self.assertIn('secret text', self.call(device, '/api/v2/device/display').text)
+        self.assertEqual(self.review(self.admin, view, decisions=pause).json['code'], 'preview_changed')
+
+    def test_revoke_waits_for_clear_and_cannot_be_reactivated_by_a_round_trip(self):
+        device, identity = self.group_device(self.member)
+        phone = self.call(self.member, '/api/v1/mobile/auth/token', 'POST', dict(name='Phone')).json['client']
+        api = self.call(self.member, '/api/v1/control-clients', 'POST',
+                        dict(name='HA', scopes=['events:read'])).json['client']
+        phone_headers = {'Authorization': 'Bearer ' + phone['token']}
+        api_headers = {'Authorization': 'Bearer ' + api['token']}
+        preview = self.preview(self.admin, self.a)
+        self.assertNotIn(phone['token'], str(preview))
+        self.assertEqual({r['kind'] for r in preview['inventory']}, {'api', 'mobile', 'device'})
+        revoke = {item['key']: dict(state='revoked') for item in preview['inventory']}
+        result = self.switch(self.admin, self.a, preview=preview, decisions=revoke, confirm_clear=True)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.call(self.anonymous, '/api/v1/control/events', headers=api_headers).json['code'],
+                         'sync_revoked')
+        view = self.review(self.anonymous)
+        self.assertEqual(sum(r['pending'] for r in view['inventory']), 2)
+        for client, path, endpoint, headers in ((self.anonymous, '/api/v1/mobile/', 'me', phone_headers),
+                                                (device, '/api/v2/device/', 'identity', {})):
+            self.assertEqual(self.call(client, path + endpoint, headers=headers).json['code'], 'sync_revoked')
+            status = self.call(client, path + 'retention', headers=headers).json
+            self.assertEqual((status['state'], status['keep'], status['public_memos']), ('revoked', [], False))
+            ack = dict(state='revoked', revision=status['revision'], counts=dict(alarms=1))
+            self.assertEqual(self.call(client, path + 'retention', 'POST', ack, headers=headers).status_code, 400)
+            ack['counts'] = dict(alarms=0)
+            self.assertEqual(self.call(client, path + 'retention', 'POST', ack, headers=headers).status_code, 200)
+            self.assertEqual(self.call(client, path + 'retention', headers=headers).status_code, 401)
+            self.assertEqual(self.call(client, path + endpoint, headers=headers).status_code, 401)
+        view = self.preview(self.anonymous, self.a, 'managed')
+        self.assertTrue(all(r['locked'] and not r['pending'] for r in view['inventory']))
+        self.assertEqual(sum(bool(r['cleared_at']) for r in view['inventory']), 2)
+        activate = {'device:' + identity['device_id']: dict(state='active')}
+        self.assertEqual(self.switch(self.anonymous, self.a, 'managed', view, decisions=activate).json['code'],
+                         'invalid_decisions')
+        self.assertEqual(self.switch(self.anonymous, self.a, 'managed', view).status_code, 200)
+        self.assertEqual(self.call(device, '/api/v2/device/identity').status_code, 401)
+        self.assertEqual(self.call(self.anonymous, '/api/v1/mobile/me', headers=phone_headers).status_code, 401)
+        self.assertEqual(self.call(self.anonymous, '/api/v1/control/events', headers=api_headers).status_code, 403)
+
+    def test_review_requires_admin_password_and_never_changes_mode_or_owner(self):
+        self.assertEqual(self.call(self.member, '/api/mode/review', 'POST', dict(password=PASSWORD)).status_code, 403)
+        self.assertEqual(self.call(self.admin, '/api/mode/review', 'POST', dict(password='wrong')).status_code, 401)
+        device, who = self.group_device(self.admin)
+        view = self.review(self.admin)
+        self.assertEqual(self.review(self.admin, view, mode='self', primary_owner_id=self.b,
+                                     decisions={'device:' + who['device_id']: dict(state='paused')}).status_code, 200)
+        self.assertEqual((self.auth.mode(), self.auth.owner_id()), ('managed', self.a))
+        self.assertEqual(self.call(device, '/api/v2/device/display').json['code'], 'sync_paused')
+        self.assertEqual(self.call(self.member, '/api/control').status_code, 200)
 
     def test_clock_can_detect_mode_without_upgrading_a_rejected_credential(self):
         path = '/api/v2/device/identity'

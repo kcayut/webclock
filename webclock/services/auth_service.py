@@ -82,6 +82,16 @@ class AuthService:
                     or data['control_secret'] == data['session_secret']
                     or type(data.get('control_not_before')) is not int or data['control_not_before'] < 0))):
             raise AuthStateError('Invalid mode retention state; host recovery is required.')
+        history = data.get('mode_history', [])
+        if (not isinstance(history, list) or len(history) > 20
+                or any(not isinstance(row, dict)
+                       or set(row) != {'at', 'actor', 'before', 'after', 'active', 'paused', 'revoked', 'backup_id'}
+                       or any(row[k] not in ('self', 'managed') for k in ('before', 'after'))
+                       or any(type(row[k]) is not int or row[k] < 0 for k in ('at', 'active', 'paused', 'revoked'))
+                       or not isinstance(row['actor'], str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', row['actor'])
+                       or not isinstance(row['backup_id'], str) or not re.fullmatch(r'[a-f0-9]{32}', row['backup_id'])
+                       for row in history)):
+            raise AuthStateError('Invalid mode history; host recovery is required.')
         # Older single-account files are normalized on read, without changing disk.
         if 'accounts' not in data:
             data['accounts'] = {}
@@ -415,7 +425,8 @@ class AuthService:
             return account['owner_id']
 
     def switch_mode(self, mode, primary_owner_id, *, admin_owner_id, password,
-                    expected_generation, confirm_shared=False, source='unknown', policy=None):
+                    expected_generation, confirm_shared=False, source='unknown', policy=None, review=False,
+                    audit=None):
         with storage_lock:
             data = self.state()
             if mode not in ('self', 'managed'):
@@ -429,21 +440,27 @@ class AuthService:
             primary = data['accounts'].get(primary_owner_id) if isinstance(primary_owner_id, str) else None
             if not primary or not primary['enabled']:
                 raise AuthError('invalid_primary_owner', 'Select an enabled primary account.', 409)
-            if mode == 'self' and confirm_shared is not True:
+            if not review and mode == 'self' and confirm_shared is not True:
                 raise AuthError('sharing_confirmation_required', 'Confirm that the selected data space will be managed by reachable network users.', 409)
-            if data['mode'] == mode:
+            if review and (mode != data['mode'] or primary_owner_id != data['owner_id'] or policy is None):
+                raise AuthError('invalid_decisions', 'Review cannot change the current mode or owner.', 409)
+            if not review and data['mode'] == mode:
                 raise AuthError('mode_unchanged', 'The selected mode is already active.', 409)
             # Original control HMACs stay bound to the issuing mode and owner. Invitations still expire.
             data.setdefault('control_secret', data['invite_secret'])
             data.setdefault('control_not_before', data.get('scope_changed_at', 0))
             if policy is not None:
                 data['mode_policy'] = policy
-            data.update(mode=mode, owner_id=primary_owner_id, scope_changed_at=int(self.now() * 1000),
-                        invite_secret=secrets.token_urlsafe(32))
-            self._rotate(data)
+            if audit is not None:
+                record = dict(audit, actor=admin_owner_id, at=int(self.now() * 1000), before=data['mode'], after=mode)
+                data['mode_history'] = (data.get('mode_history', []) + [record])[-20:]
+            if not review:
+                data.update(mode=mode, owner_id=primary_owner_id, scope_changed_at=int(self.now() * 1000),
+                            invite_secret=secrets.token_urlsafe(32))
+                self._rotate(data)
             save_json(self.path, self._validate(data))
             return {'mode': mode, 'owner_id': primary_owner_id, 'generation': data['generation'],
-                    'scope_changed_at': data['scope_changed_at']}
+                    'scope_changed_at': data.get('scope_changed_at', 0)}
 
     def _rate_limit(self, source, now):
         cutoff = now - LOGIN_WINDOW_SECONDS

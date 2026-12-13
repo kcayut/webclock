@@ -2007,8 +2007,10 @@ def execute_voice_item(action, arguments, transcript, device, turn_id, now, lang
 def managed_alarms(identity):
     group, notes, schedules, source_revision = managed_content(identity)
     calendar_lookup = partial(managed_calendar_events, device_id=identity['device_id'])
+    state = auth_service().state()
+    item = state.get('mode_policy', {}).get('device:' + identity['device_id'], {})
     payload = browser_alarm_payload(schedules, holiday_service, datetime.now(TAIPEI), calendar_lookup,
-                                    not_before=auth_service().state().get('scope_changed_at', 0))
+                                    not_before=max(state.get('scope_changed_at', 0), item.get('changed_at', 0)))
     return managed_response(identity, group, notes, schedules, source_revision, payload)
 
 
@@ -2037,7 +2039,9 @@ def managed_alarm_snapshot(identity, *, schedule_revisions=None):
     state = auth_service().state()
     scope = [identity[key] for key in ('owner_id', 'device_id', 'group_id',
                                       'credential_generation', 'assignment_revision')]
-    version = revision([scope, state['generation'], state.get('scope_changed_at', 0), schedules, unsupported])
+    item = state.get('mode_policy', {}).get('device:' + identity['device_id'], {})
+    version = revision([scope, state['generation'], state.get('scope_changed_at', 0),
+                        item.get('revision'), schedules, unsupported])
     stamp = int(time.time() * 1000)
     return dict(revision=version, schedules=schedules, timezone='Asia/Taipei',
                 unsupported_schedule_ids=unsupported, server_timestamp=stamp,

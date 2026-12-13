@@ -1069,14 +1069,14 @@ class DeviceAccessService:
             state = self._load()
             return self._active_identity(state, self._owned_device(state, owner_id, device_id), owner_id)
 
-    def _public_authorization(self, state, row):
+    def _public_authorization(self, state, row, auth=None):
         group = state['groups'].get(row['group_id'], {})
         result = {key: row[key] for key in ('id', 'group_id', 'enabled', 'assignment_revision')} | {
             'authorization_status': row['status'], 'group_name': group.get('name'), 'group_enabled': group.get('enabled', True),
             'rejoin_required': row['rejoin_required'] or row['status'] == 'revoked' or row['credential_digest'] is None}
 
         if self.auth_state:
-            mode_state = retention.status(self.auth_state(), row)
+            mode_state = retention.status(auth or self.auth_state(), row)
             if mode_state != 'active':
                 result.update(sync_state=mode_state, enabled=False)
                 if mode_state == 'revoked':
@@ -1207,8 +1207,9 @@ class DeviceAccessService:
             self._owner(owner_id)
             state = self._load()
             observed = {row['id']: row for row in DeviceService(self.path.with_name('devices.json')).list()}
+            auth = self.auth_state() if self.auth_state else None
             result = [dict(observed.get(row['id'], dict(DeviceService._public({'id': row['id']}), online=None)),
-                           **self._public_authorization(state, row), can_revoke=True, reported=row['id'] in observed,
+                           **self._public_authorization(state, row, auth), can_revoke=True, reported=row['id'] in observed,
                            display_settings=self._device_display(state, row),
                            content_settings=self._device_content(state, row))
                       for row in state['devices'].values() if row['owner_id'] == owner_id]
