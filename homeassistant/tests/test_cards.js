@@ -56,6 +56,10 @@ function card(kind, suffix = kind) {
   const row = body.children.find(node => node.tag === 'ul').children[0];
   assert.equal(row.children[1].textContent, '<img src=x onerror=alert(1)>');
   assert.equal(row.children[1].innerHTML, undefined); // Text is never interpreted as markup.
+  hass.states['sensor.calendar'].attributes.events[0].visible_until = stamp + 10;
+  now += 11;
+  calendar._render();
+  assert.equal(body.children.find(node => node.tag === 'ul').children.length, 0);
   const alarms = card('alarm');
   assert.equal(alarms.shadowRoot.querySelector('.body').children.find(n => n.tag === 'ul').children.length, 1);
   now += 300001;

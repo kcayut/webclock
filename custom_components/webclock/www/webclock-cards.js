@@ -125,7 +125,8 @@
       const authorized = attrs.webclock_kind === kind && state && !['unavailable', 'unknown'].includes(state.state)
         && now !== null && Number.isFinite(attrs.lease_expires_at)
         && Math.max(now, this._anchor.server + Date.now() - this._anchor.wall) < attrs.lease_expires_at;
-      const rows = authorized ? (kind === 'calendar' ? attrs.events || [] :
+      const rows = authorized ? (kind === 'calendar' ?
+        (attrs.events || []).filter(row => row.visible_until == null || row.visible_until > now) :
         (attrs.alarms || []).filter(row => row.starts_at >= now)) : [];
       // Do not rebuild scrollable rows on each clock tick or unrelated HA update.
       const signature = JSON.stringify([authorized, rows, state?.state, attrs.language, attrs.time_format, attrs.timezone_offset]);

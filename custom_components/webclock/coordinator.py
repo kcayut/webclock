@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from hashlib import sha256
 import logging
 from time import monotonic, time
 
@@ -9,10 +10,14 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import ApiError
-from .const import CONF_EMIT, DOMAIN
+from .api import ApiError, number
+from .const import CONF_EMIT, CONF_TOKEN, CONF_URL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def retained_store(hass, entry):
+    return Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.retained", private=True)
 
 
 class WebClockCoordinator(DataUpdateCoordinator):
@@ -31,6 +36,9 @@ class WebClockCoordinator(DataUpdateCoordinator):
         self._acknowledgements = []
         self._closed = False
         self._fired = {}
+        self._copies = retained_store(hass, entry)
+        self._copy = self._paused = self._reported = None
+        self._source = sha256((entry.data[CONF_URL] + "\n" + entry.data[CONF_TOKEN]).encode()).hexdigest()
         self._store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.fired")
 
     async def _async_setup(self):
@@ -39,6 +47,10 @@ class WebClockCoordinator(DataUpdateCoordinator):
                 isinstance(key, str) and type(value) in (int, float) for key, value in saved.items())):
             raise UpdateFailed("Invalid alarm delivery history")
         self._fired = saved or {}
+        self._copy = await self._copies.async_load()
+        if self._copy is not None and (not isinstance(self._copy, dict) or
+                not isinstance(self._copy.get("binding"), list) or self._copy["binding"][:1] != [self._source]):
+            await self._save_copy(None)
 
     def server_now(self):
         if self.clock_anchor is None:
@@ -48,12 +60,144 @@ class WebClockCoordinator(DataUpdateCoordinator):
     def lease_valid(self):
         return self.private_valid and monotonic() < self.deadline and time() < self.wall_deadline
 
+    async def _save_copy(self, copy):
+        if copy == self._copy:
+            return
+        # Remove a broader grant first. A failed replacement must never resurrect it.
+        if self._copy is not None:
+            await self._copies.async_remove()
+        if copy is not None:
+            await self._copies.async_save(copy)
+            if await self._copies.async_load() != copy:
+                raise OSError("Retention save failed")
+        self._copy = copy
+
+    async def _report(self, state, revision, copy):
+        events = copy.get("events", [])
+        counts = {"display": int(bool(copy.get("settings"))),
+                  "calendar": sum(row["kind"] == "calendar" for row in events),
+                  "memos": sum(row["kind"] == "reminder" for row in events),
+                  "alarms": len(copy.get("alarms", []))}
+        report = {"state": state, "revision": revision, "counts": counts}
+        if report == self._reported or self._closed:
+            return
+        try:
+            reply = await self.client.request("retention", report)
+        except ApiError as error:
+            if 400 <= error.status < 500:
+                raise
+            return  # A transient reporting failure cannot invalidate an allowed display.
+        if reply.get("status") == "acknowledged":
+            self._reported = report
+
+    def _project(self, identity, keep, now):
+        binding = [self._source, identity["device_id"], identity["owner_id"]]
+        source = self._copy if self._copy and self._copy.get("binding") == binding else {}
+        if self.data and not self.data.get("paused"):
+            source = self._active_copy(self.data) if self.data["display"].get("retention_revision") else {}
+            if source.get("binding") != binding:
+                source = {}
+        return {"binding": binding, "settings": source.get("settings") if "display" in keep else None,
+                "events": [row for row in source.get("events", [])
+                           if ("memos" if row["kind"] == "reminder" else "calendar") in keep
+                           and (row["visible_until"] is None or row["visible_until"] > now)],
+                "alarms": [row for row in source.get("alarms", []) if "alarms" in keep and row["starts_at"] >= now]}
+
+    def _active_copy(self, data):
+        display = data["display"]
+        identity = display["identity"]
+        return {"binding": [self._source, identity["device_id"], identity["owner_id"]],
+                "settings": {k: display["settings"][k] for k in ("timezone_offset", "language", "time_format")},
+                "events": [{k: row[k] for k in ("text", "time", "kind", "visible_until")} for row in display["events"]
+                           if (row.get("kind") == "calendar" or
+                               (row.get("kind") == "reminder" and row.get("audience") == "paired"))
+                           and "visible_until" in row and (row["visible_until"] is None or number(row["visible_until"]))],
+                "alarms": [{"name": row["name"], "starts_at": row["starts_at"]} for row in data["alarms"]["alarms"]]}
+
+    async def _paused_snapshot(self):
+        online = True
+        try:
+            view = await self.client.retention()
+        except ApiError as error:
+            if not self._paused or error.status not in (0, 500, 502, 503, 504) or error.code == "invalid_response":
+                raise
+            view = dict(self._paused, server_timestamp=self.server_now())
+            online = False
+        if self._closed:
+            raise UpdateFailed("Integration unloaded")
+        if self.entry.data.get("device_id", view["device_id"]) != view["device_id"]:
+            raise ApiError("display_scope_changed", 409)
+        if view["state"] == "active":
+            self._paused = None
+            await self._save_copy(None)
+            return None
+        self._cancel_alarms()
+        self._acknowledgements = []
+        if view["state"] == "revoked":
+            self._paused = None
+            self._clear_private()
+            await self._save_copy(None)
+            await self._report("revoked", view["revision"], {})
+            raise UpdateFailed("sync_revoked")
+        now, sampled_at = view["server_timestamp"], monotonic()
+        copy = self._project(view, view["keep"], now)
+        if not self._paused or self._paused["revision"] != view["revision"]:
+            self._clear_private()
+        await self._save_copy(copy)
+        public = []
+        if online:
+            await self._report("paused", view["revision"], copy)
+            if view["public_memos"]:
+                try:
+                    public = [dict(row, visible_until=now + 30000) for row in await self.client.public_memos()]
+                except ApiError:
+                    pass
+        self._paused = view
+        # The HA card must stay connected to this coordinator. No private server lease is renewed.
+        common = {"server_timestamp": now, "lease": {"expires_at": now + 300000}}
+        settings = copy["settings"] or {"timezone_offset": 0, "time_format": "24h", "language": "en"}
+        return {"paused": True, "sampled_at": sampled_at, "status": {},
+                "display": dict(common, events=public + copy["events"], settings=settings),
+                "alarms": dict(common, alarms=copy["alarms"], enabled_count=len(copy["alarms"]))}
+
+    async def _read_snapshot(self):
+        if self._paused or self._copy:
+            projected = await self._paused_snapshot()
+            if projected is not None:
+                return projected
+        try:
+            data = await self.client.snapshot(self._acknowledgements)
+        except ApiError as error:
+            if error.status != 403 or error.code not in ("sync_paused", "sync_revoked"):
+                raise
+            self._cancel_alarms()
+            if error.code == "sync_revoked":
+                self._clear_private()
+                await self._save_copy(None)
+            projected = await self._paused_snapshot()
+            if projected is not None:
+                return projected
+            raise ApiError("display_scope_changed", 409) from None
+        device = data["display"]["identity"]["device_id"]
+        if self.entry.data.get("device_id", device) != device:
+            raise ApiError("display_scope_changed", 409)
+        if version := data["display"].get("retention_revision"):
+            await self._report("active", version, self._active_copy(data))
+        return data
+
     async def _async_update_data(self):
         try:
-            result = await self.client.snapshot(self._acknowledgements)
+            result = await self._read_snapshot()
+        except (OSError, TypeError, KeyError, ValueError) as error:
+            self._paused = None
+            self._clear_private()
+            raise UpdateFailed("Unable to apply retention") from error
         except ApiError as error:
             if error.status in (401, 403, 409) or error.code == "invalid_response":
                 self._clear_private()
+                self._paused = None
+                if error.status in (401, 403):
+                    await self._save_copy(None)
             if error.status == 401:
                 raise ConfigEntryAuthFailed("Rejoin with a new WebClock invitation") from None
             raise UpdateFailed(error.code) from None
@@ -75,7 +219,8 @@ class WebClockCoordinator(DataUpdateCoordinator):
         # Acknowledge only sync requests received BEFORE this successful full fetch.
         self._acknowledgements = [row["id"] for row in result["status"].get("commands", [])
                                   if row.get("action") == "sync" and isinstance(row.get("id"), str)]
-        self._schedule_alarms(result)
+        if not result.get("paused"):
+            self._schedule_alarms(result)
         return result
 
     def _cancel_alarms(self):
@@ -91,9 +236,7 @@ class WebClockCoordinator(DataUpdateCoordinator):
             self._lease_timer.cancel()
             self._lease_timer = None
         if self.data:
-            self.data = {**self.data,
-                         "display": {**self.data["display"], "events": [], "next_event": None},
-                         "alarms": {**self.data["alarms"], "alarms": [], "enabled_count": 0}}
+            self.data = None
             self.async_update_listeners()
 
     def _schedule_alarms(self, result):
@@ -118,7 +261,7 @@ class WebClockCoordinator(DataUpdateCoordinator):
             self.hass.async_create_task(self._fire_alarm(alarm, key, identity))
 
     async def _fire_alarm(self, alarm, key, identity):
-        if (self._closed or not self.lease_valid() or key in self._fired
+        if (self._closed or self._paused or not self.lease_valid() or key in self._fired
                 or not self.entry.options.get(CONF_EMIT, False)
                 or self.data["display"]["identity"]["identity_revision"] != identity):
             return
@@ -134,7 +277,7 @@ class WebClockCoordinator(DataUpdateCoordinator):
         except (OSError, ValueError):
             _LOGGER.error("Unable to persist WebClock alarm delivery; event suppressed")
             return
-        if (self._closed or not self.lease_valid()
+        if (self._closed or self._paused or not self.lease_valid()
                 or not 0 <= self.server_now() - alarm["starts_at"] < 2000
                 or self.data["display"]["identity"]["identity_revision"] != identity
                 or alarm not in self.data["alarms"]["alarms"]):

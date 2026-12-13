@@ -87,6 +87,8 @@ class WebClockClient:
 
     async def _request(self, method, path, body, token):
         headers = {"X-WebClock-Client": "native-v1", "Accept": "application/json"}
+        if path in ("/api/v2/device/display", "/api/v2/device/browser-alarms"):
+            headers.update({"X-WebClock-Retention": "1", "X-WebClock-Event-Kinds": "1"})
         if token:
             headers["Authorization"] = "Bearer " + token
         try:
@@ -113,7 +115,8 @@ class WebClockClient:
                                    "authentication_required", "permission_denied", "not_found",
                                    "revision_conflict", "idempotency_conflict", "request_incomplete",
                                    "invalid_request", "storage_failure", "control_not_ready", "tls_required",
-                                   "capacity_reached", "source_id_conflict", "calendar_not_ready"}
+                                   "capacity_reached", "source_id_conflict", "calendar_not_ready",
+                                   "sync_paused", "sync_revoked", "retention_changed"}
                         raise ApiError(code if isinstance(code, str) and code in allowed else "cannot_connect", response.status)
                     return result
         except (ClientError, TimeoutError):
@@ -140,6 +143,26 @@ class WebClockClient:
         if result.get("schema_version") != 3 or not isinstance(identity.get("device_id"), str):
             raise ApiError("invalid_response")
         return identity
+
+    async def retention(self):
+        view = await self.request("retention")
+        if (view.get("state") not in ("active", "paused", "revoked")
+                or not isinstance(view.get("revision"), str) or not re.fullmatch("[a-f0-9]{64}", view["revision"])
+                or not all(isinstance(view.get(k), str) and view[k] for k in ("device_id", "owner_id"))
+                or not isinstance(view.get("keep"), list)
+                or any(k not in ("display", "memos", "calendar", "alarms", "ringtones") for k in view["keep"])
+                or type(view.get("public_memos")) is not bool
+                or not number(view.get("server_timestamp")) or not 0 < view["server_timestamp"] < 253_402_300_800_000):
+            raise ApiError("invalid_response")
+        return view
+
+    async def public_memos(self):
+        result = await self._request("GET", "/api/time?memos=1", None, None)
+        rows = result.get("public_memos")
+        if not isinstance(rows, list):
+            raise ApiError("invalid_response")
+        return [{"text": item["text"], "time": item["time"]} for item in rows if isinstance(item, dict)
+                and isinstance(item.get("text"), str) and isinstance(item.get("time"), str)]
 
     async def snapshot(self, acknowledgements=()):
         display = await self.request("display")
@@ -183,6 +206,11 @@ class WebClockClient:
                 raise ApiError("invalid_response")
         if any(display[key] != alarms[key] for key in
                ("identity", "config_revision", "schedule_revision", "holiday_revision")):
+            raise ApiError("display_scope_changed", 409)
+        revision = display.get("retention_revision")
+        if revision != alarms.get("retention_revision") or (revision is not None and (
+                not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision)
+                or not isinstance(display["identity"].get("owner_id"), str) or not display["identity"]["owner_id"])):
             raise ApiError("display_scope_changed", 409)
         settings = display.get("settings")
         if (not isinstance(settings, dict) or not number(settings.get("timezone_offset"))

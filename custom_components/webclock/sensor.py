@@ -51,11 +51,16 @@ class WebClockSensor(CoordinatorEntity, SensorEntity):
                  "integration_version": VERSION, "server_version": None,
                  "version_alignment": "unknown"}
         if not data:
+            if self.key == "calendar":
+                attrs["events"] = []
+            elif self.key == "alarms":
+                attrs["alarms"] = []
             return attrs
         version = data.get('status', {}).get('server_version')
         if isinstance(version, str) and len(version) <= 128:
             attrs['server_version'] = version
             attrs['version_alignment'] = 'matched' if version == VERSION else 'mixed'
+        attrs["sync_paused"] = bool(data.get("paused"))
         settings = data["display"]["settings"]
         attrs.update({key: settings[key] for key in ("timezone_offset", "time_format", "language")})
         if self.key == "time":
@@ -65,5 +70,5 @@ class WebClockSensor(CoordinatorEntity, SensorEntity):
             attrs["events"] = data["display"]["events"] if self.available else []
         else:
             attrs["alarms"] = data["alarms"]["alarms"] if self.available else []
-            attrs["event_delivery_enabled"] = self.coordinator.entry.options.get("emit_alarm_events", False)
+            attrs["event_delivery_enabled"] = not attrs["sync_paused"] and self.coordinator.entry.options.get("emit_alarm_events", False)
         return attrs

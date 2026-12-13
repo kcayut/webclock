@@ -12,7 +12,7 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .api import ApiError, WebClockClient
 from .const import CONF_TOKEN, CONF_URL, DOMAIN, VERSION
-from .coordinator import WebClockCoordinator
+from .coordinator import WebClockCoordinator, retained_store
 from .services import register_services
 
 
@@ -59,6 +59,7 @@ async def async_unload_entry(hass, entry):
 
 
 async def async_remove_entry(hass, entry):
+    await retained_store(hass, entry).async_remove()
     session = async_create_clientsession(hass, cookie_jar=DummyCookieJar())
     client = WebClockClient(session, entry.data[CONF_URL], entry.data[CONF_TOKEN])
     try:

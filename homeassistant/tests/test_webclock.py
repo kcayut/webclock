@@ -122,6 +122,110 @@ class WebClockHATest(unittest.IsolatedAsyncioTestCase):
             await self.coordinator._async_update_data()
         self.assertFalse(sensors['alarms'].available)
 
+    async def test_paused_copies_have_no_alarm_delivery_and_expire_without_new_private_requests(self):
+        original = self.client.snapshot.return_value
+        for key in ('display', 'alarms'):
+            original[key]['identity']['owner_id'] = 'alice'
+            original[key]['retention_revision'] = 'a' * 64
+        now = original['display']['server_timestamp']
+        original['display']['events'] = [
+            dict(text='Public', time='', kind='reminder'),
+            dict(text='Note', time='', kind='reminder', audience='paired', visible_until=now + 10400),
+            dict(text='Work', time='', kind='calendar', visible_until=now + 30000)]
+        self.client.request.return_value = {'status': 'acknowledged'}
+        self.entry = entry(options={'emit_alarm_events': True})
+        self.coordinator = WebClockCoordinator(self.hass, self.entry, self.client)
+        await self.update()
+        self.assertEqual(len(self.coordinator._alarm_timers), 1)
+        self.assertEqual(self.client.request.call_args.args[1]['counts']['memos'], 1)
+        self.client.snapshot.side_effect = ApiError('sync_paused', 403)
+        view = dict(state='paused', device_id='device', owner_id='alice', revision='b' * 64,
+                    keep=['memos', 'alarms'], public_memos=True, server_timestamp=now)
+        self.client.retention.return_value = view
+        self.client.public_memos.return_value = [dict(text='Live', time='')]
+        await self.update()
+        self.assertEqual(len(self.coordinator._alarm_timers), 0)
+        sensor = WebClockSensor(self.coordinator, 'alarms')
+        self.assertFalse(sensor.extra_state_attributes['event_delivery_enabled'])
+        self.assertEqual([e['text'] for e in self.coordinator.data['display']['events']], ['Live', 'Note'])
+        saved = await self.coordinator._copies.async_load()
+        self.assertNotIn('Live', str(saved))
+        self.assertNotIn('Work', str(saved))
+        self.assertIsNone(saved['settings'])
+        self.assertEqual(self.client.request.call_args.args[1]['counts'], dict(memos=1, calendar=0, display=0, alarms=1))
+        self.client.retention.side_effect = ApiError('cannot_connect')
+        with patch.object(self.coordinator, 'server_now', return_value=now + 16000):
+            await self.update()
+        self.assertEqual(self.coordinator.data['display']['events'], [])
+        self.assertEqual(self.client.snapshot.await_count, 2)
+        self.client.retention.side_effect = None
+        self.client.retention.return_value = dict(view, revision='c' * 64, owner_id='bob', public_memos=False)
+        await self.update()
+        self.assertEqual(self.coordinator.data['alarms']['alarms'], [])
+        self.client.retention.return_value = dict(view, state='active', revision='d' * 64)
+        self.client.snapshot.side_effect = None
+        await self.update()
+        self.assertFalse(sensor.extra_state_attributes['sync_paused'])
+        self.assertIsNone(await self.coordinator._copies.async_load())
+
+    async def test_retention_storage_failure_never_confirms_an_unsaved_copy(self):
+        self.client.snapshot.side_effect = ApiError('sync_paused', 403)
+        self.client.retention.return_value = dict(state='paused', device_id='device', owner_id='alice',
+            revision='b' * 64, keep=[], public_memos=False, server_timestamp=time() * 1000)
+        self.coordinator._copies = AsyncMock()
+        self.coordinator._copies.async_load.return_value = None
+        with self.assertRaises(UpdateFailed):
+            await self.update()
+        self.client.request.assert_not_awaited()
+        self.assertFalse(self.coordinator.lease_valid())
+
+    async def test_real_mode_switch_preserves_ha_memos_across_reload_and_clears_before_receipt(self):
+        import app as clock
+        from test_mode_spaces import ModeSpacesTest
+        fixture = ModeSpacesTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.note(fixture.member, 'Only my screen')
+        fixture.memo_form(fixture.admin, audience='public', note_text='All screens')
+        group = fixture.call(fixture.member, '/api/v1/groups/initialize', 'POST', {}).json
+        invite = fixture.call(fixture.member, '/api/v1/groups/' + group['id'] + '/invite', 'POST', {}).json
+        server = make_server('127.0.0.1', 0, clock.app, ssl_context='adhoc', request_handler=QuietHandler)
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            async with ClientSession(cookie_jar=DummyCookieJar(), connector=TCPConnector(ssl=False)) as session:
+                client = WebClockClient(session, f'https://127.0.0.1:{server.server_port}')
+                identity = await client.join(invite['code'])
+                key = 'device:' + identity['device_id']
+                self.entry = entry({'server_url': client.url, 'device_token': client.token, 'device_id': identity['device_id']})
+                self.coordinator = WebClockCoordinator(self.hass, self.entry, client)
+                await self.update()
+                self.assertEqual(len(self.coordinator.data['display']['events']), 2)
+                preview = fixture.preview(fixture.admin, fixture.a)
+                self.assertEqual(preview['inventory'][0]['counts']['memos'], 1)
+                switch = fixture.switch(fixture.admin, fixture.a, preview=preview, confirm_clear=True,
+                    decisions={key: dict(state='paused', keep=['memos'], public_memos=False)})
+                self.assertEqual(switch.status_code, 200)
+                await self.update()
+                self.assertEqual([e['text'] for e in self.coordinator.data['display']['events']], ['Only my screen'])
+                self.coordinator.close()
+                self.coordinator = WebClockCoordinator(self.hass, self.entry, client)
+                await self.coordinator._async_setup()
+                await self.update()
+                self.assertEqual([e['text'] for e in self.coordinator.data['display']['events']], ['Only my screen'])
+                preview = fixture.review(fixture.anonymous)
+                self.assertFalse(preview['inventory'][0]['pending'])
+                response = fixture.review(fixture.anonymous, preview, confirm_clear=True,
+                                          decisions={key: dict(state='revoked')})
+                self.assertEqual(response.status_code, 200)
+                with self.assertRaises(UpdateFailed):
+                    await self.update()
+                self.assertIsNone(await self.coordinator._copies.async_load())
+                self.assertIsNone(self.coordinator.data)
+                self.assertTrue(fixture.review(fixture.anonymous)['inventory'][0]['cleared_at'])
+        finally:
+            await asyncio.to_thread(server.shutdown)
+            server.server_close()
+
     async def test_snapshot_validation_scope_boundaries_and_ack_order(self):
         data = snapshot()
         WebClockClient.validate_snapshot(data['display'], data['alarms'])
