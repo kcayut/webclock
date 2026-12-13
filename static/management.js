@@ -168,7 +168,7 @@
             if (panels[i].getAttribute('data-management-panel') !== selected) continue;
             // A failed reminder POST is rendered at /add or /schedule/id. Keep its draft too.
             event.preventDefault();
-            window.location.hash = this.getAttribute('href').split('#')[1];
+            if (this.hash) window.location.hash = this.hash;
             showPanel(true);
             return;
         }
@@ -177,7 +177,7 @@
     for (var n = 0; n < sections.length; n++) sections[n].addEventListener('click', navigate);
     function showPanel(scroll) {
         var hash = window.location.hash.slice(1);
-        if (hash === 'management-main') return;
+        if (hash === 'management-main' && scroll) return;
         if (hash.indexOf('devices/') === 0) hash = 'devices';
         var deviceSections = {'devices': 'devices', 'devices-title': 'devices', 'device-add': 'add',
             'device-groups': 'groups', 'device-history': 'history'};
@@ -223,7 +223,7 @@
     window.addEventListener('load', function () {
         window.requestAnimationFrame(function () { showPanel(true); });
     });
-    showPanel(true);
+    showPanel(false);
     var sidebarToggle = document.getElementById('management-sidebar-toggle');
     if (sidebarToggle) {
         var root = document.documentElement;

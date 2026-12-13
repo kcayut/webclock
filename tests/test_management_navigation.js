@@ -3,12 +3,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../static/management.js'), 'utf8');
-function checkNavigation(initial, names) {
+function checkNavigation(initial, names, hash = '') {
     function element(name, attribute) {
-        const attrs = {[attribute]: name, href: '/admin#' + (name === 'calendar' ? 'calendar-title' : name)};
+        const attrs = {[attribute]: name, href: name === 'updates' ? '/updates' : '/admin#' + (name === 'calendar' ? 'calendar-title' : name)};
         const handlers = {};
         const classes = new Set();
-        return {hidden: false, draft: 'keep unsaved input', classes, handlers,
+        return {hash: new URL(attrs.href, 'https://example.test').hash, hidden: false, draft: 'keep unsaved input', classes, handlers,
             addEventListener: (type, handler) => { handlers[type] = handler; },
             getAttribute: key => attrs[key], setAttribute: (key, value) => { attrs[key] = value; },
             removeAttribute: key => { delete attrs[key]; },
@@ -26,7 +26,7 @@ function checkNavigation(initial, names) {
     const events = {};
     let scrollY = 110;
     const frames = [];
-    const window = {location: {hash: ''}, addEventListener: (name, fn) => { events[name] = fn; },
+    const window = {location: {hash}, addEventListener: (name, fn) => { events[name] = fn; },
         requestAnimationFrame: fn => frames.push(fn), scrollTo(x, y) { scrollY = y; }};
     const context = {window, document: {body: {getAttribute: () => initial}, getElementById: id => bars[id],
         querySelectorAll: selector => selector === '[data-management-panel]' ? panels
@@ -48,7 +48,8 @@ function checkNavigation(initial, names) {
     events.load();
     scrollY = 110; // The browser resolves a direct hash after the load handler.
     frames.shift()();
-    assert.equal(scrollY, 0);
+    assert.equal(scrollY, hash === '#management-main' ? 110 : 0);
+    selected(initial);
     // Same-document links must preserve invalid POST drafts even when the URL is /add.
     for (const link of links.concat(sections)) {
         let prevented = false;
@@ -56,8 +57,7 @@ function checkNavigation(initial, names) {
         const target = link.getAttribute('data-management-link') || link.getAttribute('data-management-section');
         assert.equal(prevented, names.includes(target));
         if (prevented) {
-            // Match the browser's leading # normalization on location.hash assignment.
-            window.location.hash = '#' + window.location.hash.replace(/^#/, '');
+            if (target === 'updates') assert.equal(window.location.hash, hash, 'a route without a fragment stays unchanged');
             events.hashchange();
             selected(target);
         }
@@ -76,6 +76,7 @@ function checkNavigation(initial, names) {
 }
 checkNavigation('display', ['display', 'calendar', 'backup', 'sounds', 'effects']);
 checkNavigation('updates', ['updates']);
+checkNavigation('updates', ['updates'], '#management-main');
 checkNavigation('calendar', ['display', 'calendar', 'backup']); // Invalid reminder submission.
 checkNavigation('alarms', ['alarms', 'devices']);
 
