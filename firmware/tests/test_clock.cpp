@@ -261,11 +261,12 @@ int main() {
   assert(nav.page_by(-1) && nav.page == Menu::NextAlarms);
   nav.page = Menu::Settings;
   nav.open_page();
-  assert(nav.active() && nav.item == Menu::StatusBar && nav.row_count() == 5);
+  assert(nav.active() && nav.item == Menu::StatusBar && nav.row_count() == 6);
   nav.next(); assert(nav.item == Menu::PageVisibility);
   nav.next(); assert(nav.item == Menu::VoiceSettings);
   nav.next(); assert(nav.item == Menu::Connection);
   nav.next(); assert(nav.item == Menu::LanguageSelection);
+  nav.next(); assert(nav.item == Menu::About);
   nav.next(); assert(nav.item == Menu::StatusBar);
   nav.back();
   nav.page = Menu::Clock;

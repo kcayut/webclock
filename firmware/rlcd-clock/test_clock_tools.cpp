@@ -20,6 +20,19 @@ int main() {
   assert(action(Context::MusePage, Gesture::KeyTap) == Action::Confirm);
   assert(action(Context::MusePage, Gesture::KeyHold) == Action::None);
   assert(action(Context::Menu, Gesture::KeyHold) == Action::Back);
+  Tools about;
+  for (auto exit : {Menu::Confirm, Menu::Back}) {
+    about.screen = Tools::About;
+    for (size_t i = 0; i < std::size(support_links); ++i) {
+      assert(about.row == i && about.screen == Tools::About);
+      const std::string_view url = support_links[i].url;
+      assert(url.starts_with("https://") && url.size() <= 84);  // QR version 5, ECC M
+      about.about_key(Menu::Select);
+    }
+    assert(about.row == 0);
+    about.about_key(exit);
+    assert(about.screen == Tools::Closed);
+  }
   assert(action(Context::MuseMenu, Gesture::KeyTap) == Action::Select);
   assert(action(Context::MuseBackOnly, Gesture::BootTap) == Action::None);
   assert(action(Context::MuseConfirmBack, Gesture::BootTap) == Action::Confirm);

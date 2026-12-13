@@ -198,6 +198,16 @@ inline const char *server_download_title(Language lang) {
   return localized(lang, "Download WebClock Server", "下載 WebClock Server", "WebClock Server 入手");
 }
 
+struct SupportLink {
+  const char *name, *zh_name, *url;
+};
+inline constexpr SupportLink support_links[] = {
+  {"PayPal", "PayPal", "https://www.paypal.com/paypalme/oilstuck"},
+  {"Ko-fi", "Ko-fi", "https://ko-fi.com/kcayut"},
+  {"O'Pay", "歐付寶", "https://payment.opay.tw/Broadcaster/Donate/6CF8CF9E519E0ED13E244399607ADDD7"},
+  {"ECPay", "綠界科技", "https://p.ecpay.com.tw/A2FA21C"},
+};
+
 inline const char *test_alarm_label(Language lang) {
   return localized(lang, "Test alarm", "試響", "アラームテスト");
 }
@@ -228,7 +238,7 @@ struct Tools {
   enum Screen {
     Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview, RemoteAlarms,
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
-    VoiceSettings, VoiceServer, VoiceHistory, VoiceWake
+    VoiceSettings, VoiceServer, VoiceHistory, VoiceWake, About
   };
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, RemoteAlarmEntry, MuteAlarms, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
@@ -313,6 +323,11 @@ struct Tools {
   }
 
   bool voice_diagnostics() const { return screen == VoiceHistory || screen == VoiceWake; }
+  void about_key(Menu::Key key) {
+    if (key == Menu::Select) row = (row + 1) % std::size(support_links);
+    else screen = Closed;
+  }
+
   bool voice_screen() const { return screen == VoiceSettings || screen == VoiceServer || voice_diagnostics(); }
 
   bool voice_key(Menu::Key key, uint32_t wake, bool has_next) {

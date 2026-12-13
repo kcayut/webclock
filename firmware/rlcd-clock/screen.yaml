@@ -97,6 +97,7 @@
       case Menu::VoiceSettings: return voice_settings_title();
       case Menu::Connection: return connection_title();
       case Menu::LanguageSelection: return tr(Text::Language);
+      case Menu::About: return language("About", "關於", "端末情報");
       default: return nullptr;
     }
   };
@@ -123,6 +124,7 @@
               ? language("Confirm pairing", "確認配對", "ペアリング") :
           rlcd_buttons::in_page(controls) ? language("Setup", "設定", "設定") :
           controls == Context::Adjust ? language("Adjust", "調整", "調整") :
+          tools.screen == Tools::About ? language("Next code", "切換收款方式", "次のコード") :
           language("Next item", "下一項", "次へ");
       hint(left_x, button_hint_top, std::string(tap) + "  " + label);
     }
@@ -144,6 +146,7 @@
               ? language("Remove pairing", "確認解除", "登録解除") :
           guide_action ? guide_action :
           portal_action ? portal_action :
+          tools.screen == Tools::About ? language("Back", "返回", "戻る") :
           tools.screen == Tools::VoiceWake ? (rlcd_voice::speech.replaying()
               ? language("Stop playback", "停止重播", "再生停止") : language("Replay", "重播錄音", "録音を再生")) :
           tr(Text::Confirm);
@@ -722,6 +725,25 @@
     return;
   }
 
+  if (tools.screen == Tools::About) {
+    header("WebClock RLCD", Menu::Settings, false, "v${webclock_version}");
+    const auto &link = rlcd_tools::support_links[tools.row];
+    const int top = header_y + 46;
+    const int side = std::min(180, 294 - top);
+    const int middle = (top + 294) / 2;
+    // The longest donation URL needs version 5 at medium error correction.
+    if (!rlcd_wifi::draw_qr(it, ink, paper, link.url, 103, middle - side / 2, side, 5))
+      it.print(103, middle, id(compact_title), ink, TextAlign::CENTER,
+               language("QR unavailable", "無法顯示 QR", "QR 表示失敗"));
+    it.print(208, middle - 54, id(compact_title), ink, TextAlign::CENTER_LEFT, "by kcayut");
+    it.print(208, middle - 20, id(compact_title), ink, TextAlign::CENTER_LEFT,
+             language("Scan to donate", "掃碼支持開發", "開発を支援"));
+    const auto *name = lang == deskclock::Language::TraditionalChinese ? link.zh_name : link.name;
+    it.print(208, middle + 16, id(label), ink, TextAlign::CENTER_LEFT, name);
+    it.printf(208, middle + 55, id(compact_title), ink, TextAlign::CENTER_LEFT, "%u / %u",
+              unsigned(tools.row + 1), unsigned(std::size(rlcd_tools::support_links)));
+    return;
+  }
   if (tools.screen == rlcd_tools::Tools::GetServer) {
     header(rlcd_tools::server_download_title(lang));
     it.image(200 - id(server_download_qr).get_width() / 2, 44 + header_y, id(server_download_qr), paper, ink);
@@ -1232,8 +1254,10 @@
   if (menu.page == deskclock::Menu::Settings) {
     tool_header(menu.page);
     constexpr int rows = std::size(Menu::rlcd_items);
+    const int top = header_y + 45;
+    const int step = (279 - top) / rows;
     for (int i = 0; i < rows; ++i)
-      option(44 + i * 42, settings_label(Menu::rlcd_items[i]), false, nullptr, 37, true);
+      draw_option(top + i * step, step - 3, settings_label(Menu::rlcd_items[i]), false, nullptr, true);
     page_dots();
     return;
   }
@@ -1539,16 +1563,15 @@
     }
   }
   if (show_status_row) {
-    const int y = show_message ? 214 : show_time_wait && !show_rule_change ? 258 : 252;
+    const int y = show_message ? 214 : show_time_wait ? 258 : 252;
     if (show_alarm) {
-      const int x = show_rule_change ? 24 : 305;
-      const int alarm_y = show_rule_change ? 279 : y;
-      page_icon(Menu::NextAlarms, x, alarm_y);
-      it.printf(x + 16, alarm_y, id(reading), ink, TextAlign::CENTER_LEFT, "%02d:%02d", saved_alarm % 1440 / 60, saved_alarm % 60);
+      const int x = 305;
+      page_icon(Menu::NextAlarms, x, y);
+      it.printf(x + 16, y, id(reading), ink, TextAlign::CENTER_LEFT, "%02d:%02d", saved_alarm % 1440 / 60, saved_alarm % 60);
     }
     if (show_rule_change) {
       const char *notice = language("Alarm changed remotely", "遠端鬧鐘規則已變更", "サーバーでアラーム変更");
-      it.print(200, y, id(compact_label), ink, TextAlign::CENTER, notice);
+      it.print(200, y, id(portal_url), ink, TextAlign::CENTER, notice);
     } else if (!save_error && skipped) {
       auto next = ESPTime::from_epoch_local(int64_t(alarm.skip) * 60);
       body_text(12, y, std::string(tr(Text::Skipped)) + " " + next.strftime("%m/%d %H:%M"), 270);
