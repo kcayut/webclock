@@ -224,9 +224,17 @@ const publicClock = browser();
 let calibration;
 publicClock.session.fetchDisplay(data => { calibration = data; });
 publicClock.respond('/identity', {code: 'device_authentication_required'}, 401);
-publicClock.respond('/api/time', {server_timestamp: publicClock.now()});
+publicClock.respond('/api/time?memos=1', {server_timestamp: publicClock.now()});
 assert.equal(calibration.public_time_only, true);
-assert.deepEqual(Array.from(calibration.events), []);
+assert.equal(calibration.public_memos, undefined, 'old time-only servers still work');
+publicClock.session.fetchDisplay(data => { calibration = data; });
+publicClock.respond('/api/time?memos=1', {server_timestamp: publicClock.now(), public_memos: [{text: 'Welcome', time: ''}],
+    events: [{text: 'ignored'}], settings: {brightness: 0}});
+assert.equal(calibration.public_memos[0].text, 'Welcome');
+assert.equal(calibration.events, undefined);
+assert.equal(calibration.settings, undefined);
+assert.equal(publicClock.session.hasLease('display'), false);
+assert.ok(!JSON.stringify(publicClock.stored).includes('Welcome'));
 assert.ok(!publicClock.requests.some(request => request.url.includes('/api/status') || request.url.includes('/join')));
 
 // A 304 is an authorization renewal and a successful sync application.

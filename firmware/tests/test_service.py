@@ -438,6 +438,20 @@ class DeskServiceTest(unittest.TestCase):
                          dict(ttl=60000, line=combined, reminders="", calendar="", disabled=""))
         self.assertEqual(self.firmware({"display": payload, "scoped": True})["line"], "")
 
+    def test_memo_audiences_use_existing_ticker_without_repairing(self):
+        server = self.fixture(managed.ManagedDisplayTest)
+        browser, _ = server.device(server.group("Desk"))
+        clock.save_note("公開", "", audience="public")
+        clock.save_note("已配對", "", audience="paired")
+        headers = {"X-WebClock-Event-Kinds": "1"}
+        public = clock.app.test_client().get("/api/status", headers=headers).json
+        private = server.get(browser, headers=headers).json
+        self.assertEqual(self.firmware(dict(display=public))["reminders"], "公開")
+        self.assertEqual(self.firmware(dict(display=private, scoped=True))["reminders"], "公開 / 已配對")
+        legacy = server.get(browser).json
+        self.assertEqual(self.firmware(dict(display=legacy, scoped=True))["line"], "公開 / 已配對")
+        self.assertEqual(self.firmware(dict(display=public, scoped=True))["ttl"], 0)
+
     def test_ticker_byte_limit_and_replacement(self):
         texts = ["a" * 2048, "b" * 2048, "c" * 2048, "d" * 2039]
         events = [dict(kind=kind, text=value) for kind, value in zip(("reminder", "calendar") * 2, texts)]

@@ -393,6 +393,7 @@
         var reloadingForRevision = false;
         var deviceSession = window.WebClockDeviceSession;
         var connectionMode = 'server';
+        var publicMemos = [];
         var activeSettings = {};
         var lastServerStatus = 'connection_connecting';
         var connectionGeneration = 1;
@@ -781,7 +782,10 @@
             }
         }
 
-        function enterStandaloneMode(message) {
+        function enterStandaloneMode(message, memos) {
+            publicMemos = Array.isArray(memos) ? memos.filter(function (item) {
+                return item && typeof item.text === 'string' && typeof item.time === 'string';
+            }) : [];
             if (connectionMode !== 'standalone') renderList([]);
             connectionMode = 'standalone';
             // Keep the latest live settings, even if saving them failed. The cache
@@ -793,7 +797,11 @@
         }
 
         function enterServerMode(data, privateSnapshot, requestElapsed) {
-            if (data && data.public_time_only) { setClockBase(data.server_timestamp); enterStandaloneMode('connection_connected'); return true; }
+            if (data && data.public_time_only) {
+                setClockBase(data.server_timestamp);
+                enterStandaloneMode('connection_connected', data.public_memos);
+                return true;
+            }
             if (!data || !Array.isArray(data.events) ||
                     (privateSnapshot && (typeof data.server_timestamp !== 'number' || !isFinite(data.server_timestamp)))) return false;
             for (var index = 0; index < data.events.length; index++) {
@@ -806,6 +814,7 @@
             }))) return false;
             if (privateSnapshot && data.settings && !normalizeDisplaySettings(data.settings, activeSettings)) return false;
             connectionMode = 'server';
+            publicMemos = [];
             if (data.settings && applySettings(data.settings, true, !privateSnapshot)) {
                 saveSettings(activeSettings);
             }
@@ -856,7 +865,7 @@
                 sequence: statusRequestSequence += 1,
                 finished: false
             };
-            xhr.open('GET', safeShared ? getStatusUrl(request.sourceUrl) : request.sourceUrl + '/api/time', true);
+            xhr.open('GET', safeShared ? getStatusUrl(request.sourceUrl) : request.sourceUrl + '/api/time?memos=1', true);
             xhr.withCredentials = false;
             xhr.onreadystatechange = function () {
                 if (xhr.readyState !== 4) return;
@@ -869,7 +878,7 @@
                             ? xhr.getResponseHeader('X-WebClock-Display-Revision') : '';
                         try {
                             var data = JSON.parse(xhr.responseText);
-                            if (!safeShared) { setClockBase(data.server_timestamp); enterStandaloneMode('connection_connected'); }
+                            if (!safeShared) { setClockBase(data.server_timestamp); enterStandaloneMode('connection_connected', data.public_memos); }
                             else if (!enterServerMode(data, false)) enterStandaloneMode('connection_unreadable');
                             else if (nextRevision) maybeReloadForDisplayRevision(nextRevision);
                         } catch (e) {
@@ -931,7 +940,7 @@
             visible.sort(function (a, b) {
                 return (a.time || "99:99").localeCompare(b.time || "99:99");
             });
-            return visible;
+            return publicMemos.concat(visible);
         }
 
         function getClockDateString() {
@@ -1136,6 +1145,8 @@
                     return;
                 }
                 if (event.resource === 'display' || event.resource === 'all') {
+                    // Rechecking an already anonymous browser must not restart a long carousel.
+                    if (event.type === 'revoked' && connectionMode === 'standalone' && publicMemos.length) return;
                     enterStandaloneMode('connection_standalone');
                     document.getElementById('day-part').classList.remove('holiday-highlight');
                 }

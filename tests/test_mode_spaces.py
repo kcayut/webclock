@@ -101,14 +101,15 @@ class ModeSpacesTest(unittest.TestCase):
             self.assertEqual(set(self.call(client, '/api/time').json), {'server_timestamp'})
             for endpoint in ('/api/time?memos=1', '/api/status'):
                 data = self.call(client, endpoint)
-                self.assertEqual(data.json['events'], [dict(text='lobby', time='')])
+                key = 'public_memos' if endpoint.startswith('/api/time') else 'events'
+                self.assertEqual(data.json[key], [dict(text='lobby', time='')])
                 self.assertEqual(data.headers['Cache-Control'], 'no-store')
                 self.assertIsNone(data.json.get('next_event'))
-                self.assertFalse(set(data.json) - {'server_timestamp', 'events', 'next_event'})
+                self.assertFalse(set(data.json) - {'server_timestamp', key, 'next_event'})
         typed = self.call(self.anonymous, '/api/status', headers={'X-WebClock-Event-Kinds': '1'})
         self.assertEqual(typed.json['events'], [dict(text='lobby', time='', kind='reminder')])
         self.assertEqual(self.memo_form(self.admin, '/toggle/1').status_code, 302)
-        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['events'], [])
+        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['public_memos'], [])
         updated = self.call(ad, path, headers={'If-None-Match': a.headers['ETag']})
         self.assertEqual([x['text'] for x in updated.json['events']], ['A only'])
         self.assertEqual(self.memo_form(self.admin, '/toggle/1').status_code, 302)
@@ -128,17 +129,17 @@ class ModeSpacesTest(unittest.TestCase):
         self.auth.update_account(self.b, role='admin')
         self.login(self.member, 'member', MEMBER_PASSWORD)
         self.assertEqual(self.memo_form(self.member, audience='public', note_text='allowed').status_code, 302)
-        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['events'], [dict(text='allowed', time='')])
+        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['public_memos'], [dict(text='allowed', time='')])
         self.auth.update_account(self.b, role='member')
         self.login(self.member, 'member', MEMBER_PASSWORD)
-        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['events'], [])
+        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['public_memos'], [])
         self.assertEqual(self.memo_form(self.member, '/toggle/1').status_code, 403)
         self.assertIn('data-memo-audience="inactive"', self.call(self.member, '/admin').text)
         backup = self.call(self.member, '/api/backup').json
         self.assertEqual(self.call(self.member, '/api/backup', 'POST', backup).status_code, 200)
         backup['notes'][0]['text'] = 'forged'
         self.assertEqual(self.call(self.member, '/api/backup', 'POST', backup).status_code, 400)
-        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['events'], [])
+        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['public_memos'], [])
 
     def test_round_trip_retains_ids_preferences_and_dormant_device_owner(self):
         self.note(self.admin, 'A private')

@@ -161,7 +161,7 @@ def add_cors_headers(response):
         response.headers['Cache-Control'] = 'no-store'
     elif request.endpoint == 'index':
         response.headers['Cache-Control'] = 'no-cache'
-    if request.endpoint in ('index', 'status'):
+    if request.endpoint in ('index', 'status') or (request.endpoint == 'public_time' and request.args.get('memos') == '1'):
         response.headers['X-WebClock-Display-Revision'] = display_asset_revision()
     return response
 
@@ -1732,7 +1732,7 @@ def status():
 @app.route('/api/time')
 def public_time():
     if request.args.get('memos') == '1':
-        response = jsonify(server_timestamp=int(time.time() * 1000), events=public_memo_events())
+        response = jsonify(server_timestamp=int(time.time() * 1000), public_memos=public_memo_events())
         response.vary.add('X-WebClock-Event-Kinds')
         return response
     return jsonify(server_timestamp=int(time.time() * 1000))

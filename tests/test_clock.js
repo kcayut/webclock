@@ -213,7 +213,7 @@ function checkLegacyPage(failOptionalEditor, bootSettings) {
             this.open = (method, url) => {
                 assert.match(node('time').textContent, /^\d\d:\d\d$/);
                 assert.equal(method, 'GET');
-                assert.match(url, /^http:\/\/[^/]+\/api\/(?:status\?nocache=\d+|time)$/);
+                assert.match(url, /^http:\/\/[^/]+\/api\/(?:status\?nocache=\d+|time\?memos=1)$/);
                 this.url = url;
                 requests.push(this);
             };
@@ -376,7 +376,10 @@ function checkLegacyPage(failOptionalEditor, bootSettings) {
         assert.match(secondSource.url, /^http:\/\/second\.example\/api\/time/);
         serverNow += 60000;
         reply(secondSource, {events: [{text: 'Second server', time: '08:08'}], settings: {brightness: 46},
-            server_timestamp: serverNow});
+            public_memos: [{text: 'Public notice', time: ''}], server_timestamp: serverNow});
+        assert.ok(legacy.currentEventsJson.includes('Public notice'));
+        assert.ok(!legacy.currentEventsJson.includes('Second server'));
+        assert.equal(legacy.activeSettings.brightness, 44);
 
         const beforeSameUrlReconnect = newRequest();
         node('server-url-input').value = 'http://second.example';
@@ -871,6 +874,17 @@ assert.match(template, /<form id="local-event-form"[^>]*onsubmit="addLocalEvent\
     assert.equal(iosNode('body').classList.contains('force-black'), true);
     assert.equal(iosNode('body').classList.contains('uses-12-hour'), true);
     assert.equal(iosNode('body').classList.contains('shows-seconds'), true);
+    assert.equal(iosNode('body').classList.contains('has-events'), false);
+
+    iosCtx.enterServerMode({public_time_only: true, server_timestamp: now,
+        public_memos: [{text: 'Welcome', time: ''}, null, {text: 1}], settings: {mode: 'normal'}}, false);
+    for (let i = 0; i < 6; i++) tick.callback();
+    assert.equal(iosNode('body').classList.contains('has-events'), true);
+    assert.equal(iosCtx.publicMemos.length, 1);
+    assert.ok(iosCtx.currentEventsJson.includes('Welcome'));
+    assert.equal(iosCtx.activeSettings.mode, 'black', 'a public memo never applies server settings');
+    iosCtx.enterStandaloneMode();
+    assert.ok(!iosCtx.currentEventsJson.includes('Welcome'));
     assert.equal(iosNode('body').classList.contains('has-events'), false);
 
     // Offline / panel-open / cross-origin never reload; same-origin new revision reloads once without redirect.

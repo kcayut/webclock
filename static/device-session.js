@@ -245,9 +245,9 @@
         }, headers);
     }
     function publicTime(accept, failure) {
-        request('GET', '/api/time', null, 'time', function (error, data) {
+        request('GET', '/api/time?memos=1', null, 'time', function (error, data) {
             if (error || !data || !number(data.server_timestamp) || data.server_timestamp <= 0) { failure(error || {code: 'invalid_response'}); return; }
-            try { accept({server_timestamp: data.server_timestamp, events: [], public_time_only: true}, false); }
+            try { accept({server_timestamp: data.server_timestamp, public_memos: data.public_memos, public_time_only: true}, false); }
             catch (invalid) { failure({code: 'invalid_response'}); }
         });
     }

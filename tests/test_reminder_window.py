@@ -292,10 +292,10 @@ class ReminderWindowTest(unittest.TestCase):
             clock.validate_note(dict(text='bad', audience='public'))
         self.assertEqual(self.client.post('/add', data=dict(note_text='public', audience='public')).status_code, 302)
         self.assertEqual(self.client.post('/schedule/1', data=dict(note_text='stale edit')).status_code, 400)
-        self.assertEqual(self.client.get('/api/time?memos=1').json['events'], [dict(text='public', time='')])
+        self.assertEqual(self.client.get('/api/time?memos=1').json['public_memos'], [dict(text='public', time='')])
         self.assertEqual(self.client.post('/schedule/1', data=dict(audience='selected', confirm_no_targets='1',
                                                                   note_text='empty')).status_code, 302)
-        self.assertEqual(self.client.get('/api/time?memos=1').json['events'], [])
+        self.assertEqual(self.client.get('/api/time?memos=1').json['public_memos'], [])
         self.assertNotIn('audience', clock.load_notes()[0])
 
     def test_invalid_daily_windows_and_mode(self):
