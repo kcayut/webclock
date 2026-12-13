@@ -81,8 +81,10 @@ class ManageAuthTest(unittest.TestCase):
         before = {path.name: path.read_bytes() for path in self.root.iterdir() if path.name != 'auth.json'}
         self.assertEqual(self.setup_cli(), 0)
         after = self.service.state()
-        for key in ('owner_id', 'invite_secret'):
-            self.assertEqual(after[key], before_auth[key])
+        self.assertEqual(after['owner_id'], before_auth['owner_id'])
+        self.assertEqual(after['control_secret'], before_auth['invite_secret'])
+        self.assertNotEqual(after['invite_secret'], before_auth['invite_secret'])
+        self.assertGreater(after['scope_changed_at'], 0)
         for name, content in before.items():
             self.assertEqual((self.root / name).read_bytes(), content, name)
         self.assertEqual(load_json(self.root / 'device-access.json', {})['devices'], {})
