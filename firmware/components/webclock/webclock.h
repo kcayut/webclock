@@ -72,7 +72,7 @@ class WebClock : public Component {
   void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
   std::string_view voice_server_url() const { return server_url_; }
   bool private_sync_allowed() const { return desk_access_.load() == DeskAccess::Active && !retention_notice_.load(); }
-  bool daily_sync_allowed() const { return private_sync_allowed() && !control_paused_.load(); }
+  bool daily_sync_allowed() const { return control_token_.empty() ? private_sync_allowed() : !control_paused_.load(); }
   bool retention_paused() const { return desk_access_.load() == DeskAccess::Paused; }
   bool uses_standalone_daily() const {
     return desk_journal_.alarm.binding &&
@@ -123,6 +123,7 @@ class WebClock : public Component {
     bool retained{false};
     DeskTicker *fallback{nullptr};
   };
+  void sync_desk_daily_();
   bool sync_desk_();
   void refresh_retention_(bool &reported, bool &named, std::string &pending);
   void apply_retention_(const DeskRetention &policy, bool notify_clock, uint32_t received_at);

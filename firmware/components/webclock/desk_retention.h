@@ -92,6 +92,27 @@ inline bool same_retention_identity(const DeskRetention &previous, const DeskRet
   return previous.owner == next.owner && previous.device == next.device;
 }
 
+inline bool same_retention_decision(const DeskRetention &previous, const DeskRetention &next) {
+  return same_retention_identity(previous, next) && previous.state == next.state && previous.revision == next.revision &&
+         previous.keep == next.keep && previous.public_memos == next.public_memos;
+}
+
+inline DeskJournal without_received_daily(const DeskJournal &old, DailySetting local, bool revoked) {
+  DeskJournal clean;
+  clean.alarm.value = local.value;
+  clean.alarm.skip = local.skip;
+  if (!revoked) {
+    // Keep local edits and their sequence without re-creating a slot or uploading the standalone alarm.
+    clean.alarm.binding = old.alarm.binding;
+    clean.alarm.generation = old.alarm.generation;
+    if (old.alarm.base == -2) clean.alarm.base = -2;
+    clean.sequence = old.sequence;
+    clean.count = old.count;
+    std::copy_n(old.pending.begin(), old.count, clean.pending.begin());
+  }
+  return clean;
+}
+
 inline JsonDocument private_retention_display(const JsonDocument &response) {
   JsonDocument result;
   for (const char *key : {"settings", "is_holiday", "calendar_week", "calendar_month"})
@@ -104,14 +125,23 @@ inline JsonDocument private_retention_display(const JsonDocument &response) {
   return result;
 }
 
-inline bool can_add_daily(JsonArrayConst rows, const std::string &id, const DeskAck &daily) {
-  if (id.empty() || rows.size() >= MAX_SCHEDULES || daily.remote.value < 0 || daily.remote.value >= 2880) return false;
+inline JsonDocument remaining_control_profile(const std::string &url, const std::string &token) {
+  JsonDocument profile;
+  profile["url"] = url;
+  profile["control"] = token;
+  profile["display"] = "";
+  profile["local_http"] = url.compare(0, 7, "http://") == 0;
+  return profile;
+}
+
+inline bool can_add_daily(JsonArrayConst rows, const std::string &id, const DeskAck &daily, bool native) {
+  if (!native || id.empty() || rows.size() >= MAX_SCHEDULES || daily.remote.value < 0 || daily.remote.value >= 2880) return false;
   for (auto row : rows) if (row["id"] == id) return false;
   return true;
 }
 
-inline void add_retained_daily(JsonArray rows, const std::string &id, const DeskAck &daily) {
-  if (rows.isNull() || !can_add_daily(rows, id, daily)) return;
+inline void add_retained_daily(JsonArray rows, const std::string &id, const DeskAck &daily, bool native) {
+  if (rows.isNull() || !can_add_daily(rows, id, daily, native)) return;
   auto alarm = rows.add<JsonObject>();
   char time[6];
   snprintf(time, sizeof(time), "%02u:%02u", unsigned(daily.remote.value / 60 % 24), unsigned(daily.remote.value % 60));
