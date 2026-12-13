@@ -57,6 +57,48 @@
             box.appendChild(row);
         });
     }
+    var editor = document.getElementById('account-edit'), editForm = document.getElementById('account-edit-form');
+    function updateAccount(account, changes) {
+        busy = true;
+        return request('/api/accounts/' + encodeURIComponent(account.owner_id), changes ? 'PATCH' : 'DELETE', changes)
+            .then(function (result) {
+                if (result.signed_out) { window.location.replace(url('/login')); return; }
+                invalidate();
+                var index = accounts.indexOf(account);
+                if (result.account) accounts[index] = result.account;
+                else accounts.splice(index, 1);
+                if (primary && primary.options) {
+                    var selected = primary.value;
+                    primary.options.length = 1;
+                    accounts.filter(function (a) { return a.enabled; }).forEach(function (a) {
+                        primary.add(new Option(a.username, a.owner_id));
+                    });
+                    primary.value = selected;
+                }
+                if (editor && editor.open) editor.close();
+                renderAccounts();
+                setStatus('updated');
+            }).finally(function () { busy = false; });
+    }
+    if (editor) editor.addEventListener('close', function () {
+        editForm.reset(); document.getElementById('account-edit-error').textContent = '';
+    });
+    function editAccount(account, action) {
+        var reset = action === 'reset_password', replacement = document.getElementById('account-replacement');
+        document.getElementById('account-edit-title').textContent = text(action) + ' · ' + account.username;
+        document.getElementById('reset-field').hidden = !reset;
+        replacement.disabled = !reset; replacement.required = reset;
+        editForm.onsubmit = function (event) {
+            event.preventDefault(); if (busy) return;
+            var changes = {current_password: document.getElementById('edit-current').value};
+            if (reset) changes.password = replacement.value;
+            else changes.role = action === 'promote' ? 'admin' : 'member';
+            updateAccount(account, changes).catch(function (error) {
+                document.getElementById('account-edit-error').textContent = text(error.message);
+            });
+        };
+        editor.showModal();
+    }
     function renderAccounts() {
         var list = document.getElementById('accounts-list'); if (!list) return;
         list.textContent = '';
@@ -65,20 +107,24 @@
             name.textContent = account.username + ' · ' + text(account.role) +
                 (account.enabled ? '' : ' · ' + text('disabled')) + ' ';
             row.appendChild(name);
-            ['toggle', 'delete'].forEach(function (action) {
-                if (action === 'delete' ? account.can_delete === false : account.enabled && account.can_disable === false) return;
+            function action(label, handler) {
                 var button = document.createElement('button'); button.type = 'button';
-                button.textContent = text(action === 'delete' ? 'delete' : account.enabled ? 'disable' : 'enable');
-                button.onclick = function () {
-                    if (busy || !window.confirm(text('account_confirm'))) return;
-                    busy = true; button.disabled = true;
-                    request('/api/accounts/' + encodeURIComponent(account.owner_id), action === 'delete' ? 'DELETE' : 'PATCH',
-                        action === 'delete' ? undefined : {enabled: !account.enabled}).then(function () {
-                        window.location.href = url('/login');
-                    }).catch(function (error) { busy = false; button.disabled = false; setStatus(error.message); });
-                };
+                button.textContent = text(label);
+                button.onclick = function () { if (!busy) handler(label); };
                 row.appendChild(button);
-            });
+            }
+            if (editor) {
+                action('reset_password', function (label) { editAccount(account, label); });
+                if (account.can_change_role) action(account.role === 'admin' ? 'demote' : 'promote',
+                    function (label) { editAccount(account, label); });
+            }
+            function modify(label) {
+                if (!window.confirm(account.username + ' · ' + text(label) + '\n' + text('account_confirm'))) return;
+                updateAccount(account, label === 'delete' ? undefined : {enabled: !account.enabled})
+                    .catch(function (error) { setStatus(error.message); });
+            }
+            if (!account.enabled || account.can_disable !== false) action(account.enabled ? 'disable' : 'enable', modify);
+            if (account.can_delete !== false) action('delete', modify);
             list.appendChild(row);
         });
     }

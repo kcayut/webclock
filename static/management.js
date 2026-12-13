@@ -78,6 +78,35 @@
             if (event.target === this) this.close();
         });
     }
+    var passwordForm = document.getElementById('account-password-form');
+    if (passwordForm) {
+        var accountMessage = document.getElementById('account-password-status');
+        function passwordError(key) {
+            var lang = document.documentElement.lang;
+            accountMessage.textContent = JSON.parse(document.getElementById('management-i18n').textContent)[lang][key];
+        }
+        document.getElementById('account-dialog').addEventListener('close', function () {
+            passwordForm.reset();
+            accountMessage.textContent = '';
+        });
+        passwordForm.addEventListener('submit', function (event) {
+            event.preventDefault();
+            var button = passwordForm.querySelector('button[type=submit]');
+            if (button.disabled) return;
+            var next = document.getElementById('my-new-password').value;
+            if (next !== document.getElementById('my-repeat-password').value) return passwordError('account_mismatch');
+            button.disabled = true;
+            fetch(passwordForm.action, {method: 'POST', credentials: 'same-origin',
+                headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.getElementById('csrf-token').content},
+                body: JSON.stringify({current_password: document.getElementById('my-current-password').value, new_password: next})
+            }).then(function (response) {
+                if (response.ok) {
+                    passwordForm.reset();
+                    window.location.replace(window.webclockUrl ? window.webclockUrl('/login') : '/login');
+                } else passwordError(response.status === 429 ? 'account_limited' : 'account_failed');
+            }).catch(function () { passwordError('account_failed'); }).finally(function () { button.disabled = false; });
+        });
+    }
     var panels = document.querySelectorAll('[data-management-panel]');
     var links = document.querySelectorAll('[data-management-link]');
     var aliases = {'calendar-title': 'calendar', 'calendar-list': 'calendar', 'notes-title': 'calendar',

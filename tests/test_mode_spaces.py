@@ -531,6 +531,50 @@ class ModeSpacesTest(unittest.TestCase):
         self.assertEqual(self.call(device, '/api/v2/device/display').json['code'], 'sync_paused')
         self.assertEqual(self.call(self.member, '/api/control').status_code, 200)
 
+    def test_account_password_role_and_disabling_only_sign_out_the_affected_account(self):
+        api = '/api/accounts/' + self.b
+        old = self.auth.state()
+        new_password = 'test new passphrase'
+        for changes in (dict(role='admin'), dict(password=new_password)):
+            self.assertEqual(self.call(self.admin, api, 'PATCH', changes).status_code, 401)
+        result = self.call(self.admin, api, 'PATCH', dict(current_password=PASSWORD, role='admin'))
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertFalse(result.json['signed_out'])
+        self.assertEqual(self.call(self.member, '/api/control').status_code, 401)
+        self.login(self.member, 'member', MEMBER_PASSWORD)
+        self.assertEqual(self.call(self.member, '/api/accounts').status_code, 200)
+        result = self.call(self.member, api, 'PATCH', dict(current_password=MEMBER_PASSWORD, role='member'))
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertTrue(result.json['signed_out'])
+        self.assertEqual(self.call(self.member, '/api/accounts').status_code, 401)
+        self.assertEqual(self.call(self.admin, api, 'PATCH',
+                                   dict(current_password=PASSWORD, password=new_password)).status_code, 200)
+        self.login(self.member, 'member', new_password)
+        self.assertEqual(self.call(self.member, '/api/accounts').status_code, 403)
+        self.assertEqual(self.call(self.admin, api, 'PATCH', dict(enabled=False)).status_code, 200)
+        self.assertEqual(self.call(self.member, '/api/control').status_code, 401)
+        self.assertEqual(self.call(self.admin, '/api/accounts').status_code, 200)
+        for field in ('generation', 'session_secret', 'invite_secret'):
+            self.assertEqual(self.auth.state()[field], old[field])
+
+    def test_password_change_rechecks_current_password_and_preserves_other_identities(self):
+        device, _ = self.group_device(self.member)
+        other = clock.app.test_client()
+        self.login(other, 'member', MEMBER_PASSWORD)
+        path = '/api/account/password'
+        change = dict(current_password=MEMBER_PASSWORD, new_password='new passphrase for member')
+        self.assertEqual(self.call(self.member, path, 'POST', dict(change, owner_id=self.a)).status_code, 400)
+        self.assertEqual(self.call(self.member, path, 'POST', dict(change, current_password='wrong')).status_code, 401)
+        self.assertEqual(self.call(self.member, path, 'POST', change).status_code, 200)
+        for client in (self.member, other):
+            self.assertEqual(self.call(client, '/api/control').status_code, 401)
+        self.assertEqual(self.call(self.admin, '/api/accounts').status_code, 200)
+        self.assertEqual(self.call(device, '/api/v2/device/display').status_code, 200)
+        self.login(self.member, 'member', change['new_password'])
+        self.assertEqual(self.call(self.member, '/api/control').status_code, 200)
+        self.assertEqual(self.switch(self.admin, self.a).status_code, 200)
+        self.assertEqual(self.call(self.anonymous, path, 'POST', change).status_code, 409)
+
     def test_clock_can_detect_mode_without_upgrading_a_rejected_credential(self):
         path = '/api/v2/device/identity'
         header = 'X-WebClock-Deployment-Mode'

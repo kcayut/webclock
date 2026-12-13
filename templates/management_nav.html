@@ -107,12 +107,45 @@
         <button type="button" id="management-install-action" class="primary" hidden data-i18n="management_install_now">{{ m.management_install_now }}</button>
     </div>
 </dialog>
-<header class="management-topbar">
-    <div class="management-identity">
-        {% if management_authenticated %}<bdi title="{{ management_username }}">{{ management_username }}</bdi>{% endif %}
-        {% set role_label = 'management_role_' ~ management_role %}
-        <span data-i18n="{{ role_label }}">{{ m[role_label] }}</span>
+{% if management_authenticated %}
+<dialog id="account-dialog" class="management-dialog account-dialog" aria-labelledby="account-title">
+    <div class="management-overlay-header">
+        <h2 id="account-title" data-i18n="account_title">{{ m.account_title }}</h2>
+        <button type="button" class="management-overlay-close" data-dialog-close data-i18n-aria-label="management_install_dismiss" aria-label="{{ m.management_install_dismiss }}">×</button>
     </div>
+    <div class="management-overlay-body">
+        <form method="post" action="{{ url_for('auth.logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <bdi>{{ management_username }}</bdi> · <span data-i18n="management_role_{{ management_role }}">{{ m['management_role_' ~ management_role] }}</span>
+            <p class="help" data-i18n="account_switch_hint">{{ m.account_switch_hint }}</p>
+            <button type="submit" data-i18n="account_switch">{{ m.account_switch }}</button>
+        </form>
+        <form id="account-password-form" method="post" action="{{ url_for('mode.password') }}">
+            <h3 data-i18n="account_change">{{ m.account_change }}</h3>
+            <input type="hidden" autocomplete="username" value="{{ management_username }}">
+            {% for key in ['current', 'new', 'repeat'] %}
+            <div class="field">
+                <label for="my-{{ key }}-password" data-i18n="account_{{ key }}">{{ m['account_' ~ key] }}</label>
+                <input id="my-{{ key }}-password" type="password" required maxlength="1024" {% if key == 'current' %}autocomplete="current-password"{% else %}minlength="12" autocomplete="new-password"{% endif %}>
+            </div>
+            {% endfor %}
+            <p role="alert" id="account-password-status"></p>
+            <button type="submit" class="primary" data-i18n="account_update">{{ m.account_update }}</button>
+        </form>
+    </div>
+</dialog>
+{% endif %}
+<header class="management-topbar">
+    {% set role_label = 'management_role_' ~ management_role %}
+    {% if management_authenticated %}
+    <button type="button" class="management-identity" data-dialog-open="account-dialog" aria-haspopup="dialog" title="{{ m.account_title }}">
+        <bdi title="{{ management_username }}">{{ management_username }}</bdi>
+        <span data-i18n="{{ role_label }}">{{ m[role_label] }}</span>
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path stroke="currentColor" fill="none" d="M3 6l5 5 5-5"/></svg>
+    </button>
+    {% else %}
+    <div class="management-identity"><span data-i18n="{{ role_label }}">{{ m[role_label] }}</span></div>
+    {% endif %}
     {% if management_authenticated %}
     <form method="post" action="{{ url_for('auth.logout') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

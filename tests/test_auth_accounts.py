@@ -195,10 +195,11 @@ class AuthAccountsTest(unittest.TestCase):
         for mode in ('self', 'managed', 'self', 'managed'):
             self.assertEqual(self.service.verify_admin('admin', PASSWORD, 'browser'), admin)
             self.switch(mode, member, admin, source='browser')
-        self.assertEqual(len(self.service._login_sources['browser']), 1)
+        self.assertNotIn('browser', self.service._login_sources)
         with self.assertRaises(AuthError):
             self.service.verify_admin('admin', 'wrong', 'browser')
-        self.assertEqual(len(self.service._login_sources['browser']), 2)
+        self.service.login('admin', PASSWORD, 'browser')
+        self.assertEqual(len(self.service._login_sources['browser']), 1)
 
     def test_failed_switch_preserves_old_state_and_restart(self):
         admin, member = self.accounts()

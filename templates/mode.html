@@ -51,6 +51,30 @@
     {% if mode == 'managed' %}
     <section class="panel"><h2 data-mode-text="accounts">{{ mode_text.accounts }}</h2>
         <div id="accounts-list"></div>
+        <dialog id="account-edit" class="management-dialog account-dialog" aria-labelledby="account-edit-title">
+            <form id="account-edit-form" method="post">
+                <div class="management-overlay-header">
+                    <h2 id="account-edit-title"></h2>
+                    <button type="button" class="management-overlay-close" data-dialog-close data-i18n-aria-label="management_install_dismiss" aria-label="{{ translations[language].management_install_dismiss }}">×</button>
+                </div>
+                <div class="management-overlay-body">
+                    <p data-mode-text="affected_account">{{ mode_text.affected_account }}</p>
+                    <div class="field" id="reset-field">
+                        <label for="account-replacement" data-mode-text="new_password">{{ mode_text.new_password }}</label>
+                        <input type="password" id="account-replacement" autocomplete="new-password" minlength="12" maxlength="1024">
+                    </div>
+                    <div class="field">
+                        <label for="edit-current" data-mode-text="password">{{ mode_text.password }}</label>
+                        <input type="password" id="edit-current" required autocomplete="current-password" maxlength="1024">
+                    </div>
+                    <p role="alert" id="account-edit-error"></p>
+                </div>
+                <div class="management-overlay-actions">
+                    <button type="button" data-dialog-close data-i18n="cancel">{{ translations[language].cancel }}</button>
+                    <button type="submit" class="primary" data-mode-text="save_account">{{ mode_text.save_account }}</button>
+                </div>
+            </form>
+        </dialog>
         <form id="account-create">
             <div class="field"><label for="account-name" data-mode-text="new_username">{{ mode_text.new_username }}</label>
                 <input id="account-name" required maxlength="128" autocomplete="off"></div>

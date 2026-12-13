@@ -99,6 +99,11 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .management-identity bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 .management-identity span { color: var(--muted); white-space: nowrap; }
 .management-topbar form { flex: none; margin: 0; }
+.management-topbar button.management-identity { min-width: 0; text-align: left; border-color: transparent; padding: 4px 6px; }
+.management-topbar .management-identity svg { flex: none; }
+.management-dialog.account-dialog { width: min(460px, calc(100% - 24px)); overflow-wrap: anywhere; }
+.account-dialog form + form { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
+.account-dialog h3 { margin-top: 0; }
 .clock-link { white-space: nowrap; margin-left: auto; }
 .clock-link svg { width: 20px; height: 20px; }
 .management-content { margin-left: var(--sidebar-width); padding: 30px 36px 48px; max-width: 1360px; }
@@ -291,6 +296,7 @@ details[open] > summary { margin-bottom: 10px; }
     .management-sidebar-footer { display: none; }
     .management-topbar { min-height: 54px; height: auto; margin-left: 0; padding: 6px 12px; gap: 8px; }
     .management-identity { display: block; font-size: 13px; }
+    .management-topbar .management-identity svg { display: none; }
     .management-identity bdi, .management-identity span { display: block; overflow: hidden; text-overflow: ellipsis; }
     .clock-link { min-height: 36px; padding: 7px 12px; font-size: 14px; }
     .management-content { margin-left: 0; padding: 22px 16px calc(36px + env(safe-area-inset-bottom)); }

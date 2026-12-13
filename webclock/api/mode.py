@@ -170,27 +170,45 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
                 session.clear()
             return jsonify(**result, backup_id=backup.name, totals=totals)
 
+    @api.post('/api/account/password')
+    def password():
+        data = values()
+        if set(data) != {'current_password', 'new_password'}:
+            raise AuthError('invalid_request', 'Provide the current and new password.')
+        auth().change_password(g.owner_id, data['current_password'], data['new_password'], request.remote_addr)
+        session.clear()
+        return jsonify(status='changed', signed_out=True)
+
     @api.route('/api/accounts', methods=['GET', 'POST'])
     def accounts():
         admin()
         if request.method == 'GET':
             return jsonify(accounts=auth().list_accounts())
         data = values()
+        if data.get('role') == 'admin':
+            reauthenticate(dict(password=data.pop('current_password', None)))
         if set(data) - {'username', 'password', 'role'}:
             raise AuthError('invalid_request', 'Unknown account fields.')
-        return jsonify(account=auth().create_account(data.get('username'), data.get('password'),
-                                                    role=data.get('role', 'member'))), 201
+        created = auth().create_account(data.get('username'), data.get('password'), role=data.get('role', 'member'))
+        return jsonify(account=dict(created, **auth().account_actions(auth().state(), created['owner_id']))), 201
 
     @api.route('/api/accounts/<owner_id>', methods=['PATCH', 'DELETE'])
     def account(owner_id):
-        admin()
+        actor = admin()
         if request.method == 'DELETE':
             auth().delete_account(owner_id)
-            return jsonify(status='deleted')
-        data = values()
-        if not data or set(data) - {'enabled', 'role', 'password'}:
-            raise AuthError('invalid_request', 'Unknown account fields.')
-        return jsonify(account=auth().update_account(owner_id, **data))
+            result = dict(status='deleted')
+        else:
+            data = values()
+            if 'password' in data or 'role' in data:
+                reauthenticate(dict(password=data.pop('current_password', None)))
+            if not data or set(data) - {'enabled', 'role', 'password'} or None in data.values():
+                raise AuthError('invalid_request', 'Unknown account fields.')
+            updated = auth().update_account(owner_id, **data)
+            result = dict(account=dict(updated, **auth().account_actions(auth().state(), owner_id)))
+        if actor == owner_id:
+            session.clear()
+        return jsonify(**result, signed_out=actor == owner_id)
 
     def failure(error):
         if isinstance(error, (AuthStateError, ControlAccessStateError)):

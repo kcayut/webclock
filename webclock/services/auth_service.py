@@ -356,7 +356,24 @@ class AuthService:
     @staticmethod
     def account_actions(state, owner_id):
         protected = owner_id in (state['owner_id'], state['administrator_id'])
-        return dict(can_disable=not protected, can_delete=not protected and owner_id != state['data_owner_id'])
+        return dict(can_disable=not protected, can_delete=not protected and owner_id != state['data_owner_id'],
+                    can_change_role=owner_id != state['administrator_id'])
+
+    @staticmethod
+    def _expire_owner(data, owner_id):
+        data['sessions'] = {digest: row for digest, row in data['sessions'].items() if row['owner_id'] != owner_id}
+
+    def change_password(self, owner_id, current_password, new_password, source):
+        with storage_lock:
+            data = self.state()
+            self._require_managed(data)
+            account = data['accounts'].get(owner_id)
+            if not account or not account['enabled']:
+                raise AuthError('authentication_required', 'Sign in again.', 401)
+            self._credentials(data, account['username'], current_password, source)
+            if new_password is None or new_password == current_password:
+                raise AuthError('invalid_password', 'Choose a different password.')
+            self.update_account(owner_id, password=new_password)
 
     def update_account(self, owner_id, *, enabled=None, role=None, password=None):
         if enabled is not None and type(enabled) is not bool:
@@ -381,7 +398,7 @@ class AuthService:
                 account['password_hash'] = password_hash
                 if owner_id == data['administrator_id']:
                     data['password_hash'] = password_hash
-            self._rotate(data)
+            self._expire_owner(data, owner_id)
             save_json(self.path, data)
             return self._public_account(account)
 
@@ -395,10 +412,10 @@ class AuthService:
                 raise AuthError('primary_account_protected', 'Select an alternative primary data space before deletion.', 409)
             # Retain the data-space identity for complete backup/recovery.
             data['accounts'][owner_id].update(enabled=False, deleted_at=self.now())
-            self._rotate(data)
+            self._expire_owner(data, owner_id)
             save_json(self.path, data)
 
-    def _credentials(self, data, username, password, source):
+    def _credentials(self, data, username, password, source, *, admin=False):
         self._rate_limit(source, self.now())
         valid_input = (isinstance(username, str) and len(username) <= 128
                        and isinstance(password, str) and len(password) <= 1024)
@@ -408,21 +425,19 @@ class AuthService:
         valid_password = bool(candidate and check_password_hash(candidate['password_hash'], password if valid_input else ''))
         if not valid_input or not account or not account['enabled'] or not valid_password:
             raise AuthError('invalid_credentials', 'Invalid username or password.', 401)
+        if admin and account['role'] != 'admin':
+            raise AuthError('admin_required', 'Administrator authorization is required.', 403)
+        # A successful account switch must not spend the failure budget for a shared IP.
+        key = str(source or 'unknown')[:128]
+        self._login_sources[key].pop()
+        if not self._login_sources[key]:
+            del self._login_sources[key]
+        self._login_global.pop()
         return account
 
     def verify_admin(self, username, password, source='unknown'):
         with storage_lock:
-            account = self._credentials(self.state(), username, password, source)
-            if account['role'] != 'admin':
-                raise AuthError('admin_required', 'Administrator authorization is required.', 403)
-            # Failed reauthentication is throttled; successful previews/switches do
-            # not consume the attempt budget for the next half of a round trip.
-            key = str(source or 'unknown')[:128]
-            self._login_sources[key].pop()
-            if not self._login_sources[key]:
-                del self._login_sources[key]
-            self._login_global.pop()
-            return account['owner_id']
+            return self._credentials(self.state(), username, password, source, admin=True)['owner_id']
 
     def switch_mode(self, mode, primary_owner_id, *, admin_owner_id, password,
                     expected_generation, confirm_shared=False, source='unknown', policy=None, review=False,
