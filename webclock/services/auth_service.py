@@ -11,11 +11,13 @@ from uuid import uuid4
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from webclock.services.retention import valid_policy
 from webclock.services.storage import load_json, save_json, storage_lock
 
 
 AUTH_SCHEMA_VERSION = 1
 AUTH_MULTI_OWNER_VERSION = 1
+AUTH_RETENTION_VERSION = 1
 SESSION_SECONDS = 8 * 60 * 60
 MAX_SESSIONS = 100
 LOGIN_WINDOW_SECONDS = 60
@@ -73,6 +75,13 @@ class AuthService:
                 raise AuthStateError('Invalid authorization secret; host recovery is required.')
         if data['session_secret'] == data['invite_secret']:
             raise AuthStateError('Authorization secrets must be independent.')
+        if (not valid_policy(data) or ('mode_policy' in data and 'control_secret' not in data)
+                or ('control_secret' in data and (
+                    not isinstance(data['control_secret'], str)
+                    or not re.fullmatch(r'[A-Za-z0-9_-]{43}', data['control_secret'])
+                    or data['control_secret'] == data['session_secret']
+                    or type(data.get('control_not_before')) is not int or data['control_not_before'] < 0))):
+            raise AuthStateError('Invalid mode retention state; host recovery is required.')
         # Older single-account files are normalized on read, without changing disk.
         if 'accounts' not in data:
             data['accounts'] = {}
@@ -208,6 +217,8 @@ class AuthService:
                     generation=data['generation'] + 1, sessions={})
         if devices:
             data['invite_secret'] = secrets.token_urlsafe(32)
+            for field in ('control_secret', 'control_not_before', 'mode_policy'):
+                data.pop(field, None)
         if data['mode'] == 'self' and data['accounts']:
             data['explicit_self_generation'] = data['generation']
         else:
@@ -404,7 +415,7 @@ class AuthService:
             return account['owner_id']
 
     def switch_mode(self, mode, primary_owner_id, *, admin_owner_id, password,
-                    expected_generation, confirm_shared=False, source='unknown'):
+                    expected_generation, confirm_shared=False, source='unknown', policy=None):
         with storage_lock:
             data = self.state()
             if mode not in ('self', 'managed'):
@@ -422,9 +433,15 @@ class AuthService:
                 raise AuthError('sharing_confirmation_required', 'Confirm that the selected data space will be managed by reachable network users.', 409)
             if data['mode'] == mode:
                 raise AuthError('mode_unchanged', 'The selected mode is already active.', 409)
-            data.update(mode=mode, owner_id=primary_owner_id, scope_changed_at=int(self.now() * 1000))
-            self._rotate(data, devices=True)
-            save_json(self.path, data)
+            # Original control HMACs stay bound to the issuing mode and owner. Invitations still expire.
+            data.setdefault('control_secret', data['invite_secret'])
+            data.setdefault('control_not_before', data.get('scope_changed_at', 0))
+            if policy is not None:
+                data['mode_policy'] = policy
+            data.update(mode=mode, owner_id=primary_owner_id, scope_changed_at=int(self.now() * 1000),
+                        invite_secret=secrets.token_urlsafe(32))
+            self._rotate(data)
+            save_json(self.path, self._validate(data))
             return {'mode': mode, 'owner_id': primary_owner_id, 'generation': data['generation'],
                     'scope_changed_at': data['scope_changed_at']}
 

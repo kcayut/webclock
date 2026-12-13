@@ -10,6 +10,7 @@ import secrets
 import time
 from uuid import uuid4
 
+from webclock.services import retention
 from webclock.services.storage import load_json, save_json, storage_lock
 
 
@@ -111,7 +112,7 @@ class ControlAccessService:
     def _digest(token, binding):
         message = json.dumps(['webclock-control-v1', binding['owner_id'], binding['mode'], token],
                              separators=(',', ':')).encode()
-        return hmac.new(binding['invite_secret'].encode(), message, hashlib.sha256).hexdigest()
+        return hmac.new(binding.get('control_secret', binding['invite_secret']).encode(), message, hashlib.sha256).hexdigest()
 
     def create(self, owner_id, mode, data):
         """The management caller must initialize AuthService and validate referenced resources."""
@@ -138,13 +139,16 @@ class ControlAccessService:
     def list(self, owner_id):
         with storage_lock:
             binding = self._binding(owner_id)
-            changed_at = binding.get('scope_changed_at', 0) / 1000
+            changed_at = binding.get('control_not_before', binding.get('scope_changed_at', 0)) / 1000
             clients = []
             for row in self._load()['clients'].values():
                 if row['owner_id'] == owner_id:
                     client = self._public(row)
-                    if row['mode'] != binding['mode'] or row['created_at'] < changed_at:
-                        client['mode_changed'] = True
+                    state = retention.status(binding, row)
+                    if row['created_at'] < changed_at:
+                        state = 'revoked'
+                    if state != 'active':
+                        client.update(mode_changed=True, sync_state=state)
                     clients.append(client)
             return clients
 
@@ -159,16 +163,34 @@ class ControlAccessService:
             save_json(self.path, state)
             return self._public(row)
 
+    def identify(self, token):
+        # Verify the original binding even while dormant. This alone grants no content access.
+        if not isinstance(token, str) or not re.fullmatch(r'wcc_[A-Za-z0-9_-]{43}', token):
+            return None
+        with storage_lock:
+            auth = self.auth_service() if callable(self.auth_service) else self.auth_service
+            state = auth.state()
+            now = self.now()
+            digests = {}
+            for row in self._load()['clients'].values():
+                owner, mode = row['owner_id'], row['mode']
+                if (row['expires_at'] <= now
+                        or (state['accounts'] and not state['accounts'].get(owner, {}).get('enabled'))
+                        or (not state['accounts'] and owner != state['owner_id'])):
+                    continue
+                if (owner, mode) not in digests:
+                    digests[owner, mode] = self._digest(token, dict(state, owner_id=owner, mode=mode))
+                if hmac.compare_digest(row['digest'], digests[owner, mode]):
+                    item = retention.policy(state, row)
+                    if item and item['cleared_at']:
+                        return None
+                    return row
+            return None
+
     def authenticate(self, token, owner_id, mode):
         with storage_lock:
             binding = self._binding(owner_id, mode)
-            state = self._load()
-            if not isinstance(token, str) or not re.fullmatch(r'wcc_[A-Za-z0-9_-]{43}', token):
-                return None
-            digest = self._digest(token, binding)
-            for row in state['clients'].values():
-                if (row['owner_id'] == owner_id and row['mode'] == mode
-                        and row['expires_at'] > self.now()
-                        and hmac.compare_digest(row['digest'], digest)):
-                    return self._public(row)
+            row = self.identify(token)
+            if row and row['owner_id'] == owner_id and retention.status(binding, row) == 'active':
+                return self._public(row)
             return None

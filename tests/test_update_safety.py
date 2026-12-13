@@ -847,7 +847,7 @@ class UpdaterTest(unittest.TestCase):
         (current / 'manual_notes.json').write_text('[{"id":2,"text":"primary"}]')
         previous = {path.relative_to(state): path.read_bytes() for path in state.rglob('*') if path.is_file()}
         module = self.remote / 'webclock/services/auth_service.py'
-        module.write_text('AUTH_SCHEMA_VERSION = 1\nAUTH_MULTI_OWNER_VERSION = 1\n')
+        module.write_text('AUTH_SCHEMA_VERSION = 1\nAUTH_MULTI_OWNER_VERSION = 1\nAUTH_RETENTION_VERSION = 1\n')
         self.commit('multi-owner support')
         with patch.object(updater, 'check_public_health'), patch.object(updater, 'wait_healthy') as health:
             updater.update(self.project, upstream=True)
@@ -871,7 +871,7 @@ class UpdaterTest(unittest.TestCase):
         auth.switch_mode('self', 'owner', admin_owner_id='owner', password=password,
                          expected_generation=auth.state()['generation'], confirm_shared=True)
         module = self.remote / 'webclock/services/auth_service.py'
-        module.write_text('AUTH_SCHEMA_VERSION = 1\nAUTH_MULTI_OWNER_VERSION = 1\n')
+        module.write_text('AUTH_SCHEMA_VERSION = 1\nAUTH_MULTI_OWNER_VERSION = 1\nAUTH_RETENTION_VERSION = 1\n')
         self.commit('multi-owner support')
         before = (state / 'auth.json').read_bytes()
         self.fail_pip = True

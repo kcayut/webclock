@@ -1,0 +1,130 @@
+"""Owner-bound mode decisions. Only the protected auth file can grant access."""
+import re
+import secrets
+import time
+
+from .storage import load_json, revision, save_json, storage_lock
+
+CATEGORIES = ('display', 'memos', 'calendar', 'alarms', 'ringtones')
+STATES = ('active', 'paused', 'revoked')
+
+
+def key(row):
+    return ('client:' if 'digest' in row else 'device:') + row['id']
+
+
+def binding(row):
+    return revision([key(row), row['owner_id'], row.get('digest', row.get('credential_digest'))])
+
+
+def valid_keep(value):
+    return (isinstance(value, list) and len(value) <= len(CATEGORIES)
+            and all(item in CATEGORIES for item in value) and len(set(value)) == len(value))
+
+
+def valid_policy(auth):
+    policies = auth.get('mode_policy', {})
+    if not isinstance(policies, dict) or len(policies) > 4096:
+        return False
+    for subject, item in policies.items():
+        if (not isinstance(subject, str) or not re.fullmatch(r'(device|client):[A-Za-z0-9_-]{1,128}', subject)
+                or not isinstance(item, dict)
+                or set(item) != {'binding', 'state', 'keep', 'public_memos', 'resume', 'revision', 'cleared_at'}
+                or item['state'] not in STATES or not valid_keep(item['keep'])
+                or any(type(item[field]) is not bool for field in ('public_memos', 'resume'))
+                or any(not isinstance(item[field], str) or not re.fullmatch(r'[a-f0-9]{64}', item[field])
+                       for field in ('binding', 'revision'))
+                or type(item['cleared_at']) is not int or item['cleared_at'] < 0
+                or (item['cleared_at'] and item['state'] != 'revoked')
+                or (item['state'] == 'revoked' and (item['keep'] or item['public_memos'] or item['resume']))):
+            return False
+    return True
+
+
+def eligible(auth, row):
+    owner = row['owner_id']
+    if auth['accounts'] and not auth['accounts'].get(owner, {}).get('enabled'):
+        return False
+    return ((auth['mode'] == 'managed' or owner == auth['owner_id'])
+            and row.get('mode', auth['mode']) == auth['mode'])
+
+
+def policy(auth, row):
+    item = auth.get('mode_policy', {}).get(key(row))
+    if item and item['binding'] != binding(row):
+        # An ID alone must never authorize a replacement credential.
+        raise ValueError('Mismatched mode decision')
+    return item
+
+
+def status(auth, row):
+    item = policy(auth, row)
+    if item and item['state'] == 'revoked':
+        return 'revoked'
+    if not eligible(auth, row) or (item and item['state'] == 'paused' and not item['resume']):
+        return 'paused'
+    return 'active'
+
+
+def decision(row, state, keep=(), public_memos=False, resume=False):
+    return dict(binding=binding(row), state=state, keep=list(keep), public_memos=public_memos,
+                resume=resume, revision=secrets.token_hex(32), cleared_at=0)
+
+
+def snapshot(auth, row):
+    item = policy(auth, row)
+    state = status(auth, row)
+    token = revision([binding(row), auth.get('scope_changed_at', 0), auth['mode'],
+                      state, item and item['revision']])
+    result = dict(state=state, revision=token, owner_id=row['owner_id'],
+                  keep=list(CATEGORIES) if state == 'active' or not item else item['keep'],
+                  public_memos=True if state == 'active' or not item else item['public_memos'],
+                  server_timestamp=int(time.time() * 1000))
+    result['client_id' if 'digest' in row else 'device_id'] = row['id']
+    return result
+
+
+def reports(directory):
+    path = directory / 'retention-reports.json'
+    if path.is_symlink():
+        raise ValueError('Unsafe device report path')
+    rows = load_json(path, {})
+    if not isinstance(rows, dict):
+        raise ValueError('Invalid device reports')
+    return rows
+
+
+def exchange(service, row, data=None):
+    """Call with an authenticated, unexpired enrollment under the request scope lock."""
+    with storage_lock:
+        auth = service.state()
+        item = policy(auth, row)
+        if item and item['cleared_at']:
+            return dict(code='authentication_required'), 401
+        view = snapshot(auth, row)
+        if data is None:
+            return view, 200
+        if not isinstance(data, dict) or set(data) != {'state', 'revision', 'counts'}:
+            raise ValueError('Invalid acknowledgement')
+        if data['revision'] != view['revision'] or data['state'] != view['state']:
+            return dict(code='retention_changed'), 409
+        counts = data['counts']
+        if (not isinstance(counts, dict)
+                or any(k not in CATEGORIES or type(v) is not int or not 0 <= v <= (1 if k == 'display' else 1000000)
+                       or (v and k not in view['keep']) for k, v in counts.items())):
+            raise ValueError('Invalid retained counts')
+        if view['state'] == 'revoked':
+            # Persist terminal acknowledgement with the policy, never in disposable telemetry.
+            item['cleared_at'] = view['server_timestamp']
+            save_json(service.path, auth)
+        else:
+            directory = service.path.parent
+            entries = reports(directory)
+            record = dict(binding=binding(row), revision=view['revision'], counts=counts)
+            existing = entries.get(key(row), {})
+            if any(existing.get(k) != v for k, v in record.items()):
+                entries[key(row)] = dict(record, at=view['server_timestamp'])
+                if len(entries) > 4096:
+                    del entries[min(entries, key=lambda k: entries[k]['at'])]
+                save_json(directory / 'retention-reports.json', entries)
+        return dict(status='acknowledged'), 200

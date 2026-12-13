@@ -292,7 +292,7 @@ class HostBackupTest(unittest.TestCase):
         from webclock.services.device_access_service import DeviceAccessService
         module = project / 'webclock/services/auth_service.py'
         module.parent.mkdir(exist_ok=True)
-        module.write_text('AUTH_SCHEMA_VERSION = 1\nAUTH_MULTI_OWNER_VERSION = 1\n')
+        module.write_text('AUTH_SCHEMA_VERSION = 1\nAUTH_MULTI_OWNER_VERSION = 1\nAUTH_RETENTION_VERSION = 1\n')
         state = backup.updater.data_layout(project, values, True)[0]
         auth = dict(version=1, mode='managed', owner_id='owner', username='admin', password_hash='scrypt:32768:8:1$' + 's' * 16 + '$' + 'a' * 128,
                     session_secret='s' * 43, invite_secret='i' * 43, generation=5,

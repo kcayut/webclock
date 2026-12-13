@@ -1777,7 +1777,8 @@ def group_service(read_only=False):
         Path(SETTINGS_FILE).parent / 'device-access.json',
         identity.invite_secret(), validate_settings,
         owner_display_defaults,
-        group_content_catalog, scope_started=lambda: identity.state().get('scope_changed_at', 0) / 1000)
+        group_content_catalog, scope_started=lambda: identity.state().get('scope_changed_at', 0) / 1000,
+        auth_state=identity.state)
 
 
 def group_content_catalog():

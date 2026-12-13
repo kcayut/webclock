@@ -11,6 +11,7 @@ import secrets
 import time
 from uuid import uuid4
 
+from . import retention
 from .control_access_service import ControlAccessService
 from .device_service import DeviceService, _identifier
 from .display_settings import migrate_display_overrides
@@ -122,13 +123,14 @@ def _assignment_membership(content, item):
 
 class DeviceAccessService:
     def __init__(self, state_path, invite_secret, validate_settings, default_settings,
-                 content_catalog, clock=None, scope_started=None):
+                 content_catalog, clock=None, scope_started=None, auth_state=None):
         self.path = Path(state_path)
         self.secret = invite_secret
         self.validate_settings = validate_settings
         self.default_settings = default_settings
         self.content_catalog = content_catalog
         self.clock = clock or time.time
+        self.auth_state = auth_state
         self.scope_started = scope_started or (lambda: 0)
 
     def _load(self):
@@ -902,13 +904,39 @@ class DeviceAccessService:
         value['identity_revision'] = revision(value)
         return value
 
-    def _active_identity(self, state, row, owner_id):
+    def _check_mode(self, row, *, retention_only=False):
+        if self.auth_state is None:
+            return
+        auth = self.auth_state()
+        if auth['accounts'] and not auth['accounts'].get(row['owner_id'], {}).get('enabled'):
+            raise AccessError('Device owner is disabled', 403, 'device_authorization_revoked')
+        item = retention.policy(auth, row)
+        if item and item['cleared_at']:
+            raise AccessError('A device credential is required', 401, 'device_authentication_required')
+        state = retention.status(auth, row)
+        if state != 'active' and not retention_only:
+            raise AccessError('Device synchronization is unavailable', 403, 'sync_' + state)
+
+    def _active_identity(self, state, row, owner_id, *, retention_only=False):
         group = state['groups'].get(row['group_id'])
         if (row['owner_id'] != owner_id or not row['enabled'] or row['status'] != 'active'
                 or row['rejoin_required'] or row['credential_digest'] is None
                 or (row['group_id'] is not None and (not group or not group['enabled'] or group['owner_id'] != owner_id))):
             raise AccessError('Device authorization is no longer valid', 403, 'device_authorization_revoked')
+        self._check_mode(row, retention_only=retention_only)
         return self._identity(row)
+
+    def retention_row(self, token):
+        with storage_lock:
+            state = self._load()
+            digest = self._credential_digest(token)
+            row = self._device_for_digest(state, digest)
+            if row is None:
+                if self._unpaired_for_digest(state, digest):
+                    raise AccessError('The device was unpaired', 403, 'device_unpaired')
+                raise AccessError('A device credential is required', 401, 'device_authentication_required')
+            self._active_identity(state, row, row['owner_id'], retention_only=True)
+            return row
 
     def _device_for_digest(self, state, digest):
         if digest is not None:
@@ -1041,12 +1069,19 @@ class DeviceAccessService:
             state = self._load()
             return self._active_identity(state, self._owned_device(state, owner_id, device_id), owner_id)
 
-    @staticmethod
-    def _public_authorization(state, row):
+    def _public_authorization(self, state, row):
         group = state['groups'].get(row['group_id'], {})
-        return {key: row[key] for key in ('id', 'group_id', 'enabled', 'assignment_revision')} | {
+        result = {key: row[key] for key in ('id', 'group_id', 'enabled', 'assignment_revision')} | {
             'authorization_status': row['status'], 'group_name': group.get('name'), 'group_enabled': group.get('enabled', True),
             'rejoin_required': row['rejoin_required'] or row['status'] == 'revoked' or row['credential_digest'] is None}
+
+        if self.auth_state:
+            mode_state = retention.status(self.auth_state(), row)
+            if mode_state != 'active':
+                result.update(sync_state=mode_state, enabled=False)
+                if mode_state == 'revoked':
+                    result.update(authorization_status='revoked', rejoin_required=True)
+        return result
 
     def update_device(self, owner_id, device_id, data):
         """Move or pause one credential without replacing it or touching observations."""
@@ -1062,6 +1097,7 @@ class DeviceAccessService:
             row = self._owned_device(state, owner_id, device_id)
             if row['status'] == 'revoked' or row['rejoin_required'] or row['credential_digest'] is None:
                 raise AccessError('This device must join again', 409, 'device_rejoin_required')
+            self._check_mode(row)
             if data.get('group_id') is not None:
                 group = self._group(state, owner_id, data['group_id'])
                 if group['id'] != row['group_id'] and not group['enabled']:

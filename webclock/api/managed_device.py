@@ -8,6 +8,7 @@ from webclock import __version__
 
 from webclock.auth import client_transport_allowed
 from webclock.csrf import same_origin
+from webclock.services import retention as mode_retention
 from webclock.services.auth_service import AuthStateError
 from webclock.services.control_service import ControlError
 from webclock.services.device_access_service import AccessError
@@ -51,7 +52,8 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
     def private_response(response):
         response.headers.setdefault('Cache-Control', 'private, no-cache' if request.method in ('GET', 'HEAD')
                                     and response.status_code in (200, 304) else 'no-store')
-        if request.endpoint in ('managed_device.identity', 'managed_device.prepare', 'managed_device.join'):
+        if request.endpoint in ('managed_device.identity', 'managed_device.prepare', 'managed_device.join',
+                                'managed_device.retention'):
             response.headers['Cache-Control'] = 'no-store'
         if request.endpoint == 'managed_device.identity' and response.status_code in (401, 403):
             # A rejected credential must never qualify for the legacy shared fallback.
@@ -74,6 +76,13 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
         digest = access._credential_digest(token)
         state = access._load()
         row = access._device_for_digest(state, digest)
+        if row is not None:
+            retiring = request.endpoint in ('managed_device.leave', 'managed_device.token_leave',
+                                            'managed_device.token_unpair', 'managed_device.unpair_ack')
+            access._check_mode(row, retention_only=retiring)
+            if retiring:
+                g.owner_id = row['owner_id']
+                return g.owner_id
         if row is None and request.endpoint not in ('managed_device.prepare', 'managed_device.join',
                                                      'managed_device.token_prepare', 'managed_device.token_join'):
             unpaired = access._unpaired_for_digest(state, digest)
@@ -129,6 +138,13 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             g.device_native_request = True
             return None
         token = request.cookies.get(DEVICE_COOKIE)
+        if request.endpoint == 'managed_device.retention':
+            if authorization and not authorization.startswith('Bearer '):
+                raise AccessError('A device credential is required', 401, 'device_authentication_required')
+            g.retention_row = access_provider().retention_row(authorization[7:] if authorization else token)
+            g.owner_id = g.retention_row['owner_id']
+            g.device_bearer_authenticated = bool(authorization)
+            return None
         if authorization:
             if (request.endpoint in ('managed_device.prepare', 'managed_device.join', 'managed_device.leave',
                                      'managed_device.unpair_ack')
@@ -166,6 +182,12 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
         if not isinstance(value, dict) or set(value) - set(fields) or set(required) - set(value):
             raise ValueError('Invalid device fields')
         return value
+
+    @api.route('/retention', methods=['GET', 'POST'])
+    def retention():
+        data = body(('state', 'revision', 'counts')) if request.method == 'POST' else None
+        result, status = mode_retention.exchange(auth_provider(), g.retention_row, data)
+        return jsonify(result), status
 
     @api.route('/token/prepare', methods=['POST'])
     def token_prepare():

@@ -268,6 +268,8 @@ def invalidate_restored_authorization(state, target_auth):
         return
     auth['session_secret'] = secrets.token_urlsafe(32)
     auth['invite_secret'] = secrets.token_urlsafe(32)
+    for name in ('control_secret', 'control_not_before', 'mode_policy'):
+        auth.pop(name, None)
     auth['generation'] = max(auth['generation'], (target_auth or {}).get('generation', 0)) + 1
     auth['sessions'] = {}
     if 'setup_code' in auth:

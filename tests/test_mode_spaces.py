@@ -354,7 +354,7 @@ class ModeSpacesTest(unittest.TestCase):
             self.assertNotIn('id="mode-form"', fresh)
             self.assertIn('href="/setup"', fresh)
 
-    def test_program_and_mobile_grants_are_marked_after_a_round_trip(self):
+    def test_program_and_mobile_grants_pause_and_resume_after_a_round_trip(self):
         path = '/api/v1/control-clients'
         issued = self.call(self.member, path, 'POST', dict(name='Desk', scopes=['events:read']))
         self.assertEqual(issued.status_code, 201)
@@ -370,12 +370,56 @@ class ModeSpacesTest(unittest.TestCase):
         self.login(self.member, 'member', MEMBER_PASSWORD)
         rows = listing(self.member)
         self.assertEqual(len(rows), 2)
-        self.assertTrue(all(row['mode_changed'] for row in rows))
+        self.assertFalse(any(row.get('mode_changed') for row in rows))
         for endpoint, client in [('/api/v1/mobile/me', phone), ('/api/v1/control/identity', issued.json['client'])]:
             response = self.call(self.anonymous, endpoint, headers={'Authorization': 'Bearer ' + client['token']})
-            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response.status_code, 200, response.text)
         self.call(self.member, '/api/v1/mobile/auth/token', 'POST', dict(name='New phone'))
-        self.assertEqual([row['name'] for row in listing(self.member) if not row.get('mode_changed')], ['New phone'])
+        self.assertEqual([row['name'] for row in listing(self.member) if not row.get('mode_changed')],
+                         ['Desk', 'Phone', 'New phone'])
+
+    def test_retention_only_accepts_bound_credentials_and_current_reports(self):
+        device, identity = self.group_device(self.member)
+        device_path, phone_path = '/api/v2/device/retention', '/api/v1/mobile/retention'
+        phone = self.call(self.member, '/api/v1/mobile/auth/token', 'POST', dict(name='Phone')).json['client']
+        program = self.call(self.member, '/api/v1/control-clients', 'POST',
+                            dict(name='HA', scopes=['events:read'])).json['client']
+        phone_headers = {'Authorization': 'Bearer ' + phone['token']}
+        program_headers = {'Authorization': 'Bearer ' + program['token']}
+        browser_token = device.get_cookie('webclock_device', path='/api/v2/device').value
+        native_headers = {'Authorization': 'Bearer ' + browser_token}
+        for url, headers in ((device_path, {}), (device_path, phone_headers), (phone_path, native_headers),
+                             (phone_path, program_headers)):
+            self.assertEqual(self.call(self.admin, url, headers=headers).status_code, 401)
+        current = self.call(device, device_path).json
+        self.assertEqual((current['state'], current['device_id']), ('active', identity['device_id']))
+        report = dict(state='active', revision=current['revision'], counts=dict(memos=1, display=1))
+        self.assertEqual(device.post(device_path, json=report, base_url='https://localhost').status_code, 403)
+        self.assertEqual(self.anonymous.post(device_path, json=report, base_url='https://localhost',
+                                            headers=native_headers).status_code, 200)
+        for counts in (dict(alarms=True), dict(display=2), dict(alarms=-1), dict(url='private'), []):
+            self.assertEqual(self.call(device, device_path, 'POST', dict(report, counts=counts)).status_code, 400)
+        self.assertEqual(self.switch(self.admin, self.a).status_code, 200)
+        for url, headers, method in (('/api/v2/device/identity', native_headers, 'GET'),
+                                     ('/api/v2/device/alarm-sync', native_headers, 'GET'),
+                                     ('/api/v1/mobile/alarms', phone_headers, 'POST'),
+                                     ('/api/v1/mobile/me', phone_headers, 'GET'),
+                                     ('/api/v1/control/events', program_headers, 'GET'),
+                                     ('/api/v1/control/events', program_headers, 'POST')):
+            response = self.call(self.anonymous, url, method, headers=headers)
+            self.assertEqual((response.status_code, response.json['code']), (403, 'sync_paused'), url)
+        self.assertEqual(self.call(device, device_path, 'POST', report).status_code, 409)
+        for url, who, headers in ((device_path, device, {}), (phone_path, self.anonymous, phone_headers)):
+            view = self.call(who, url, headers=headers).json
+            self.assertEqual((view['state'], view['owner_id']), ('paused', self.b))
+            self.assertEqual(set(view) - {'device_id', 'client_id'},
+                {'owner_id', 'server_timestamp', 'revision', 'state', 'keep', 'public_memos'})
+            paused = dict(state='paused', revision=view['revision'], counts=dict(alarms=2))
+            self.assertEqual(self.call(who, url, 'POST', paused, headers=headers).json, dict(status='acknowledged'))
+        self.assertEqual(self.switch(self.anonymous, self.a, 'managed').status_code, 200)
+        self.assertEqual(self.call(device, device_path).json['state'], 'active')
+        self.assertEqual(self.call(self.anonymous, phone_path, headers=phone_headers).json['state'], 'active')
+        self.assertEqual(self.call(self.anonymous, phone_path, 'POST', paused, headers=phone_headers).status_code, 409)
 
     def test_clock_can_detect_mode_without_upgrading_a_rejected_credential(self):
         path = '/api/v2/device/identity'

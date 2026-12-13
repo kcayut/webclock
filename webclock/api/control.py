@@ -6,6 +6,7 @@ from flask import Blueprint, g, jsonify, render_template, request
 
 from webclock.auth import client_transport_allowed, management_transport_allowed
 from webclock.csrf import same_origin
+from webclock.services import retention
 from webclock.services.auth_service import AuthStateError
 from webclock.services.control_access_service import (
     ControlAccessService, ControlAccessError, ControlAccessStateError, GRANT_FIELDS, MOBILE_SCOPE, SCOPES,
@@ -35,15 +36,15 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
         header = request.headers.get('Authorization', '')
         token = header[7:] if header.startswith('Bearer ') else None
         clients = credentials()
-        client = None
-        owners = {row['owner_id'] for row in clients._load()['clients'].values()}
-        for candidate in owners:
-            if auth().owner_active(candidate):
-                client = clients.authenticate(token, candidate, mode)
-                if client:
-                    break
-        if not client or (MOBILE_SCOPE in client['scopes']) != mobile:
+        row = clients.identify(token)
+        if not row or (MOBILE_SCOPE in row['scopes']) != mobile:
             raise ControlError('authentication_required', 401)
+        state = retention.status(auth().state(), row)
+        if request.endpoint == 'mobile.retention':
+            g.retention_row = row
+        elif state != 'active':
+            raise ControlError('sync_' + state, 403)
+        client = clients._public(row)
         g.mobile_authenticated = mobile
         g.control_authenticated = not mobile
         g.owner_id = client['owner_id']
@@ -51,6 +52,7 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
         return client
 
     app.extensions['webclock_control_authorize'] = authenticate
+    app.extensions['webclock_mobile_retention'] = lambda data: retention.exchange(auth(), g.retention_row, data)
 
     def service():
         client = authenticate()  # Call inside storage_lock: revoked clients cannot race a write.

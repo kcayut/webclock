@@ -463,6 +463,9 @@ def restore(payload, state_dir, notes_file, validate_content=None, *, target_cal
         # An absent source subscription must not activate the destination's legacy .env URL.
         files.setdefault('calendar.json', {'sources': [], 'local_display_enabled': True})
         auth = AuthService._validate(files['auth.json'])
+        if summary['preserve_devices']:
+            auth.setdefault('control_secret', auth['invite_secret'])
+            auth.setdefault('control_not_before', auth.get('scope_changed_at', 0))
         AuthService._rotate(auth, devices=not summary['preserve_devices'])
         auth['setup_code'] = None
         auth['scope_changed_at'] = int(datetime.now(timezone.utc).timestamp() * 1000)

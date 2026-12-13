@@ -379,7 +379,7 @@ def authorization_state(state, required=False):
         fields = {'version', 'mode', 'owner_id', 'username', 'password_hash', 'session_secret',
                   'invite_secret', 'generation', 'sessions'}
         optional = {'accounts', 'administrator_id', 'data_owner_id', 'explicit_self_generation',
-                    'scope_changed_at', 'setup_code'}
+                    'scope_changed_at', 'setup_code', 'control_secret', 'control_not_before', 'mode_policy'}
         if (not isinstance(auth, dict) or not fields <= set(auth) or set(auth) - fields - optional
                 or type(auth.get('version')) is not int or auth['version'] != 1
                 or auth.get('mode') not in ('self', 'managed')
@@ -389,6 +389,11 @@ def authorization_state(state, required=False):
                 or any(not isinstance(auth.get(key), str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', auth[key])
                        for key in ('session_secret', 'invite_secret'))
                 or auth['session_secret'] == auth['invite_secret']):
+            raise ValueError()
+        if ('mode_policy' in auth and (not isinstance(auth['mode_policy'], dict) or 'control_secret' not in auth)
+                or 'control_secret' in auth and (not isinstance(auth['control_secret'], str)
+                    or not re.fullmatch(r'[A-Za-z0-9_-]{43}', auth['control_secret'])
+                    or type(auth.get('control_not_before')) is not int or auth['control_not_before'] < 0)):
             raise ValueError()
         accounts = auth.get('accounts', {})
         if not isinstance(accounts, dict) or len(accounts) > 100:
@@ -456,6 +461,8 @@ def supports_authorization(project, auth=None):
     try:
         tree = ast.parse(path.read_text(encoding='utf-8'))
         name = 'AUTH_MULTI_OWNER_VERSION' if auth and auth.get('accounts') else 'AUTH_SCHEMA_VERSION'
+        if auth and 'control_secret' in auth:
+            name = 'AUTH_RETENTION_VERSION'
         return any(isinstance(node, ast.Assign)
                    and any(isinstance(target, ast.Name) and target.id == name
                            for target in node.targets)

@@ -63,6 +63,12 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot, save_
     ):
         api.add_url_rule(path, view_func=group_view(endpoint), methods=methods)
 
+    @api.route('/retention', methods=['GET', 'POST'])
+    def retention():
+        data = (request.get_json() or {}) if request.method == 'POST' else None
+        result, status = app.extensions['webclock_mobile_retention'](data)
+        return jsonify(result), status
+
     @api.get('/me')
     def identity():
         return jsonify(client=g.control_client, mode=g.deployment_mode)
