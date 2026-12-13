@@ -27,6 +27,9 @@ struct Schedule {
   std::vector<int32_t> dates;   // Taipei civil dates as days since 1970-01-01.
   std::vector<int64_t> skipped;  // Exact UTC seconds; see NON_MINUTE_SKIP below.
   std::string name;
+  bool muted_on_device{false};
+
+  bool enabled_on_device() const { return enabled && !muted_on_device; }
 };
 
 struct Snapshot {
@@ -137,7 +140,7 @@ inline bool parse_skip(const std::string &value, int64_t &out) {
 }
 
 inline bool matches(const Snapshot &snapshot, const Schedule &schedule, int64_t occurrence_utc) {
-  if (!schedule.enabled || schedule.minute_of_day >= 1440 || occurrence_utc % 60 != 0 ||
+  if (!schedule.enabled_on_device() || schedule.minute_of_day >= 1440 || occurrence_utc % 60 != 0 ||
       !alarm_detail::supported_time(occurrence_utc))
     return false;
   const int64_t local = occurrence_utc + 28800;
@@ -248,7 +251,7 @@ inline AlarmOccurrence next_alarm_occurrence(const Snapshot &snapshot, int64_t n
   const auto limit = now + horizon_days * day_seconds;
   AlarmOccurrence next;
   for (const auto &schedule : snapshot.schedules) {
-    if (!schedule.enabled || schedule.minute_of_day >= 1440 ||
+    if (!schedule.enabled_on_device() || schedule.minute_of_day >= 1440 ||
         (audible_only && (schedule.silent || !schedule.volume))) continue;
     const auto consider = [&](int64_t day) {
       const auto stamp = day * day_seconds - taipei_offset + schedule.minute_of_day * 60;

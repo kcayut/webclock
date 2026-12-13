@@ -330,8 +330,35 @@ esphome:
                 }
                 return true;
               }
+              auto &service = *id(service_clock);
+              if (tools.screen == Tools::RemoteAlarms) {
+                service.clear_desk_save_error();
+                const auto &rows = service.remote_alarms();
+                const auto index = tools.remote_alarm_index(rows);
+                if (key == Menu::Back) {
+                  tools.screen = Tools::AlarmActions;
+                } else if (key == Menu::Select && !rows.empty()) {
+                  tools.remote_alarm_id = rows[index == rows.size() ? 0 : (index + 1) % rows.size()].id;
+                } else if (key == Menu::Confirm && index < rows.size()) {
+                  service.toggle_remote_alarm(tools.remote_alarm_id);
+                }
+                return true;
+              }
               const bool was_preview = tools.screen == rlcd_tools::Tools::AlarmPreview;
               const bool alarm_menu = tools.screen == rlcd_tools::Tools::AlarmActions;
+              if (alarm_menu && key == Menu::Confirm) {
+                if (tools.row == Tools::RemoteAlarmEntry) {
+                  const auto &rows = service.remote_alarms();
+                  tools.remote_alarm_id = rows.empty() ? std::string{} : rows.front().id;
+                  service.clear_desk_save_error();
+                  tools.screen = Tools::RemoteAlarms;
+                  return true;
+                }
+                if (tools.row == Tools::MuteAlarms) {
+                  service.set_alarms_muted(!service.alarms_muted());
+                  return true;
+                }
+              }
               if (alarm_menu && tools.row == Tools::RingDuration && key == Menu::Confirm) {
                 deskclock::ring_duration_editor = {deskclock::RingDurationEditor::Tens,
                                                    std::clamp<int>(id(daily_ring_minutes), 1, 60)};

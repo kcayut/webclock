@@ -245,8 +245,13 @@
   const bool wifi_connected = wifi_on && id(desk_wifi).is_connected();
   const int64_t minute_stamp = now.is_valid() ? now.timestamp - now.second : 0;
   const bool local_alarm_sounding = id(ringing) && tools.alert_page == Menu::Clock;
-  const bool armed = prefs.alarms && (alarm_enabled || local_alarm_sounding || service.is_ringing() ||
-                     (minute_stamp && service.next_remote_alarm(minute_stamp, false).stamp));
+  const auto upcoming = [&](int64_t after) {
+    if (service.alarms_muted()) return esphome::webclock::AlarmOccurrence{};
+    return rlcd_tools::next_desk_alarm(alarm.value, alarm.skip, id(last_minute), after,
+                                     service.next_remote_alarm(after), id(server_skip).for_alarm(alarm));
+  };
+  const auto first_alarm = upcoming(minute_stamp);
+  const bool armed = prefs.alarms && (first_alarm.stamp || local_alarm_sounding || service.ring_volume() > 0);
   auto stroke = [&](int x1, int y1, int x2, int y2) {
     it.line(x1, y1, x2, y2, ink);
     const bool horizontal = std::abs(x2 - x1) >= std::abs(y2 - y1);
@@ -631,12 +636,68 @@
       option(70, language("Testing alarm", "試響中", "テスト中"), false);
       option(140, language("Stop test", "停止試響", "停止"), true);
     } else {
-      const auto toggle = alarm_enabled ? tr(Text::DisableAlarm) : language("Enable alarm", "啟用鬧鐘", "アラームを有効にする");
-      option(44, toggle, tools.row == Tools::ToggleAlarm);
-      option(97, tr(Text::SetAlarmTime), tools.row == Tools::EditAlarm);
-      option(150, rlcd_tools::test_alarm_label(lang), tools.row == Tools::TestAlarm);
-      option(203, tr(Text::AlarmDuration), tools.row == Tools::RingDuration);
+      const char *options[]{
+        alarm_enabled ? language("Disable local alarm", "停用本機鬧鐘", "本機アラームを無効にする")
+                      : language("Enable local alarm", "啟用本機鬧鐘", "本機アラームを有効にする"),
+        tr(Text::SetAlarmTime), rlcd_tools::test_alarm_label(lang), tr(Text::AlarmDuration),
+        language("Remote alarms", "遠端鬧鐘", "リモートアラーム"),
+        service.alarms_muted() ? language("Restore alarms", "恢復鬧鐘", "アラームを有効にする")
+                               : language("Disable all", "全部停用", "すべて無効にする"),
+      };
+      for (int row = 0; row < Tools::AlarmRowCount; ++row)
+        option(44 + row * 37, options[row], tools.row == row, nullptr, 34, true);
       draw_save_error();
+    }
+    return;
+  }
+
+  if (tools.screen == Tools::RemoteAlarms) {
+    const bool all_off = service.alarms_muted();
+    const bool synced = service.remote_alarms_ready();
+    const char *side = all_off ? language("All off", "全部停用", "すべて無効")
+                              : synced ? nullptr : language("Not synced", "未同步", "未同期");
+    header(language("Remote alarms", "遠端鬧鐘", "リモートアラーム"), Menu::NextAlarms, false, side);
+    const auto &rows = service.remote_alarms();
+    if (rows.empty()) {
+      body_text(200, 145, language("No remote alarms", "沒有遠端鬧鐘", "リモートアラームなし"), 376, true);
+      return;
+    }
+    const auto selected = tools.remote_alarm_index(rows);
+    constexpr size_t page_size = 4;
+    const size_t first = selected < rows.size() ? selected / page_size * page_size : 0;
+    for (size_t i = first; i < std::min(first + page_size, rows.size()); ++i) {
+      const auto &row = rows[i];
+      const bool active = synced && !all_off && row.enabled_on_device() && !row.silent && row.volume;
+      const int y = body_y(44 + (i - first) * 51);
+      const int height = body_y(44 + (i - first) * 51 + 46) - y;
+      const int center = y + height / 2;
+      const auto color = i == selected ? paper : ink;
+      draw_option(y, height, "", i == selected, tr(active ? Text::Enabled : Text::Disabled), false);
+      constexpr int size = 22;
+      char time[6];
+      snprintf(time, sizeof(time), "%02d:%02d", row.minute_of_day / 60, row.minute_of_day % 60);
+      const auto display_time = rlcd_home::reminder_time(time, prefs, lang);
+      const int name_width = 247 - status_width(display_time.c_str(), id(compact_title));
+      const auto name = rlcd_home::fit_message<size>(row.name.empty() ? tr(Text::Alarm) : row.name, name_width);
+      rlcd_home::draw_clipped<size>(it, *id(ticker_atlas), name, 28, center - size / 2, color);
+      it.print(287, center, id(compact_title), color, TextAlign::CENTER_RIGHT, display_time.c_str());
+    }
+    if (service.desk_save_error()) {
+      draw_save_error();
+    } else {
+      const char *state = nullptr;
+      if (selected < rows.size()) {
+        const auto &row = rows[selected];
+        if (!row.enabled) state = language("Disabled on server", "伺服器已停用", "サーバーで無効");
+        else if (row.silent || !row.volume) state = language("Silent on server", "伺服器無聲", "サーバーで消音");
+        else if (all_off || !synced) state = row.muted_on_device
+            ? language("Individual setting: Off", "本機設定 停用", "本機設定 無効")
+            : language("Individual setting: On", "本機設定 啟用", "本機設定 有効");
+      }
+      if (state) ui_text(200, 279, state, 376, TextAlign::CENTER, ink);
+      else if (rows.size() > page_size)
+        it.printf(200, 279, id(compact_title), ink, TextAlign::CENTER, "%u/%u",
+                  unsigned(first / page_size + 1), unsigned((rows.size() + page_size - 1) / page_size));
     }
     return;
   }
@@ -1318,14 +1379,9 @@
   }
 
   if (menu.page == deskclock::Menu::NextAlarms) {
-    const char *local_state = alarm_enabled ? language("Local on", "本機已啟用", "ローカル有効")
-                                           : language("Local off", "本機已停用", "ローカル無効");
-    header(tr(Text::Alarm), Menu::NextAlarms, false, local_state);
-    const auto upcoming = [&](int64_t after) {
-      return rlcd_tools::next_desk_alarm(alarm.value, alarm.skip, id(last_minute), after,
-                                        service.next_remote_alarm(after));
-    };
-    const auto first = minute_stamp ? upcoming(minute_stamp) : esphome::webclock::AlarmOccurrence{};
+    const auto first = first_alarm;
+    header(tr(Text::Alarm), Menu::NextAlarms, false,
+           tr(first.stamp || local_alarm_sounding || service.ring_volume() > 0 ? Text::Enabled : Text::Disabled));
     char time[6] = "--:--";
     auto next = now;
     if (first.stamp) {
@@ -1372,7 +1428,7 @@
   const bool show_date = prefs.rlcd_show_date() || prefs.rlcd_show_weekday();
   const bool valid = now.is_valid();
   const bool show_clock_caption = show_date || (!valid && (show_time || waiting_server_time));
-  const bool show_alarm = prefs.alarms && alarm_enabled;
+  const bool show_alarm = prefs.alarms && alarm_enabled && !service.alarms_muted();
   const bool skipped = show_alarm && valid && alarm.skip >= now.timestamp / 60;
   const bool show_time_wait = valid && waiting_server_time && !save_error;
   const bool show_rule_change = !save_error && rlcd_tools::alarm_change_notice.show(frame_time);

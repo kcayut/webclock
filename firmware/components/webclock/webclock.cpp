@@ -157,11 +157,32 @@ std::string fingerprint(const std::string &url, const std::string &token) {
   for (uint8_t byte : digest) { result += HEX[byte >> 4]; result += HEX[byte & 15]; }
   return result;
 }
+#ifdef USE_WEBCLOCK_DESK
+esp_err_t open_alarm_mutes(nvs_handle_t &handle, nvs_open_mode_t mode) {
+  return nvs_open_from_partition("webclock", "rlcd_mutes", mode, &handle);
+}
+bool read_alarm_mute(nvs_handle_t handle, const char *key) {
+  uint8_t muted{0};
+  const auto error = nvs_get_u8(handle, key, &muted);
+  return error != ESP_ERR_NVS_NOT_FOUND && (error != ESP_OK || muted);
+}
+#endif
 }  // namespace
 
 void WebClock::setup() {
 #ifdef USE_WEBCLOCK_DESK
   desk_storage_ready_ = nvs_flash_init_partition("webclock") == ESP_OK;
+  if (rlcd_display_) {
+    nvs_handle_t handle;
+    const auto error = open_alarm_mutes(handle, NVS_READONLY);
+    if (error == ESP_OK) {
+      alarms_muted_ = read_alarm_mute(handle, "all");
+      nvs_close(handle);
+    } else {
+      alarms_muted_ = error != ESP_ERR_NVS_NOT_FOUND;
+    }
+    alarm_pref_scope_ = fingerprint(server_url_, display_token_.empty() ? api_token_ : display_token_);
+  }
 #endif
   if (server_url_.empty()) return;
   device_id_ = "wc-" + get_mac_address();
@@ -237,11 +258,19 @@ void WebClock::loop() {
     snapshot_.reset(update.snapshot);
     authorized_ = update.authorized;
     alarm_lease_ = update.lease;
+#ifdef USE_WEBCLOCK_DESK
+    if (rlcd_display_ && snapshot_) restore_remote_alarm_mutes_();
+#endif
   }
   const bool leased = alarm_lease_.duration != 0;
   if (leased && !alarm_lease_.active(tick)) {
     authorized_ = false;
+#ifdef USE_WEBCLOCK_DESK
+    // The last assigned rows remain editable while the RLCD waits for a new lease.
+    if (!rlcd_display_) snapshot_.reset();
+#else
     snapshot_.reset();
+#endif
     alarm_lease_ = {};
   }
   const bool ready = authorized_ && now.is_valid() && (!leased || alarm_lease_.clock_ready(tick, now.timestamp));
@@ -255,7 +284,11 @@ void WebClock::loop() {
     active_rings_.reconcile(ready ? snapshot_.get() : nullptr, leased);
   }
   if (updated) xQueueSend(applied_, &ready, 0);
-  if (ready && snapshot_) {
+  bool can_ring = ready;
+#ifdef USE_WEBCLOCK_DESK
+  can_ring = can_ring && !alarms_muted_;
+#endif
+  if (can_ring && snapshot_) {
     const int64_t stamp_now = leased ? (alarm_lease_.server_ms + uint32_t(tick - alarm_lease_.received)) / 1000
                                      : now.timestamp;
     int alarm_window = DEFAULT_ALARM_WINDOW;
@@ -694,6 +727,55 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
   return result;
 }
 
+const std::vector<Schedule> &WebClock::remote_alarms() const {
+  static const std::vector<Schedule> empty;
+  return snapshot_ ? snapshot_->schedules : empty;
+}
+
+void WebClock::restore_remote_alarm_mutes_() {
+  nvs_handle_t handle;
+  const auto error = open_alarm_mutes(handle, NVS_READONLY);
+  for (auto &row : snapshot_->schedules) {
+    const auto key = fingerprint(alarm_pref_scope_, row.id).substr(0, 15);
+    row.muted_on_device = error == ESP_OK ? read_alarm_mute(handle, key.c_str()) : error != ESP_ERR_NVS_NOT_FOUND;
+  }
+  if (error == ESP_OK) nvs_close(handle);
+}
+
+bool WebClock::save_alarm_mute_(const char *key, bool muted) {
+  nvs_handle_t handle;
+  auto error = open_alarm_mutes(handle, NVS_READWRITE);
+  if (error == ESP_OK) {
+    error = muted ? nvs_set_u8(handle, key, 1) : nvs_erase_key(handle, key);
+    if (!muted && error == ESP_ERR_NVS_NOT_FOUND) error = ESP_OK;
+    if (error == ESP_OK) error = nvs_commit(handle);
+    nvs_close(handle);
+  }
+  desk_save_error_ = error != ESP_OK;
+  return !desk_save_error_;
+}
+
+bool WebClock::set_alarms_muted(bool muted) {
+  if (!save_alarm_mute_("all", muted)) return false;
+  alarms_muted_ = muted;
+  if (muted) stop();
+  alarm_page_dirty_ = true;
+  return true;
+}
+
+bool WebClock::toggle_remote_alarm(const std::string &id) {
+  if (!snapshot_) return false;
+  auto &rows = snapshot_->schedules;
+  const auto row = std::find_if(rows.begin(), rows.end(), [&](const Schedule &item) { return item.id == id; });
+  if (row == rows.end() || !row->enabled || row->silent || !row->volume) return false;
+  const auto key = fingerprint(alarm_pref_scope_, id).substr(0, 15);
+  if (!save_alarm_mute_(key.c_str(), !row->muted_on_device)) return false;
+  row->muted_on_device = !row->muted_on_device;
+  active_rings_.reconcile(remote_alarms_ready_ ? snapshot_.get() : nullptr, alarm_lease_.duration != 0);
+  alarm_page_dirty_ = true;
+  return true;
+}
+
 bool WebClock::persist_desk_(const DeskJournal &journal, const char *key) {
   nvs_handle_t handle;
   if (!desk_storage_ready_ || !open_store(handle)) return false;
@@ -752,9 +834,10 @@ bool WebClock::save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit k
   return true;
 }
 
-bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, DeskRingOverride &ring_override) {
+bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, DeskConsumedSkip &server_skip, DeskRingOverride &ring_override) {
   const int before = state.value, previous_base = state.base, previous_skip = state.skip;
   const uint8_t before_minutes = ring_override.minutes;
+  const int previous_server_skip = server_skip.for_alarm(state);
   if (!desk_loaded_) restore_desk_(state, legacy_value);
   if (desk_storage_ready_ && !control_token_.empty() && binding_ && desk_journal_.alarm.binding != binding_) {
     DeskJournal next = desk_journal_;
@@ -773,7 +856,7 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, D
   DeskSyncAck ack;
   if (desk_in_ && xQueueReceive(desk_in_, &ack, 0)) {
     DeskJournal next = desk_journal_;
-    int consumed = last_minute;
+    int consumed = 0;
     bool changed = false;
     if (ack.through) {
       changed = next.acknowledge(ack.binding, ack.generation, ack.through, ack.detached);
@@ -787,7 +870,8 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, D
     if (!changed || persist_desk_(next)) {
       if (rlcd_display_ && next.alarm.base == -2 && desk_journal_.alarm.base != -2) desk_rule_changed_ = true;
       desk_journal_ = next;
-      last_minute = consumed;
+      if (consumed && next.alarm.binding == ack.poll.sent.binding && next.alarm.generation == ack.poll.sent.generation)
+        server_skip = {next.alarm.binding, next.alarm.generation, consumed};
       if (!ack.through && ack.sequence == next.sequence && next.alarm.binding == ack.poll.sent.binding &&
           next.alarm.generation == ack.poll.sent.generation && next.alarm.base == ack.poll.remote.value) {
         ring_override = {next.alarm.binding, next.alarm.generation, ack.poll.ring_minutes};
@@ -819,7 +903,7 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, D
   const bool alarm_changed = alarm_page_dirty_;
   alarm_page_dirty_ = false;
   return alarm_changed || before != state.value || previous_base != state.base || previous_skip != state.skip ||
-         before_minutes != ring_override.minutes;
+         before_minutes != ring_override.minutes || previous_server_skip != server_skip.for_alarm(state);
 }
 
 bool WebClock::sync_phone_alarms_(bool &reported) {

@@ -24,10 +24,11 @@ inline int daily_alarm_value(int saved, int legacy) {
 }
 
 inline esphome::webclock::AlarmOccurrence next_desk_alarm(int value, int skip, int last_minute, int64_t now,
-                                                          esphome::webclock::AlarmOccurrence remote) {
+                                                          esphome::webclock::AlarmOccurrence remote, int server_skip_minute = 0) {
   if (now <= 0) return {};
   auto local = deskclock::next_daily_alarm(value, skip, now);
-  if (local && local / 60 == last_minute) local = deskclock::next_daily_alarm(value, skip, local + 1);
+  while (local && (local / 60 == last_minute || local / 60 == server_skip_minute))
+    local = deskclock::next_daily_alarm(value, skip, local + 1);
   if (local && (!remote.stamp || local < remote.stamp)) return {local, {}};
   return remote;
 }
@@ -222,11 +223,11 @@ inline ServerClock server_clock;
 
 struct Tools {
   enum Screen {
-    Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview,
+    Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview, RemoteAlarms,
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
     VoiceSettings, VoiceServer, VoiceHistory, VoiceWake
   };
-  enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, AlarmRowCount };
+  enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, RemoteAlarmEntry, MuteAlarms, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
   enum ConnectionRow { WifiEntry, PairingEntry, DownloadEntry, ConnectionRowCount };
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
@@ -238,6 +239,7 @@ struct Tools {
   uint8_t row = 0, field = 0, selected_city = 0;
   uint8_t pairing_guide_page = 0;
   size_t memo_page = 0;
+  std::string remote_alarm_id;
   uint32_t selected_wake = 0;
   bool wake_replay_failed = false;
   int duration_draft = 0;
@@ -389,6 +391,11 @@ struct Tools {
     pending_alerts[0] = pending_alerts[1];
     pending_alerts[1] = Menu::Clock;
     return next;
+  }
+
+  size_t remote_alarm_index(const std::vector<esphome::webclock::Schedule> &rows) const {
+    return std::find_if(rows.begin(), rows.end(), [&](const auto &row) { return row.id == remote_alarm_id; }) -
+           rows.begin();
   }
 
   bool finish_preview(uint64_t now, bool sounding) {

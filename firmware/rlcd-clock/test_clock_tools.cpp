@@ -122,6 +122,30 @@ int main() {
   assert(next_desk_alarm(1440 + 420, 0, local_at / 60, local_at - 2, {}).stamp == local_at + 86400);
   assert(next_desk_alarm(1440 + 420, 0, local_at / 60, local_at - 86400, {}).stamp == local_at - 86400);
   assert(!next_desk_alarm(1440 + 420, 0, 0, 0, {}).stamp);
+  int server_skip_minute = 0;
+  esphome::webclock::DeskAlarm daily;
+  daily.value = 1440 + 420;
+  esphome::webclock::apply_ack(daily, {daily, {daily.value, int(local_at / 60 + 1440)}, int(local_at / 60)},
+                              server_skip_minute);
+  assert(server_skip_minute == local_at / 60);
+  assert(next_desk_alarm(daily.value, daily.skip, local_at / 60 + 1440, day_start, {}, server_skip_minute).stamp ==
+         local_at + 2 * 86400);
+  const esphome::webclock::DeskConsumedSkip consumed{daily.binding, daily.generation, server_skip_minute};
+  assert(consumed.for_alarm(daily) == server_skip_minute);
+  daily.base = -2;
+  assert(!consumed.for_alarm(daily));
+  daily.save(daily.value);
+  assert(!consumed.for_alarm(daily));
+  Tools remote_menu;
+  std::vector<esphome::webclock::Schedule> rows(2);
+  rows.front().id = "morning";
+  rows.back().id = "evening";
+  remote_menu.remote_alarm_id = "morning";
+  assert(remote_menu.remote_alarm_index(rows) == 0);
+  std::reverse(rows.begin(), rows.end());
+  assert(remote_menu.remote_alarm_index(rows) == 1);
+  rows.pop_back();
+  assert(remote_menu.remote_alarm_index(rows) == rows.size());
   Tools voice_clock;
   Prefs voice_prefs;
   VoiceCommand command{.tool = VoiceTool::Timer, .verb = VoiceVerb::Start, .seconds = 210};

@@ -47,7 +47,7 @@ class WebClock : public Component {
   void start_phone_pairing(PhonePairing pairing);
   void start_server_unpair(bool local_only = false);
   PhonePairState phone_pair_state() const { return phone_pair_state_.load(); }
-  bool desk_tick(DeskAlarm &state, int legacy_value, int &last_minute, DeskRingOverride &ring_override);
+  bool desk_tick(DeskAlarm &state, int legacy_value, DeskConsumedSkip &server_skip, DeskRingOverride &ring_override);
   bool save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit kind);
   bool desk_save_error() const { return desk_save_error_; }
   void clear_desk_save_error() { desk_save_error_ = false; }
@@ -76,9 +76,14 @@ class WebClock : public Component {
   }
   bool phone_alarms_ready() const { return has_phone_alarms() && remote_alarms_ready_; }
   AlarmOccurrence next_remote_alarm(int64_t now, bool audible_only = true) const {
-    return remote_alarms_ready_ && snapshot_
+    return !alarms_muted_ && remote_alarms_ready_ && snapshot_
         ? next_alarm_occurrence(*snapshot_, std::max(now, last_fired_ + 1), audible_only) : AlarmOccurrence{};
   }
+  bool alarms_muted() const { return alarms_muted_; }
+  bool set_alarms_muted(bool muted);
+  const std::vector<Schedule> &remote_alarms() const;
+  bool remote_alarms_ready() const { return remote_alarms_ready_; }
+  bool toggle_remote_alarm(const std::string &id);
   bool server_ring_late() const { return server_ring_late_; }
 #endif
  protected:
@@ -107,6 +112,10 @@ class WebClock : public Component {
   DeskJournal desk_journal_;
   bool desk_loaded_{false}, desk_storage_ready_{false}, desk_save_error_{false}, desk_rule_changed_{false};
   std::string control_token_, display_token_, mirror_id_;
+  std::string alarm_pref_scope_;
+  void restore_remote_alarm_mutes_();
+  bool save_alarm_mute_(const char *key, bool muted);
+  bool alarms_muted_{false};
   DeskTicker ticker_;
   uint64_t binding_{0};
   uint32_t mirror_generation_{0}, ticker_deadline_{0};

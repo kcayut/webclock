@@ -46,6 +46,14 @@ struct DeskRingOverride {
            minutes >= 1 && minutes <= 60;
   }
 };
+struct DeskConsumedSkip {
+  uint64_t binding{0};
+  uint32_t generation{0};
+  int minute{0};
+  int for_alarm(const DeskAlarm &alarm) const {
+    return alarm.binding == binding && alarm.generation == generation && alarm.base != -2 ? minute : 0;
+  }
+};
 struct DeskAck { DeskAlarm sent; DailySetting remote; int consumed_minute{0}; uint8_t ring_minutes{0}; };
 
 enum class DeskEdit : uint8_t { Set, Skip, Resume };
@@ -100,10 +108,10 @@ struct DeskSyncAck {
   bool detached{false};
 };
 
-inline void apply_ack(DeskAlarm &state, const DeskAck &ack, int &last_minute) {
+inline void apply_ack(DeskAlarm &state, const DeskAck &ack, int &server_skip_minute) {
   if (state.binding != ack.sent.binding || state.generation != ack.sent.generation ||
       state.base != ack.sent.base || state.base_skip != ack.sent.base_skip) return;
-  last_minute = std::max(last_minute, ack.consumed_minute);
+  if (ack.consumed_minute) server_skip_minute = ack.consumed_minute;
   const bool unedited = state.value == ack.sent.value && state.skip == ack.sent.skip;
   if (ack.remote.value == -2 && !unedited) {
     ++state.generation;

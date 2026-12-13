@@ -107,6 +107,21 @@ int main() {
   assert(!due(snapshot, monday + 60, monday - 60, 60).due);
   assert(!due(snapshot, monday + 59, monday, 60).due);
   assert(!due(snapshot, monday, monday).due);
+
+  // The local mute affects the selected ID even when a refreshed rule is still enabled.
+  Snapshot synced = snapshot;
+  synced.schedules.front().muted_on_device = true;
+  assert(!due(synced, monday, monday - 60).due);
+  assert(!next_alarm_occurrence(synced, monday).stamp);
+  ActiveAlarms muted_alarm;
+  muted_alarm.start(snapshot, monday, 0, true);
+  assert(muted_alarm.ringing());
+  muted_alarm.reconcile(&synced, true);
+  assert(!muted_alarm.ringing());
+  synced.schedules.push_back(schedule);
+  synced.schedules.back().id = "other";
+  assert(due(synced, monday, monday - 60).volume == 100);
+  assert(next_alarm_occurrence(synced, monday).stamp == monday);
   assert(!due(snapshot, monday, monday + 86400).due);  // Clock rollback must not replay.
   snapshot.schedules[0].volume = 0;
   ring = due(snapshot, monday, monday - 60);

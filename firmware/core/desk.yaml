@@ -96,6 +96,7 @@ globals:
   - {id: daily, type: webclock::LegacyDeskAlarm, restore_value: yes}
   - {id: daily_alarm, type: webclock::DeskAlarm, restore_value: yes}
   - {id: last_minute, type: int, restore_value: yes, initial_value: '0'}
+  - {id: server_skip, type: webclock::DeskConsumedSkip, restore_value: yes}
   - {id: remote_level, type: float, initial_value: '0'}
   - {id: ring_start, type: uint32_t}
   - {id: ring_limit_ms, type: uint32_t}
@@ -344,11 +345,12 @@ interval:
       - lambda: |-
           if (deskphone::portal.tick(*id(service_clock), millis())) id(dirty) = true;
           if (id(daily_alarm).value < 0) static_cast<webclock::LegacyDeskAlarm &>(id(daily_alarm)) = id(daily);
-          if (id(service_clock).desk_tick(id(daily_alarm), id(alarm_value), id(last_minute), id(desk_ring_override))) id(dirty) = true;
+          if (id(service_clock).desk_tick(id(daily_alarm), id(alarm_value), id(server_skip), id(desk_ring_override))) id(dirty) = true;
           auto now = id(wall).now();
           const bool valid = now.is_valid();
           const int stamp = valid ? now.timestamp / 60 : 0;
-          if (valid && deskclock::due(id(daily_alarm).value, now.hour, now.minute, now.second, stamp,
+          if (valid && stamp != id(server_skip).for_alarm(id(daily_alarm)) && !id(service_clock).alarms_muted() &&
+              deskclock::due(id(daily_alarm).value, now.hour, now.minute, now.second, stamp,
                                      id(last_minute), id(daily_alarm).skip, ${daily_alarm_window})) {
             id(last_minute) = stamp;
             id(ring_start) = millis();
