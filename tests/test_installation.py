@@ -272,18 +272,58 @@ exec "$REAL_PYTHON" "$@"
         self.assertFalse((ROOT / 'homeassistant/custom_components').exists())
 
     def test_http_tls_and_incomplete_tls_configuration(self):
-        for values, expected in (({}, None), ({'WEBCLOCK_TLS_CERT': 'cert.pem', 'WEBCLOCK_TLS_KEY': 'key.pem'}, ('cert.pem', 'key.pem'))):
-            with (patch.dict(os.environ, values, clear=True), patch.object(clock.app, 'run') as run,
-                  patch.object(clock, 'collect_api_history') as collect):
-                clock.main()
-                collect.assert_called_once_with()
-                run.assert_called_once_with(host='0.0.0.0', port=5000, ssl_context=expected, use_reloader=False,
-                                            request_handler=clock.DiagnosticsRequestHandler)
+        with (patch.dict(os.environ, {}, clear=True), patch.object(clock.app, 'run') as run,
+              patch.object(clock, 'collect_api_history') as collect):
+            clock.main()
+        collect.assert_called_once_with()
+        run.assert_called_once_with(host='0.0.0.0', port=5000, ssl_context=None, use_reloader=False,
+                                    request_handler=clock.DiagnosticsRequestHandler)
+        with (patch.dict(os.environ, {'WEBCLOCK_TLS_CERT': 'cert.pem', 'WEBCLOCK_TLS_KEY': 'key.pem'}, clear=True),
+              patch.object(clock, 'collect_api_history'), patch('werkzeug.serving.make_server') as make_server):
+            clock.main()
+        make_server.assert_called_once_with('0.0.0.0', 5000, clock.app, threaded=True,
+                                           ssl_context=('cert.pem', 'key.pem'),
+                                           request_handler=clock.HTTPSRequestHandler)
+        self.assertFalse(make_server.return_value.socket.do_handshake_on_connect)
+        make_server.return_value.__enter__.return_value.serve_forever.assert_called_once_with()
         for key in ('WEBCLOCK_TLS_CERT', 'WEBCLOCK_TLS_KEY'):
             with patch.dict(os.environ, {key: 'file.pem'}, clear=True), patch.object(clock.app, 'run') as run:
                 with self.assertRaisesRegex(ValueError, 'both'):
                     clock.main()
                 run.assert_not_called()
+
+    def test_https_accepts_other_requests_while_a_handshake_is_idle(self):
+        import http.client
+        import socket
+        import ssl
+        from threading import Thread
+
+        from werkzeug.serving import make_ssl_devcert
+
+        cert, key = make_ssl_devcert(str(self.root / 'localhost'), host='localhost')
+        context = ssl.create_default_context(cafile=cert)
+
+        def application(environ, respond):
+            respond('200 OK', [('Content-Type', 'text/plain')])
+            return [environ['wsgi.url_scheme'].encode()]
+
+        with patch.object(clock.HTTPSRequestHandler, 'handshake_timeout', 2):
+            with clock.threaded_listener('127.0.0.1', 0, application, cert, key, clock.HTTPSRequestHandler) as server:
+                worker = Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                try:
+                    with socket.create_connection(('127.0.0.1', server.port), timeout=4) as idle:
+                        connection = http.client.HTTPSConnection('localhost', server.port, context=context, timeout=1)
+                        try:
+                            connection.request('GET', '/')
+                            response = connection.getresponse()
+                            self.assertEqual((response.status, response.read()), (200, b'https'))
+                        finally:
+                            connection.close()
+                        self.assertEqual(idle.recv(1), b'')
+                finally:
+                    server.shutdown()
+                    worker.join(timeout=4)
 
     def test_pairing_listener_keeps_primary_listener_on_http(self):
         from threading import Event

@@ -2033,8 +2033,36 @@ def pairing_application(environ, start_response):
     return Response(status=404)(environ, start_response)
 
 
+class HTTPSRequestHandler(DiagnosticsRequestHandler):
+    handshake_timeout = 8
+
+    def handle(self):
+        timeout = self.connection.gettimeout()
+        try:
+            self.connection.settimeout(self.handshake_timeout)
+            self.connection.do_handshake()
+        except TimeoutError:
+            self.log_error('TLS handshake timed out')
+            return
+        except OSError:
+            return
+        self.connection.settimeout(timeout)
+        super().handle()
+
+
 class PairingRequestHandler(DiagnosticsRequestHandler):
     timeout = 8
+
+
+def threaded_listener(host, port, application, cert, key, handler):
+    from werkzeug.serving import make_server
+
+    server = make_server(host, port, application, threaded=True, ssl_context=(cert, key) if cert else None,
+                         request_handler=handler)
+    # TLS waits in each request thread, never in the listener's accept().
+    if cert:
+        server.socket.do_handshake_on_connect = False
+    return server
 
 
 @contextmanager
@@ -2042,15 +2070,13 @@ def pairing_listener(host, port, cert, key, application=pairing_application):
     if port is None:
         yield
         return
-    from werkzeug.serving import make_server
     stop = Event()
 
     def serve():
         deadline = time.monotonic() + 30
         while not stop.is_set():
             try:
-                server = make_server(host, port, application, threaded=True, ssl_context=(cert, key) if cert else None,
-                                     request_handler=PairingRequestHandler)
+                server = threaded_listener(host, port, application, cert, key, PairingRequestHandler)
             except SystemExit as error:
                 # Werkzeug exits on bind failures, including a LAN address that is still coming up at boot.
                 if time.monotonic() < deadline and not stop.wait(3):
@@ -2062,9 +2088,6 @@ def pairing_listener(host, port, cert, key, application=pairing_application):
                 app.logger.error('Cannot start pairing HTTPS on %s:%s: %s', host, port, error)
                 return
             with server:
-                # Perform the handshake in the request thread under its socket timeout.
-                if cert:
-                    server.socket.do_handshake_on_connect = False
                 server.timeout = .5
                 while not stop.is_set():
                     server.handle_request()
@@ -2109,5 +2132,10 @@ def main():
             raise ValueError('HTTP management requires a separate port and a primary HTTPS listener.')
     with (collect_api_history(), pairing_listener(pairing_host, pairing_port, pairing_cert, pairing_key),
           pairing_listener(host, management_port, None, None, application=app)):
-        app.run(host=host, port=port, ssl_context=(cert, key) if cert else None, use_reloader=False,
-                request_handler=DiagnosticsRequestHandler)
+        if cert:
+            with threaded_listener(host, port, app, cert, key, HTTPSRequestHandler) as server:
+                server.log_startup()
+                server.serve_forever()
+        else:
+            app.run(host=host, port=port, ssl_context=None, use_reloader=False,
+                    request_handler=DiagnosticsRequestHandler)
