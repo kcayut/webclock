@@ -82,6 +82,61 @@ class ModeSpacesTest(unittest.TestCase):
         result = self.call(client, '/api/backup', 'POST', data)
         self.assertEqual(result.status_code, 200, result.text)
 
+    def memo_form(self, client, path='/add', **values):
+        csrf = self.call(client, '/api/csrf').json['csrf_token']
+        return client.post(path, data=dict(csrf_token=csrf, **values), base_url='https://localhost')
+
+    def test_public_and_paired_memos_use_live_audiences_and_independent_sessions(self):
+        for client, audience, text in [(self.admin, 'public', 'lobby'), (self.admin, 'paired', 'A only'),
+                                        (self.member, 'paired', 'B only')]:
+            self.assertEqual(self.memo_form(client, audience=audience, note_text=text).status_code, 302)
+        # New devices join after creation. Login by itself never grants a display identity.
+        ad, _ = self.group_device(self.admin)
+        bd, _ = self.group_device(self.member)
+        path = '/api/v2/device/display'
+        a = self.call(ad, path)
+        self.assertEqual([x['text'] for x in a.json['events']], ['lobby', 'A only'])
+        self.assertEqual([x['text'] for x in self.call(bd, path).json['events']], ['lobby', 'B only'])
+        for client in (self.anonymous, self.admin, self.member):
+            self.assertEqual(set(self.call(client, '/api/time').json), {'server_timestamp'})
+            for endpoint in ('/api/time?memos=1', '/api/status'):
+                data = self.call(client, endpoint)
+                self.assertEqual(data.json['events'], [dict(text='lobby', time='')])
+                self.assertEqual(data.headers['Cache-Control'], 'no-store')
+                self.assertIsNone(data.json.get('next_event'))
+                self.assertFalse(set(data.json) - {'server_timestamp', 'events', 'next_event'})
+        typed = self.call(self.anonymous, '/api/status', headers={'X-WebClock-Event-Kinds': '1'})
+        self.assertEqual(typed.json['events'], [dict(text='lobby', time='', kind='reminder')])
+        self.assertEqual(self.memo_form(self.admin, '/toggle/1').status_code, 302)
+        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['events'], [])
+        updated = self.call(ad, path, headers={'If-None-Match': a.headers['ETag']})
+        self.assertEqual([x['text'] for x in updated.json['events']], ['A only'])
+        self.assertEqual(self.memo_form(self.admin, '/toggle/1').status_code, 302)
+        self.assertEqual(self.memo_form(self.admin, '/schedule/1', audience='paired', note_text='private').status_code, 302)
+        self.assertEqual(self.call(self.anonymous, '/api/status').json['events'], [])
+        self.assertEqual([x['text'] for x in self.call(bd, path).json['events']], ['B only'])
+        self.assertEqual([x['text'] for x in self.call(ad, path).json['events']], ['private', 'A only'])
+
+    def test_public_memo_requires_active_admin_including_backup_and_role_changes(self):
+        self.assertEqual(self.memo_form(self.member, audience='public', note_text='blocked').status_code, 400)
+        self.assertEqual(self.memo_form(self.anonymous, audience='public', note_text='blocked').status_code, 302)
+        payload = self.call(self.member, '/api/backup').json
+        payload['notes'] = [dict(id=1, text='blocked', audience='public', targets=dict(group_ids=[], device_ids=[]))]
+        self.assertEqual(self.call(self.member, '/api/backup', 'POST', payload).status_code, 400)
+        self.auth.update_account(self.b, role='admin')
+        self.login(self.member, 'member', MEMBER_PASSWORD)
+        self.assertEqual(self.memo_form(self.member, audience='public', note_text='allowed').status_code, 302)
+        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['events'], [dict(text='allowed', time='')])
+        self.auth.update_account(self.b, role='member')
+        self.login(self.member, 'member', MEMBER_PASSWORD)
+        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['events'], [])
+        self.assertEqual(self.memo_form(self.member, '/toggle/1').status_code, 403)
+        backup = self.call(self.member, '/api/backup').json
+        self.assertEqual(self.call(self.member, '/api/backup', 'POST', backup).status_code, 200)
+        backup['notes'][0]['text'] = 'forged'
+        self.assertEqual(self.call(self.member, '/api/backup', 'POST', backup).status_code, 400)
+        self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['events'], [])
+
     def test_round_trip_retains_ids_preferences_and_dormant_device_owner(self):
         self.note(self.admin, 'A private')
         self.note(self.member, 'B private')

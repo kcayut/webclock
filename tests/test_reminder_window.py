@@ -241,6 +241,40 @@ class ReminderWindowTest(unittest.TestCase):
         self.assertNotIn('announcement_targets', saved)
         self.assertEqual(saved['targets'], {'group_ids': ['group-a'], 'device_ids': ['device-1']})
 
+    def test_broadcast_windows_hide_inactive_text_and_ignore_calendar_selection(self):
+        clock.save_json(self.path.parent / 'calendar.json', dict(local_display_enabled=False, sources=[]))
+        for scope in ('public', 'paired'):
+            data = dict(note_text=scope, audience=scope, display_mode='daily', display_start='22:00',
+                        display_end='06:00', weekdays_present='1', weekdays='3', display_offset_minutes='480')
+            self.assertEqual(self.client.post('/add', data=data).status_code, 302)
+        self.assertEqual(self.visible('2026-09-10T22:00'), [dict(text='public', time='')])
+        self.assertEqual(self.visible('2026-09-11T05:59'), [dict(text='public', time='')])
+        for time in ('2026-09-10T21:59', '2026-09-11T06:00', '2026-09-11T23:59'):
+            self.assertEqual(self.visible(time), [])
+        clock.save_note('legacy', '')
+        self.assertNotIn('legacy', self.client.get('/api/time?memos=1').text)
+        backup = self.client.get('/api/backup').json
+        self.assertEqual(self.client.post('/api/backup', json=backup).status_code, 200)
+        self.assertEqual(self.visible('2026-09-10T22:00'), [dict(text='public', time='')])
+        self.assertEqual(self.client.post('/delete/1').status_code, 302)
+        self.assertEqual(self.visible('2026-09-10T22:00'), [])
+
+    def test_audience_cannot_be_implied_or_combined_with_private_targets(self):
+        for form in [dict(audience='unknown'), dict(audience=['paired', 'public']),
+                     dict(audience='selected'), dict(audience='legacy'), dict(audience='public', target_device_ids='A')]:
+            self.assertEqual(self.client.post('/add', data=dict(note_text='bad', **form)).status_code, 400)
+        with self.assertRaises(ValueError):
+            clock.validate_note(dict(text='bad', audience='public', targets=dict(device_ids=['A'], group_ids=[])))
+        with self.assertRaises(ValueError):
+            clock.validate_note(dict(text='bad', audience='public'))
+        self.assertEqual(self.client.post('/add', data=dict(note_text='public', audience='public')).status_code, 302)
+        self.assertEqual(self.client.post('/schedule/1', data=dict(note_text='stale edit')).status_code, 400)
+        self.assertEqual(self.client.get('/api/time?memos=1').json['events'], [dict(text='public', time='')])
+        self.assertEqual(self.client.post('/schedule/1', data=dict(audience='selected', confirm_no_targets='1',
+                                                                  note_text='empty')).status_code, 302)
+        self.assertEqual(self.client.get('/api/time?memos=1').json['events'], [])
+        self.assertNotIn('audience', clock.load_notes()[0])
+
     def test_invalid_daily_windows_and_mode(self):
         clock.save_note('existing', '')
         original = self.path.read_bytes()

@@ -213,8 +213,8 @@ def settings_path():
     return content_directory() / 'settings.json'
 
 
-def notes_path():
-    directory = content_directory()
+def notes_path(owner=None):
+    directory = content_directory(owner)
     return Path(NOTES_FILE) if directory == Path(SETTINGS_FILE).parent else directory / 'manual_notes.json'
 
 
@@ -323,15 +323,22 @@ def load_notes():
 
 
 def save_note(text, due_date, display_start='', display_end='', display_mode='range', weekdays=None,
-              targets=None, *, display_offset_minutes=None, deduplicate=False):
+              targets=None, *, display_offset_minutes=None, deduplicate=False, audience=None):
     with storage_lock:
         notes = load_notes()
         note = dict(text=text, due_date=due_date, display_start=display_start, display_end=display_end,
                     display_mode=display_mode, weekdays=weekdays or [], enabled=True)
+        if audience is not None:
+            note['audience'] = audience
+            if targets is None:
+                targets = dict(group_ids=[], device_ids=[])
         if targets is not None:
             note['targets'] = targets
         if display_offset_minutes is not None:
             note['display_offset_minutes'] = display_offset_minutes
+        if audience is not None:
+            note = validate_note(note)
+            validate_note_ownership(note)
         if deduplicate:
             for existing in notes:
                 if all(existing.get(key) == value for key, value in note.items()):
@@ -376,7 +383,7 @@ def validate_targets(targets, label):
 def validate_note(note):
     if not isinstance(note, dict) or set(note) - {
         'id', 'text', 'due_date', 'display_start', 'display_end', 'display_mode', 'weekdays', 'enabled',
-        'targets', 'display_offset_minutes'
+        'targets', 'display_offset_minutes', 'audience'
     }:
         raise ValueError('Invalid reminder')
     if not isinstance(note.get('text'), str) or not 1 <= len(note['text'].strip()) <= 1000:
@@ -400,12 +407,30 @@ def validate_note(note):
         raise ValueError('Invalid enabled flag')
     if 'targets' in note:
         note = dict(note, targets=validate_targets(note['targets'], 'reminder'))
+    # Empty explicit targets keep broadcasts out of legacy shared calendars and older servers.
+    if 'audience' in note and (note['audience'] not in ('public', 'paired')
+                               or note.get('targets') != {'group_ids': [], 'device_ids': []}):
+        raise ValueError('Invalid reminder audience')
     return dict(note, text=note['text'].strip(), due_date=due, display_start=start, display_end=end,
                 display_mode=note.get('display_mode', 'range'), weekdays=sorted(set(days)),
                 enabled=note.get('enabled', True))
 
 
+def public_publishers():
+    state = auth_service().state()
+    if state['mode'] == 'self':
+        return [state['owner_id']]
+    return [owner for owner, account in state['accounts'].items()
+            if account['enabled'] and account['role'] == 'admin']
+
+
+def can_publish_memos():
+    return content_owner() in public_publishers()
+
+
 def validate_note_ownership(note, allow_missing=False):
+    if note.get('audience') == 'public' and not can_publish_memos():
+        raise ValueError('Only administrators can publish public memos')
     targets = note.get('targets')
     if not targets:
         return
@@ -444,7 +469,24 @@ def note_from_form(existing=None):
         note['weekdays'] = [int(day) for day in request.form.getlist('weekdays')]
     if note['display_mode'] != 'daily':
         note['weekdays'] = []
-    if 'targets_present' in request.form or 'announcement' in request.form:
+    if 'audience' in request.form:
+        audience = request.form['audience']
+        if len(request.form.getlist('audience')) != 1:
+            raise ValueError('Ambiguous audience')
+        note.pop('audience', None)
+        if audience in ('public', 'paired'):
+            if any(request.form.getlist(key) for key in ('target_group_ids', 'target_device_ids',
+                                                         'announcement_group_ids', 'announcement_device_ids')):
+                raise ValueError('Conflicting recipients')
+            note.update(audience=audience, targets=dict(group_ids=[], device_ids=[]))
+        elif audience == 'selected':
+            note['targets'] = dict(group_ids=request.form.getlist('target_group_ids'),
+                                   device_ids=request.form.getlist('target_device_ids'))
+        elif audience != 'legacy' or not existing or 'targets' in existing:
+            raise ValueError('Invalid audience')
+    elif existing and 'audience' in existing:
+        raise ValueError('Reload to confirm the audience')
+    elif 'targets_present' in request.form or 'announcement' in request.form:
         note.pop('announcement_targets', None)
         note.pop('expires_at', None)
         targets = {
@@ -456,7 +498,7 @@ def note_from_form(existing=None):
             note.pop('targets', None)
     note = validate_note(note)
     validate_note_ownership(note)
-    if request.form.get('targets_explicit') == '1' and note.get('targets'):
+    if (request.form.get('targets_explicit') == '1' or request.form.get('audience') == 'selected') and note.get('targets'):
         targets = note['targets']
         if targets['group_ids'] and targets['device_ids']:
             devices = group_service(read_only=True)._load()['devices']
@@ -471,7 +513,11 @@ def note_display_zone(note, zone):
 
 
 def missing_target_confirmation(note):
+    if 'audience' in note or request.form.get('audience') == 'legacy':
+        return False
     targets = note.get('targets', {})
+    if request.form.get('audience') == 'selected':
+        return not any(targets.values()) and request.form.get('confirm_no_targets') != '1'
     return ('display_offset_minutes' in request.form and not any(targets.values())
             and request.form.get('confirm_no_targets') != '1')
 
@@ -1204,7 +1250,7 @@ def add():
             return admin(error='note_confirm_no_recipients' if 'targets' in note else 'note_confirm_no_targets'), 400
         save_note(note['text'], note['due_date'], note['display_start'], note['display_end'],
                   note['display_mode'], note['weekdays'], note.get('targets'),
-                  display_offset_minutes=note.get('display_offset_minutes'))
+                  display_offset_minutes=note.get('display_offset_minutes'), audience=note.get('audience'))
     return redirect(url_for('admin', _anchor='calendar-list'))
 
 
@@ -1235,6 +1281,8 @@ def toggle(id):
         note = next((note for note in notes if note['id'] == id), None)
         if note is None:
             abort(404)
+        if note.get('audience') == 'public' and not can_publish_memos():
+            abort(403)
         note['enabled'] = not note.get('enabled', True)
         save_json(notes_path(), notes)
     return redirect(url_for('admin', _anchor='calendar-list'))
@@ -1271,14 +1319,17 @@ def backup():
             if not isinstance(data['notes'], list) or len(data['notes']) > 1000:
                 raise ValueError('Invalid notes')
             notes = [validate_note(note) for note in data['notes']]
-            for note in notes:
-                validate_note_ownership(note, allow_missing=True)
             ids = [note.get('id') for note in notes]
             if any(type(i) is not int or i < 1 for i in ids) or len(set(ids)) != len(ids):
                 raise ValueError('Invalid reminder IDs')
+            previous_notes = load_notes()
+            # A former admin may round-trip an unchanged, inactive public memo in their own backup.
+            retained = {row['id']: row for row in previous_notes if row.get('audience') == 'public'}
+            for note in notes:
+                if note != retained.get(note['id']):
+                    validate_note_ownership(note, allow_missing=True)
         except (ValueError, TypeError, KeyError):
             return jsonify(error='Invalid backup'), 400
-        previous_notes = load_notes()
         try:
             # Retain the previous data even if interrupted between the two file replacements.
             save_json(os.path.join(str(content_directory()), 'before-import.json'),
@@ -1614,10 +1665,44 @@ def display_snapshot(now, notes, schedules, calendar, calendar_lookup, *, event_
                 is_holiday=holiday_service.is_holiday(now.date()))
 
 
+def public_memo_events():
+    """Project only currently visible public text. Never include private IDs, calendars or future items."""
+    if getattr(g, 'deployment_mode', None) not in ('self', 'managed'):
+        return []
+    events = []
+    typed = request.headers.get('X-WebClock-Event-Kinds') == '1'
+    for owner in public_publishers():
+        try:
+            rows = load_json(notes_path(owner), [])
+        except (ValueError, OSError):
+            continue
+        if not isinstance(rows, list):
+            continue
+        now = None
+        for row in rows:
+            if not isinstance(row, dict) or row.get('audience') != 'public':
+                continue
+            try:
+                note = validate_note(row)
+                if now is None:
+                    settings = active_settings() if owner == content_owner() else load_display_settings(content_directory(owner) / 'settings.json')
+                    now = get_local_now(settings)
+                if note_visible(note, now):
+                    event = dict(text=note['text'], time=note['due_date'][11:])
+                    if typed:
+                        event['kind'] = 'reminder'
+                    events.append(event)
+            except (ValueError, TypeError, OSError):
+                continue
+    return events
+
+
 @app.route('/api/status')
 def status():
     if getattr(g, 'deployment_mode', 'self') != 'self':
-        return jsonify(server_timestamp=int(time.time() * 1000), events=[], next_event=None)
+        response = jsonify(server_timestamp=int(time.time() * 1000), events=public_memo_events(), next_event=None)
+        response.vary.add('X-WebClock-Event-Kinds')
+        return response
     now = get_local_now()
     try:
         calendar_settings = load_calendar_settings()
@@ -1634,6 +1719,7 @@ def status():
         payload['calendar_week'] = desk_calendar_week(now, calendar_settings)
     if request.args.get('month') == '1':
         payload['calendar_month'] = desk_calendar_month(now, calendar_settings)
+    payload['events'][:0] = public_memo_events()
     settings = dict(active_settings())
     # The 1.6.0 updater compares the whole settings object during health checks.
     for key in ('alarm_flash', 'alarm_vibration'):
@@ -1647,6 +1733,10 @@ def status():
 
 @app.route('/api/time')
 def public_time():
+    if request.args.get('memos') == '1':
+        response = jsonify(server_timestamp=int(time.time() * 1000), events=public_memo_events())
+        response.vary.add('X-WebClock-Event-Kinds')
+        return response
     return jsonify(server_timestamp=int(time.time() * 1000))
 
 
@@ -1736,7 +1826,8 @@ def managed_content(identity):
         for row in all_notes:
             if row.get('targets'):
                 targets = validate_note(row)['targets']
-                if identity['group_id'] in targets['group_ids'] or identity['device_id'] in targets['device_ids']:
+                if (row.get('audience') == 'paired' or identity['group_id'] in targets['group_ids']
+                        or identity['device_id'] in targets['device_ids']):
                     notes.append(row)
             elif row['id'] in content['manual_note_ids']:
                 notes.append(row)
@@ -1823,6 +1914,7 @@ def managed_display(identity):
         payload['calendar_week'] = desk_calendar_week(now, calendar_settings, group['content'], device_id=device_id)
     if request.args.get('month') == '1':
         payload['calendar_month'] = desk_calendar_month(now, calendar_settings, group['content'], device_id=device_id)
+    payload['events'][:0] = public_memo_events()
     payload['settings'] = settings
     response = managed_response(identity, group, notes, schedules, source_revision, payload)
     response.vary.add('X-WebClock-Event-Kinds')

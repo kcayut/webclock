@@ -29,11 +29,14 @@ def register_access_control(app, service_getter):
     def failure(code, status):
         return jsonify(error=code, code=code), status
 
+    def time_only():
+        return request.endpoint == 'public_time' and request.args.get('memos') != '1'
+
     @app.before_request
     def pin_data_scope():
         # ponytail: serialize private requests through mode commits; use a database
         # transaction before introducing multiple workers or long-running streams.
-        if request.endpoint not in {'static', 'public_time', 'health', 'service_worker'}:
+        if request.endpoint not in {'static', 'health', 'service_worker'} and not time_only():
             storage_lock.acquire()
             request.environ['webclock.scope_lock_held'] = True
 
@@ -48,7 +51,7 @@ def register_access_control(app, service_getter):
         g.device_bearer_authenticated = False
         g.control_authenticated = False
         g.mobile_authenticated = False
-        if request.endpoint in {'static', 'public_time', 'service_worker'}:
+        if request.endpoint in {'static', 'service_worker'} or time_only():
             return None
         try:
             service = service_getter()
