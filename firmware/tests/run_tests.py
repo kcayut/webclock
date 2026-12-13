@@ -39,6 +39,7 @@ with tempfile.TemporaryDirectory(prefix="webclock-firmware-test-") as folder:
     fixture.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
     tests = [(ROOT / "tests" / "test_alarm_core.cpp", "c++17"),
              (ROOT / "tests" / "test_sync_codec.cpp", "c++17"),
+             (ROOT / "tests" / "test_desk_retention.cpp", "c++17"),
              (ROOT / "tests" / "test_clock.cpp", "c++20"),
              (ROOT / "rlcd-clock" / "test_clock_tools.cpp", "c++20"),
              (ROOT / "rlcd-clock" / "test_wake_log.cpp", "c++20")]
@@ -48,4 +49,4 @@ with tempfile.TemporaryDirectory(prefix="webclock-firmware-test-") as folder:
                         "-I", str(ROOT / "components" / "webclock"), "-I", str(include),
                         "-I", str(ROOT / "core"), "-I", str(ROOT / "views"), str(source), "-o", str(binary)], check=True)
         subprocess.run([str(binary), str(fixture)] if source.stem == "test_sync_codec" else [str(binary)], check=True)
-print("PASS: alarm engine, schema-2 codec, desk controls, RLCD clock tools and wake log; physical hardware not tested")
+print("PASS: alarm engine, schema-2 codec, desk retention, desk controls, RLCD clock tools and wake log; physical hardware not tested")

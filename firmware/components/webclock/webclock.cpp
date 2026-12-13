@@ -87,7 +87,10 @@ Response request(const std::string &url, const std::string &token, std::string_v
   const std::string authorization = "Bearer " + token;
   if (!token.empty()) esp_http_client_set_header(client, "Authorization", authorization.c_str());
   esp_http_client_set_header(client, "Accept", "application/json");
-  if (event_kinds) esp_http_client_set_header(client, "X-WebClock-Event-Kinds", "1");
+  if (event_kinds) {
+    esp_http_client_set_header(client, "X-WebClock-Event-Kinds", "1");
+    if (!token.empty()) esp_http_client_set_header(client, "X-WebClock-Retention", "1");
+  }
   if (native_pairing) esp_http_client_set_header(client, "X-WebClock-Client", "native-v1");
   if (!etag.empty()) esp_http_client_set_header(client, "If-None-Match", etag.c_str());
   if (voice) {
@@ -127,27 +130,27 @@ bool revoked(bool &value, bool write = false) {
   value = flag;
   return error == ESP_OK;
 }
-JsonDocument load_bundle() {
+JsonDocument load_bundle(const char *key = "snapshot") {
   nvs_handle_t handle;
   if (!open_store(handle)) return empty_json();
   size_t size = 0;
-  auto error = nvs_get_blob(handle, "snapshot", nullptr, &size);
+  auto error = nvs_get_blob(handle, key, nullptr, &size);
   Buffer data;
   if (error == ESP_OK && size > 0 && size <= MAX_CACHE) {
     data = buffer(size);
-    if (data) error = nvs_get_blob(handle, "snapshot", data.get(), &size);
+    if (data) error = nvs_get_blob(handle, key, data.get(), &size);
   }
   nvs_close(handle);
   return error == ESP_OK && data ? json::parse_json(data.get(), size) : empty_json();
 }
-bool save_bundle(const JsonDocument &bundle) {
+bool save_bundle(const JsonDocument &bundle, const char *key = "snapshot") {
   const size_t size = measureJson(bundle);
   if (size == 0 || size > MAX_CACHE || bundle.overflowed()) return false;
   auto data = buffer(size + 1);
   if (!data || serializeJson(bundle, data.get(), size + 1) != size) return false;
   nvs_handle_t handle;
   if (!open_store(handle)) return false;
-  auto error = nvs_set_blob(handle, "snapshot", data.get(), size);
+  auto error = nvs_set_blob(handle, key, data.get(), size);
   if (error == ESP_OK) error = nvs_commit(handle);
   nvs_close(handle);
   return error == ESP_OK;
@@ -162,6 +165,17 @@ std::string fingerprint(const std::string &url, const std::string &token) {
   return result;
 }
 #ifdef USE_WEBCLOCK_DESK
+constexpr char RETENTION_KEY[] = "desk_retention";
+
+bool erase_retention() {
+  nvs_handle_t handle;
+  if (!open_store(handle)) return false;
+  const auto error = nvs_erase_key(handle, RETENTION_KEY);
+  const bool ok = error == ESP_ERR_NVS_NOT_FOUND || (error == ESP_OK && nvs_commit(handle) == ESP_OK);
+  nvs_close(handle);
+  return ok;
+}
+
 esp_err_t open_alarm_mutes(nvs_handle_t &handle, nvs_open_mode_t mode) {
   return nvs_open_from_partition("webclock", "rlcd_mutes", mode, &handle);
 }
@@ -207,6 +221,10 @@ void WebClock::setup() {
     nvs_close(handle);
   }
 #ifdef USE_WEBCLOCK_DESK
+  if (!display_token_.empty()) {
+    retention_scope_ = fingerprint(server_url_, display_token_);
+    desk_access_ = DeskAccess::Checking;
+  }
   daily_sync_ = !control_token_.empty();
   const auto daily_key = daily_sync_ ? fingerprint(control_server_(), control_token_) : fingerprint("daily", display_token_);
   binding_ = (daily_sync_ || has_phone_alarms()) ? strtoull(daily_key.substr(0, 16).c_str(), nullptr, 16) : 0;
@@ -226,10 +244,17 @@ void WebClock::dump_config() {
   ESP_LOGCONFIG(TAG, "Device ID: %s", device_id_.c_str());
 }
 void WebClock::task_entry_(void *arg) { static_cast<WebClock *>(arg)->sync_task_(); vTaskDelete(nullptr); }
-bool WebClock::publish_(const Snapshot *snapshot, bool authorized, AlarmLease lease) {
+bool WebClock::publish_(const Snapshot *snapshot, bool authorized, AlarmLease lease
+#ifdef USE_WEBCLOCK_DESK
+                        , RetainedAlarmWindow retained, bool reset_current_minute, bool wipe_daily
+#endif
+) {
   Update update{snapshot ? new Snapshot(*snapshot) : nullptr, authorized, lease};
 #ifdef USE_WEBCLOCK_DESK
-  if (update.snapshot && !lease.duration && !mirror_id_.empty()) {
+  update.retained = retained;
+  update.reset_current_minute = reset_current_minute;
+  update.wipe_daily = wipe_daily;
+  if (update.snapshot && !lease.duration && !retained.valid() && !mirror_id_.empty()) {
     auto &rows = update.snapshot->schedules;
     rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const Schedule &row) {
       return row.id == mirror_id_;
@@ -255,6 +280,10 @@ void WebClock::loop() {
   const bool updated = updates_ && xQueueReceive(updates_, &update, 0) == pdTRUE;
   const uint32_t tick = millis();
   const auto now = clock_->utcnow();
+  bool applied = true;
+#ifdef USE_WEBCLOCK_DESK
+  receive_ticker_(now.is_valid() ? int64_t(now.timestamp) * 1000 : 0);
+#endif
   if (updated) {
 #ifdef USE_WEBCLOCK_DESK
     if ((rlcd_display_ || has_phone_alarms()) && (!snapshot_ || !update.snapshot ||
@@ -265,6 +294,20 @@ void WebClock::loop() {
     authorized_ = update.authorized;
     alarm_lease_ = update.lease;
 #ifdef USE_WEBCLOCK_DESK
+    retained_window_ = update.retained;
+    if (alarm_waiting_snapshot_ && update.snapshot && update.authorized && !update.retained.valid()) {
+      alarm_waiting_snapshot_ = false;
+      alarm_resume_minute_ = -1;
+    }
+    if (update.reset_current_minute || update.wipe_daily) {
+      alarm_resume_minute_ = -1;
+      daily_waiting_ = desk_access_.load() == DeskAccess::Active;
+      alarm_waiting_snapshot_ = daily_waiting_;
+      if (desk_in_) xQueueReset(desk_in_);
+      if (!update.retained.valid()) stop();
+      alarm_page_dirty_ = true;
+    }
+    if (update.wipe_daily) applied = clear_bound_daily_();
     if (rlcd_display_ && snapshot_) restore_remote_alarm_mutes_();
 #endif
   }
@@ -279,34 +322,61 @@ void WebClock::loop() {
 #endif
     alarm_lease_ = {};
   }
-  const bool ready = authorized_ && now.is_valid() && (!leased || alarm_lease_.clock_ready(tick, now.timestamp));
+  bool ready = authorized_ && now.is_valid() && (!leased || alarm_lease_.clock_ready(tick, now.timestamp));
+  bool paused_alarm = false;
+#ifdef USE_WEBCLOCK_DESK
+  if (now.is_valid() && alarm_resume_minute_ == -1) alarm_resume_minute_ = now.timestamp / 60;
+  const auto access = desk_access_.load();
+  paused_alarm = access == DeskAccess::Paused;
+  if (paused_alarm) {
+    const auto server_floor = retained_server_time_.load();
+    if (now.is_valid()) {
+      if (retained_wall_high_ && now.timestamp > retained_wall_high_ + uint32_t(tick - retained_tick_) / 1000 + 2)
+        alarm_resume_minute_ = now.timestamp / 60;
+      if (now.timestamp > retained_wall_high_) {
+        retained_wall_high_ = now.timestamp;
+        retained_tick_ = tick;
+      }
+    }
+    ready = ready && now.timestamp >= retained_wall_high_ && now.timestamp >= server_floor &&
+            retained_window_.active(now.timestamp) && int64_t(server_floor) * 1000 < retained_window_.end_ms;
+  } else if (!private_sync_allowed() || retained_window_.valid()) ready = false;
+#endif
 #ifdef USE_WEBCLOCK_DESK
   if (ready != remote_alarms_ready_) {
     remote_alarms_ready_ = ready;
     alarm_page_dirty_ = true;
   }
 #endif
-  if (ringing_ && (updated || (leased && !ready))) {
-    active_rings_.reconcile(ready ? snapshot_.get() : nullptr, leased);
+  if (ringing_ && (updated || !ready)) {
+    active_rings_.reconcile(ready ? snapshot_.get() : nullptr, leased || paused_alarm);
   }
-  if (updated) xQueueSend(applied_, &ready, 0);
+  if (updated) {
+#ifdef USE_WEBCLOCK_DESK
+    if (!update.wipe_daily && !update.retained.valid() && !update.reset_current_minute) applied = ready;
+#else
+    applied = ready;
+#endif
+    xQueueSend(applied_, &applied, 0);
+  }
   bool can_ring = ready;
 #ifdef USE_WEBCLOCK_DESK
-  can_ring = can_ring && !alarms_muted_;
+  can_ring = can_ring && !alarms_muted_ &&
+             (!(leased || paused_alarm) || now.timestamp / 60 > alarm_resume_minute_);
 #endif
   if (can_ring && snapshot_) {
     const int64_t stamp_now = leased ? (alarm_lease_.server_ms + uint32_t(tick - alarm_lease_.received)) / 1000
                                      : now.timestamp;
     int alarm_window = DEFAULT_ALARM_WINDOW;
 #ifdef USE_WEBCLOCK_DESK
-    if (rlcd_display_) alarm_window = 60;
+    if (rlcd_display_ && !paused_alarm) alarm_window = 60;
 #endif
     const auto ring = due(*snapshot_, stamp_now, last_fired_, alarm_window);
-    if (ring.due && (!leased || ring.volume)) {
+    if (ring.due && (!(leased || paused_alarm) || ring.volume)) {
       const int64_t stamp = stamp_now / 60 * 60;
       if (record_fire_(stamp)) {
         last_fired_ = stamp;
-        active_rings_.start(*snapshot_, stamp, tick, leased);
+        active_rings_.start(*snapshot_, stamp, tick, leased || paused_alarm);
         ring_started_ = tick;
 #ifdef USE_WEBCLOCK_DESK
         server_ring_late_ = stamp_now - stamp >= 55;
@@ -423,7 +493,7 @@ VoiceReply decode_voice_reply(const Response &response, std::string_view voice_i
 }  // namespace
 
 VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, const char *language) const {
-  if (!voice_paired()) return {.status = 401};
+  if (!voice_paired() || !private_sync_allowed()) return {.status = 401};
   const auto url = server_url_ + "/api/v2/device/voice";
   char voice_id[33];
   uint32_t random[4];
@@ -433,29 +503,38 @@ VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, cons
   static const auto actions = voice_manifest();
   const VoiceHeaders headers{actions.c_str(), voice_id, sounds, language};
   const auto ready = request(url, display_token_, server_ca_, "", "", HTTP_METHOD_GET, false, false, "application/json", 2500, &headers, 2048);
-  if (ready.status != 200) return {.status = ready.status};
+  if (ready.status != 200) {
+    observe_voice_error_(ready.status, parse(ready));
+    return {.status = ready.status};
+  }
+  if (!private_sync_allowed()) return {.status = 403};
   const bool supports_actions = parse(ready)["action_protocol"] == 1;
   const VoiceHeaders language_header{.language = language};
   const auto response = request(url, display_token_, server_ca_, wav, "", HTTP_METHOD_POST,
                                 false, false, "audio/wav", *sounds ? 8000 : 50'000,
                                 supports_actions ? &headers : &language_header);
+  observe_voice_error_(response.status, parse(response));
   return supports_actions ? decode_voice_reply(response, voice_id, *sounds) : VoiceReply{.status = response.status};
 }
 
 VoiceReply WebClock::poll_voice() const {
-  if (!voice_paired()) return {.status = 401};
+  if (!voice_paired() || !private_sync_allowed()) return {.status = 401};
   const VoiceHeaders headers{remote_voice_manifest};
   const auto response = request(server_url_ + "/api/v2/device/voice/pending", display_token_, server_ca_, "", "",
                                 HTTP_METHOD_GET, false, false, "application/json", 15'000, &headers, 2048);
+  observe_voice_error_(response.status, parse(response));
   return decode_voice_reply(response, {}, false);
 }
 
 VoiceFeedback WebClock::fetch_voice_feedback(std::string_view id) const {
-  if (!voice_paired() || !valid_voice_id(id)) return {.status = 401};
+  if (!voice_paired() || !private_sync_allowed() || !valid_voice_id(id)) return {.status = 401};
   const auto response = request(server_url_ + "/api/v2/device/voice/feedback/" + std::string(id), display_token_, server_ca_, "", "",
                                 HTTP_METHOD_GET, false, false, "application/json", 11'000);
   VoiceFeedback feedback{.status = response.status};
-  if (feedback.status != 200) return feedback;
+  if (feedback.status != 200) {
+    observe_voice_error_(response.status, parse(response));
+    return feedback;
+  }
   const auto doc = parse(response);
   feedback.text = decode_voice_text(doc["text"]);
   if (feedback.text.front()) feedback.pcm = decode_voice_pcm(doc["pcm_b64"].as<JsonString>());
@@ -463,7 +542,7 @@ VoiceFeedback WebClock::fetch_voice_feedback(std::string_view id) const {
 }
 
 void WebClock::report_voice_result(const VoiceCommand &command, const VoiceResult &result) const {
-  if (!voice_paired()) return;
+  if (!voice_paired() || !private_sync_allowed()) return;
   const auto body = json::build_json([&](JsonObject root) {
     root["id"] = command.id.data();
     root["status"] = result.status == VoiceStatus::Applied ? "applied" :
@@ -477,8 +556,9 @@ void WebClock::report_voice_result(const VoiceCommand &command, const VoiceResul
       root["round"] = result.round;
     }
   });
-  request(server_url_ + "/api/v2/device/voice/result", display_token_, server_ca_, std::string_view(body.data(), body.size()), "", HTTP_METHOD_POST,
+  const auto response = request(server_url_ + "/api/v2/device/voice/result", display_token_, server_ca_, std::string_view(body.data(), body.size()), "", HTTP_METHOD_POST,
           false, false, "application/json", 2000);
+  observe_voice_error_(response.status, parse(response));
 }
 
 static bool decode_local_ca(const std::string &encoded, std::string &der) {
@@ -604,6 +684,9 @@ PhonePairState WebClock::unpair_server_(bool remote, bool local_only) {
   const bool saved = error == ESP_OK && nvs_commit(store) == ESP_OK;
   nvs_close(store);
   if (!saved) return PhonePairState::Storage;
+  if (!erase_retention()) ESP_LOGW(TAG, "Cannot erase retained desk data during unpair");
+  desk_access_ = DeskAccess::Checking;
+  queue_ticker_(std::make_unique<DeskTicker>(), millis(), 0, millis());
   publish_(nullptr, false);
   if (remote) notify();
   if (local_only) return PhonePairState::UnpairedLocally;
@@ -769,7 +852,8 @@ PhonePairState WebClock::pair_phone_(const PhonePairing &pairing) {
 
 const std::vector<Schedule> &WebClock::remote_alarms() const {
   static const std::vector<Schedule> empty;
-  return snapshot_ ? snapshot_->schedules : empty;
+  return snapshot_ && (retained_window_.valid() ? retention_paused() : private_sync_allowed())
+      ? snapshot_->schedules : empty;
 }
 
 void WebClock::restore_remote_alarm_mutes_() {
@@ -804,7 +888,7 @@ bool WebClock::set_alarms_muted(bool muted) {
 }
 
 bool WebClock::toggle_remote_alarm(const std::string &id) {
-  if (!snapshot_) return false;
+  if (!private_sync_allowed() || !snapshot_ || retained_window_.valid()) return false;
   auto &rows = snapshot_->schedules;
   const auto row = std::find_if(rows.begin(), rows.end(), [&](const Schedule &item) { return item.id == id; });
   if (row == rows.end() || !row->enabled || row->silent || !row->volume) return false;
@@ -839,6 +923,10 @@ void WebClock::restore_desk_(DeskAlarm &state, int legacy_value) {
   DeskJournal stored;
   size_t length = sizeof(stored);
   const auto error = nvs_get_blob(handle, "desk_alarm_v1", &stored, &length);
+  DailySetting local;
+  size_t local_size = sizeof(local);
+  if (nvs_get_blob(handle, "standalone", &local, &local_size) == ESP_OK && local_size == sizeof(local) &&
+      local.value >= 0 && local.value < 2880 && local.skip >= 0) standalone_daily_ = local;
   nvs_close(handle);
   if (error == ESP_OK && length == sizeof(stored) && stored.count <= stored.pending.size()
       && stored.alarm.value >= 0 && stored.alarm.value < 2880) {
@@ -862,9 +950,26 @@ void WebClock::restore_desk_(DeskAlarm &state, int legacy_value) {
   }
 }
 
+bool WebClock::save_standalone_daily_(DailySetting setting) {
+  if (setting == standalone_daily_) return true;
+  nvs_handle_t handle;
+  if (!desk_storage_ready_ || !open_store(handle)) return false;
+  auto error = nvs_set_blob(handle, "standalone", &setting, sizeof(setting));
+  if (error == ESP_OK) error = nvs_commit(handle);
+  nvs_close(handle);
+  if (error != ESP_OK) return false;
+  standalone_daily_ = setting;
+  return true;
+}
+
 bool WebClock::save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit kind) {
+  if (uses_standalone_daily()) {
+    if (state.binding) return false;
+    if (!(desk_save_error_ = !save_standalone_daily_({value, skip}))) state.save(value, skip);
+    return !desk_save_error_;
+  }
   DeskJournal next = desk_journal_;
-  const bool paired = daily_sync_ && binding_;
+  const bool paired = daily_sync_allowed() && daily_sync_ && binding_;
   desk_save_error_ = !desk_loaded_ || (paired && next.alarm.binding != binding_) ||
                      !next.save(value, skip, paired, kind) || !persist_desk_(next);
   if (desk_save_error_) {
@@ -880,9 +985,16 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, DeskConsumedSkip &s
   const int before = state.value, previous_base = state.base, previous_skip = state.skip;
   const uint8_t before_minutes = ring_override.minutes;
   const int previous_server_skip = server_skip.for_alarm(state);
+  const bool was_standalone = state.binding == 0;
   if (!desk_loaded_) restore_desk_(state, legacy_value);
-  if (desk_storage_ready_ && daily_sync_ && binding_ && desk_journal_.alarm.binding != binding_) {
+  if (control_paused_) daily_waiting_ = true;
+  if (daily_sync_allowed() && desk_storage_ready_ && daily_sync_ && binding_ && desk_journal_.alarm.binding != binding_) {
     DeskJournal next = desk_journal_;
+    const bool unbound = next.alarm.binding == 0;
+    if (!unbound) {
+      next.alarm.value = standalone_daily_.value;
+      next.alarm.skip = standalone_daily_.skip;
+    }
     next.alarm.binding = binding_;
     next.alarm.base = -1;
     next.alarm.generation = 0;
@@ -890,13 +1002,14 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, DeskConsumedSkip &s
     // Preserve unsent operations from the old credential locally before changing owner.
     char prior[11];
     snprintf(prior, sizeof(prior), "dj%08lx", static_cast<unsigned long>(next.sequence));
-    if (!next.count || persist_desk_(desk_journal_, prior)) {
+    if ((!unbound || save_standalone_daily_({next.alarm.value, next.alarm.skip})) &&
+        (!next.count || persist_desk_(desk_journal_, prior))) {
       next.count = 0;
       if (next.save(next.alarm.value, next.alarm.skip, true) && persist_desk_(next)) desk_journal_ = next;
     }
   }
   DeskSyncAck ack;
-  if (desk_in_ && xQueueReceive(desk_in_, &ack, 0)) {
+  if (desk_in_ && xQueueReceive(desk_in_, &ack, 0) && daily_sync_allowed()) {
     DeskJournal next = desk_journal_;
     int consumed = 0;
     bool changed = false;
@@ -917,35 +1030,342 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, DeskConsumedSkip &s
       if (!ack.through && ack.sequence == next.sequence && next.alarm.binding == ack.poll.sent.binding &&
           next.alarm.generation == ack.poll.sent.generation && next.alarm.base == ack.poll.remote.value) {
         ring_override = {next.alarm.binding, next.alarm.generation, ack.poll.ring_minutes};
+        if (daily_waiting_) {
+          const auto now = clock_->utcnow();
+          daily_resume_minute_ = now.is_valid() ? now.timestamp / 60 : 0;
+          daily_waiting_ = false;
+        }
       }
     }
   }
   state = desk_journal_.alarm;
+  if (uses_standalone_daily()) {
+    state = {};
+    state.value = standalone_daily_.value;
+    state.skip = standalone_daily_.skip;
+    server_skip = {};
+    ring_override = {};
+  }
   if (ring_override.minutes && (!daily_sync_ || !ring_override.applies(state))) ring_override = {};
-  if (desk_out_ && desk_storage_ready_ && binding_ && state.binding == binding_)
+  if (desk_out_ && daily_sync_allowed() && desk_storage_ready_ && binding_ && desk_journal_.alarm.binding == binding_)
     xQueueOverwrite(desk_out_, &desk_journal_);
+  const bool ticker_changed = ticker_dirty_;
+  ticker_dirty_ = false;
+  const bool alarm_changed = alarm_page_dirty_;
+  alarm_page_dirty_ = false;
+  return ticker_changed || alarm_changed || was_standalone != (state.binding == 0) || before != state.value || previous_base != state.base || previous_skip != state.skip ||
+         before_minutes != ring_override.minutes || previous_server_skip != server_skip.for_alarm(state);
+}
+
+void WebClock::queue_ticker_(std::unique_ptr<DeskTicker> content, uint32_t deadline, int64_t server_time,
+                            uint32_t received_at, bool retained, std::unique_ptr<DeskTicker> fallback) {
+  TickerUpdate update{content.get(), deadline, received_at, server_time, retained, fallback.get()};
+  if (ticker_in_ && xQueueSend(ticker_in_, &update, portMAX_DELAY) == pdTRUE) {
+    content.release();
+    fallback.release();
+  }
+}
+
+void WebClock::receive_ticker_(int64_t now_ms) {
   TickerUpdate incoming;
+  const auto access = desk_access_.load();
   if (ticker_in_ && xQueueReceive(ticker_in_, &incoming, 0)) {
     std::unique_ptr<DeskTicker> content(incoming.content);
     ticker_deadline_ = incoming.deadline;
+    ticker_retained_ = incoming.retained;
+    ticker_checked_ms_ = -1;
+    broadcast_fallback_.reset(incoming.fallback);
     if (desk_time_handler_ && incoming.server_time && millis() - incoming.received_at < 5000)
       desk_time_handler_(incoming.server_time, incoming.received_at);
-    if (int32_t(millis() - ticker_deadline_) >= 0) *content = {};
+    if ((ticker_retained_ && access != DeskAccess::Paused) ||
+        (!ticker_retained_ && (!private_sync_allowed() || int32_t(millis() - ticker_deadline_) >= 0)))
+      *content = {};
     if (!(ticker_ == *content)) {
       if (!ticker_.same_messages(*content)) ++reminder_revision_;
       ticker_ = std::move(*content);
-      return true;
+      ticker_dirty_ = true;
     }
   }
-  if (ticker_.has_content() && int32_t(millis() - ticker_deadline_) >= 0) {
+  if (ticker_.has_content() && (ticker_retained_ ? access != DeskAccess::Paused :
+                                !private_sync_allowed() || int32_t(millis() - ticker_deadline_) >= 0)) {
     if (!ticker_.messages.empty()) ++reminder_revision_;
     ticker_ = {};
+    ticker_dirty_ = true;
+    broadcast_fallback_.reset();
+  }
+  if (broadcast_fallback_ && int32_t(millis() - ticker_deadline_) >= 0) {
+    if (!(ticker_ == *broadcast_fallback_)) {
+      if (!ticker_.same_messages(*broadcast_fallback_)) ++reminder_revision_;
+      ticker_ = std::move(*broadcast_fallback_);
+      ticker_dirty_ = true;
+    }
+    broadcast_fallback_.reset();
+    ticker_checked_ms_ = -1;
+  }
+  if (ticker_retained_ && now_ms != ticker_checked_ms_) {
+    ticker_checked_ms_ = now_ms;
+    if (expire_retained_messages(ticker_, now_ms)) {
+      ++reminder_revision_;
+      ticker_dirty_ = true;
+    }
+  }
+}
+
+void WebClock::observe_voice_error_(int status, const JsonDocument &doc) const {
+  if (!retention_notice(status, doc["code"])) return;
+  retention_notice_ = true;
+  if (sync_worker_) xTaskNotifyGive(sync_worker_);
+}
+
+bool WebClock::check_access_error_(int status, const JsonDocument &doc) {
+  if (retention_notice(status, doc["code"])) {
+    desk_access_ = DeskAccess::Checking;
+    retention_notice_ = true;
     return true;
   }
-  const bool alarm_changed = alarm_page_dirty_;
-  alarm_page_dirty_ = false;
-  return alarm_changed || before != state.value || previous_base != state.base || previous_skip != state.skip ||
-         before_minutes != ring_override.minutes || previous_server_skip != server_skip.for_alarm(state);
+  if (status != 401 && status != 403) return false;
+  if (retention_supported_) {
+    desk_access_ = DeskAccess::Checking;
+    xTaskNotifyGive(sync_worker_);
+  }
+  access_refused_ = true;
+  last_private_display_ = {};
+  have_private_display_ = false;
+  last_alarm_data_.clear();
+  retained_daily_id_.clear();
+  if (status == 403) handle_unpair_notice_(doc["code"] | "");
+  return false;
+}
+
+bool WebClock::clear_bound_daily_() {
+  if (!desk_loaded_) return false;
+  if (!binding_ || desk_journal_.alarm.binding != binding_) return true;
+  DeskJournal detached;
+  detached.alarm.value = standalone_daily_.value;
+  detached.alarm.skip = standalone_daily_.skip;
+  if (!persist_desk_(detached)) return false;
+  desk_journal_ = detached;
+  if (desk_in_) xQueueReset(desk_in_);
+  if (desk_out_) xQueueReset(desk_out_);
+  daily_sync_ = false;
+  return true;
+}
+
+bool WebClock::forget_mode_credential_() {
+  nvs_handle_t store;
+  if (nvs_open("desk_usb", NVS_READWRITE, &store) != ESP_OK) return false;
+  auto error = nvs_erase_key(store, "phone_attempt");
+  if (error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND) error = nvs_set_str(store, "profile", "unpaired");
+  const bool saved = error == ESP_OK && nvs_commit(store) == ESP_OK;
+  nvs_close(store);
+  if (saved) phone_pair_state_ = PhonePairState::UnpairedByServer;
+  return saved;
+}
+
+void WebClock::apply_retention_(const DeskRetention &policy, bool notify_clock, uint32_t received_at) {
+  const auto previous = desk_access_.exchange(policy.state);
+  const auto apply_clock = notify_clock && !server_url_.empty() ? policy.server_ms : 0;
+  if (policy.state == DeskAccess::Paused) {
+    retained_server_time_ = policy.server_ms / 1000;
+    auto content = std::make_unique<DeskTicker>();
+    JsonDocument display;
+    display.set(retained_cache_["display"]);
+    if (!display["events"].is<JsonArray>()) display["events"].to<JsonArray>();
+    ticker_lines(display, false, *content, true);
+    queue_ticker_(std::move(content), 0, apply_clock, received_at, true);
+    Snapshot alarms;
+    RetainedAlarmWindow window;
+    const bool have_alarms = decode_retained_alarms(retained_cache_["alarms"], alarms, window);
+    publish_(have_alarms ? &alarms : nullptr, have_alarms, {}, window, true);
+  } else {
+    queue_ticker_(std::make_unique<DeskTicker>(), millis(), apply_clock, received_at);
+    const bool revoked = policy.state == DeskAccess::Revoked;
+    retained_applied_ = publish_(nullptr, false, {}, {}, previous != DeskAccess::Active || revoked, revoked);
+  }
+}
+
+void WebClock::refresh_retention_(bool &reported, bool &named, std::string &pending) {
+  const auto path = server_url_ + "/api/v2/device/retention";
+  const auto response = request(path, display_token_, server_ca_, "", "", HTTP_METHOD_GET,
+                                false, false, "application/json", 5000, nullptr, 4096);
+  const uint32_t received = millis();
+  const auto state = desk_access_.load();
+  DeskRetention policy;
+  const auto doc = parse(response);
+  const bool legacy_allowed = !retention_supported_ && !retention_notice_.load() && !storage_retry_;
+  const auto reply = retention_reply(response.status, doc, legacy_allowed, policy);
+  if (reply == RetentionReply::Legacy) {
+    desk_access_ = DeskAccess::Active;
+    return;
+  }
+  if (reply == RetentionReply::Retry) return;
+  if (reply == RetentionReply::Reject) {
+    if (state == DeskAccess::Revoked) {
+      if (response.status == 401 && retained_applied_) forget_mode_credential_();
+      return;
+    }
+    desk_access_ = DeskAccess::Checking;
+    queue_ticker_(std::make_unique<DeskTicker>(), millis(), 0, millis());
+    publish_(nullptr, false);
+    last_private_display_ = {};
+    have_private_display_ = false;
+    last_alarm_data_.clear();
+    retained_daily_id_.clear();
+    retained_cache_.clear();
+    storage_retry_ = !erase_retention();
+    acknowledged_retention_.clear();
+    reported = named = false;
+    pending.clear();
+    if (response.status == 403) handle_unpair_notice_(doc["code"] | "");
+    return;
+  }
+  retention_supported_ = true;
+  const bool same_identity = retention_policy_.owner.empty() || same_retention_identity(retention_policy_, policy);
+  const bool changed = state != policy.state || !same_identity || retention_policy_.revision != policy.revision ||
+                       retention_policy_.keep != policy.keep || retention_policy_.public_memos != policy.public_memos ||
+                       storage_retry_;
+  if (changed) {
+    if (policy.state == DeskAccess::Active) {
+      if (retention_policy_.state == DeskAccess::Paused || state != DeskAccess::Active || !same_identity || storage_retry_) {
+        storage_retry_ = !erase_retention();
+        if (storage_retry_) {
+          desk_access_ = DeskAccess::Checking;
+          return;
+        }
+        apply_retention_(policy, true, received);
+      }
+      retained_cache_.clear();
+    } else {
+      JsonDocument cache;
+      auto stored = cache["policy"].to<JsonObject>();
+      stored["state"] = retention_state(policy.state);
+      stored["revision"] = policy.revision;
+      stored["owner_id"] = policy.owner;
+      stored["device_id"] = policy.device;
+      stored["keep"].set(doc["keep"]);
+      stored["public_memos"] = policy.public_memos;
+      stored["server_timestamp"] = policy.server_ms;
+      cache["scope"] = retention_scope_;
+      if (policy.state == DeskAccess::Paused && same_identity) {
+        uint8_t keep = rlcd_display_ ? policy.keep : policy.keep & ~DeskRetention::Display;
+        if (retention_policy_.state == DeskAccess::Paused) {
+          JsonDocument previous;
+          previous.set(retained_cache_["display"]);
+          DeskTicker ticker;
+          if (!previous["settings"].is<JsonObject>()) keep &= ~DeskRetention::Display;
+          if (ticker_lines(previous, false, ticker, true)) cache["display"].set(retained_display(ticker, keep));
+          if ((keep & DeskRetention::Alarms) && retained_cache_["alarms"].is<JsonObject>())
+            cache["alarms"].set(retained_cache_["alarms"]);
+        } else {
+          if (!have_private_display_prefs_) keep &= ~DeskRetention::Display;
+          if (have_private_display_) cache["display"].set(retained_display(last_private_display_, keep));
+          if ((keep & DeskRetention::Alarms) && !last_alarm_data_.isNull()) {
+            cache["alarms"].set(last_alarm_data_);
+            add_retained_daily(cache["alarms"]["schedules"].as<JsonArray>(), retained_daily_id_, retained_daily_);
+          }
+        }
+      }
+      storage_retry_ = !save_bundle(cache, RETENTION_KEY);
+      if (storage_retry_) {
+        ESP_LOGW(TAG, "Cannot persist desk retention decision");
+        desk_access_ = DeskAccess::Checking;
+        publish_(nullptr, false);
+        return;
+      }
+      retained_cache_ = std::move(cache);
+      apply_retention_(policy, true, received);
+    }
+    if (policy.state != DeskAccess::Active || !same_identity || state != DeskAccess::Active) {
+      reported = named = false;
+      pending.clear();
+      last_alarm_data_.clear();
+      retained_daily_id_.clear();
+      last_private_display_ = {};
+      have_private_display_ = false;
+    }
+    acknowledged_retention_.clear();
+  }
+  retention_policy_ = policy;
+  retention_notice_ = false;
+
+  if (policy.state == DeskAccess::Paused) {
+    retained_server_time_ = std::max<uint32_t>(retained_server_time_.load(), policy.server_ms / 1000);
+    auto content = std::make_unique<DeskTicker>();
+    JsonDocument display;
+    display.set(retained_cache_["display"]);
+    auto rows = display["events"].as<JsonArray>();
+    if (rows.isNull()) rows = display["events"].to<JsonArray>();
+    int64_t server_time = policy.server_ms;
+    uint32_t time_received = received;
+    std::unique_ptr<DeskTicker> fallback;
+    if (policy.public_memos) {
+      const auto broadcast = request(server_url_ + "/api/time?memos=1", {}, server_ca_, "", "",
+                                     HTTP_METHOD_GET, true);
+      const auto public_doc = parse(broadcast);
+      if (broadcast.status == 200) {
+        if (const auto stamp = desk_server_time(public_doc)) {
+          server_time = stamp;
+          time_received = millis();
+        }
+        const auto memos = public_doc["public_memos"].as<JsonArrayConst>();
+        if (!memos.isNull() && memos.size()) {
+          fallback = std::make_unique<DeskTicker>();
+          ticker_lines(display, false, *fallback, true);
+        }
+        for (auto item : memos) {
+          if (!item["text"].is<const char *>()) continue;
+          auto row = rows.add<JsonObject>();
+          row["kind"] = "reminder";
+          row["text"] = item["text"].as<std::string>();
+          row["time"] = item["time"].as<std::string>();
+        }
+      }
+    }
+    ticker_lines(display, false, *content, true);
+    queue_ticker_(std::move(content), millis() + 60000, server_time, time_received, true, std::move(fallback));
+  }
+  if (policy.state == DeskAccess::Revoked && !retained_applied_) {
+    retained_applied_ = publish_(nullptr, false, {}, {}, true, true);
+    if (!retained_applied_) return;
+  }
+  if (policy.state != DeskAccess::Active) report_retention_();
+}
+
+void WebClock::report_retention_() {
+  const auto &policy = retention_policy_;
+  const auto path = server_url_ + "/api/v2/device/retention";
+  JsonDocument acknowledgement;
+  acknowledgement["state"] = retention_state(policy.state);
+  acknowledgement["revision"] = policy.revision;
+  auto counts = acknowledgement["counts"].to<JsonObject>();
+  if (policy.state == DeskAccess::Active) {
+    const auto keep = DeskRetention::Memos | DeskRetention::Calendar |
+                      (rlcd_display_ && have_private_display_prefs_ ? DeskRetention::Display : 0);
+    const auto display = retained_display(last_private_display_, keep);
+    auto rows = last_alarm_data_["schedules"].as<JsonArrayConst>();
+    const size_t alarms = rows.size() + can_add_daily(rows, retained_daily_id_, retained_daily_);
+    retention_counts(counts, display.as<JsonVariantConst>(), alarms, rlcd_display_, policy.server_ms);
+    if (rows.isNull() && !alarms) counts.remove("alarms");
+  } else {
+    retention_counts(counts, retained_cache_["display"], retained_cache_["alarms"]["schedules"].as<JsonArrayConst>().size(),
+                     rlcd_display_, policy.server_ms);
+  }
+  std::string body;
+  serializeJson(acknowledgement, body);
+  if (acknowledged_retention_ != body) {
+    const auto ack = request(path, display_token_, server_ca_, body, "", HTTP_METHOD_POST,
+                             false, false, "application/json", 5000, nullptr, 4096);
+    const auto result = retention_ack(ack.status, parse(ack));
+    if (result == RetentionAck::Refresh) {
+      if (policy.state != DeskAccess::Revoked) desk_access_ = DeskAccess::Checking;
+      xTaskNotifyGive(sync_worker_);
+      return;
+    }
+    if (result != RetentionAck::Complete) return;
+    acknowledged_retention_ = std::move(body);
+  }
+  if (policy.state == DeskAccess::Revoked && !forget_mode_credential_())
+    ESP_LOGW(TAG, "Cannot forget revoked desk credential");
 }
 
 bool WebClock::sync_phone_alarms_(bool &reported) {
@@ -954,15 +1374,14 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
   lease.started = millis();
   auto response = request(url, display_token_, server_ca_);
   lease.received = millis();
-  access_refused_ = response.status == 401 || response.status == 403;
+  auto doc = parse(response);
+  if (check_access_error_(response.status, doc)) return false;
   if (response.status == 401 || response.status == 403 || response.status == 404 || response.status == 409) {
     publish_(nullptr, false);
-    if (response.status == 403) handle_unpair_notice_(parse(response)["code"] | "");
     reported = false;
     return false;
   }
   if (response.status != 200) return false;
-  auto doc = parse(response);
   Snapshot snapshot;
   if (doc.overflowed() || !decode_managed_alarms(doc.as<JsonObjectConst>(), snapshot, lease) ||
       !lease.active(lease.received)) {
@@ -970,6 +1389,13 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
     reported = false;
     return false;
   }
+  if (!private_sync_allowed()) return false;
+  last_alarm_data_.clear();
+  retained_daily_id_.clear();
+  last_alarm_data_["revision"] = snapshot.schedule_revision;
+  last_alarm_data_["issued_at"] = lease.server_ms;
+  last_alarm_data_["expires_at"] = lease.server_ms + lease.duration - uint32_t(lease.received - lease.started);
+  last_alarm_data_["schedules"].set(doc["schedules"]);
   if (doc["daily_alarm"] == 1) daily_sync_ = true;
   const bool ready = publish_(&snapshot, true, lease);
   const auto report = doc["report"].as<JsonObjectConst>();
@@ -993,9 +1419,11 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
     root["sequence"] = sequence;
     root["clock_ready"] = ready;
   });
+  if (!private_sync_allowed()) return false;
   response = request(url, display_token_, server_ca_, std::string_view(body.data(), body.size()));
+  if (check_access_error_(response.status, parse(response))) return false;
   reported = response.status == 200;
-  access_refused_ = response.status == 401 || response.status == 403;
+  if (response.status == 409) last_alarm_data_.clear();
   if (response.status == 401 || response.status == 403 || response.status == 409) publish_(nullptr, false);
   return reported && ready;
 }
@@ -1006,19 +1434,20 @@ void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool
     root["device_type"] = rlcd_display_ ? "rlcd" : "ee04";
     if (synced && !pending_sync.empty()) root["acknowledged_commands"].to<JsonArray>().add(pending_sync);
   });
+  if (!private_sync_allowed()) return;
   auto response = request(server_url_ + "/api/v2/device/status", display_token_, server_ca_,
                           std::string_view(body.data(), body.size()));
+  auto doc = parse(response);
+  if (check_access_error_(response.status, doc)) return;
   if (response.status == 401 || response.status == 403 || response.status == 409) {
     publish_(nullptr, false);
     access_refused_ |= response.status == 401 || response.status == 403;
     pending_sync.clear();
     named = false;
-    if (response.status == 403) handle_unpair_notice_(parse(response)["code"] | "");
   }
   if (response.status != 200) return;
   named = true;
   pending_sync.clear();
-  auto doc = parse(response);
   for (auto command : doc["commands"].as<JsonArrayConst>()) {
     if (command["action"] == "sync" && identifier(command["id"], 64)) {
       pending_sync = command["id"].as<std::string>();
@@ -1028,8 +1457,15 @@ void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool
 }
 
 bool WebClock::sync_desk_() {
+  if (!private_sync_allowed()) return false;
   DeskJournal journal;
-  if (daily_sync_ && desk_out_ && desk_in_ && xQueuePeek(desk_out_, &journal, 0)) {
+  // Legacy USB program tokens and display enrollments can have independent decisions.
+  if (control_paused_) {
+    const auto probe = request(control_server_() + "/api/v1/control/identity", control_token_,
+        control_server_() == server_url_ ? std::string_view(server_ca_) : std::string_view());
+    if (probe.status == 200 && parse(probe)["client"]["id"].is<const char *>()) control_paused_ = false;
+  }
+  if (daily_sync_allowed() && daily_sync_ && desk_out_ && desk_in_ && xQueuePeek(desk_out_, &journal, 0)) {
     const bool native = control_token_.empty();
     const std::string device = native ? "" : device_id_;
     auto end = journal.pending.begin() + journal.count;
@@ -1042,6 +1478,7 @@ bool WebClock::sync_desk_() {
       mirror_id_.clear();
     }
     auto call = [&](const char *method, const std::string &path, const JsonDocument &data, JsonDocument &doc) {
+      if (!daily_sync_allowed()) return 403;
       std::string body;
       if (strcmp(method, "GET") != 0) serializeJson(data, body);
       const auto url = native ? server_url_ + "/api/v2/device" : control_server_() + "/api/v1/control";
@@ -1049,6 +1486,8 @@ bool WebClock::sync_desk_() {
                               native || control_server_() == server_url_ ? std::string_view(server_ca_) : std::string_view(), body, "",
                               strcmp(method, "PATCH") == 0 ? HTTP_METHOD_PATCH : HTTP_METHOD_POST);
       doc = parse(response);
+      if (native) check_access_error_(response.status, doc);
+      else if (retention_notice(response.status, doc["code"])) control_paused_ = true;
       return response.status;
     };
     DeskSyncAck ack;
@@ -1058,25 +1497,44 @@ bool WebClock::sync_desk_() {
     const bool synced = queued != end
         ? send_desk_operations(journal, generation, device, mirror_id_, ack, call)
         : sync_daily(ack.poll, device, mirror_id_, now.is_valid() ? now.timestamp / 60 : 0, call, false);
-    if (synced) xQueueOverwrite(desk_in_, &ack);
+    if (synced && private_sync_allowed()) {
+      if (!ack.through && ack.poll.remote.value >= 0) {
+        retained_daily_id_ = mirror_id_;
+        retained_daily_ = ack.poll;
+      } else {
+        retained_daily_id_.clear();
+      }
+      xQueueOverwrite(desk_in_, &ack);
+    }
   }
-  if (!ticker_in_) return false;
+  if (!ticker_in_ || !private_sync_allowed()) return false;
   const bool managed = !display_token_.empty();
   const uint32_t started = millis();
   const auto url = server_url_ + (managed ? "/api/v2/device/display" : "/api/status");
   auto response = request(url + (rlcd_display_ ? "?week=1&month=1" : ""),
                           display_token_, server_ca_, "", "", HTTP_METHOD_GET, /*event_kinds=*/true);
   const uint32_t received_at = millis();
-  access_refused_ |= response.status == 401 || response.status == 403;
+  auto doc = parse(response);
+  if (check_access_error_(response.status, doc) || !private_sync_allowed()) return false;
   // A failed connection must neither erase a live lease nor extend it.
   if (!access_refused_ && (!response.status || response.status >= 500)) return false;
-  auto doc = parse(response);
   auto content = std::make_unique<DeskTicker>();
   uint32_t lifetime = 0;
   if (!access_refused_ && response.status == 200) lifetime = ticker_lines(doc, managed, *content, rlcd_display_);
   const auto server_time = lifetime && has_desk_time_source() ? desk_server_time(doc) : 0;
-  TickerUpdate update{content.get(), started + lifetime, received_at, server_time};
-  if (xQueueSend(ticker_in_, &update, pdMS_TO_TICKS(100))) content.release();
+  if (managed && lifetime && (retention_policy_.owner.empty() ||
+      (doc["identity"]["owner_id"] == retention_policy_.owner && doc["identity"]["device_id"] == retention_policy_.device))) {
+    auto private_display = private_retention_display(doc);
+    have_private_display_ = ticker_lines(private_display, false, last_private_display_, true);
+    const int duration = doc["settings"]["message_duration"] | 0;
+    const auto transition = doc["settings"]["message_transition"];
+    have_private_display_prefs_ = (duration >= 1 && duration <= 300) ||
+                                  transition == "left" || transition == "up" || transition == "fade";
+  } else if (response.status == 200 || access_refused_) {
+    last_private_display_ = {};
+    have_private_display_ = false;
+  }
+  queue_ticker_(std::move(content), started + lifetime, server_time, received_at);
   return lifetime > 0;
 }
 #endif
@@ -1113,6 +1571,14 @@ void WebClock::sync_task_() {
   bool phone_reported = false, phone_named = false;
   uint32_t last_status = millis() - 60000;
   std::string pending_sync;
+  if (!retention_scope_.empty() && storage_ready_) {
+    auto saved_retention = load_bundle(RETENTION_KEY);
+    if (restore_desk_retention(saved_retention, retention_scope_, retention_policy_)) {
+      retention_supported_ = true;
+      retained_cache_ = std::move(saved_retention);
+      apply_retention_(retention_policy_, false, 0);
+    }
+  }
 #endif
   while (true) {
 #ifdef USE_WEBCLOCK_DESK
@@ -1131,18 +1597,30 @@ void WebClock::sync_task_() {
     if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || !storage_ready_) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)); continue; }
 #ifdef USE_WEBCLOCK_DESK
     access_refused_ = false;
+    if (!retention_scope_.empty()) {
+      if (retention_notice_) desk_access_ = DeskAccess::Checking;
+      refresh_retention_(phone_reported, phone_named, pending_sync);
+      if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) {
+        const bool acknowledged = !acknowledged_retention_.empty() && desk_access_.load() == DeskAccess::Paused;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(acknowledged ? 30000 : 5000));
+        continue;
+      }
+    }
     bool alarms_synced = !has_phone_alarms();
     if (voice_paired()) {
       const bool synced = has_phone_alarms() && sync_phone_alarms_(phone_reported);
       alarms_synced |= synced;
-      if (phone_pair_state() == PhonePairState::UnpairedByServer) continue;
+      if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
       if (millis() - last_status >= 60000 || (synced && !pending_sync.empty())) {
         report_phone_status_(pending_sync, synced, phone_named);
         last_status = millis();
       }
-      if (phone_pair_state() == PhonePairState::UnpairedByServer) continue;
+      if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
     }
     const bool display_synced = sync_desk_();
+    if (display_synced && have_private_display_ && private_sync_allowed() && retention_supported_)
+      report_retention_();
+    if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
     const auto interval = link_.finish(display_synced && alarms_synced, access_refused_, esp_timer_get_time() / 1000000);
     if (!subscribe_legacy_schedules(usb_desk_only_, !display_token_.empty())) {
       ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(interval + esp_random() % 1000));

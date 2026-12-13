@@ -101,6 +101,25 @@
     hint(from_server ? Text::BackMenu : Text::AdjustKeys);
     return;
   }
+  if (!sounding && deskclock::menu.retained_alarm_row >= 0) {
+    const auto &rows = id(service_clock).remote_alarms();
+    if (id(service_clock).retention_paused() && !rows.empty()) {
+      const unsigned slot = unsigned(deskclock::menu.retained_alarm_row) % rows.size();
+      const auto &alarm = rows[slot];
+      const bool enabled = id(service_clock).remote_alarms_ready() && alarm.enabled_on_device() && !alarm.silent && alarm.volume;
+      auto atlas = [&](const std::string &line, int top) {
+        deskclock::draw_line(it, *id(ticker_atlas), line, 0, y(top), ink, x(44), cell_scale, 26);
+      };
+      atlas(deskphone::text(lang, "Remote alarms / Read only", "遠端鬧鐘／唯讀", "リモートアラーム／閲覧のみ"), 40);
+      it.printf(x(400), y(180), id(label), ink, TextAlign::CENTER, "%02u:%02u", unsigned(alarm.minute_of_day / 60),
+                unsigned(alarm.minute_of_day % 60));
+      atlas(alarm.name.empty() ? tr(Text::Alarm) : alarm.name, 242);
+      it.printf(x(400), y(338), id(label_small), ink, TextAlign::CENTER, "%s  %u/%u",
+                tr(enabled ? Text::Enabled : Text::Disabled), slot + 1, unsigned(rows.size()));
+      hint(Text::BackMenu);
+      return;
+    }
+  }
   if (!sounding && !edit && deskclock::menu.active()) {
     const auto &menu = deskclock::menu;
     const int rows_per_page = menu.preferences() ? 4 : 5;
@@ -116,7 +135,8 @@
       if (i == menu.selected())
         it.print(x(205), y(row), id(label), ink, TextAlign::CENTER_LEFT, ">");
       if (menu.screen == deskclock::Menu::List && (i == deskclock::Menu::BleSetup ||
-          i == deskclock::Menu::PhonePair || i == deskclock::Menu::UnpairServer))
+          i == deskclock::Menu::PhonePair || i == deskclock::Menu::UnpairServer ||
+          menu.list_item(i) == deskclock::Menu::RetainedAlarms))
         deskclock::draw_line(it, *id(ticker_atlas), menu.row_label(i, prefs, lang), 0, y(row - 16), ink, x(245), cell_scale);
       else it.print(x(245), y(row), id(label), ink, TextAlign::CENTER_LEFT, menu.row_label(i, prefs, lang).c_str());
     }

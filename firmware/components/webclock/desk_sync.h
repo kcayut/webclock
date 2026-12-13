@@ -289,12 +289,13 @@ struct CalendarDay {
 struct DeskMessage {
   enum Kind { Untyped, Reminder, Calendar } kind;
   std::string time, text;
+  int64_t visible_until{0};
 
   bool visible(bool reminders, bool calendar) const {
     return kind == Reminder ? reminders : kind == Calendar ? calendar : reminders && calendar;
   }
   bool operator==(const DeskMessage &other) const {
-    return kind == other.kind && time == other.time && text == other.text;
+    return kind == other.kind && time == other.time && text == other.text && visible_until == other.visible_until;
   }
 };
 
@@ -393,7 +394,8 @@ inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &t
     if (kind == DeskMessage::Calendar) retained = append(ticker.calendar, entry, calendar_truncated) || retained;
     if (carousel && retained) {
       const size_t prefix = time.empty() ? 0 : time.size() + 1;
-      if (prefix < entry.size()) ticker.messages.push_back({kind, time, entry.substr(prefix)});
+      if (prefix < entry.size())
+        ticker.messages.push_back({kind, time, entry.substr(prefix), event["visible_until"] | int64_t{0}});
     }
     if (all_truncated && reminders_truncated && calendar_truncated) break;
   }

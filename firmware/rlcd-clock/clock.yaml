@@ -344,7 +344,7 @@ esphome:
                   tools.screen = Tools::AlarmActions;
                 } else if (key == Menu::Select && !rows.empty()) {
                   tools.remote_alarm_id = rows[index == rows.size() ? 0 : (index + 1) % rows.size()].id;
-                } else if (key == Menu::Confirm && index < rows.size()) {
+                } else if (key == Menu::Confirm && service.private_sync_allowed() && index < rows.size()) {
                   service.toggle_remote_alarm(tools.remote_alarm_id);
                 }
                 return true;
@@ -478,7 +478,7 @@ esphome:
             previous_sync = synced;
           }
           auto execute = [&](const VoiceCommand &command, const VoiceSoundState &heard, VoicePcm pcm) -> VoiceResult {
-            if (blocked) return {VoiceStatus::Expired};
+            if (blocked || !id(service_clock).private_sync_allowed()) return {VoiceStatus::Expired};
             if (command.tool == VoiceTool::Sound) {
               const bool local = VoiceSoundState::match(command.sound, sound.local) &&
                   sound.local == heard.local && sound.local_start == heard.local_start;
@@ -538,7 +538,7 @@ esphome:
             return result;
           };
           rlcd_voice::capture.process(now, connected, sound, execute);
-          rlcd_voice::capture.process_remote(now, connected, execute);
+          rlcd_voice::capture.process_remote(now, connected && id(service_clock).private_sync_allowed(), execute);
           if (!sound.active() && !blocked && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active() &&
               !muse.talking() && !muse.waiting() && !muse.playing()) {
             auto pcm = rlcd_voice::capture.take_feedback_audio(now);

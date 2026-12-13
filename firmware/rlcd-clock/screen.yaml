@@ -671,7 +671,9 @@
   if (tools.screen == Tools::RemoteAlarms) {
     const bool all_off = service.alarms_muted();
     const bool synced = service.remote_alarms_ready();
-    const char *side = all_off ? language("All off", "全部停用", "すべて無効")
+    const bool read_only = service.retention_paused();
+    const char *side = read_only ? language("Paused", "暫停", "一時停止") :
+                              all_off ? language("All off", "全部停用", "すべて無効")
                               : synced ? nullptr : language("Not synced", "未同步", "未同期");
     header(language("Remote alarms", "遠端鬧鐘", "リモートアラーム"), Menu::NextAlarms, false, side);
     const auto &rows = service.remote_alarms();
@@ -703,7 +705,8 @@
       draw_save_error();
     } else {
       const char *state = nullptr;
-      if (selected < rows.size()) {
+      if (read_only && !synced) state = language("Alarm download expired", "鬧鐘下載已過期", "アラームの期限切れ");
+      else if (selected < rows.size()) {
         const auto &row = rows[selected];
         if (!row.enabled) state = language("Disabled on server", "伺服器已停用", "サーバーで無効");
         else if (row.silent || !row.volume) state = language("Silent on server", "伺服器無聲", "サーバーで消音");
@@ -1260,7 +1263,7 @@
     const auto &content = service.desk_content();
     const auto &week = content.week;
     std::vector<const webclock::DeskMessage *> memos;
-    if (!week.front().day || week.front().day == today)
+    if (service.retention_paused() || !week.front().day || week.front().day == today)
       for (const auto &message : content.messages)
         if (message.visible(prefs.reminders, prefs.calendar)) memos.push_back(&message);
 

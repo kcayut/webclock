@@ -3,7 +3,7 @@
 #include "esphome/core/defines.h"
 #include "alarm_core.h"
 #ifdef USE_WEBCLOCK_DESK
-#include "desk_sync.h"
+#include "desk_retention.h"
 #include "desk_link.h"
 #include "phone_pairing.h"
 #include "voice_protocol.h"
@@ -71,6 +71,16 @@ class WebClock : public Component {
   const DeskLink &link() const { return link_; }
   void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
   std::string_view voice_server_url() const { return server_url_; }
+  bool private_sync_allowed() const { return desk_access_.load() == DeskAccess::Active && !retention_notice_.load(); }
+  bool daily_sync_allowed() const { return private_sync_allowed() && !control_paused_.load(); }
+  bool retention_paused() const { return desk_access_.load() == DeskAccess::Paused; }
+  bool uses_standalone_daily() const {
+    return desk_journal_.alarm.binding &&
+        (desk_journal_.alarm.binding != binding_ || !daily_sync_allowed() || daily_waiting_);
+  }
+  bool daily_alarm_allowed(const DeskAlarm &alarm, int minute) const {
+    return !alarm.binding || (alarm.binding == binding_ && daily_sync_allowed() && !daily_waiting_ && minute > daily_resume_minute_);
+  }
   bool voice_paired() const { return !display_token_.empty() && server_url_.starts_with("https://"); }
   uint32_t server_ring_start() const { return ring_started_; }
   VoiceReply upload_voice(std::string_view wav, const char *sounds, const char *language) const;
@@ -82,8 +92,9 @@ class WebClock : public Component {
   }
   bool phone_alarms_ready() const { return has_phone_alarms() && remote_alarms_ready_; }
   AlarmOccurrence next_remote_alarm(int64_t now, bool audible_only = true) const {
-    return !alarms_muted_ && remote_alarms_ready_ && snapshot_
-        ? next_alarm_occurrence(*snapshot_, std::max(now, last_fired_ + 1), audible_only) : AlarmOccurrence{};
+    if (alarms_muted_ || !remote_alarms_ready_ || !snapshot_) return {};
+    auto next = next_alarm_occurrence(*snapshot_, std::max(now, last_fired_ + 1), audible_only);
+    return retention_paused() && !retained_window_.covers(next.stamp) ? AlarmOccurrence{} : next;
   }
   bool alarms_muted() const { return alarms_muted_; }
   bool set_alarms_muted(bool muted);
@@ -109,8 +120,41 @@ class WebClock : public Component {
     DeskTicker *content;
     uint32_t deadline, received_at;
     int64_t server_time;
+    bool retained{false};
+    DeskTicker *fallback{nullptr};
   };
   bool sync_desk_();
+  void refresh_retention_(bool &reported, bool &named, std::string &pending);
+  void apply_retention_(const DeskRetention &policy, bool notify_clock, uint32_t received_at);
+  void queue_ticker_(std::unique_ptr<DeskTicker> content, uint32_t deadline, int64_t server_time,
+                     uint32_t received_at, bool retained = false, std::unique_ptr<DeskTicker> fallback = {});
+  void receive_ticker_(int64_t now_ms);
+  void report_retention_();
+  void observe_voice_error_(int status, const JsonDocument &doc) const;
+  bool check_access_error_(int status, const JsonDocument &doc);
+  bool forget_mode_credential_();
+  std::atomic<DeskAccess> desk_access_{DeskAccess::Active};
+  mutable std::atomic<bool> retention_notice_{false};
+  std::atomic<bool> control_paused_{false};
+  DeskRetention retention_policy_;
+  std::string retention_scope_, acknowledged_retention_;
+  JsonDocument retained_cache_, last_alarm_data_;
+  DeskTicker last_private_display_;
+  std::unique_ptr<DeskTicker> broadcast_fallback_;
+  std::string retained_daily_id_;
+  DeskAck retained_daily_;
+  bool have_private_display_{false}, have_private_display_prefs_{false}, retention_supported_{false}, ticker_dirty_{false}, ticker_retained_{false};
+  bool retained_applied_{false}, storage_retry_{false};
+  bool daily_waiting_{false}, alarm_waiting_snapshot_{false};
+  int daily_resume_minute_{0};
+  int64_t alarm_resume_minute_{0}, retained_wall_high_{0};
+  RetainedAlarmWindow retained_window_;
+  std::atomic<uint32_t> retained_server_time_{0};
+  uint32_t retained_tick_{0};
+  int64_t ticker_checked_ms_{0};
+  bool clear_bound_daily_();
+  bool save_standalone_daily_(DailySetting setting);
+  DailySetting standalone_daily_{420, 0};
   DeskLink link_;
   bool access_refused_{false};
   bool sync_phone_alarms_(bool &reported);
@@ -135,11 +179,23 @@ class WebClock : public Component {
   QueueHandle_t desk_out_{nullptr}, desk_in_{nullptr}, ticker_in_{nullptr};
 #endif
   // Network/JSON work stays on a worker; only the ESPHome loop touches output/display.
-  struct Update { Snapshot *snapshot; bool authorized; AlarmLease lease; };
+  struct Update {
+    Snapshot *snapshot;
+    bool authorized;
+    AlarmLease lease;
+#ifdef USE_WEBCLOCK_DESK
+    RetainedAlarmWindow retained{};
+    bool reset_current_minute{false}, wipe_daily{false};
+#endif
+  };
   static void task_entry_(void *arg);
   TaskHandle_t sync_worker_{nullptr};
   void sync_task_();
-  bool publish_(const Snapshot *snapshot, bool authorized, AlarmLease lease = {});
+  bool publish_(const Snapshot *snapshot, bool authorized, AlarmLease lease = {}
+#ifdef USE_WEBCLOCK_DESK
+                , RetainedAlarmWindow retained = {}, bool reset_current_minute = false, bool wipe_daily = false
+#endif
+  );
   bool record_fire_(int64_t stamp);
   time::RealTimeClock *clock_{nullptr};
   output::FloatOutput *buzzer_{nullptr};

@@ -12,6 +12,10 @@ packages:
 
 esphome:
   name: ee04-clock
+  on_boot:
+    - priority: 240
+      then:
+        - lambda: id(service_clock).enable_phone_alarm_sync();
 wifi:
   on_connect:
     # After joining once, a router outage should not power a setup AP until reboot.

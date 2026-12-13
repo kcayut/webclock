@@ -38,7 +38,7 @@ struct DisplayPrefs {
 struct Menu {
   enum Item {
     Time, Alarm, BleSetup, Usb, Display, AlarmDuration, PhonePair, UnpairServer, StatusBar, Connection, PageVisibility,
-    LanguageSelection, VoiceSettings, Count
+    LanguageSelection, VoiceSettings, RetainedAlarms, Count
   };
   enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
   // Page values are also the bit positions in the saved visibility mask.
@@ -58,6 +58,8 @@ struct Menu {
   Page page = Clock;
   bool pages_enabled = false;
   bool server_paired = false;
+  bool retained_alarms = false;
+  int retained_alarm_row = -1;
   bool (*tool_key)(Key) = nullptr;
   Screen preferences_parent = List;
   static constexpr Item rlcd_items[] = {StatusBar, PageVisibility, VoiceSettings, Connection, LanguageSelection};
@@ -93,11 +95,13 @@ struct Menu {
   int row_count() const {
     if (screen == ClockList || screen == CalendarPreferences) return 2;
     if (preferences()) return pages_enabled ? int(sizeof(rlcd_options) / sizeof(*rlcd_options)) : int(Battery);
-    return pages_enabled ? int(sizeof(rlcd_items) / sizeof(*rlcd_items)) : int(server_paired ? UnpairServer : PhonePair) + 1;
+    return pages_enabled ? int(sizeof(rlcd_items) / sizeof(*rlcd_items)) : int(server_paired ? UnpairServer : PhonePair) + 1 + retained_alarms;
   }
   Item list_item(int row) const {
     if (screen == ClockList) return row ? Display : Time;
-    return pages_enabled ? rlcd_items[row] : static_cast<Item>(row);
+    if (pages_enabled) return rlcd_items[row];
+    if (retained_alarms && row == int(server_paired ? UnpairServer : PhonePair) + 1) return RetainedAlarms;
+    return static_cast<Item>(row);
   }
   Option preference(int row) const {
     if (screen == CalendarPreferences) return static_cast<Option>(Reminders + row);
@@ -131,6 +135,9 @@ struct Menu {
                                      Text::AlarmDuration, Text::PhonePair, Text::UnpairServer};
     if (!preferences()) {
       const auto entry = list_item(row);
+      if (entry == RetainedAlarms)
+        return language == Language::TraditionalChinese ? "遠端鬧鐘" :
+               language == Language::Japanese ? "リモートアラーム" : "Remote alarms";
       return entry <= UnpairServer ? translate(language, items[entry]) : "";
     }
     row = preference(row);
