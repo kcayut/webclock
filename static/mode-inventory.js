@@ -247,7 +247,7 @@
                 model = plan(data.inventory, preserve && model && model.choices);
                 if (!preserve) resetFilters();
                 selected.clear();
-                root.open = review || preserve;
+                root.open = review || preserve || data.inventory.length > 0;
                 refresh();
             },
             clear: function () {

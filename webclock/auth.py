@@ -89,6 +89,11 @@ def register_auth(app, service_getter):
         if service.state().get('accounts'):
             return jsonify(code='already_initialized'), 409
         lang = language()
+        review = app.extensions.get('webclock_first_mode_review')
+        if (request.method == 'GET' and review and os.getenv('WEBCLOCK_HA_APP') != '1'
+                and any((service.path.parent / name).exists() for name in
+                        ('device-access.json', 'devices.json', 'control-clients.json'))):
+            return review()
         labels = dict(LOGIN_TEXT[lang], **SETUP_TEXT[lang])
         error = None
         status = 200

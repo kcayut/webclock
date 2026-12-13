@@ -216,6 +216,67 @@ class ModeSpacesTest(unittest.TestCase):
             self.assertEqual(fresh.mode(), 'managed')
             self.assertNotIn(issued['code'], fresh.path.read_text())
 
+    def test_first_setup_reviews_old_devices_and_closes_invites_without_retiring_tokens(self):
+        path = self.folder / 'first-setup' / 'settings.json'
+        with patch.object(clock, 'SETTINGS_FILE', str(path)), patch.object(clock, 'NOTES_FILE', str(path.with_name('manual_notes.json'))):
+            browser = clock.app.test_client()
+            fresh = clock.auth_service()
+            code = fresh.issue_setup_code()['code']
+            owner = fresh.owner_id()
+            self.note(browser, 'Before setup')
+            screen, who = self.group_device(browser)
+            url = '/api/v1/groups/' + who['group_id'] + '/invite'
+            invite = self.call(browser, url, 'POST', {}).json
+            client = self.call(browser, '/api/v1/control-clients', 'POST',
+                               dict(name='Self token', scopes=['events:read'])).json['client']
+            headers = {'Authorization': 'Bearer ' + client['token']}
+            page = self.call(browser, '/setup')
+            self.assertIn('id="mode-code"', page.text)
+            self.assertNotIn('id="mode-purpose-review"', page.text)
+            values = dict(mode='managed', primary_owner_id=owner, username='admin', password=PASSWORD, setup_code=code)
+            preview_url = '/api/mode/preview'
+            self.assertEqual(self.call(browser, preview_url, 'POST', dict(values, setup_code='bad')).status_code, 403)
+            response = self.call(browser, preview_url, 'POST', values)
+            self.assertEqual(response.status_code, 200, response.text)
+            view = response.json
+            self.assertEqual(len(view['inventory']), 2)
+            self.assertNotIn('Before setup', str(view))
+            self.assertNotIn(client['token'], str(view))
+            self.assertNotIn(code, str(view))
+            self.assertFalse(fresh.state()['accounts'])
+            self.assertEqual(self.call(browser, '/api/mode/review', 'POST', values).status_code, 409)
+            self.assertEqual(self.call(browser, '/api/mode/switch', 'POST', dict(values,
+                revision=view['revision'], generation=view['generation'], username='other')).status_code, 409)
+            self.assertFalse(fresh.state()['accounts'])
+            values.update(revision=view['revision'], generation=view['generation'],
+                          decisions={'device:' + who['device_id']: dict(state='paused')})
+            result = self.call(browser, '/api/mode/switch', 'POST', values)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json['totals']['paused'], 2)
+            self.assertEqual(self.call(screen, '/api/v2/device/retention').json['state'], 'paused')
+            self.assertEqual(self.call(browser, '/api/v1/control/identity', headers=headers).json['code'], 'sync_paused')
+            self.login(browser, 'admin', PASSWORD)
+            self.assertEqual(self.call(browser, url).json['invite']['status'], 'closed')
+            outsider = clock.app.test_client()
+            prepared = self.call(outsider, '/api/v2/device/join/prepare', 'POST', {})
+            denied = self.call(outsider, '/api/v2/device/join', 'POST',
+                               dict(attempt_id=prepared.json['attempt_id'], code=invite['code']))
+            self.assertEqual(denied.json['code'], 'invalid_invitation')
+            self.assertEqual(self.switch(browser, owner).status_code, 200)
+            self.assertEqual(self.call(browser, '/api/v1/control/identity', headers=headers).status_code, 200)
+            self.assertEqual(self.call(screen, '/api/v2/device/retention').json['state'], 'paused')
+
+    def test_host_setup_also_invalidates_old_invitations(self):
+        path = self.folder / 'first-cli' / 'settings.json'
+        with patch.object(clock, 'SETTINGS_FILE', str(path)), patch.object(clock, 'NOTES_FILE', str(path.with_name('manual_notes.json'))):
+            browser = clock.app.test_client()
+            group = self.call(browser, '/api/v1/groups/initialize', 'POST', {}).json
+            url = '/api/v1/groups/' + group['id'] + '/invite'
+            self.assertEqual(self.call(browser, url, 'POST', {}).json['status'], 'active')
+            clock.auth_service().setup('admin', PASSWORD, enable_managed=True)
+            self.login(browser, 'admin', PASSWORD)
+            self.assertEqual(self.call(browser, url).json['invite']['status'], 'closed')
+
     def test_http_opt_in_keeps_setup_code_and_mode_confirmation_requirements(self):
         self.base = 'http://localhost'
         with patch.dict(os.environ, WEBCLOCK_ALLOW_HTTP='1', WEBCLOCK_HA_APP='0'):

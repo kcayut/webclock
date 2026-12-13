@@ -1,6 +1,7 @@
 """Account-space switching stays in management and supports the three UI languages."""
 MODE_TEXT = {
     'zh-TW': {
+        'setup_code': '主機一次性設定碼', 'invalid_setup_code': '設定碼無效或已過期，請在主機端重新取得。',
         'title': '模式與帳號', 'self': '自用模式：所選主要使用者的資料可由網段內可連線者管理。',
         'managed': '帳密模式：每個帳號只管理自己的資料空間。',
         'switch_self': '切換為自用模式',
@@ -111,6 +112,7 @@ MODE_TEXT = {
         'copies': '保留項目與回報',
     },
     'en': {
+        'setup_code': 'One-time host setup code', 'invalid_setup_code': 'Invalid or expired setup code. Obtain a new code on the host.',
         'title': 'Mode & accounts', 'self': 'Self mode: reachable network users can manage the selected primary user’s data.',
         'managed': 'Managed mode: each account manages its own data space.',
         'switch_self': 'Switch to self mode',
@@ -221,6 +223,7 @@ MODE_TEXT = {
         'copies': 'Retained data and reports',
     },
     'ja': {
+        'setup_code': 'ホストのワンタイム設定コード', 'invalid_setup_code': '設定コードが無効か期限切れです。ホストで再発行してください。',
         'title': 'モードとアカウント', 'self': '自用モード：接続可能なネットワーク利用者が主要ユーザーのデータを管理できます。',
         'managed': 'アカウントモード：各ユーザーが自分のデータを管理します。',
         'switch_self': '自用モードに切り替える',

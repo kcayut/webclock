@@ -22,9 +22,10 @@
             });
     }
     function input() {
-        var username = document.getElementById('mode-username');
+        var username = document.getElementById('mode-username'), code = document.getElementById('mode-code');
         return {mode: target.value, primary_owner_id: primary.value, password: document.getElementById('mode-password').value,
-            username: username ? username.value : undefined, confirm_shared: !!confirmShared && confirmShared.checked};
+            username: username ? username.value : undefined, setup_code: code ? code.value : undefined,
+            confirm_shared: !!confirmShared && confirmShared.checked};
     }
     function invalidate() {
         preview = null; changedCount = 0;

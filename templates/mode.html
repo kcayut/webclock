@@ -10,7 +10,7 @@
     <script id="mode-i18n" type="application/json">{{ mode_languages|tojson }}</script>
     <script id="mode-accounts" type="application/json">{{ accounts|tojson }}</script>
     <script defer src="{{ url_for('static', filename='mode-inventory.js') }}"></script>
-    <script defer src="{{ url_for('static', filename='mode.js', v=3) }}"></script>
+    <script defer src="{{ url_for('static', filename='mode.js', v=4) }}"></script>
     <script defer src="{{ url_for('static', filename='management.js') }}"></script>
 </head>
 <body class="management" data-management-page="mode" data-initial-panel="mode">
@@ -20,15 +20,24 @@
     <h1 data-mode-text="title">{{ mode_text.title }}</h1>
     <p data-mode-text="{{ mode }}">{{ mode_text[mode] }}</p>
     <p id="mode-status" role="status" aria-live="polite"></p>
-    {% if mode_switch_available and initialized %}
+    {% if mode_switch_available and (initialized or initial_setup) %}
     <section class="panel" id="mode-panel">
     <form id="mode-form" method="post" data-mode="{{ mode }}">
         {% set target = 'self' if mode == 'managed' else 'managed' %}
         <input type="hidden" id="mode-target" value="{{ target }}">
+        {% if initial_setup %}
+        <h2 data-mode-text="setup">{{ mode_text.setup }}</h2>
+        <p class="help" data-mode-text="setup_hint">{{ mode_text.setup_hint }}</p>
+        <div class="field">
+            <label for="mode-code" data-mode-text="setup_code">{{ mode_text.setup_code }}</label>
+            <input type="password" autocomplete="one-time-code" id="mode-code" maxlength="128" required>
+        </div>
+        {% else %}
         <div class="mode-actions mode-purpose" role="group" aria-label="{{ mode_text.operation }}">
             <button type="button" id="mode-purpose-switch" aria-pressed="true" data-mode-text="switch_{{ target }}">{{ mode_text['switch_' ~ target] }}</button>
             <button type="button" id="mode-purpose-review" aria-pressed="false" data-mode-text="review">{{ mode_text.review }}</button>
         </div>
+        {% endif %}
         <p class="help" id="mode-hint" data-mode-text="hint">{{ mode_text.hint }}</p>
         <div class="fields">
         {% if mode == 'managed' %}
@@ -46,8 +55,9 @@
         </div>
         {% endif %}
         <div class="field">
-        <label for="mode-password" data-mode-text="password">{{ mode_text.password }}</label>
-        <input id="mode-password" type="password" autocomplete="current-password" required maxlength="1024">
+        {% set password_label = 'new_password' if initial_setup else 'password' %}
+        <label for="mode-password" data-mode-text="{{ password_label }}">{{ mode_text[password_label] }}</label>
+        <input id="mode-password" type="password" {% if initial_setup %}autocomplete="new-password" minlength="12"{% else %}autocomplete="current-password"{% endif %} required maxlength="1024">
         </div>
         </div>
         <div class="actions"><button type="submit" id="mode-preview-button" data-mode-text="preview">{{ mode_text.preview }}</button></div>
@@ -139,7 +149,7 @@
             <button type="submit" data-mode-text="create">{{ mode_text.create }}</button>
         </form>
     </section>
-    {% elif not initialized and mode_switch_available %}
+    {% elif not initialized and mode_switch_available and not initial_setup %}
     <p data-mode-text="setup_hint">{{ mode_text.setup_hint }}</p><a href="{{ url_for('auth.setup') }}" data-mode-text="setup">{{ mode_text.setup }}</a>
     {% endif %}
 </section>

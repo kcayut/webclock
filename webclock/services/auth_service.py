@@ -232,7 +232,18 @@ class AuthService:
         else:
             data.pop('explicit_self_generation', None)
 
-    def setup(self, username, password, *, enable_managed=False, enable_managed_test=False):
+    @staticmethod
+    def _preserve_control(data):
+        # Rotate invitations independently of tokens bound to their original owner and mode.
+        data.setdefault('control_secret', data['invite_secret'])
+        data.setdefault('control_not_before', data.get('scope_changed_at', 0))
+
+    def _begin_scope(self, data, mode, owner):
+        data.update(mode=mode, owner_id=owner, scope_changed_at=int(self.now() * 1000),
+                    invite_secret=secrets.token_urlsafe(32))
+
+    def setup(self, username, password, *, enable_managed=False, enable_managed_test=False,
+              policy=None, audit=None):
         """Explicit host-only migration; keep the earlier test keyword compatible."""
         if enable_managed is not True and enable_managed_test is not True:
             raise AuthError('managed_opt_in_required', 'Explicit managed-mode enablement is required.', 409)
@@ -245,13 +256,22 @@ class AuthService:
             if not self.path.exists():
                 data['owner_id'] = str(uuid4())
                 data['data_owner_id'] = data['owner_id']
+            else:
+                self._preserve_control(data)
+                self._begin_scope(data, 'managed', data['owner_id'])
             owner = data['owner_id']
+            if policy is not None:
+                data['mode_policy'] = policy
+            if audit is not None:
+                data['mode_history'] = [dict(audit, actor=owner, at=int(self.now() * 1000),
+                                             before='self', after='managed')]
             data['accounts'][owner] = {'owner_id': owner, 'username': username,
                 'password_hash': password_hash, 'role': 'admin', 'enabled': True,
                 'created_at': self.now()}
             data.update(mode='managed', username=username, password_hash=password_hash,
                         administrator_id=owner, setup_code=None)
             self._rotate(data)
+            data = self._validate(data)
             # Commit protection first. Interrupted initialization remains closed.
             save_json(self.required_path, {'version': AUTH_SCHEMA_VERSION, 'mode': 'managed'})
             save_json(self.path, data)
@@ -271,7 +291,7 @@ class AuthService:
             save_json(self.path, data)
             return {'code': code, 'expires_at': expires_at}
 
-    def complete_setup(self, code, username, password, source='unknown'):
+    def verify_setup_code(self, code, source='unknown'):
         with storage_lock:
             data = self.state()
             if data['accounts']:
@@ -282,8 +302,14 @@ class AuthService:
             if (not setup or setup['expires_at'] <= self.now()
                     or not secrets.compare_digest(digest, setup['digest'])):
                 raise AuthError('invalid_setup_code', 'Invalid or expired setup code.', 403)
+            self._successful_attempt(source)
+            return data['owner_id']
+
+    def complete_setup(self, code, username, password, source='unknown', *, policy=None, audit=None):
+        with storage_lock:
+            self.verify_setup_code(code, source)
             # setup removes the code in the same atomic commit as the administrator.
-            return self.setup(username, password, enable_managed=True)
+            return self.setup(username, password, enable_managed=True, policy=policy, audit=audit)
 
     def reset_password(self, password, username=None):
         """Host recovery retains account identity and works during explicit self mode."""
@@ -425,13 +451,16 @@ class AuthService:
             raise AuthError('invalid_credentials', 'Invalid username or password.', 401)
         if admin and account['role'] != 'admin':
             raise AuthError('admin_required', 'Administrator authorization is required.', 403)
-        # A successful account switch must not spend the failure budget for a shared IP.
+        self._successful_attempt(source)
+        return account
+
+    def _successful_attempt(self, source):
+        # A successful check must not spend the failure budget for a shared IP.
         key = str(source or 'unknown')[:128]
         self._login_sources[key].pop()
         if not self._login_sources[key]:
             del self._login_sources[key]
         self._login_global.pop()
-        return account
 
     def verify_admin(self, username, password, source='unknown'):
         with storage_lock:
@@ -459,17 +488,14 @@ class AuthService:
                 raise AuthError('invalid_decisions', 'Review cannot change the current mode or owner.', 409)
             if not review and data['mode'] == mode:
                 raise AuthError('mode_unchanged', 'The selected mode is already active.', 409)
-            # Original control HMACs stay bound to the issuing mode and owner. Invitations still expire.
-            data.setdefault('control_secret', data['invite_secret'])
-            data.setdefault('control_not_before', data.get('scope_changed_at', 0))
+            self._preserve_control(data)
             if policy is not None:
                 data['mode_policy'] = policy
             if audit is not None:
                 record = dict(audit, actor=admin_owner_id, at=int(self.now() * 1000), before=data['mode'], after=mode)
                 data['mode_history'] = (data.get('mode_history', []) + [record])[-20:]
             if not review:
-                data.update(mode=mode, owner_id=primary_owner_id, scope_changed_at=int(self.now() * 1000),
-                            invite_secret=secrets.token_urlsafe(32))
+                self._begin_scope(data, mode, primary_owner_id)
                 self._rotate(data)
             save_json(self.path, self._validate(data))
             return {'mode': mode, 'owner_id': primary_owner_id, 'generation': data['generation'],

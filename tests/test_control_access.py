@@ -10,6 +10,7 @@ from webclock.services.auth_service import AuthService, AuthStateError
 from webclock.services.control_access_service import (
     ControlAccessError, ControlAccessService, ControlAccessStateError, MAX_EXPIRY_SECONDS,
 )
+from webclock.services.retention import invalidate_credentials
 from webclock.services.storage import load_json, save_json
 
 
@@ -76,6 +77,10 @@ class ControlAccessTest(unittest.TestCase):
             self.service.authenticate(managed['token'], self.owner, 'self')
         auth_state = self.auth.state()
         save_json(self.auth.path, dict(auth_state, invite_secret=secrets.token_urlsafe(32)))
+        self.assertIsNotNone(self.authenticate(managed['token']))
+        restored = copy.deepcopy(auth_state)
+        invalidate_credentials(restored)
+        save_json(self.auth.path, restored)
         self.assertIsNone(self.authenticate(managed['token']))
         save_json(self.auth.path, dict(auth_state, owner_id='another-owner'))
         with self.assertRaises(AuthStateError):

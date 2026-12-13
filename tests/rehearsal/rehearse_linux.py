@@ -329,8 +329,10 @@ def main():
             input=FAKE_PASSWORD + '\n' + FAKE_PASSWORD + '\n')
         managed_auth = json.loads((state / 'auth.json').read_text())
         assert managed_auth['mode'] == 'managed' and (state / 'auth-required').exists()
-        for key in ('owner_id', 'invite_secret'):
-            assert managed_auth[key] == original_auth[key]
+        assert managed_auth['owner_id'] == original_auth['owner_id']
+        assert managed_auth['control_secret'] == original_auth['invite_secret']
+        assert managed_auth['invite_secret'] != original_auth['invite_secret']
+        assert managed_auth['scope_changed_at'] > 0
         for name, digest in migration_data['state'].items():
             if name != 'auth.json':
                 assert inventory(state)[name] == digest
@@ -407,7 +409,7 @@ def main():
         assert payload['events'] == [{'text': 'Synthetic reminder', 'time': ''}]
         request('/api/v2/device/display', client=display, base=tls_url,
                 headers={'If-None-Match': etag_headers['ETag']}, expected=304)
-        passed('Explicit CLI migration preserves owner, invite secret, legacy names/capabilities/ACK and source references; no legacy IDs gain authority')
+        passed('Explicit CLI migration preserves owner, program credentials, legacy names/capabilities/ACK and source references, and expires previous pairing codes')
         passed('Real HTTPS six-character enrollment uses Secure/HttpOnly cookies; anonymous/shared-token private reads are denied')
 
         # A genuine next local commit exercises managed Git/pip/systemd success.

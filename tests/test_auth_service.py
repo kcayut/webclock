@@ -65,13 +65,15 @@ class AuthServiceTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, 'already_initialized')
         self.assertEqual(self.path.read_bytes(), snapshot)
 
-    def test_formal_enablement_preserves_owner_and_invites_but_rotates_sessions(self):
+    def test_formal_enablement_preserves_owner_and_control_but_rotates_invites_and_sessions(self):
         before = self.service.ensure_initialized()
         result = self.service.setup('admin', PASSWORD, enable_managed=True)
         after = AuthService(self.path).state()
         self.assertEqual(result['mode'], 'managed')
-        for key in ('owner_id', 'invite_secret'):
-            self.assertEqual(after[key], before[key])
+        self.assertEqual(after['owner_id'], before['owner_id'])
+        self.assertEqual(after['control_secret'], before['invite_secret'])
+        self.assertNotEqual(after['invite_secret'], before['invite_secret'])
+        self.assertGreater(after['scope_changed_at'], 0)
         self.assertNotEqual(after['session_secret'], before['session_secret'])
         self.assertEqual(after['generation'], before['generation'] + 1)
         self.assertTrue(self.service.required_path.exists())

@@ -33,6 +33,10 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
     def reauthenticate(data):
         if not management_transport_allowed():
             raise AuthError('https_required', 'HTTPS is required.', 403)
+        if 'setup_code' in data:
+            if request.endpoint not in ('mode.mode_preview', 'mode.switch') or data.get('mode') != 'managed':
+                raise AuthError('invalid_mode', 'Setup requires managed mode.')
+            return auth().verify_setup_code(data.get('setup_code'), request.remote_addr)
         if auth().mode() == 'managed':
             owner = admin()
             account = next(row for row in auth().list_accounts() if row['owner_id'] == owner)
@@ -50,6 +54,12 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
     def preview(data, review=False):
         service = auth()
         state = service.state()
+        if 'setup_code' in data:
+            if review or state['accounts'] or data.get('primary_owner_id') != state['owner_id']:
+                raise AuthError('invalid_mode', 'Setup requires the original space.', 409)
+            owner = state['owner_id']
+            account = dict(owner_id=owner, username=service._username(data.get('username')), enabled=True, role='admin')
+            state = dict(state, accounts={owner: account})
         if review:
             data = dict(data, mode=state['mode'], primary_owner_id=state['owner_id'])
         if data.get('mode') not in ('self', 'managed'):
@@ -57,7 +67,7 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
         if not review and data['mode'] == state['mode']:
             raise AuthError('mode_unchanged', 'Select a different mode.', 409)
         primary = data.get('primary_owner_id')
-        account = state.get('accounts', {}).get(primary)
+        account = state['accounts'].get(primary) if isinstance(primary, str) else None
         if not account or not account['enabled']:
             raise AuthError('invalid_primary_owner', 'Select an enabled primary user.', 409)
         target = dict(state, mode=data['mode'], owner_id=primary)
@@ -71,7 +81,7 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
         # Compare the underlying content and permissions, even for same-count edits.
         # Heartbeats, login sessions and usage logs belong only in the full backup.
         scope = [state['mode'], state['owner_id'], data['mode'], primary, service.list_accounts(),
-                 access['groups'], access['devices'], access['invites'], clients, policies]
+                 access['groups'], access['devices'], access['invites'], clients, policies, account['username']]
         spaces, public_content = [], []
         for owner, account in state['accounts'].items():
             directory = content_directory(owner)
@@ -110,7 +120,7 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
                     history=state.get('mode_history', []), revision=revision([scope, shared])), subjects
 
     @api.route('/mode')
-    def page():
+    def page(initial_setup=False):
         service = auth()
         state = service.state()
         accounts = []
@@ -122,7 +132,9 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
         view = context()
         return render_template('mode.html', **view, mode_text=MODE_TEXT[view['language']], mode_languages=MODE_TEXT,
             mode=state['mode'], primary_owner_id=state['owner_id'],
-            initialized=bool(state['accounts']), accounts=accounts)
+            initialized=bool(state['accounts']), initial_setup=initial_setup, accounts=accounts)
+
+    app.extensions['webclock_first_mode_review'] = lambda: page(initial_setup=True)
 
     @api.after_request
     def private_response(response):
@@ -132,9 +144,10 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
     @api.post('/api/mode/review', defaults={'review': True})
     @api.route('/api/mode/preview', methods=['POST'])
     def mode_preview(review=False):
-        data = values()
-        reauthenticate(data)
-        return jsonify(preview(data, review)[0])
+        with storage_lock:
+            data = values()
+            reauthenticate(data)
+            return jsonify(preview(data, review)[0])
 
     @api.post('/api/mode/review/apply', defaults={'review': True})
     @api.route('/api/mode/switch', methods=['POST'])
@@ -161,10 +174,14 @@ def register_mode(app, auth, root, notes_file, content_directory, context, clear
             if parent.stat().st_mode & 0o077:
                 raise OSError('Backup directory must be private (chmod 700)')
             backup = create_backup(parent / uuid4().hex, roots, layout)
-            result = auth().switch_mode(current['mode'], current['primary_owner_id'], admin_owner_id=identity,
-                password=data.get('password'), expected_generation=current['generation'],
-                confirm_shared=data.get('confirm_shared') is True, policy=policy, review=review,
-                audit=dict(totals, backup_id=backup.name))
+            audit = dict(totals, backup_id=backup.name)
+            if 'setup_code' in data:
+                result = auth().complete_setup(data['setup_code'], data.get('username'), data.get('password'),
+                                               request.remote_addr, policy=policy, audit=audit)
+            else:
+                result = auth().switch_mode(current['mode'], current['primary_owner_id'], admin_owner_id=identity,
+                    password=data.get('password'), expected_generation=current['generation'],
+                    confirm_shared=data.get('confirm_shared') is True, policy=policy, review=review, audit=audit)
             clear_cache()
             if not review:
                 session.clear()
