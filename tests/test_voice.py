@@ -80,6 +80,19 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(missing.status_code, 403)
         backend.assert_not_called()
 
+    def test_local_voice_guide_and_history_labels(self):
+        from webclock.translations.voice import VOICE_TEXT
+        page = self.admin.get('/admin/voice', base_url=self.base)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('data-voice-text="guide_ollama"', page.text)
+        self.assertEqual(self.member.get('/admin/voice', base_url=self.base).status_code, 403)
+        model = voice_providers.EXAMPLES['local']['llm']['model']
+        for labels in VOICE_TEXT.values():
+            self.assertIn(model, labels['guide_ollama'])
+            self.assertIn('device', labels['guide_wyoming'])
+            for key in ('provider_ollama', 'parser_ollama', 'parser_llm', 'parser_fixed'):
+                self.assertTrue(labels[key])
+
     @patch.object(voice_providers.requests, 'post')
     def test_json_models_handle_paired_clock_and_browser_requests(self, upstream):
         example = self.admin.get('/api/voice/config-example/cloud', base_url=self.base)

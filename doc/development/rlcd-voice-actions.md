@@ -9,7 +9,7 @@
 | 倒數 | 一組倒數，可開始、暫停、繼續、重設。預設 5 分鐘，可儲存的設定範圍為 1–5,999 秒。到期會響。離線與翻頁時繼續，重開機回到待開始。 | 提供 `timer.start`、`timer.pause`、`timer.resume`、`timer.reset`、`timer.status`。單次口令的時間只套用這一次，保留桌鐘儲存的預設。 |
 | 番茄鐘 | 專注 25 分鐘，前三輪之後各休息 5 分鐘，第四輪後休息 15 分鐘。完成時提示並推進至下一階段，需手動開始下一段。重設回第一輪。 | 第一階段提供 `pomodoro.start`、`pomodoro.pause`、`pomodoro.resume`、`pomodoro.reset`、`pomodoro.status`。開始目前階段，不接受自訂分鐘數。 |
 | 碼表 | 一組碼表，可開始、暫停、繼續、重設。離線與翻頁時繼續，重開機歸零。 | 第一階段提供 `stopwatch.start`、`stopwatch.pause`、`stopwatch.resume`、`stopwatch.reset`、`stopwatch.status`。 |
-| 鬧鐘與提示聲 | 本機每日鬧鐘及 Server 派送鬧鐘。另有倒數及番茄鐘到期聲、試響、microSD `alarm.wav` 與內建鈴聲。 | `sound.stop` 停本次，`alarm.create` 新增指定桌鐘的 Server 排程。 |
+| 鬧鐘與提示聲 | 本機每日鬧鐘及 Server 派送鬧鐘。另有倒數及番茄鐘到期聲、試響、microSD `alarm.wav` 與內建鈴聲。 | `sound.stop` 停本次，`alarm.create` 新增收音桌鐘的 Server 排程。 |
 | 時鐘與世界時間 | 本機時間、日期、星期、RTC、手動校時、網路或 Server 校時。世界時鐘從九個城市選三個。 | `clock.speak_time` 用桌鐘目前介面語言播報台北時間。城市選擇與校時維持既有操作。 |
 | 行事曆與提醒 | 本機月曆與繁中農曆、節氣。配對後同步行事曆、備忘與提醒輪播。 | `calendar.create` 新增本機 WebClock 行程，`reminder.create` 新增桌鐘提醒。 |
 | 溫濕度、電量與連線 | 有溫度、濕度、電池電壓估算和 Wi-Fi 狀態。 | 後續可加 `environment.status`，回傳量測時間與尚無讀值的狀態。 |
@@ -35,11 +35,18 @@ X-WebClock-Sound: alarm,timer
 
 ## LLM 如何解析與執行
 
-一般指令沿用 `Hey Jarvis → WAV → /api/v2/device/voice → STT`。Server 查固定用語表，優先處理停鈴。「下一頁」、「確定」、「開始番茄鐘」等固定指令與完整的 `HH:MM` 單次鬧鐘句型也可直接處理。其餘自然語句由已設定的 LLM 解析。模型取得這台桌鐘的核准動作定義、轉錄文字及參考時間，每次回傳一個 `call`、`clarify` 或 `unsupported`。Server 驗證動作和參數，計算時間、核對指定裝置後，依動作名稱交給對應的處理器。韌體再次檢查參數與裝置目前狀態。管理頁的手動音檔測試維持轉錄用途。[Server 動作目錄](../../webclock/services/voice_actions.py)、[語音 API 測試](../../tests/test_voice.py)
+桌鐘喚醒後以配對憑證上傳 WAV 到 `/api/v2/device/voice`。Server 先轉錄，再依下列順序判斷。
+
+1. 響鈴時只接受對應的停鈴詞。一般狀態先查完整口令，例如「請切換到下一頁」、「開始番茄鐘」、「倒數三分半」或「明天早上七點半叫我起床」。鬧鐘和倒數的數字、單位與時段由 Server 解析，固定口令不需要 LLM。
+2. 其他說法必須能對應到單一功能。Server 排除否定、跨裝置、複合或不支援的要求，只提供該台裝置已宣告且 Server 核准的候選操作。Ollama 可以選擇動作或要求重說，不能產生參數。需要填寫時間、秒數或標題時，地端設定只執行查表可辨識的句型。
+3. 雲端與 OpenAI 相容模型可回傳結構化參數。Server 檢查欄位、型別、範圍與原話，丟棄未知動作、額外欄位、重複欄位和無法核對的內容。語音不提供任意工具、MCP 寫入憑證或自訂目標。
+4. 傳送指令或寫入前重新檢查配對和設定。桌鐘再檢查動作版本、當次錄音編號、參數、時限與目前狀態。管理頁手動上傳只做轉錄。管理者可在「測試與錄音」確認解析來源和執行回報。
+
+[Server 動作目錄](../../webclock/services/voice_actions.py) · [語音 API 測試](../../tests/test_voice.py)
 
 ### 時間與目標桌鐘
 
-Server 以收到錄音時的台北時間為基準。未指定日期或早晚的時刻，選最近的未來時間。下午 16:00 說「幫我設定 10:30 的鬧鐘」會設為當天 22:30。「幫我設定明天 10:30 的鬧鐘」會設為隔天 10:30。指定明天或日期且只有 1–12 點時，按早上的時間解讀。若明確指定的時間已過，請重新說出時間。
+Server 以收到錄音時的台北時間為基準。未指定日期或早晚的時刻，選最近的未來時間。下午 16:00 說「幫我設定 10:30 的鬧鐘」會設為當天 22:30。「幫我設定明天 10:30 的鬧鐘」會設為隔天 10:30。指定明天或日期且只有 1–12 點時，按早上的時間解讀。若明確指定的時間已過，請重新說出時間。「晚上十二點」有跨日歧義，請說「明天凌晨十二點」或明確指定日期和 00:00。
 
 鬧鐘預設單次。「每天早上七點」、「每週一上午八點」或「工作日上午九點」會採用明示的重複規則。週期指令的 1–12 點要說早晚。日期、週期或目標不確定時，語音紀錄會提示重說。新增本機行程沒有指定結束或長度時預設一小時。定時提醒會在指定時間起於桌鐘顯示。
 
@@ -62,8 +69,21 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 | `openai` | 填 `model`。STT 可用 `gpt-transcribe`。TTS 目前使用舊版 Speech API，其模型預計於 2027 年 1 月 6 日關閉。預設讀取 `OPENAI_API_KEY`。 [停用公告](https://developers.openai.com/api/docs/deprecations) |
 | `deepseek` | LLM 填 `model`。STT 與 TTS 填 `provider` 即可，語音模型由供應商決定。TTS 的 `voices` 可選 `stella`（預設）或 `tide`。預設讀取 `DEEPSEEK_API_KEY`。 |
 | `openai-compatible` | 填 `base_url`（例如 `http://127.0.0.1:11434/v1`）和服務上的 `model`。依階段使用 `/chat/completions`（須支援 JSON 物件）、`/audio/transcriptions`（須回傳 `text`）或 `/audio/speech`（須回傳 16-bit PCM WAV）。TTS 可用 `voices` 分別指定 `zh`、`en`、`ja` 的音色。無金鑰的 `localhost` 或私有 IP 服務可用 HTTP。Docker 內請填容器可連到的網址。 |
-| `wyoming` | 僅供 STT 使用。填 `url` 並使用可信任的區網或本機 IP。 |
+| `ollama` | 僅供 LLM。填 `base_url` 和已安裝的 `model`。使用 localhost 或私有 IP 的根網址，WebClock 會呼叫 `/api/chat`。禁止金鑰與重新導向。 |
+| `wyoming` | 僅供 STT 使用。填 `url` 並使用可信任的區網或本機 IP。選填 `language`，可填 `device` 跟隨桌鐘，或固定 `zh`、`en`、`ja`。省略時由辨識服務決定。 |
 | `off` | 停用該 JSON 階段。LLM 停用後，桌鐘仍可辨識內建的固定指令。 |
+
+地端範例使用 Wyoming、Ollama 與文字回覆。先在語音主機準備 Wyoming Whisper 和 `qwen2.5:0.5b-instruct`，確認 WebClock Server 能連線。同機執行時可使用以下設定。若分開部署，請使用受保護的區網或通道，將範例中的位址改為 WebClock 可以連到的端點。
+
+```json
+{
+  "stt": {"provider": "wyoming", "url": "tcp://127.0.0.1:10300", "language": "device"},
+  "llm": {"provider": "ollama", "base_url": "http://127.0.0.1:11434", "model": "qwen2.5:0.5b-instruct"},
+  "tts": {"provider": "off"}
+}
+```
+
+只用固定口令時，可把 `llm` 也設成 `{"provider":"off"}`。啟用 Ollama 時，每個 WebClock 處理程序一次只送出一筆推論，要求使用一條執行緒、1,024 個 token 的上下文，閒置兩分鐘後釋放模型。辨識失敗或逾時會停止這次操作。地端範例不會自動將音檔或文字轉送至雲端。
 
 金鑰放在服務環境變數或伺服器的 `.env`。若要自訂變數名稱，在該段加入 `"api_key_env": "MY_VOICE_API_KEY"`。有金鑰的端點必須使用 HTTPS。JSON 改動在下一次語音請求生效，修改環境變數後需重啟 WebClock。省略 `llm` 或 `tts` 時，WebClock 繼續讀取既有的 `WEBCLOCK_VOICE_LLM_*` 或 `WEBCLOCK_VOICE_TTS_*`。可攜式備份獨立處理使用者資料，遷移語音模型時請一併搬移伺服器的 JSON 和所需環境變數。[環境變數範例](../../.env.example)
 
@@ -75,7 +95,7 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 
 支援 `feedback.show@1` 的桌鐘會在語音回應接到 `feedback_id`。桌鐘執行後先回報結果，再用自己的 Bearer 憑證查詢 `GET /api/v2/device/voice/feedback/<id>`。已儲存的排程、行程與提醒可以直接查詢。尚未收到本機動作的執行回報時，查詢回 `202`。
 
-LLM 只根據已完成的結果產生一句短回覆，文字顯示在原本的聆聽提示位置。已設定文字轉語音時，桌鐘也會播報這句回覆。模型暫時無法使用時，顯示簡短的本地化提示。報時的文字與語音共用 Server 算出的時間。指令執行與後續收音都不等待回覆產生或播放。
+查表與 Ollama 指令使用內建的簡短回覆，不再呼叫 LLM。其他模型解析的指令可由同一模型根據已完成的結果產生一句短回覆。文字顯示在原本的聆聽提示位置。已設定文字轉語音時，桌鐘也會播報這句回覆。模型暫時無法使用時，顯示簡短的本地化提示。報時的文字與語音共用 Server 算出的時間。指令執行與後續收音都不等待回覆產生或播放。
 
 | 操作 | 繁體中文 | English | 日本語 |
 | --- | --- | --- | --- |
@@ -92,7 +112,7 @@ LLM 只根據已完成的結果產生一句短回覆，文字顯示在原本的�
 | `stopwatch.pause`／`stopwatch.status` | 無參數。暫停保留讀數，查詢回 `phase` 與 `elapsed_ms`。只說「暫停一下」且沒有明確對象時，請使用者說出要暫停的計時工具。 |
 | `sound.stop` | 交由固定詞處理。無聲響時回報沒有聲音可停，維持原設定。 |
 
-Server 把 `timer.start` 等核准的目錄項目交給模型，並用同一份欄位限制驗證輸出。以下節錄送給模型的 `actions`。模型在 JSON 回應中用 `action` 指定 WebClock 的動作 ID。
+使用雲端或 OpenAI 相容後端時，Server 把 `timer.start` 等核准的目錄項目交給模型，並用同一份欄位限制驗證輸出。以下節錄送給模型的 `actions`。模型在 JSON 回應中用 `action` 指定 WebClock 的動作 ID。
 
 ```json
 {
@@ -105,7 +125,7 @@ Server 把 `timer.start` 等核准的目錄項目交給模型，並用同一份�
 }
 ```
 
-例句「幫我倒數三分半」的模型輸出。
+例句「幫我倒數三分半」直接查表，得到以下結果。
 
 ```json
 {"kind":"call","action":"timer.start","arguments":{"duration_seconds":210}}

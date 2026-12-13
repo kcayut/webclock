@@ -57,7 +57,7 @@
             <details class="voice-provider-details">
                 <summary data-voice-text="providers_title">{{ voice_text.providers_title }}</summary>
                 <dl class="voice-model-list">
-                    {% for provider in ('openai', 'deepseek', 'compatible', 'wyoming') %}
+                    {% for provider in ('openai', 'deepseek', 'compatible', 'ollama', 'wyoming') %}
                     <div>
                         <dt><code>{{ 'openai-compatible' if provider == 'compatible' else provider }}</code></dt>
                         <dd data-voice-text="guide_{{ provider }}">{{ voice_text['guide_' ~ provider] }}</dd>

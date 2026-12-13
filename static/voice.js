@@ -83,7 +83,8 @@
         const status = state && (labels['command_' + state] || labels.failed);
         const seconds = command?.seconds;
         const when = saved?.starts_at || saved?.due_date;
-        output.textContent = [command?.action, status, saved?.text, when, Number.isInteger(seconds) ? seconds + ' s' : '']
+        const parser = labels['parser_' + clip.parser];
+        output.textContent = [parser, command?.action, status, saved?.text, when, Number.isInteger(seconds) ? seconds + ' s' : '']
             .filter(Boolean).join(' · ');
     }
 
