@@ -283,7 +283,8 @@ class ModeSpacesTest(unittest.TestCase):
         self.memo_form(self.admin, '/toggle/2')
         directory = self.root / 'owners' / self.b
         save_json(directory / 'schedules.json', [
-            dict(id='old', name='old', enabled=True), dict(id='targeted', targets={}),
+            dict(id='old', name='old', enabled=True),
+            dict(id='targeted', targets=dict(group_ids=['room'], device_ids=[])),
             dict(id='ctl_' + '1' * 48), dict(id='retired', type='announcement')])
         preview = self.preview(self.admin, self.b)
         self.assertEqual(preview['public_content'], [dict(owner_id=self.a, before=1, after=0)])
@@ -333,12 +334,27 @@ class ModeSpacesTest(unittest.TestCase):
         path = '/api/v2/device/identity'
         header = 'X-WebClock-Deployment-Mode'
         self.assertEqual(self.call(self.anonymous, path).headers[header], 'managed')
+        with patch.dict(os.environ, WEBCLOCK_ALLOW_HTTP='0'):
+            insecure = self.anonymous.get(path, base_url='http://localhost')
+            self.assertEqual((insecure.status_code, insecure.json['code']), (403, 'https_required'))
+            self.assertEqual(insecure.headers[header], 'managed')
         self.assertEqual(self.switch(self.admin, self.b).status_code, 200)
         self.assertEqual(self.call(self.anonymous, path).headers[header], 'self')
         display = self.call(self.anonymous, path, environ_overrides={'webclock.surface': 'display'})
         self.assertEqual(display.headers[header], 'managed')
         self.anonymous.set_cookie('webclock_device', 'invalid', path='/api/v2/device')
         self.assertEqual(self.call(self.anonymous, path).headers[header], 'restricted')
+
+    def test_preview_counts_normalized_legacy_alarms_without_writing(self):
+        from webclock.services.schedule_service import read_legacy_schedules
+        rows = [dict(id='null', name='Null', time='10:00', targets=None),
+                dict(id='empty', name='Empty', time='11:00', targets=dict(group_ids=[], device_ids=[])),
+                dict(id='room', name='Room', time='12:00', targets=dict(group_ids=['room'], device_ids=[]))]
+        save_json(self.root / 'schedules.json', rows)
+        shared = self.preview(self.admin, self.a)['shared_content']
+        self.assertEqual(shared['schedules'], 2)
+        self.assertEqual(shared['schedules'], len(read_legacy_schedules(self.root)))
+        self.assertEqual(load_json(self.root / 'schedules.json', []), rows)
 
     def test_member_crud_and_partial_import_stay_inside_space(self):
         self.note(self.admin, 'A hidden')

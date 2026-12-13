@@ -165,9 +165,10 @@
             checking = false;
             if (error) {
                 checked = error.status === 401 || error.status === 403 || error.status === 404;
-                var observed = error.status === 401 && error.code === 'device_authentication_required' &&
-                    header(xhr, 'X-WebClock-Deployment-Mode');
-                var anonymous = observed === 'self' || observed === 'managed';
+                var observed = checked && header(xhr, 'X-WebClock-Deployment-Mode');
+                var anonymous = (error.status === 401 && error.code === 'device_authentication_required' &&
+                    (observed === 'self' || observed === 'managed')) ||
+                    (error.status === 403 && error.code === 'https_required' && observed === 'managed');
                 var legacy = !observed && mode === 'self' && (error.status === 401 || error.status === 404);
                 if (!bound && !identity && (anonymous || legacy)) {
                     // Never mark a fresh anonymous clock as a previously paired device.

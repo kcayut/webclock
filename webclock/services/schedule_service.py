@@ -207,7 +207,8 @@ def legacy_schedules(directory, rows):
     private_ids = {row['item_id'] for row in read_control_requests(directory).values()
                    if row['kind'] == 'schedules'}
     # Keep program IDs private even if their receipt file is removed.
-    return [row for row in rows if row.get('type', 'alarm') == 'alarm' and 'targets' not in row
+    return [row for row in rows if row.get('type', 'alarm') == 'alarm'
+            and validate_schedule_targets(row.get('targets')) is None
             and row['id'] not in private_ids and not re.fullmatch(r'ctl_[0-9a-f]{48}', row['id'])]
 
 

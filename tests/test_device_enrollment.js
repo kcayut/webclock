@@ -242,6 +242,12 @@ previouslyBound.respond('/display', {code: 'device_authorization_revoked'}, 403)
 assert.match(anonymousPoll(previouslyBound, 'self'), /api\/time/);
 assert.equal(previouslyBound.session.getState().shared, false);
 assert.match(anonymousPoll(browser('self'), 'restricted'), /api\/time/);
+const httpClock = browser('self');
+httpClock.session.fetchDisplay(() => true);
+httpClock.respond('/identity', {code: 'https_required'}, 403, {'X-WebClock-Deployment-Mode': 'managed'});
+assert.equal(httpClock.session.getState().shared, false);
+assert.deepEqual(httpClock.stored, {}, 'HTTPS enforcement does not revoke a never-paired clock');
+assert.match(anonymousPoll(httpClock, 'self'), /api\/status/);
 const publicClock = browser();
 let calibration;
 publicClock.session.fetchDisplay(data => { calibration = data; });
