@@ -90,16 +90,18 @@ def register_auth(app, service_getter):
             return jsonify(code='already_initialized'), 409
         lang = language()
         review = app.extensions.get('webclock_first_mode_review')
-        if (request.method == 'GET' and review and os.getenv('WEBCLOCK_HA_APP') != '1'
+        if request.method == 'POST' and not management_transport_allowed():
+            return jsonify(code='https_required'), 403
+        if (review and os.getenv('WEBCLOCK_HA_APP') != '1'
                 and any((service.path.parent / name).exists() for name in
                         ('device-access.json', 'devices.json', 'control-clients.json'))):
+            if request.method == 'POST' and request.is_json:
+                return jsonify(code='setup_review_required', review_url=request.script_root.rstrip('/') + '/setup'), 409
             return review()
         labels = dict(LOGIN_TEXT[lang], **SETUP_TEXT[lang])
         error = None
         status = 200
         if request.method == 'POST':
-            if not management_transport_allowed():
-                return jsonify(code='https_required'), 403
             data = request.get_json(silent=True) if request.is_json else request.form
             data = data if hasattr(data, 'get') else {}
             try:

@@ -233,6 +233,14 @@ class ModeSpacesTest(unittest.TestCase):
             page = self.call(browser, '/setup')
             self.assertIn('id="mode-code"', page.text)
             self.assertNotIn('id="mode-purpose-review"', page.text)
+            direct = dict(username='admin', password=PASSWORD, code=code)
+            bypass = self.call(browser, '/setup', 'POST', direct)
+            self.assertEqual((bypass.status_code, bypass.json['code']), (409, 'setup_review_required'))
+            csrf = self.call(browser, '/api/csrf').json['csrf_token']
+            form = browser.post('/setup', data=dict(direct, csrf_token=csrf), base_url='https://localhost')
+            self.assertIn('id="mode-code"', form.text)
+            self.assertNotIn(code, form.text)
+            self.assertFalse(fresh.state()['accounts'])
             values = dict(mode='managed', primary_owner_id=owner, username='admin', password=PASSWORD, setup_code=code)
             preview_url = '/api/mode/preview'
             self.assertEqual(self.call(browser, preview_url, 'POST', dict(values, setup_code='bad')).status_code, 403)
