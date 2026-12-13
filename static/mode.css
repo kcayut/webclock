@@ -1,0 +1,37 @@
+#mode-panel, #accounts-list { overflow-wrap: anywhere; }
+.mode-actions, #accounts-list p { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+#accounts-list p { padding: 10px 0; border-bottom: 1px solid var(--line); }
+#accounts-list span { flex: 1 1 180px; }
+#account-create { margin-top: 20px; }
+.mode-purpose button[aria-pressed="true"] { background: var(--tint); color: var(--tint-ink); border-color: var(--accent); }
+#mode-hint { margin: 12px 0 18px; }
+#mode-decision { margin-top: 20px; }
+#mode-decision > details, #mode-confirmation, #mode-summary { padding: 16px 0; border-top: 1px solid var(--line); }
+#mode-decision summary { cursor: pointer; font-weight: 600; }
+#mode-decision > details > summary { font-size: 17px; }
+#mode-summary h3, #mode-summary p { margin: 0 0 8px; }
+#mode-preview article { margin-top: 12px; padding: 12px 14px; background: var(--hover); border-radius: 6px; }
+#mode-preview article p { color: var(--muted); font-size: 14px; margin: 5px 0; }
+.mode-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); gap: 12px; align-items: end; margin-top: 14px; }
+.mode-filters .field { margin: 0; }
+#mode-bulk { margin: 12px 0; }
+#mode-bulk .meta { margin-right: auto; }
+#mode-bulk button, #accounts-list button { min-height: 36px; padding: 6px 10px; font-size: 14px; }
+.mode-row { padding: 16px 0; border-top: 1px solid var(--line); }
+.mode-row-header { display: grid; grid-template-columns: 22px minmax(0, 1fr) minmax(96px, .5fr) minmax(130px, .65fr); gap: 12px; align-items: center; }
+.mode-row-title { grid-column: 2; }
+.mode-row details { margin: 8px 0 0; padding-inline-start: 34px; }
+.mode-row details summary { font-size: 14px; color: var(--tint-ink); }
+.mode-row-body { margin-top: 12px; padding: 10px 14px; background: var(--hover); border-radius: 6px; }
+.mode-row-body .check { margin-right: 6px; }
+#mode-confirmation { padding-bottom: 0; }
+#mode-confirmation button { margin-top: 8px; }
+@media (max-width: 700px) {
+    #mode-panel { padding: 14px; }
+    .mode-row-header { grid-template-columns: 20px minmax(0, 1fr) auto; gap: 8px; }
+    .mode-row-header > select, .mode-row-header > .meta { grid-column: 2 / -1; }
+    .mode-row details { padding-inline-start: 0; }
+    .mode-row-header .mode-state { font-size: 14px; }
+    .mode-row-header > div:not(.mode-row-title) { max-width: 90px; }
+    #mode-confirmation button { width: 100%; }
+}

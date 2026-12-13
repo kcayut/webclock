@@ -6,10 +6,11 @@
     <title>{{ mode_text.title }} · WebClock</title>
     {% include 'brand_head.html' %}
     <link rel="stylesheet" href="{{ url_for('static', filename='management.css') }}">
-    <style>#mode-preview article { padding: 12px 0; border-bottom: 1px solid #8894a644; } #mode-preview p { overflow-wrap: anywhere; } #accounts-list button { margin: 4px; } .mode-actions { display: flex; gap: 12px; flex-wrap: wrap; } #mode-form label { display: block; margin-top: 16px; }</style>
+    <link rel="stylesheet" href="{{ url_for('static', filename='mode.css') }}">
     <script id="mode-i18n" type="application/json">{{ mode_languages|tojson }}</script>
     <script id="mode-accounts" type="application/json">{{ accounts|tojson }}</script>
-    <script defer src="{{ url_for('static', filename='mode.js', v=2) }}"></script>
+    <script defer src="{{ url_for('static', filename='mode-inventory.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='mode.js', v=3) }}"></script>
     <script defer src="{{ url_for('static', filename='management.js') }}"></script>
 </head>
 <body class="management" data-management-page="mode" data-initial-panel="mode">
@@ -20,33 +21,88 @@
     <p data-mode-text="{{ mode }}">{{ mode_text[mode] }}</p>
     <p id="mode-status" role="status" aria-live="polite"></p>
     {% if mode_switch_available and initialized %}
-    <p data-mode-text="hint">{{ mode_text.hint }}</p>
-    <form id="mode-form" class="panel" data-mode="{{ mode }}">
+    <section class="panel" id="mode-panel">
+    <form id="mode-form" method="post" data-mode="{{ mode }}">
         {% set target = 'self' if mode == 'managed' else 'managed' %}
         <input type="hidden" id="mode-target" value="{{ target }}">
-        <h2 data-mode-text="switch_{{ target }}">{{ mode_text['switch_' ~ target] }}</h2>
+        <div class="mode-actions mode-purpose" role="group" aria-label="{{ mode_text.operation }}">
+            <button type="button" id="mode-purpose-switch" aria-pressed="true" data-mode-text="switch_{{ target }}">{{ mode_text['switch_' ~ target] }}</button>
+            <button type="button" id="mode-purpose-review" aria-pressed="false" data-mode-text="review">{{ mode_text.review }}</button>
+        </div>
+        <p class="help" id="mode-hint" data-mode-text="hint">{{ mode_text.hint }}</p>
+        <div class="fields">
         {% if mode == 'managed' %}
+        <div class="field" id="mode-primary-field">
         <label for="mode-primary" data-mode-text="primary">{{ mode_text.primary }}</label>
         <select id="mode-primary" required><option value="" data-mode-text="choose">{{ mode_text.choose }}</option>
             {% for row in accounts if row.enabled %}<option value="{{ row.owner_id }}">{{ row.username }}</option>{% endfor %}
         </select>
+        </div>
         {% else %}
+        <div class="field">
         <input id="mode-primary" type="hidden" value="{{ primary_owner_id }}">
         <label for="mode-username" data-mode-text="username">{{ mode_text.username }}</label>
         <input id="mode-username" autocomplete="username" required maxlength="128">
+        </div>
         {% endif %}
+        <div class="field">
         <label for="mode-password" data-mode-text="password">{{ mode_text.password }}</label>
         <input id="mode-password" type="password" autocomplete="current-password" required maxlength="1024">
-        <div class="mode-actions"><button type="submit" data-mode-text="preview">{{ mode_text.preview }}</button></div>
-        <div id="mode-preview" aria-live="polite"></div>
-        <div id="mode-decision" hidden>
-            <p data-mode-text="connections">{{ mode_text.connections }}</p>
+        </div>
+        </div>
+        <div class="actions"><button type="submit" id="mode-preview-button" data-mode-text="preview">{{ mode_text.preview }}</button></div>
+    </form>
+    <div id="mode-decision" hidden>
+        <div id="mode-summary" aria-live="polite"></div>
+        <p id="mode-connections" class="help" data-mode-text="connections">{{ mode_text.connections }}</p>
+        <details id="mode-space-list">
+            <summary data-mode-text="spaces">{{ mode_text.spaces }}</summary>
+            <div id="mode-preview"></div>
+        </details>
+        <details id="mode-inventory">
+            <summary data-mode-text="details">{{ mode_text.details }}</summary>
+            <p class="help" data-mode-text="offline_hint">{{ mode_text.offline_hint }}</p>
+            <div class="mode-filters">
+                <div class="field"><label for="mode-query" data-mode-text="search">{{ mode_text.search }}</label>
+                <input id="mode-query" type="search" autocomplete="off"></div>
+                {% for key in ['user','kind'] %}
+                <div class="field"><label for="filter-{{ key }}" data-mode-text="{{ key }}">{{ mode_text[key] }}</label>
+                <select id="filter-{{ key }}" data-mode-filter="{{ key }}"></select></div>
+                {% endfor %}
+            </div>
+            <details class="inline-help">
+                <summary data-mode-text="more_filters">{{ mode_text.more_filters }}</summary>
+                <div class="mode-filters">
+                    {% for key in ['group','connectivity','state','category','progress'] %}
+                    <div class="field"><label for="filter-{{ key }}" data-mode-text="{{ key }}">{{ mode_text[key] }}</label>
+                    <select id="filter-{{ key }}" data-mode-filter="{{ key }}"></select></div>
+                    {% endfor %}
+                    <button id="mode-clear-filters" type="button" data-mode-text="clear_filters">{{ mode_text.clear_filters }}</button>
+                </div>
+            </details>
+            <div class="mode-actions" id="mode-bulk">
+                <label class="check"><input type="checkbox" id="mode-select"><span data-mode-text="select_filtered">{{ mode_text.select_filtered }}</span></label>
+                <span class="meta" id="mode-selected" aria-live="polite"></span>
+                {% for key, label in [('paused','paused'), ('active','sync'), ('revoked','revoked'), ('reset','reset')] %}
+                <button type="button" data-bulk="{{ key }}" data-mode-text="{{ label }}">{{ mode_text[label] }}</button>
+                {% endfor %}
+            </div>
+            <div id="mode-rows"></div>
+            <p class="help" data-mode-text="reassign_hint">{{ mode_text.reassign_hint }}</p>
+        </details>
+        <details id="mode-history">
+            <summary data-mode-text="history">{{ mode_text.history }}</summary>
+            <div></div>
+        </details>
+        <div id="mode-confirmation">
             {% if target == 'self' %}
             <label class="check"><input id="mode-confirm" type="checkbox"><span data-mode-text="confirm">{{ mode_text.confirm }}</span></label>
             {% endif %}
+            <p id="mode-change-summary" role="status"></p>
             <button id="mode-apply" type="button" class="primary" disabled data-mode-text="apply">{{ mode_text.apply }}</button>
         </div>
-    </form>
+    </div>
+    </section>
     {% endif %}
     {% if mode == 'managed' %}
     <section class="panel"><h2 data-mode-text="accounts">{{ mode_text.accounts }}</h2>

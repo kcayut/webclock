@@ -6,6 +6,11 @@
     var target = document.getElementById('mode-target'), primary = document.getElementById('mode-primary');
     var apply = document.getElementById('mode-apply'), status = document.getElementById('mode-status');
     var confirmShared = document.getElementById('mode-confirm'), decision = document.getElementById('mode-decision');
+    var review = false, changedCount = 0;
+    var purposeSwitch = document.getElementById('mode-purpose-switch'), purposeReview = document.getElementById('mode-purpose-review');
+    var inventory = form && window.WebClockModeInventory && window.WebClockModeInventory(text, function (count) {
+        changedCount = count; updateApply();
+    });
     function text(key) { return labels[document.documentElement.lang][key] || labels[document.documentElement.lang].error; }
     function setStatus(key) { status.dataset.modeText = key; status.textContent = text(key); }
     function url(path) { return window.webclockUrl ? window.webclockUrl(path) : path; }
@@ -22,10 +27,11 @@
             username: username ? username.value : undefined, confirm_shared: !!confirmShared && confirmShared.checked};
     }
     function invalidate() {
-        preview = null;
+        preview = null; changedCount = 0;
+        if (inventory) { inventory.clear(); translate('mode-preview-button', review ? 'review_open' : 'preview'); }
         if (apply) apply.disabled = true;
         if (confirmShared) confirmShared.checked = false;
-        if (status.dataset.modeText === 'ready') { delete status.dataset.modeText; status.textContent = ''; }
+        if (['ready', 'review_ready', 'preview_changed'].indexOf(status.dataset.modeText) >= 0) { delete status.dataset.modeText; status.textContent = ''; }
         renderPreview();
     }
     function counts(row, keys) {
@@ -34,7 +40,7 @@
     function renderPreview() {
         var box = document.getElementById('mode-preview'); if (!box) return; box.textContent = '';
         decision.hidden = !preview;
-        if (!preview) return;
+        if (!preview || review) return;
         var summary = document.createElement('p');
         summary.textContent = text('public');
         box.appendChild(summary);
@@ -128,31 +134,82 @@
             list.appendChild(row);
         });
     }
-    function changed(event) {
-        if (event.target.id === 'mode-confirm') {
-            apply.disabled = busy || !preview || (target.value === 'self' && !event.target.checked);
-        } else invalidate();
+    function updateApply() {
+        if (apply) apply.disabled = busy || !preview || (review ? !changedCount : !!confirmShared && !confirmShared.checked);
     }
-    if (form) form.addEventListener('input', changed);
-    if (form) form.addEventListener('change', changed);
-    if (form) form.onsubmit = function (event) {
-        event.preventDefault(); if (busy) return; invalidate(); busy = true;
+    function changed(event) {
+        if (event.target.id === 'mode-confirm') updateApply();
+        else invalidate();
+    }
+    function translate(id, key) {
+        var el = document.getElementById(id);
+        if (el) { el.dataset.modeText = key; el.textContent = text(key); }
+    }
+    function choosePurpose(manage) {
+        if (busy || review === manage) return;
+        review = manage; invalidate();
+        purposeSwitch.setAttribute('aria-pressed', String(!review));
+        purposeReview.setAttribute('aria-pressed', String(review));
+        var primaryField = document.getElementById('mode-primary-field');
+        if (primaryField) { primaryField.hidden = review; primary.required = !review; }
+        if (confirmShared) confirmShared.parentNode.hidden = review;
+        document.getElementById('mode-connections').hidden = review;
+        document.getElementById('mode-space-list').hidden = review;
+        translate('mode-hint', review ? 'review_hint' : 'hint');
+        translate('mode-preview-button', review ? 'review_open' : 'preview');
+        translate('mode-apply', review ? 'review_apply' : 'apply');
+    }
+    if (purposeSwitch) purposeSwitch.onclick = function () { choosePurpose(false); };
+    if (purposeReview) purposeReview.onclick = function () { choosePurpose(true); };
+    function loadPreview(preserve, message) {
+        if (busy) return;
+        if (!preserve) invalidate();
+        busy = true; updateApply();
         var sent = JSON.stringify(input());
-        request('/api/mode/preview', 'POST', input()).then(function (data) {
+        return request(review ? '/api/mode/review' : '/api/mode/preview', 'POST', input()).then(function (data) {
             if (JSON.stringify(input()) !== sent) return;
             preview = data; renderPreview();
-            apply.disabled = target.value === 'self' && !input().confirm_shared;
-            setStatus('ready');
-        }).catch(function (error) { setStatus(error.message); }).finally(function () { busy = false; });
-    };
+            if (inventory) {
+                inventory.load(data, review, !!preserve);
+                if (!review) document.getElementById('mode-space-list').open = true;
+                translate('mode-preview-button', 'refresh');
+            }
+            setStatus(message || (review ? 'review_ready' : 'ready'));
+        }).catch(function (error) { invalidate(); setStatus(error.message); })
+          .finally(function () { busy = false; updateApply(); });
+    }
+    if (form) {
+        form.addEventListener('input', changed);
+        form.addEventListener('change', changed);
+        if (confirmShared) confirmShared.onchange = updateApply;
+        form.onsubmit = function (event) { event.preventDefault(); loadPreview(!!preview); };
+        if (purposeReview && window.location.hash === '#review') choosePurpose(true);
+    }
     if (apply) apply.onclick = function () {
         if (busy || !preview || apply.disabled) return;
-        busy = true; apply.disabled = true;
         var data = input(); data.revision = preview.revision; data.generation = preview.generation;
-        request('/api/mode/switch', 'POST', data).then(function (result) {
+        if (inventory) {
+            var result = inventory.result();
+            data.decisions = result.decisions;
+            if (result.clear.length) {
+                var names = result.clear.map(function (row) { return row.username + ' · ' + row.name; });
+                if (!window.confirm(text('clear_confirm') + '\n\n' + names.join('\n'))) return;
+                data.confirm_clear = true;
+            }
+        }
+        busy = true; updateApply();
+        request(review ? '/api/mode/review/apply' : '/api/mode/switch', 'POST', data).then(function (result) {
+            if (review) { busy = false; return loadPreview(false, 'review_done'); }
             document.getElementById('mode-password').value = '';
-            window.location.href = url(result.mode === 'managed' ? '/login' : '/admin');
-        }).catch(function (error) { busy = false; invalidate(); setStatus(error.message); });
+            window.location.replace(url(result.mode === 'managed' ? '/login' : '/admin'));
+        }).catch(function (error) {
+            busy = false;
+            if (error.message === 'preview_changed') {
+                if (confirmShared) confirmShared.checked = false;
+                return loadPreview(true, 'preview_changed');
+            }
+            updateApply(); setStatus(error.message);
+        });
     };
     var create = document.getElementById('account-create');
     if (create) create.onsubmit = function (event) {
@@ -170,6 +227,7 @@
     window.applyManagementLanguage = function () {
         document.querySelectorAll('[data-mode-text]').forEach(function (node) { node.textContent = text(node.dataset.modeText); });
         document.title = text('title') + ' · WebClock'; renderPreview(); renderAccounts();
+        if (inventory) inventory.refresh();
     };
     renderAccounts();
 }());

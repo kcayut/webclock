@@ -29,7 +29,7 @@
         list.textContent = '';
         clients.forEach(function (client) {
             var row = document.createElement('p'), label = document.createElement('span');
-            var validity = client.mode_changed ? text('mode_changed') :
+            var validity = client.sync_state ? text('sync_' + client.sync_state) : client.mode_changed ? text('mode_changed') :
                 text('expires') + ' ' + new Date(client.expires_at * 1000).toLocaleString(document.documentElement.lang);
             label.textContent = client.name + ' · ' + validity + ' ';
             row.appendChild(label);
