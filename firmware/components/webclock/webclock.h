@@ -109,6 +109,7 @@ class WebClock : public Component {
   void report_phone_status_(std::string &pending_sync, bool synced, bool &named);
   bool persist_desk_(const DeskJournal &journal, const char *key = "desk_alarm_v1");
   void restore_desk_(DeskAlarm &state, int legacy_value);
+  std::atomic<bool> daily_sync_{false};
   DeskJournal desk_journal_;
   bool desk_loaded_{false}, desk_storage_ready_{false}, desk_save_error_{false}, desk_rule_changed_{false};
   std::string control_token_, display_token_, mirror_id_;

@@ -203,7 +203,9 @@ void WebClock::setup() {
     nvs_close(handle);
   }
 #ifdef USE_WEBCLOCK_DESK
-  binding_ = strtoull(fingerprint(control_server_(), control_token_).substr(0, 16).c_str(), nullptr, 16);
+  daily_sync_ = !control_token_.empty();
+  const auto daily_key = daily_sync_ ? fingerprint(control_server_(), control_token_) : fingerprint("daily", display_token_);
+  binding_ = (daily_sync_ || has_phone_alarms()) ? strtoull(daily_key.substr(0, 16).c_str(), nullptr, 16) : 0;
   desk_out_ = xQueueCreate(1, sizeof(DeskJournal));
   desk_in_ = xQueueCreate(1, sizeof(DeskSyncAck));
   ticker_in_ = xQueueCreate(1, sizeof(TickerUpdate));
@@ -783,6 +785,8 @@ void WebClock::restore_desk_(DeskAlarm &state, int legacy_value) {
       && stored.alarm.value >= 0 && stored.alarm.value < 2880) {
     desk_journal_ = stored;
     state = desk_journal_.alarm;
+    // A matching persisted binding keeps offline edits queued across a cold boot.
+    if (binding_ && state.binding == binding_) daily_sync_ = true;
     return;
   }
   if (error != ESP_ERR_NVS_NOT_FOUND) {
@@ -801,7 +805,7 @@ void WebClock::restore_desk_(DeskAlarm &state, int legacy_value) {
 
 bool WebClock::save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit kind) {
   DeskJournal next = desk_journal_;
-  const bool paired = !control_token_.empty() && binding_;
+  const bool paired = daily_sync_ && binding_;
   desk_save_error_ = !desk_loaded_ || (paired && next.alarm.binding != binding_) ||
                      !next.save(value, skip, paired, kind) || !persist_desk_(next);
   if (desk_save_error_) {
@@ -818,7 +822,7 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, DeskConsumedSkip &s
   const uint8_t before_minutes = ring_override.minutes;
   const int previous_server_skip = server_skip.for_alarm(state);
   if (!desk_loaded_) restore_desk_(state, legacy_value);
-  if (desk_storage_ready_ && !control_token_.empty() && binding_ && desk_journal_.alarm.binding != binding_) {
+  if (desk_storage_ready_ && daily_sync_ && binding_ && desk_journal_.alarm.binding != binding_) {
     DeskJournal next = desk_journal_;
     next.alarm.binding = binding_;
     next.alarm.base = -1;
@@ -858,7 +862,7 @@ bool WebClock::desk_tick(DeskAlarm &state, int legacy_value, DeskConsumedSkip &s
     }
   }
   state = desk_journal_.alarm;
-  if (ring_override.minutes && (control_token_.empty() || !ring_override.applies(state))) ring_override = {};
+  if (ring_override.minutes && (!daily_sync_ || !ring_override.applies(state))) ring_override = {};
   if (desk_out_ && desk_storage_ready_ && binding_ && state.binding == binding_)
     xQueueOverwrite(desk_out_, &desk_journal_);
   TickerUpdate incoming;
@@ -906,6 +910,7 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
     reported = false;
     return false;
   }
+  if (doc["daily_alarm"] == 1) daily_sync_ = true;
   const bool ready = publish_(&snapshot, true, lease);
   const auto report = doc["report"].as<JsonObjectConst>();
   if (reported && report["revision"] == snapshot.schedule_revision &&
@@ -962,7 +967,9 @@ void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool
 
 void WebClock::sync_desk_() {
   DeskJournal journal;
-  if (!control_token_.empty() && desk_out_ && desk_in_ && xQueuePeek(desk_out_, &journal, 0)) {
+  if (daily_sync_ && desk_out_ && desk_in_ && xQueuePeek(desk_out_, &journal, 0)) {
+    const bool native = control_token_.empty();
+    const std::string device = native ? "" : device_id_;
     auto end = journal.pending.begin() + journal.count;
     auto queued = std::find_if(journal.pending.begin(), end, [&](const DeskOperation &op) {
       return op.binding == journal.alarm.binding;
@@ -975,8 +982,9 @@ void WebClock::sync_desk_() {
     auto call = [&](const char *method, const std::string &path, const JsonDocument &data, JsonDocument &doc) {
       std::string body;
       if (strcmp(method, "GET") != 0) serializeJson(data, body);
-      auto response = request(control_server_() + "/api/v1/control" + path, control_token_,
-                              control_server_() == server_url_ ? std::string_view(server_ca_) : std::string_view(), body, "",
+      const auto url = native ? server_url_ + "/api/v2/device" : control_server_() + "/api/v1/control";
+      auto response = request(url + path, native ? display_token_ : control_token_,
+                              native || control_server_() == server_url_ ? std::string_view(server_ca_) : std::string_view(), body, "",
                               strcmp(method, "PATCH") == 0 ? HTTP_METHOD_PATCH : HTTP_METHOD_POST);
       doc = parse(response);
       return response.status;
@@ -986,8 +994,8 @@ void WebClock::sync_desk_() {
     ack.sequence = journal.sequence;
     const auto now = clock_->utcnow();
     const bool synced = queued != end
-        ? send_desk_operations(journal, generation, device_id_, mirror_id_, ack, call)
-        : sync_daily(ack.poll, device_id_, mirror_id_, now.is_valid() ? now.timestamp / 60 : 0, call, false);
+        ? send_desk_operations(journal, generation, device, mirror_id_, ack, call)
+        : sync_daily(ack.poll, device, mirror_id_, now.is_valid() ? now.timestamp / 60 : 0, call, false);
     if (synced) xQueueOverwrite(desk_in_, &ack);
   }
   if (!ticker_in_) return;

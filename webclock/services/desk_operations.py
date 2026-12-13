@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 
-from .control_service import ControlError
+from .control_service import ControlError, read_control_requests
 from .schedule_service import TAIPEI, read_schedules, replace_retired_sound, store_schedule_rows, validate_schedule
 from .storage import load_json, revision, save_json, storage_lock
 
@@ -12,6 +12,7 @@ from .storage import load_json, revision, save_json, storage_lock
 HISTORY = 'desk-operations.json'
 PENDING = 'desk-operations-pending.json'
 MAX_OPERATIONS = 10000
+MAX_DEVICE_OPERATIONS = 2048
 
 
 def _sync_directory(directory):
@@ -52,7 +53,8 @@ def _apply_daily(row, operation, now):
         skips = [entry for entry in row['skipped_occurrences'] if entry != stamp or entry in past]
     else:
         # The desk can represent one upcoming skip. Preserve a distinct Server skip.
-        if any(entry not in past and entry != stamp for entry in row['skipped_occurrences']):
+        if any(entry not in past and entry != stamp and entry[11:19] == when + ':00'
+               for entry in row['skipped_occurrences']):
             return row, 'superseded'
         skips = past + [stamp]
     return validate_schedule(dict(row, skipped_occurrences=skips[-3660:])), 'applied'
@@ -86,10 +88,42 @@ def read_history(directory):
     return rows
 
 
+def commit_desk_slot(controller, key):
+    # Readers finish this specific creation before a later edit or deletion can take place.
+    save_json(controller.directory / PENDING, {'create': key})
+    _sync_directory(controller.directory)
+    save_json(controller.path, controller.requests())
+    _sync_directory(controller.directory)
+    read_schedules(controller.directory)
+
+
 def recover_desk_operations(path, raw, rows):
     """Complete the authorized write before another reader/editor sees schedules."""
     pending_path = path.with_name(PENDING)
     pending = load_json(pending_path, None)
+    if isinstance(pending, dict) and set(pending) == {'create'}:
+        key = pending['create']
+        if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
+            raise ValueError('Invalid pending desk key')
+        record = read_control_requests(path.parent).get(key)
+        # A crash before the receipt was saved leaves only the reservation. A retry can start over.
+        if record:
+            item_id = 'ctl_' + key[:48]
+            device_id = record['client_id'].removeprefix('desk-')
+            expected = validate_schedule(dict(_initial_alarm(device_id), id=item_id))
+            if (record['client_id'] != 'desk-' + device_id or record['kind'] != 'schedules'
+                    or record['candidate'] != expected or record['response'] is None):
+                raise ValueError('Invalid pending desk creation')
+            current = next((row for row in rows if row['id'] == item_id), None)
+            if current is None:
+                rows.append(expected)
+                store_schedule_rows(path, raw, rows)
+            elif current != expected:
+                raise ValueError('Pending desk creation conflicts with stored schedule')
+        _sync_directory(path.parent)
+        pending_path.unlink()
+        _sync_directory(path.parent)
+        return rows
     if not isinstance(pending, dict) or set(pending) != {'before', 'after', 'receipts', 'item_id'}:
         raise ValueError('Invalid pending desk operation')
     history = read_history(path.parent)
@@ -119,6 +153,37 @@ def recover_desk_operations(path, raw, rows):
     return rows
 
 
+def _initial_alarm(device_id):
+    return {'name': '桌鐘每日鬧鐘 ' + device_id, 'time': '07:00', 'enabled': False}
+
+
+def device_daily_alarm(controller, device_id, generation, *, create=False, operations=None):
+    """A native device can only access its own current daily slot."""
+    if type(generation) is not int or not 0 <= generation <= 2**32 - 1:
+        raise ValueError('Invalid desk generation')
+    owner, client = controller.client['owner_id'], controller.client['id']
+
+    if (controller.directory / PENDING).exists():
+        read_schedules(controller.directory)
+
+    def has_slot(number):
+        return revision([owner, client, f'{device_id}-daily-{number}']) in controller.requests()
+
+    if has_slot(generation + 1):
+        raise ControlError('desk_slot_detached', 404)
+    if create:
+        if generation and not has_slot(generation):
+            previous = _slot(controller, device_id, generation - 1)
+            row = next((r for r in read_schedules(controller.directory) if r['id'] == previous), None)
+            if not _detached(controller, previous, row):
+                raise ControlError('desk_slot_active', 409)
+        return controller.create('schedules', dict(request_id=f'{device_id}-daily-{generation}',
+                                                   schedule=_initial_alarm(device_id)), desk_slot=True)
+    if operations is not None:
+        return apply_operations(controller, dict(device_id=device_id, generation=generation, operations=operations)), 200
+    return read_desk_alarm(controller, device_id, generation), 200
+
+
 def _slot(controller, device_id, generation):
     controller.require('schedules:read')
     controller.require('schedules:write')
@@ -126,11 +191,10 @@ def _slot(controller, device_id, generation):
             or type(generation) is not int or not 0 <= generation <= 2**32 - 1):
         raise ValueError('Invalid desk daily slot')
     owner, client = controller.client['owner_id'], controller.client['id']
-    name = '桌鐘每日鬧鐘 ' + device_id
     slot = controller.requests().get(revision([owner, client, f'{device_id}-daily-{generation}']))
     if (not slot or slot['kind'] != 'schedules' or slot['owner_id'] != owner or slot['client_id'] != client
-            or slot['response'] is None or slot['candidate'] != validate_schedule({'id': slot['item_id'],
-                'name': name, 'time': '07:00', 'enabled': False})):
+            or slot['response'] is None or slot['candidate'] != validate_schedule(
+                dict(_initial_alarm(device_id), id=slot['item_id']))):
         raise ControlError('desk_slot_not_found', 404)
     return slot['item_id']
 
@@ -183,7 +247,9 @@ def apply_operations(controller, body):
                 raise ControlError('desk_order_conflict', 409)
             else:
                 fresh[key] = operation
-        if len(history) + len(fresh) > MAX_OPERATIONS:
+        if (len(history) + len(fresh) > MAX_OPERATIONS or
+                (fresh and client.startswith('desk-') and
+                 sum(r['stream'] == stream for r in history.values()) + len(fresh) > MAX_DEVICE_OPERATIONS)):
             raise ControlError('desk_history_full', 507)
         if fresh:
             current = next((row for row in rows if row['id'] == item_id), None)

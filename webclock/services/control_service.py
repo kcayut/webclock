@@ -228,7 +228,7 @@ class ControlService:
                 result['assignment_error'] = getattr(error, 'code', 'assignment_failed')
         return result, status
 
-    def create(self, kind, body, *, target=None, request_scope=None):
+    def create(self, kind, body, *, target=None, request_scope=None, desk_slot=False):
         self.require(kind + ':write')
         key = 'schedule' if kind == 'schedules' else 'event'
         if (not isinstance(body, dict) or set(body) != {'request_id', key}
@@ -265,6 +265,12 @@ class ControlService:
         # ponytail: bounded JSON receipts; migrate to SQLite for higher write volume/transactions.
         records[request_key] = dict(owner_id=self.client['owner_id'], client_id=self.client['id'],
                                    kind=kind, item_id=item_id, fingerprint=fingerprint, candidate=row, response=None)
+        if desk_slot:
+            from .desk_operations import commit_desk_slot
+            result = self.result(kind, row)
+            records[request_key]['response'] = result
+            commit_desk_slot(self, request_key)
+            return result, 201
         save_json(self.path, records)
         self.save(kind, rows + [row])
         result = self.result(kind, row)

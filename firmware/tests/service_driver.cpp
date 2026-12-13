@@ -68,6 +68,7 @@ int main() {
     alarm.base_skip = input["base_skip"] | 0;
     alarm.generation = input["generation"] | 0;
     std::string id = input["id"] | "";
+    const std::string device = input["native"] == true ? "" : "wc-001122334455";
     auto http = [](const char *method, const std::string &path, const JsonDocument &body, JsonDocument &reply) {
       JsonDocument request;
       request["method"] = method;
@@ -86,7 +87,7 @@ int main() {
       for (JsonObjectConst op : input["operations"].as<JsonArrayConst>())
         assert(journal.save(op["value"].as<int>(), op["skip"] | 0, true));
       DeskSyncAck ack;
-      const bool ok = send_desk_operations(journal, alarm.generation, "wc-001122334455", id, ack, http);
+      const bool ok = send_desk_operations(journal, alarm.generation, device, id, ack, http);
       if (input["while_waiting"].is<int>())
         assert(journal.save(input["while_waiting"].as<int>(), 0, true));
       if (ok) assert(journal.acknowledge(ack.binding, ack.generation, ack.through, ack.detached));
@@ -102,7 +103,7 @@ int main() {
     }
     DeskAck ack{alarm, {}};
     int last_minute = input["last_minute"] | 0;
-    const bool ok = sync_daily(ack, "wc-001122334455", id, input["now"] | 0, http, !input["readonly"].as<bool>());
+    const bool ok = sync_daily(ack, device, id, input["now"] | 0, http, !input["readonly"].as<bool>());
     if (input["while_waiting"].is<int>()) alarm.save(input["while_waiting"].as<int>());
     if (input["skip_while_waiting"].is<int>()) alarm.skip = input["skip_while_waiting"];
     if (ok) apply_ack(alarm, ack, last_minute);

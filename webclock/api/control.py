@@ -11,7 +11,7 @@ from webclock.services.control_access_service import (
     ControlAccessService, ControlAccessError, ControlAccessStateError, GRANT_FIELDS, MOBILE_SCOPE, SCOPES,
 )
 from webclock.services.control_service import ControlError, ControlService, assignment_targets
-from webclock.services.desk_operations import apply_operations, read_desk_alarm
+from webclock.services.desk_operations import apply_operations, device_daily_alarm, read_desk_alarm
 from webclock.services.device_access_service import AccessError
 from webclock.services.event_service import read_events
 from webclock.services.schedule_service import TAIPEI, read_schedules
@@ -116,6 +116,14 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
         return jsonify(dict(result, timezone='Asia/Taipei')), status
 
     app.extensions['webclock_mobile_create_alarm'] = create_mobile_alarm
+
+    def daily_alarm(identity, generation, **options):
+        device_id = identity['device_id']
+        client = dict(id='desk-' + device_id, owner_id=identity['owner_id'], scopes=['schedules:read', 'schedules:write'])
+        controller = ControlService(directory(), client, groups(), holidays, calendar_events, [])
+        return device_daily_alarm(controller, device_id, generation, **options)
+
+    app.extensions['webclock_device_daily_alarm'] = daily_alarm
 
     @management.route('/integrations')
     def integrations():

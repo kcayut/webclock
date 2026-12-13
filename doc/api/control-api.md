@@ -99,6 +99,7 @@ Home Assistant、ESP 或 AI agent 可用同一套 HTTP API 建立、修改、刪
 
 ## 桌鐘每日鬧鐘的離線操作
 
+手機配對的桌鐘收到 `GET /api/v2/device/alarm-sync` 回傳的 `daily_alarm: 1` 後，可用 HTTPS 與自己的裝置 Bearer 呼叫 `/api/v2/device/daily-alarm`。以 `POST {"generation":0}` 取得或建立固定的專屬排程，`GET ?generation=0` 讀回目前狀態。提交操作時使用下方格式，省略 `device_id`。Server 依憑證決定裝置與擁有者，拒絕指定其他裝置。原排程解除綁定後才可依序建立下一代。
 `GET /api/v1/control/desk-operations?device_id=…&generation=0` 讀取該桌鐘的每日鏡像。`POST /api/v1/control/desk-operations` 提交一至 64 筆順序遞增的操作。只有原本建立這筆每日鏡像的程式憑證可以讀寫，且須同時有鬧鐘讀寫權限。既有 `POST /schedules` 的 `<device_id>-daily-<generation>` 收據用於識別鏡像，裝置改名與本機時間均不參與識別。
 
 仍有效的鏡像回 200。只有 `404 desk_slot_detached` 表示 Server 已結束該筆鏡像，桌鐘須停用原每日鬧鐘。舊 Server 不支援此路徑時會回一般 404，桌鐘保留本機設定與待送紀錄。
@@ -115,7 +116,7 @@ Home Assistant、ESP 或 AI agent 可用同一套 HTTP API 建立、修改、刪
 
 回應包含 `item_id` 和逐筆 `receipts`。`applied` 表示效果保留於套用結果，`superseded` 表示被較新的有效操作或現有排程取代，`skip_expired` 表示指定時刻已過，`detached` 表示專屬每日鏡像已被刪除或不再適用。回執永久綁定原操作內容，同序號異內容或回放尚未接收的較舊序號回 409。正常重送取得原回執，已接收的操作不會再改寫排程。停機中斷後，Server 在下一次讀取排程時完成已保存的待處理寫入。
 
-管理者可透過 `GET /api/v1/schedules/{id}/desk-operations` 或 `GET /api/v1/mobile/alarms/{id}/desk-operations` 查看逐筆結果，每頁 100 筆，以 `next_offset` 取下一頁。Server 每個帳號目錄最多保存 10,000 筆，已滿回 507，待送佇列會留在原桌鐘。完整主機備份包含這些回執。
+管理者可透過 `GET /api/v1/schedules/{id}/desk-operations` 或 `GET /api/v1/mobile/alarms/{id}/desk-operations` 查看逐筆結果，每頁 100 筆，以 `next_offset` 取下一頁。Server 每個帳號目錄最多保存 10,000 筆，使用裝置憑證的單台桌鐘最多 2,048 筆。已滿回 507，待送佇列會留在原桌鐘。完整主機備份包含這些回執。
 
 ## Home Assistant 操作
 

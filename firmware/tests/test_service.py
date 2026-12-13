@@ -118,6 +118,96 @@ class DeskServiceTest(unittest.TestCase):
         delivery = api.call(route + f'/deliveries?device_id={device}').json['deliveries'][0]
         self.assertEqual((delivery['state'], delivery['desired']), ('applied', False))
 
+    def test_native_alarm_is_scoped_replayable_and_never_in_group_snapshot(self):
+        api = self.fixture(mobile.MobileApiTest)
+        group = api.group()
+        code = api.call(f"{api.mobile}/groups/{group['id']}/invite", 'POST', {'capacity': 2}).json['code']
+        device, token = api.join(group['id'], invite_code=code)
+        _, other = api.join(group['id'], invite_code=code)
+        endpoint = '/api/v2/device/daily-alarm'
+
+        def http(req):
+            reply = api.call('/api/v2/device' + req['path'], req['method'], req['body'], token)
+            self.assertIn(reply.status_code, (200, 201), reply.json)
+            return dict(status=reply.status_code, body=reply.json)
+
+        self.assertEqual(api.call(api.sync, token=token).json['daily_alarm'], 1)
+        edits = dict(native=True, value=1860, base=-1, operations=[{'value': 1885}, {'value': 1890}])
+        result = self.firmware(edits, http)
+        self.assertEqual((result['ok'], result['base'], result['pending']), (True, 1890, []))
+        self.assertEqual(self.firmware(edits, http), result)
+        self.assertEqual(api.call(api.sync, token=token).json['schedules'], [])
+        self.assertEqual(api.call(api.sync, token=other).json['schedules'], [])
+        query = endpoint + '?generation=0'
+        self.assertEqual(api.call(query, token=other).status_code, 404)
+        self.assertEqual(api.call(query, token=api.token).status_code, 401)
+        self.assertEqual(api.call(endpoint, 'POST', dict(generation=0), token,
+                                  headers={'Origin': 'https://other.test'}).status_code, 403)
+        self.assertEqual(api.admin.get(query, base_url=api.base).status_code, 401)
+        self.assertEqual(api.admin.get(query, base_url='http://localhost',
+                                      headers={'Authorization': 'Bearer ' + token}).status_code, 403)
+        for invalid in (dict(device_id=device, generation=0), dict(generation=True), dict(generation=0, operations=None)):
+            self.assertEqual(api.call(endpoint, 'POST', invalid, other).status_code, 400)
+        self.assertEqual(api.call(endpoint, 'POST', dict(generation=1), token).status_code, 409)
+        self.assertEqual(api.call(endpoint, 'POST', dict(generation=2), other).status_code, 404)
+        self.assertEqual(api.call(query, token=token).json['schedule']['time'], '07:30')
+        self.assertNotEqual(self.firmware(edits, lambda req: dict(status=0, body={}))['pending'], [])
+        resource = '/api/v1/schedules/' + result['id']
+        headers = {'X-CSRF-Token': api.csrf}
+        skipped = api.admin.post(resource + '/skip-next', base_url=api.base, json={}, headers=headers)
+        self.assertEqual(skipped.status_code, 200, skipped.json)
+        target = int(datetime.fromisoformat(skipped.json['skipped']['datetime']).timestamp()) // 60
+        updated = api.admin.put(resource, base_url=api.base, json={'time': '08:00'}, headers=headers)
+        self.assertEqual(updated.status_code, 200, updated.json)
+        polled = self.firmware(dict(result, native=True, readonly=True, now=target - 1), http)
+        self.assertEqual((polled['value'], polled['base'], polled['skip']), (1920, 1920, 0))
+        changed = api.admin.put(resource, base_url=api.base, json={'rule': {'weekdays': [1]}}, headers=headers)
+        self.assertEqual(changed.status_code, 200, changed.json)
+        self.assertEqual(api.call(query, token=token).json['code'], 'desk_slot_detached')
+        replacement = api.call(endpoint, 'POST', dict(generation=1), token)
+        self.assertEqual(replacement.status_code, 201, replacement.json)
+        self.assertNotEqual(result['id'], replacement.json['schedule']['id'])
+        self.assertEqual(api.call(endpoint, 'POST', dict(generation=0), token).status_code, 404)
+
+    def test_native_slot_power_loss_and_separate_device_limits(self):
+        api = self.fixture(mobile.MobileApiTest)
+        _, token = api.join(api.group()['id'])
+        _, other = api.join(api.group('Other')['id'])
+        endpoint = '/api/v2/device/daily-alarm'
+
+        def post(who, seq=None):
+            body = dict(generation=0)
+            if seq:
+                body['operations'] = [dict(sequence=seq, value=1860, skip=0, kind='set')]
+            return api.call(endpoint, 'POST', body, who)
+
+        def interrupt_reservation(path, data):
+            if path.name == 'control-requests.json':
+                raise OSError('power loss before receipt')
+            save_json(path, data)
+
+        with patch('webclock.services.desk_operations.save_json', side_effect=interrupt_reservation):
+            self.assertEqual(post(token).status_code, 500)
+        self.assertEqual(api.admin.get('/api/v1/schedules', base_url=api.base).json['schedules'], [])
+        with patch('webclock.services.desk_operations.store_schedule_rows', side_effect=OSError('power loss')):
+            self.assertEqual(post(token).status_code, 500)
+        retried = post(token)
+        self.assertEqual(retried.status_code, 200, retried.json)
+        self.assertEqual(post(token).json['schedule']['id'], retried.json['schedule']['id'])
+        rows = api.admin.get('/api/v1/schedules', base_url=api.base).json['schedules']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(post(other).status_code, 201)
+        with patch('webclock.services.desk_operations.MAX_DEVICE_OPERATIONS', 1):
+            self.assertEqual(post(token, 1).status_code, 200)
+            self.assertEqual(post(token, 1).status_code, 200)
+            self.assertEqual(post(token, 2).status_code, 507)
+            self.assertEqual(post(other, 1).status_code, 200)
+        resource = '/api/v1/schedules/' + retried.json['schedule']['id']
+        self.assertEqual(api.admin.delete(resource, base_url=api.base,
+                                         headers={'X-CSRF-Token': api.csrf}).status_code, 200)
+        self.assertEqual(post(token).status_code, 200)
+        self.assertEqual(api.call(endpoint + '?generation=0', token=token).json['code'], 'desk_slot_detached')
+
     def test_offline_journal_replays_and_keeps_newer_edit_after_ack(self):
         api = self.fixture(control.ControlApiTest)
         token = api.issue()['token']

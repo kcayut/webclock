@@ -9,6 +9,7 @@ from webclock import __version__
 from webclock.auth import client_transport_allowed
 from webclock.csrf import same_origin
 from webclock.services.auth_service import AuthStateError
+from webclock.services.control_service import ControlError
 from webclock.services.device_access_service import AccessError
 from webclock.services.device_service import REPORT_FIELDS, _capabilities, _identifier, _text
 from webclock.services.storage import storage_lock, revision
@@ -263,6 +264,37 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
     def browser_alarms():
         return scoped_response(alarms_provider)
 
+    @api.route('/daily-alarm', methods=['GET', 'POST'])
+    def daily_alarm():
+        if not g.device_bearer_authenticated:
+            raise AccessError('A device credential is required', 401, 'device_authentication_required')
+        if not request.is_secure:
+            raise AccessError('HTTPS is required for daily alarms', 403, 'https_required')
+        options = {}
+        if request.method == 'POST':
+            if request.args:
+                raise ValueError('Unexpected alarm query')
+            data = body(('generation', 'operations'), ('generation',))
+            generation = data['generation']
+            if 'operations' in data:
+                if not isinstance(data['operations'], list):
+                    raise ValueError('Invalid operations')
+                options['operations'] = data['operations']
+            else:
+                options['create'] = True
+        else:
+            value = request.args.get('generation', '')
+            if set(request.args) != {'generation'} or not re.fullmatch('[0-9]{1,10}', value):
+                raise ValueError('Invalid generation')
+            generation = int(value)
+        with storage_lock:
+            identity = access_provider().authenticate(g.device_token, owner())
+            try:
+                result, status = current_app.extensions['webclock_device_daily_alarm'](identity, generation, **options)
+            except ControlError as error:
+                return jsonify(code=error.code), error.status
+            return jsonify(result), status, {'Cache-Control': 'no-store'}
+
     @api.route('/alarm-sync', methods=['GET', 'POST'])
     def alarm_sync():
         if alarm_snapshot_provider is None:
@@ -277,7 +309,8 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             snapshot = alarm_snapshot_provider(identity, schedule_revisions=schedule_revisions)
             if request.method in ('GET', 'HEAD'):
                 lease = alarm_lease_token(snapshot['revision'], snapshot['lease']['expires_at'])
-                response = jsonify(dict(snapshot, lease_token=lease, report=devices.alarm_ack(device_id)))
+                response = jsonify(dict(snapshot, lease_token=lease, report=devices.alarm_ack(device_id),
+                                        daily_alarm=1))
                 if schedule_revisions is not None:
                     devices.record_alarm_offer(identity, snapshot, schedule_revisions)
                 return response, 200, {'Cache-Control': 'no-store'}

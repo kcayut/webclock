@@ -140,13 +140,17 @@ template<class Call>
 bool ensure_mirror(const std::string &device, uint32_t generation, std::string &item_id, Call call) {
   if (!item_id.empty()) return true;
   JsonDocument body, doc;
-  // The initial request body must stay identical across edits, restarts and OTA.
-  body["request_id"] = device + "-daily-" + std::to_string(generation);
-  auto row = body["schedule"].to<JsonObject>();
-  row["name"] = "桌鐘每日鬧鐘 " + device;
-  row["time"] = "07:00";
-  row["enabled"] = false;
-  int status = call("POST", "/schedules", body, doc);
+  // Native slots derive their identity and fixed initial fields from the device Bearer.
+  if (device.empty()) {
+    body["generation"] = generation;
+  } else {
+    body["request_id"] = device + "-daily-" + std::to_string(generation);
+    auto row = body["schedule"].to<JsonObject>();
+    row["name"] = "桌鐘每日鬧鐘 " + device;
+    row["time"] = "07:00";
+    row["enabled"] = false;
+  }
+  int status = call("POST", device.empty() ? "/daily-alarm" : "/schedules", body, doc);
   if ((status != 200 && status != 201) || !identifier(doc["schedule"]["id"])) return false;
   item_id = doc["schedule"]["id"].as<std::string>();
   return true;
@@ -157,7 +161,7 @@ bool send_desk_operations(const DeskJournal &journal, uint32_t generation, const
                           std::string &item_id, DeskSyncAck &ack, Call call) {
   if (!ensure_mirror(device, generation, item_id, call)) return false;
   JsonDocument body, doc;
-  body["device_id"] = device;
+  if (!device.empty()) body["device_id"] = device;
   body["generation"] = generation;
   auto operations = body["operations"].to<JsonArray>();
   for (uint32_t i = 0; i < journal.count; ++i) {
@@ -169,7 +173,7 @@ bool send_desk_operations(const DeskJournal &journal, uint32_t generation, const
     row["skip"] = op.skip;
     row["kind"] = op.kind == DeskEdit::Skip ? "skip" : op.kind == DeskEdit::Resume ? "resume" : "set";
   }
-  if (body.overflowed() || operations.size() == 0 || call("POST", "/desk-operations", body, doc) != 200 ||
+  if (body.overflowed() || operations.size() == 0 || call("POST", device.empty() ? "/daily-alarm" : "/desk-operations", body, doc) != 200 ||
       doc.overflowed() || doc["item_id"] != item_id || !doc["receipts"].is<JsonArrayConst>()) return false;
   auto receipts = doc["receipts"].as<JsonArrayConst>();
   if (receipts.size() != operations.size()) return false;
@@ -197,7 +201,9 @@ bool sync_daily(DeskAck &ack, const std::string &device, std::string &item_id, i
       !ensure_mirror(device, state.generation, item_id, call)) return false;
   auto &result = ack.remote;
   JsonDocument body, doc;
-  const auto path = allow_write ? "/schedules/" + item_id :
+  if (device.empty()) allow_write = false;
+  const auto path = device.empty() ? "/daily-alarm?generation=" + std::to_string(state.generation) :
+      allow_write ? "/schedules/" + item_id :
       "/desk-operations?device_id=" + device + "&generation=" + std::to_string(state.generation);
   int status = call("GET", path, JsonDocument{}, doc);
   if (status == 404 && doc["code"] == (allow_write ? "not_found" : "desk_slot_detached")) {
@@ -227,8 +233,9 @@ bool sync_daily(DeskAck &ack, const std::string &device, std::string &item_id, i
     int64_t stamp;
     if (!entry.is<const char *>() || !parse_skip(entry.as<std::string>(), stamp)) return false;
     if (stamp < int64_t(now_minute) * 60) continue;
-    if (stamp % 60 != 0 || (stamp / 60 + 480) % 1440 != hour * 60 + minute ||
-        stamp / 60 > std::numeric_limits<int>::max()) { result = {-2, 0}; return true; }
+    // Skip records refer to an exact occurrence. A time edit can leave the old one in history.
+    if (stamp % 60 != 0 || (stamp / 60 + 480) % 1440 != hour * 60 + minute) continue;
+    if (stamp / 60 > std::numeric_limits<int>::max()) { result = {-2, 0}; return true; }
     // Web can already skip tomorrow during today's skipped minute.
     if (result.skip == now_minute) ack.consumed_minute = now_minute;
     else if (result.skip) { result = {-2, 0}; return true; }
