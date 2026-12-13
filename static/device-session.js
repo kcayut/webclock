@@ -42,7 +42,7 @@
         checking = false; identityWaiters = [];
         handled = {}; resources = {}; commands = []; revisions = {}; applied = {display: 0, alarms: 0};
         reporting = false; unpairAck = null;
-        copies = {}; permission = null; lastAck = ''; acknowledging = checkingRetention = false;
+        copies = {}; permission = null; storageReady = false; lastAck = ''; acknowledging = checkingRetention = false;
         nextCheck = lastPublic = 0; publicItems = [];
         if (forget) { identity = null; group = null; pending = null; }
         notify(reason || 'clear');
@@ -196,8 +196,13 @@
         if (!permitted('display')) delete copies.settings;
     }
     function saveCopies() {
-        try { window.localStorage.setItem(copyKey(), JSON.stringify(copies)); return true; }
-        catch (error) { return false; }
+        storageReady = false;
+        if (!eraseCopies(!permitted('display'))) return;
+        try {
+            var value = JSON.stringify(copies);
+            window.localStorage.setItem(copyKey(), value);
+            storageReady = window.localStorage.getItem(copyKey()) === value;
+        } catch (error) { /* Retry on the next permission check. */ }
     }
     function readCopies(view) {
         var copy = copies;
@@ -243,11 +248,10 @@
                     credential_generation: 0, assignment_revision: 0, identity_revision: view.revision};
                 clear('retention-change', false);
                 permission = view; copies = previous; prune(); nextCheck = mono() + 30000;
-                storageReady = eraseCopies(!permitted('display'));
                 saveCopies();
                 notify('paused');
             } else if (!storageReady) {
-                storageReady = eraseCopies(!permitted('display')); saveCopies();
+                prune(); saveCopies();
             }
             acknowledge('paused', view.revision);
         }, {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'});
