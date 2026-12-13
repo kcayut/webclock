@@ -137,9 +137,16 @@ class ControlAccessService:
 
     def list(self, owner_id):
         with storage_lock:
-            self._binding(owner_id)
-            return [self._public(row) for row in self._load()['clients'].values()
-                    if row['owner_id'] == owner_id]
+            binding = self._binding(owner_id)
+            changed_at = binding.get('scope_changed_at', 0) / 1000
+            clients = []
+            for row in self._load()['clients'].values():
+                if row['owner_id'] == owner_id:
+                    client = self._public(row)
+                    if row['mode'] != binding['mode'] or row['created_at'] < changed_at:
+                        client['mode_changed'] = True
+                    clients.append(client)
+            return clients
 
     def revoke(self, owner_id, client_id):
         with storage_lock:

@@ -18,7 +18,7 @@ function element() {
 }
 const ids = Object.fromEntries(['control-i18n', 'control-create', 'control-clients', 'control-status',
     'control-token', 'control-secret', 'control-reveal', 'csrf-token'].map(id => [id, element()]));
-const keys = ['expires', 'revoke', 'confirm', 'empty', 'title', 'saved', 'error', 'revoked', 'show', 'hide'];
+const keys = ['expires', 'mode_changed', 'revoke', 'confirm', 'empty', 'title', 'saved', 'error', 'revoked', 'show', 'hide'];
 ids['control-i18n'].textContent = JSON.stringify(Object.fromEntries(['en', 'ja', 'zh-TW'].map(language =>
     [language, Object.fromEntries(keys.map(key => [key, language + ':' + key]))])));
 const submit = element(), form = ids['control-create'], list = ids['control-clients'];
@@ -48,10 +48,16 @@ async function reply(request, data, ok = true) {
     assert.equal(ids['control-token'].type, 'password');
     assert.equal(ids['control-secret'].hidden, false);
     assert.equal(list.textContent.includes('temporary-secret'), false);
-    await reply(initial, {clients:[]});
-    assert.equal(list.children.length, 1, 'Delayed initial GET must retain the new credential');
+    await reply(initial, {clients:[{id:'old', name:'Phone', mode_changed:true, expires_at:1234567}]});
+    assert.match(list.children[0].children[0].textContent, /Phone · en:mode_changed/);
+    assert.equal(list.children.length, 2, 'Delayed initial GET must retain the new credential');
     document.documentElement.lang = 'ja'; window.applyManagementLanguage('ja');
     assert.equal(ids['control-status'].textContent, 'ja:saved');
+    assert.match(list.children[0].children[0].textContent, /Phone · ja:mode_changed/);
+    list.children[0].children[1].trigger('click');
+    await reply(requests.shift(), {});
+    assert.equal(list.children.length, 1);
+    assert.equal(ids['control-status'].textContent, 'ja:revoked');
     assert.equal(form.elements.name.value, 'Draft');
     ids['control-reveal'].trigger('click');
     assert.equal(ids['control-token'].type, 'text');

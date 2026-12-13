@@ -330,6 +330,53 @@ class ModeSpacesTest(unittest.TestCase):
         self.assertEqual(self.auth.owner_id(), self.a)
         self.assertEqual(self.call(self.member, '/api/backup').status_code, 200)
 
+    def test_role_labels_navigation_and_initial_setup_follow_authorization(self):
+        admin = self.call(self.admin, '/admin').text
+        member = self.call(self.member, '/admin').text
+        self.assertIn('data-i18n="management_role_admin"', admin)
+        self.assertIn('data-i18n="management_role_member"', member)
+        self.assertIn('title="member">member</bdi>', member)
+        self.assertIn('data-management-link="integrations"', member)
+        for item, path in [('voice', '/admin/voice'), ('updates', '/updates'), ('security', '/security'),
+                           ('diagnostic-logs', '/admin/diagnostics/logs'), ('mode', '/mode')]:
+            self.assertIn('data-management-link="' + item + '"', admin)
+            self.assertNotIn('data-management-link="' + item + '"', member)
+            self.assertEqual(self.call(self.member, path).status_code, 403)
+        self.assertEqual(self.switch(self.admin, self.b).status_code, 200)
+        shared = self.call(self.anonymous, '/mode').text
+        self.assertIn('data-i18n="management_role_self"', shared)
+        self.assertNotIn('title="member"', shared)
+        self.assertIn('id="mode-form"', shared)
+        self.assertNotIn('id="mode-confirm"', shared)
+        self.assertNotIn('href="/setup"', shared)
+        with patch.object(clock, 'SETTINGS_FILE', str(self.folder / 'fresh' / 'settings.json')):
+            fresh = self.call(self.anonymous, '/mode').text
+            self.assertNotIn('id="mode-form"', fresh)
+            self.assertIn('href="/setup"', fresh)
+
+    def test_program_and_mobile_grants_are_marked_after_a_round_trip(self):
+        path = '/api/v1/control-clients'
+        issued = self.call(self.member, path, 'POST', dict(name='Desk', scopes=['events:read']))
+        self.assertEqual(issued.status_code, 201)
+        phone = self.call(self.member, '/api/v1/mobile/auth/token', 'POST', dict(name='Phone')).json['client']
+        def listing(client):
+            return self.call(client, path).json['clients']
+        self.assertEqual(listing(self.admin), [])
+        self.assertEqual(len(listing(self.member)), 2)
+        self.assertFalse(any(row.get('mode_changed') for row in listing(self.member)))
+        self.assertEqual(self.switch(self.admin, self.b).status_code, 200)
+        self.assertTrue(all(row['mode_changed'] for row in listing(self.anonymous)))
+        self.assertEqual(self.switch(self.anonymous, self.b, 'managed').status_code, 200)
+        self.login(self.member, 'member', MEMBER_PASSWORD)
+        rows = listing(self.member)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row['mode_changed'] for row in rows))
+        for endpoint, client in [('/api/v1/mobile/me', phone), ('/api/v1/control/identity', issued.json['client'])]:
+            response = self.call(self.anonymous, endpoint, headers={'Authorization': 'Bearer ' + client['token']})
+            self.assertEqual(response.status_code, 401)
+        self.call(self.member, '/api/v1/mobile/auth/token', 'POST', dict(name='New phone'))
+        self.assertEqual([row['name'] for row in listing(self.member) if not row.get('mode_changed')], ['New phone'])
+
     def test_clock_can_detect_mode_without_upgrading_a_rejected_credential(self):
         path = '/api/v2/device/identity'
         header = 'X-WebClock-Deployment-Mode'

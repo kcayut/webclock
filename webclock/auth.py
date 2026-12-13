@@ -8,20 +8,20 @@ from webclock.services.auth_service import AUTH_SCHEMA_VERSION, AuthError, AuthS
 
 
 LOGIN_TEXT = {
-    'zh-TW': {'title': '管理員登入', 'username': '帳號', 'password': '密碼', 'submit': '登入',
+    'zh-TW': {'title': '帳號登入', 'username': '帳號', 'password': '密碼', 'submit': '登入',
               'back': '返回時鐘', 'pairing_download': '下載配對工具', 'invalid_credentials': '帳號或密碼錯誤。',
               'rate_limited': '登入嘗試過多，請稍後再試。', 'error': '無法登入，請稍後再試。',
-              'hint': '帳號由主機管理員建立。配對碼無法用於登入。'},
-    'en': {'title': 'Administrator sign in', 'username': 'Username', 'password': 'Password',
+              'hint': '管理員與一般成員都可在此登入。裝置配對請在時鐘畫面操作。'},
+    'en': {'title': 'Sign in to WebClock', 'username': 'Username', 'password': 'Password',
            'submit': 'Sign in', 'back': 'Back to clock', 'pairing_download': 'Download pairing tool',
            'invalid_credentials': 'Invalid username or password.',
            'rate_limited': 'Too many attempts. Please try again later.', 'error': 'Unable to sign in.',
-           'hint': 'Accounts are created on the host. Display group invitation codes cannot sign in.'},
-    'ja': {'title': '管理者ログイン', 'username': 'ユーザー名', 'password': 'パスワード',
+           'hint': 'Administrators and members can sign in here. Pair devices on the clock screen.'},
+    'ja': {'title': 'アカウントでログイン', 'username': 'ユーザー名', 'password': 'パスワード',
            'submit': 'ログイン', 'back': '時計に戻る', 'pairing_download': 'ペアリングツールをダウンロード',
            'invalid_credentials': 'ユーザー名またはパスワードが違います。',
            'rate_limited': '試行回数が多すぎます。しばらくしてから再試行してください。', 'error': 'ログインできません。',
-           'hint': 'アカウントはホスト上で作成します。表示グループの参加コードではログインできません。'},
+           'hint': '管理者とメンバーはここからログインできます。ペアリングは時計画面で行ってください。'},
 }
 
 SETUP_TEXT = {

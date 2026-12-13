@@ -10,7 +10,7 @@
         #control-clients, #control-create .check span { min-width: 0; overflow-wrap: anywhere; }
     </style>
     <script id="control-i18n" type="application/json">{{ control_languages|tojson }}</script>
-    <script defer src="{{ url_for('static', filename='control-access.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='control-access.js', v=2) }}"></script>
     <script defer src="{{ url_for('static', filename='management.js') }}"></script>
 </head>
 <body class="management" data-management-page="integrations" data-initial-panel="integrations">

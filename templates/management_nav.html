@@ -51,13 +51,11 @@
                 <a href="{{ url_for('admin', _anchor='display') }}" data-management-link="display">{{ nav_icon('display') }}<span data-i18n="management_display">{{ m.management_display }}</span></a>
                 <a href="{{ url_for('admin', _anchor='sounds') }}" data-management-link="sounds">{{ nav_icon('sounds') }}<span data-i18n="management_sounds">{{ m.management_sounds }}</span></a>
                 <a href="{{ url_for('admin', _anchor='effects') }}" data-management-link="effects">{{ nav_icon('effects') }}<span data-i18n="sounds_effects">{{ m.sounds_effects }}</span></a>
-                {% if mode_management_available or g.deployment_mode == 'self' %}<a href="{{ url_for('voice.page') }}" data-management-link="voice">{{ nav_icon('voice') }}<span data-i18n="management_voice">{{ m.management_voice }}</span></a>{% endif %}
+                {% if system_management_available %}<a href="{{ url_for('voice.page') }}" data-management-link="voice">{{ nav_icon('voice') }}<span data-i18n="management_voice">{{ m.management_voice }}</span></a>{% endif %}
                 <a href="{{ url_for('admin', _anchor='backup') }}" data-management-link="backup">{{ nav_icon('backup') }}<span data-i18n="management_backup">{{ m.management_backup }}</span></a>
+                {% if system_management_available %}
                 <a href="{{ url_for('updates.page') }}" data-management-link="updates">{{ nav_icon('updates') }}<span data-i18n="management_updates">{{ m.management_updates }}</span></a>
-                {% if g.deployment_mode == 'self' or mode_management_available %}
                 <a href="{{ url_for('security.page') }}" data-management-link="security">{{ nav_icon('mode') }}<span data-i18n="management_security">{{ m.management_security }}</span></a>
-                {% endif %}
-                {% if g.deployment_mode == 'self' or mode_management_available %}
                 {% for view in ('logs', 'api') %}
                 <a href="{{ url_for('diagnostics.page', view=view) }}" data-management-link="diagnostic-{{ view }}">{{ nav_icon('diagnostic-' + view) }}<span data-i18n="diagnostic_{{ view }}">{{ m['diagnostic_' + view] }}</span></a>
                 {% endfor %}
@@ -110,6 +108,11 @@
     </div>
 </dialog>
 <header class="management-topbar">
+    <div class="management-identity">
+        {% if management_authenticated %}<bdi title="{{ management_username }}">{{ management_username }}</bdi>{% endif %}
+        {% set role_label = 'management_role_' ~ management_role %}
+        <span data-i18n="{{ role_label }}">{{ m[role_label] }}</span>
+    </div>
     {% if management_authenticated %}
     <form method="post" action="{{ url_for('auth.logout') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

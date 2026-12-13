@@ -258,7 +258,7 @@ class AuthRoutesTest(unittest.TestCase):
         self.assertIn('Retry-After', response.headers)
 
     def test_login_form_has_csrf_three_languages_and_no_return_url_redirect(self):
-        for language, title in [('zh-TW', '管理員登入'), ('en', 'Administrator sign in'), ('ja', '管理者ログイン')]:
+        for language, title in [('zh-TW', '帳號登入'), ('en', 'Sign in to WebClock'), ('ja', 'アカウントでログイン')]:
             page = self.client.get('/login?lang=' + language, base_url=self.base)
             self.assertIn(title, page.text)
             self.assertIn('name="csrf_token"', page.text)
@@ -270,7 +270,7 @@ class AuthRoutesTest(unittest.TestCase):
     def test_login_uses_deployment_language_without_private_settings(self):
         with patch.dict(os.environ, WEBCLOCK_LANGUAGE='ja'):
             page = self.client.get('/login', base_url=self.base)
-        self.assertIn('管理者ログイン', page.text)
+        self.assertIn('アカウントでログイン', page.text)
 
     def test_insecure_login_rejected_and_password_never_reflected(self):
         insecure = self.app.test_client()

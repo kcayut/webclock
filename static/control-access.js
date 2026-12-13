@@ -29,7 +29,9 @@
         list.textContent = '';
         clients.forEach(function (client) {
             var row = document.createElement('p'), label = document.createElement('span');
-            label.textContent = client.name + ' · ' + text('expires') + ' ' + new Date(client.expires_at * 1000).toLocaleString(document.documentElement.lang) + ' ';
+            var validity = client.mode_changed ? text('mode_changed') :
+                text('expires') + ' ' + new Date(client.expires_at * 1000).toLocaleString(document.documentElement.lang);
+            label.textContent = client.name + ' · ' + validity + ' ';
             row.appendChild(label);
             var button = document.createElement('button');
             button.type = 'button'; button.textContent = text('revoke');

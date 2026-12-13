@@ -130,10 +130,14 @@ def register_access_control(app, service_getter):
         owner = getattr(g, 'owner_id', None)
         mode = getattr(g, 'deployment_mode', 'recovery')
         ha_app = os.getenv('WEBCLOCK_HA_APP') == '1'
-        return {'management_authenticated': mode == 'managed' and bool(owner),
+        account = service_getter().state()['accounts'].get(owner) if mode == 'managed' and owner else None
+        role = account['role'] if account and account['enabled'] else None
+        return {'management_authenticated': bool(role),
+                'management_username': account['username'] if role else '',
+                'management_role': role or mode,
+                'system_management_available': mode == 'self' or role == 'admin',
                 'mode_switch_available': not ha_app,
-                'mode_management_available': (mode == 'self' and not ha_app) or
-                (mode == 'managed' and service_getter().is_admin(owner))}
+                'mode_management_available': (mode == 'self' and not ha_app) or role == 'admin'}
 
     @contextmanager
     def upload_window():

@@ -2,7 +2,7 @@
 
 手機或其他個人管理用戶端請參閱 [Mobile API 與離線同步](mobile-api.md)。
 
-程式寫入入口：管理頁「程式存取」(`/integrations`) 核發個別憑證，Home Assistant、AI 與裝置透過 `/api/v1/control/*` 建立／修改鬧鐘及本地事件、設定顯示區間與指定群組／裝置。self 保留區網管理方式，程式仍須憑證；managed 另要求管理員核發，預設 HTTPS；主機可明確允許內網 HTTP（見[連線設定](../operations/accounts-and-https.md#https)）。顯示配對不自動取得寫入權限。完整契約與例子見[程式寫入 API](control-api.md)。不含音檔上傳。
+程式寫入入口：管理頁「程式存取」(`/integrations`) 核發個別憑證，Home Assistant、AI 與裝置透過 `/api/v1/control/*` 建立／修改鬧鐘及本地事件、設定顯示區間與指定群組／裝置。self 保留區網管理方式，程式仍須憑證；managed 由登入帳號核發自己範圍內的憑證，預設 HTTPS；主機可明確允許內網 HTTP（見[連線設定](../operations/accounts-and-https.md#https)）。顯示配對不自動取得寫入權限。完整契約與例子見[程式寫入 API](control-api.md)。不含音檔上傳。
 
 ## B0–B4 管理、群組與受管裝置（2026-10-06）
 
@@ -78,7 +78,7 @@ display／browser-alarms 回 `schema_version: 3`、`identity`、`config_revision
 EE04 電子紙桌鐘支援本機每日鬧鐘、RTC 保時、配對後同步鬧鐘與行事曆顯示。編譯、刷機與實機驗收見[韌體指南](../../firmware/ee04-clock/README.md)。 RLCD 全反射桌鐘的畫面、按鍵與配對流程見 [RLCD 使用手冊](../../firmware/rlcd-clock/使用手冊.md)。
 裝置使用 HTTP/JSON API 接入，不需要匯入這個專案的 Python 模組。
 
-自用模式仍是單一管理空間，**舊裝置 API 共用同一組排程與日曆**。新 schema 3 裝置依已認證身份取得單台／群組的有效內容指派；一般成員帳號與多租戶仍未提供。
+自用模式仍是單一管理空間，**舊裝置 API 共用同一組排程與日曆**。新 schema 3 裝置依已認證身份取得單台／群組的有效內容指派。帳密模式下，管理員與一般成員各自管理自己的資料和裝置。
 
 ### 項目群組指派與顯示區間
 
