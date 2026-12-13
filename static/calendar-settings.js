@@ -244,7 +244,12 @@
                 if (kind === 'reminder') {
                     var targetDevices = (item.getAttribute('data-target-devices') || '').split(/\s+/).filter(Boolean);
                     var targetGroups = (item.getAttribute('data-target-groups') || '').split(/\s+/).filter(Boolean);
-                    if (targetDevices.length || targetGroups.length) {
+                    var audience = item.getAttribute('data-memo-audience');
+                    if (audience === 'inactive') {
+                        visible = false;
+                    } else if (audience === 'public' || audience === 'paired') {
+                        visible = true;
+                    } else if (audience === 'selected' || targetDevices.length || targetGroups.length) {
                         visible = targetDevices.indexOf(device) >= 0 || !!(group && targetGroups.indexOf(group) >= 0);
                     } else {
                         var assignment = assignments ? assignments.get('manual_note', item.getAttribute('data-note-id')) : null;

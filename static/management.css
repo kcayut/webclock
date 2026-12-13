@@ -330,6 +330,17 @@ details[open] > summary { margin-bottom: 10px; }
 .target-list { max-height: 240px; overflow-y: auto; }
 .target-summary { overflow-wrap: anywhere; }
 .note-targets { margin-top: 18px; }
+.memo-audience { display: flex; flex-wrap: wrap; gap: 8px; }
+.memo-audience label { display: flex; align-items: center; gap: 8px; padding: 9px 12px; min-height: 44px;
+    border: 1px solid var(--control-line); border-radius: 8px; cursor: pointer; }
+.memo-audience label:has(:checked) { color: var(--tint-ink); background: var(--tint); border-color: var(--accent); }
+.memo-audience input:checked + span { font-weight: 600; }
+.memo-audience + .help { margin: 9px 0 0; }
+.memo-badge { align-self: center; font-size: 14px; line-height: 1.4; border-radius: 6px; padding: 4px 9px;
+    background: var(--tint); color: var(--tint-ink); }
+.memo-public { color: var(--danger); }
+.memo-badge.memo-public { background: var(--danger-bg); }
+@media (max-width: 600px) { .memo-audience label { width: 100%; } }
 .note-target-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
 .note-target-preview .field-label { display: block; margin-bottom: 6px; font-size: 15px; font-weight: 600; }
 .note-target-preview [data-target-preview] { margin: 0; white-space: pre-line; }

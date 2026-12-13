@@ -59,8 +59,12 @@ class ReminderWindowTest(unittest.TestCase):
             for name, value in (('note_date', '2026-12-31'), ('note_time', '23:35'),
                                 ('display_start', '2026-12-31T23:35'), ('display_end', '2027-01-01T00:00')):
                 self.assertRegex(form, rf'name="{name}"[^>]*value="{value}"')
+            self.assertIn('name="audience" value="paired" checked', form)
+            self.assertIn('name="audience" value="public"', form)
+            self.assertIn('data-memo-recipients hidden disabled', form)
             for identifier in ('living-room', 'offline', 'paused', 'inactive-group'):
-                self.assertRegex(form, rf'name="target_device_ids" value="{identifier}"\s+checked')
+                self.assertIn(f'name="target_device_ids" value="{identifier}"', form)
+                self.assertNotRegex(form, rf'name="target_device_ids" value="{identifier}"\s+checked')
             self.assertNotIn('name="target_device_ids" value="unpaired"', form)
 
             error = self.client.post('/add', data={'note_text': 'draft', 'note_date': '2026-07-09',
@@ -69,6 +73,25 @@ class ReminderWindowTest(unittest.TestCase):
             draft = error.text.split('id="add-note-form"', 1)[1].split('</form>', 1)[0]
             self.assertRegex(draft, r'name="note_date"[^>]*value="2026-07-09"')
             self.assertNotRegex(draft, r'name="target_device_ids" value="living-room"\s+checked')
+
+    def test_existing_memos_preserve_delivery_and_drafts_when_edited(self):
+        clock.save_note('legacy', '')
+        clock.save_note('paired', '', audience='paired')
+        clock.save_note('public', '', audience='public')
+        clock.save_note('nobody', '', targets=dict(group_ids=[], device_ids=[]))
+        page = self.client.get('/admin').text
+        for key, name in enumerate(('legacy', 'paired', 'public', 'selected'), 1):
+            form = page.split(f'id="edit-note-{key}"', 1)[1].split('</form>', 1)[0]
+            self.assertIn(f'name="audience" value="{name}" checked', form)
+            self.assertEqual('value="legacy"' in form, name == 'legacy')
+            self.assertIn(f'data-memo-audience="{name}"', page)
+        self.assertEqual(self.client.post('/schedule/1', data=dict(note_text='keep', audience='legacy')).status_code, 302)
+        self.assertNotIn('targets', clock.load_notes()[0])
+        failed = self.client.post('/schedule/2', data=dict(note_text='draft', audience='public', display_start='bad'))
+        self.assertEqual(failed.status_code, 400)
+        draft = failed.text.split('id="edit-note-2"', 1)[1].split('</form>', 1)[0]
+        self.assertIn('name="audience" value="public" checked', draft)
+        self.assertEqual(clock.load_notes()[1]['audience'], 'paired')
 
     def test_retired_announcements_are_ignored(self):
         clock.save_json(self.path, [

@@ -134,7 +134,9 @@ class ManagedDisplayTest(unittest.TestCase):
         for key, ids in (('group', [group['id'], other_group['id']]),
                          ('device', [row['device_id'] for row in (first, second, third)])):
             for identifier in ids:
-                self.assertIn(f'name="target_{key}_ids" value="{identifier}" checked', page)
+                self.assertIn(f'name="target_{key}_ids" value="{identifier}"', page)
+                self.assertNotIn(f'name="target_{key}_ids" value="{identifier}" checked', page)
+        self.assertIn('name="audience" value="paired" checked', page)
         fields = dict(csrf_token=token, targets_present='1', targets_explicit='1', display_offset_minutes='480')
         response = client.post('/add', base_url=base, data=dict(
             fields, note_text='Whole group', target_group_ids=group['id'],

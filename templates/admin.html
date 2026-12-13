@@ -93,17 +93,26 @@
         </fieldset>
     </fieldset>
     {% endmacro %}
-    {% macro target_fields(values, suffix) %}
+    {% macro target_fields(values, suffix, legacy=false) %}
         {% set targets = values.get('targets', {}) %}
         {% set selected_groups = values.getlist('target_group_ids') if values.getlist is defined else targets.get('group_ids', []) %}
         {% set direct_devices = values.getlist('target_device_ids') if values.getlist is defined else targets.get('device_ids', []) %}
         {% set selected_devices = direct_devices + (target_devices|selectattr('group_id', 'in', selected_groups)|map(attribute='id')|list) %}
-        {% set explicit = values.get('targets_explicit') == '1' if values.getlist is defined else ('targets' in values) %}
+        {% set audience = values.get('audience', 'legacy' if legacy else 'selected') %}
+        {% set choices = (['public'] if can_publish_memos else []) + ['paired', 'selected'] + (['legacy'] if legacy else []) %}
+        {% if audience not in choices %}{% set audience = 'selected' %}{% endif %}
         <div class="note-targets" data-note-targets>
-            <input type="hidden" name="targets_present" value="1">
-            <input type="hidden" name="targets_explicit" value="{{ '1' if explicit else '0' }}">
-            <p class="help" data-i18n="note_targets_hint">{{ translations[language].note_targets_hint }}</p>
-            {% if suffix == 'add' and (target_groups or target_devices) %}<p class="help" data-i18n="note_targets_all_default">{{ translations[language].note_targets_all_default }}</p>{% endif %}
+            <fieldset>
+                <legend data-i18n="note_targets">{{ translations[language].note_targets }}</legend>
+                <div class="memo-audience">
+                    {% for choice in choices %}
+                    <label><input type="radio" name="audience" value="{{ choice }}" {% if choice == audience %}checked{% endif %} required>
+                        <span data-i18n="note_audience_{{ choice }}">{{ translations[language]['note_audience_' + choice] }}</span></label>
+                    {% endfor %}
+                </div>
+                <p class="help{% if audience == 'public' %} memo-public{% endif %}" data-audience-hint role="status" aria-live="polite">{{ translations[language]['note_targets_none' if audience == 'legacy' else 'note_targets_hint' if audience == 'selected' else 'note_audience_' + audience + '_hint'] }}</p>
+            </fieldset>
+            <fieldset data-memo-recipients{% if audience != 'selected' %} hidden disabled{% endif %}>
             {% for key, items, selected_ids, title in [('group_ids', target_groups, selected_groups, 'target_groups'), ('device_ids', target_devices, selected_devices, 'target_devices')] %}
             <fieldset>
                 <legend data-i18n="{{ title }}">{{ translations[language][title] }}</legend>
@@ -123,13 +132,13 @@
             </fieldset>
             {% endfor %}
             <div class="field note-target-preview">
-                <span class="field-label" data-i18n="note_targets">{{ translations[language].note_targets }}</span>
                 <p class="help" data-target-preview role="status" aria-live="polite"></p>
                 <label class="group-choice" data-confirm-no-targets {% if selected_groups or selected_devices %}hidden{% endif %}>
-                    <input type="checkbox" name="confirm_no_targets" value="1" {% if selected_groups or selected_devices %}disabled{% else %}required{% endif %} {% if values.get('confirm_no_targets') or (suffix != 'add' and not selected_groups and not selected_devices and values.getlist is not defined) %}checked{% endif %}>
-                    <span data-i18n="{{ 'note_confirm_no_recipients' if explicit else 'note_confirm_no_targets' }}">{{ translations[language]['note_confirm_no_recipients' if explicit else 'note_confirm_no_targets'] }}</span>
+                    <input type="checkbox" name="confirm_no_targets" value="1" {% if selected_groups or selected_devices %}disabled{% else %}required{% endif %} {% if values.get('confirm_no_targets') or (suffix != 'add' and audience == 'selected' and 'targets' in values and not selected_groups and not selected_devices and values.getlist is not defined) %}checked{% endif %}>
+                    <span data-i18n="note_confirm_no_recipients">{{ translations[language].note_confirm_no_recipients }}</span>
                 </label>
             </div>
+            </fieldset>
         </div>
     {% endmacro %}
     {% macro clock_style_thumb_svg(style, theme) %}
@@ -467,7 +476,8 @@
     <p id="calendar-list-status" class="help" role="status" aria-live="polite"></p>
     <ul id="calendar-current-list" class="note-list cards">
         {% for note in notes %}
-        <li class="note-card{{ ' paused' if not note.get('enabled', True) else '' }}" data-note-id="{{ note.id }}" data-sort-time="{{ note.due_date }}" data-filter-kind="reminder"{% if note.get('targets') %} data-target-groups="{{ note.targets['group_ids']|join(' ') }}" data-target-devices="{{ note.targets['device_ids']|join(' ') }}"{% endif %}>
+        {% set audience = note.get('audience', 'selected' if 'targets' in note else 'legacy') %}
+        <li class="note-card{{ ' paused' if not note.get('enabled', True) else '' }}" data-note-id="{{ note.id }}" data-sort-time="{{ note.due_date }}" data-filter-kind="reminder" data-memo-audience="{{ 'inactive' if audience == 'public' and not can_publish_memos else audience }}"{% if note.get('targets') %} data-target-groups="{{ note.targets['group_ids']|join(' ') }}" data-target-devices="{{ note.targets['device_ids']|join(' ') }}"{% endif %}>
             <div class="note-text">
                 {% if note.due_date %}<span class="time-tag" data-time-value="{{ note.due_date }}">{{ note.due_date }}</span>{% endif %}
                 <b>{{ note.text }}</b>
@@ -479,7 +489,11 @@
                 <span class="window-tag"><span data-i18n="{{ 'daily_mode' if note.display_mode == 'daily' else 'range_mode' }}">{{ translations[language]['daily_mode' if note.display_mode == 'daily' else 'range_mode'] }}</span>: <span data-time-value="{{ note.display_start }}">{{ note.display_start | replace('T', ' ') }}</span> ~ <span data-time-value="{{ note.display_end }}">{{ note.display_end | replace('T', ' ') }}</span></span>
                 {% endif %}
             </div>
-            {% if note.get('targets') %}
+            {% if audience == 'public' and not can_publish_memos %}
+            <span class="memo-badge" data-i18n="note_public_inactive">{{ translations[language].note_public_inactive }}</span>
+            {% elif audience in ['public', 'paired'] %}
+            <span class="memo-badge{% if audience == 'public' %} memo-public{% endif %}" data-i18n="note_audience_{{ audience }}">{{ translations[language]['note_audience_' + audience] }}</span>
+            {% elif note.get('targets') %}
             <p class="help target-summary">
                 {% for key, items, title in [('group_ids', target_groups, 'target_groups'), ('device_ids', target_devices, 'target_devices')] %}
                 <span data-i18n="{{ title }}">{{ translations[language][title] }}</span>:
@@ -491,7 +505,9 @@
             {% endif %}
             <div class="note-actions">
                 <button type="button" class="btn" data-dialog-open="edit-note-{{ note.id }}" data-i18n="edit_note">{{ translations[language].edit_note }}</button>
+                {% if audience != 'public' or can_publish_memos %}
                 <form action="{{ url_for('toggle', id=note.id) }}" method="POST"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn" data-i18n="{{ 'pause' if note.get('enabled', True) else 'resume' }}">{{ translations[language]['pause' if note.get('enabled', True) else 'resume'] }}</button></form>
+                {% endif %}
                 <form action="{{ url_for('delete', id=note.id) }}" method="POST"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn danger" data-i18n="delete">{{ translations[language].delete }}</button></form>
             </div>
             <dialog id="edit-note-{{ note.id }}" class="management-dialog"{% if editing_id == note.id %} data-editing="1"{% endif %} aria-labelledby="edit-note-title-{{ note.id }}">
@@ -505,7 +521,7 @@
                     {% if error and editing_id == note.id %}<p class="form-error" role="alert" data-i18n="{{ error }}">{{ translations[language][error] }}</p>{% endif %}
                     {{ note_fields(request.form if editing_id == note.id else note, note.id) }}
                     {{ window_fields(request.form if editing_id == note.id else note, note.id) }}
-                    {{ target_fields(request.form if editing_id == note.id else note, note.id) }}
+                    {{ target_fields(request.form if editing_id == note.id else note, note.id, 'targets' not in note) }}
                     {% if not note.get('targets') %}<div data-note-assignment-wrapper><div data-note-group-editor="{{ note.id }}"></div></div>{% endif %}
                     </div>
                     <div class="management-overlay-actions">
@@ -764,7 +780,7 @@
             if (!form) return;
             form.querySelectorAll('input').forEach(function (input) {
                 if (input.type === 'hidden' && !input.hasAttribute('data-clock-time-type')) return;
-                if (input.type === 'checkbox' || input.type === 'radio') input.checked = input.hasAttribute('data-note-target-option');
+                if (input.type === 'checkbox' || input.type === 'radio') input.checked = input.name === 'audience' && input.value === 'paired';
                 else input.value = '';
             });
             form.querySelectorAll('textarea').forEach(function (field) { field.value = ''; });
@@ -781,6 +797,16 @@
         function updateTargetPreview(container) {
             var preview = container.querySelector('[data-target-preview]');
             if (!preview) return;
+            var scope = container.querySelector('[name="audience"]:checked').value;
+            var hint = container.querySelector('[data-audience-hint]');
+            var recipients = container.querySelector('[data-memo-recipients]');
+            hint.classList.toggle('memo-public', scope === 'public');
+            hint.textContent = t(scope === 'legacy' ? 'note_targets_none' :
+                scope === 'selected' ? 'note_targets_hint' : 'note_audience_' + scope + '_hint');
+            recipients.hidden = recipients.disabled = scope !== 'selected';
+            var assignment = container.parentNode.querySelector('[data-note-assignment-wrapper]');
+            if (assignment) assignment.hidden = scope !== 'legacy';
+            if (recipients.disabled) return;
             function selected(name) {
                 return Array.from(container.querySelectorAll('input[name="' + name + '"]:checked')).map(function (input) {
                     return input.getAttribute('data-target-label') || input.value;
@@ -789,17 +815,12 @@
             var groups = selected('target_group_ids'), devices = selected('target_device_ids'), lines = [];
             if (groups.length) lines.push(t('target_groups') + ': ' + groups.join(' · '));
             if (devices.length) lines.push(t('target_devices') + ': ' + devices.join(' · '));
-            var explicit = container.querySelector('[name="targets_explicit"]').value === '1';
-            preview.textContent = lines.length ? lines.join('\n') : t(explicit ? 'note_targets_none_selected' : 'note_targets_none');
+            preview.textContent = lines.length ? lines.join('\n') : t('note_targets_none_selected');
             var confirmation = container.querySelector('[data-confirm-no-targets]');
             var checkbox = confirmation.querySelector('input');
             confirmation.hidden = checkbox.disabled = lines.length > 0;
             checkbox.required = !checkbox.disabled;
             if (checkbox.disabled) checkbox.checked = false;
-            var caption = confirmation.querySelector('span');
-            var key = explicit ? 'note_confirm_no_recipients' : 'note_confirm_no_targets';
-            caption.setAttribute('data-i18n', key);
-            caption.textContent = t(key);
         }
 
         function updateTargetPreviews() {
@@ -1113,7 +1134,6 @@
             var groups = Array.from(container.querySelectorAll('[name="target_group_ids"]'));
             var devices = Array.from(container.querySelectorAll('[name="target_device_ids"]'));
             function selectTarget(input) {
-                container.querySelector('[name="targets_explicit"]').value = '1';
                 if (input.name === 'target_group_ids') {
                     devices.filter(function (device) { return device.getAttribute('data-target-group') === input.value; })
                         .forEach(function (device) { device.checked = input.checked; });

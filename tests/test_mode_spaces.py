@@ -118,6 +118,8 @@ class ModeSpacesTest(unittest.TestCase):
         self.assertEqual([x['text'] for x in self.call(ad, path).json['events']], ['private', 'A only'])
 
     def test_public_memo_requires_active_admin_including_backup_and_role_changes(self):
+        self.assertNotIn('name="audience" value="public"', self.call(self.member, '/admin').text)
+        self.assertIn('name="audience" value="public"', self.call(self.admin, '/admin').text)
         self.assertEqual(self.memo_form(self.member, audience='public', note_text='blocked').status_code, 400)
         self.assertEqual(self.memo_form(self.anonymous, audience='public', note_text='blocked').status_code, 302)
         payload = self.call(self.member, '/api/backup').json
@@ -131,6 +133,7 @@ class ModeSpacesTest(unittest.TestCase):
         self.login(self.member, 'member', MEMBER_PASSWORD)
         self.assertEqual(self.call(self.anonymous, '/api/time?memos=1').json['events'], [])
         self.assertEqual(self.memo_form(self.member, '/toggle/1').status_code, 403)
+        self.assertIn('data-memo-audience="inactive"', self.call(self.member, '/admin').text)
         backup = self.call(self.member, '/api/backup').json
         self.assertEqual(self.call(self.member, '/api/backup', 'POST', backup).status_code, 200)
         backup['notes'][0]['text'] = 'forged'

@@ -392,11 +392,19 @@ async function calendarWindows() {
     targetedReminder.setAttribute('data-target-groups', '');
     const calendarCard = element('li');
     calendarCard.setAttribute('data-filter-kind', 'calendar');
+    const broadcasts = ['public', 'paired', 'selected'].map(scope => {
+        const card = element('li');
+        card.setAttribute('data-filter-kind', 'reminder');
+        card.setAttribute('data-memo-audience', scope);
+        $('calendar-current-list').appendChild(card);
+        return card;
+    });
     $('calendar-current-list').appendChild(targetedReminder);
     $('calendar-current-list').appendChild(calendarCard);
     deviceFilter.selectedIndex = 1; deviceFilter.value = 'desk'; deviceFilter.trigger('change');
     assert.equal(targetedReminder.hidden, false);
     assert.equal(calendarCard.hidden, true);
+    assert.deepEqual(broadcasts.map(card => card.hidden), [false, false, true]);
     deskDevice.setAttribute('data-group', 'group-desk');
     deviceFilter.selectedIndex = 0; deviceFilter.value = ''; deviceFilter.trigger('change');
     assert.equal(targetedReminder.hidden, false);

@@ -431,11 +431,11 @@ def can_publish_memos():
 def validate_note_ownership(note, allow_missing=False):
     if note.get('audience') == 'public' and not can_publish_memos():
         raise ValueError('Only administrators can publish public memos')
-    targets = note.get('targets')
-    if not targets:
+    targets = note.get('targets', {})
+    if not any(targets.values()):
         return
     with storage_lock:
-        owner = getattr(g, 'owner_id', None) or auth_service().owner_id()
+        owner = content_owner()
         state = group_service(read_only=True)._load()
         for key, collection in (('group_ids', 'groups'), ('device_ids', 'devices')):
             for identifier in targets[key]:
@@ -1067,9 +1067,7 @@ def admin(error=None, editing_id=None):
         display_start=now.strftime('%Y-%m-%dT%H:%M'),
         display_end=f'{tomorrow.isoformat()}T00:00',
     )
-    if groups or devices:
-        reminder_defaults['targets'] = dict(group_ids=[row['id'] for row in groups],
-                                            device_ids=[row['id'] for row in devices])
+    reminder_defaults['audience'] = 'paired'
     context = template_context()
     preview_keys = ['sound_' + sound for sound in BROWSER_SOUNDS] + ['audio_unavailable']
     context['translations'] = {
@@ -1084,7 +1082,7 @@ def admin(error=None, editing_id=None):
         target_groups=[{key: row[key] for key in ('id', 'name', 'enabled')} for row in groups],
         target_devices=[{key: row[key] for key in ('id', 'name', 'group_id', 'group_name')}
                         for row in devices],
-        reminder_defaults=reminder_defaults,
+        reminder_defaults=reminder_defaults, can_publish_memos=can_publish_memos(),
         settings=settings,
         settings_revision=settings_revision,
         error=error,
