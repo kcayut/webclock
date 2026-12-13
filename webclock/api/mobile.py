@@ -8,7 +8,8 @@ from webclock.services.device_access_service import AccessError
 from webclock.services.storage import revision, storage_lock
 
 
-def register_mobile(app, access_provider, device_provider, alarm_snapshot, save_device_reminder, display_now):
+def register_mobile(app, access_provider, device_provider, alarm_snapshot, save_device_reminder, display_now,
+                    can_publish_memos, memo_list_revision, save_mobile_memo):
     api = Blueprint('mobile', __name__, url_prefix='/api/v1/mobile')
 
     @api.after_request
@@ -88,7 +89,11 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot, save_
 
     @api.get('/targets')
     def targets():
+        audiences = ['paired', 'selected']
+        if can_publish_memos():
+            audiences.append('public')
         return jsonify(alarm_ring_duration=True, desk_pairing=True, device_pairing_code=True, desk_reminders=True,
+                       memo_audiences=audiences,
                        groups=[row for row in access_provider().list_groups(g.owner_id) if row['enabled']],
                        devices=[row for row in devices() if row.get('group_enabled') and row.get('enabled')
                                 and not row.get('rejoin_required')])
@@ -126,24 +131,35 @@ def register_mobile(app, access_provider, device_provider, alarm_snapshot, save_
                 raise AccessError('Wait for the device to report once', 409, 'device_not_reported')
             return management_view('device_command')(device_id)
 
+    @api.route('/reminders', methods=['GET', 'POST'])
     @api.route('/devices/<device_id>/reminders', methods=['GET', 'POST'])
-    def device_reminders(device_id):
+    def device_reminders(device_id=None):
         with storage_lock:
             client = app.extensions['webclock_control_authorize'](mobile=True)
-            owner_id = client['owner_id']
-            access = access_provider()
-            access.management_identity(owner_id, device_id)
-            settings = access.get_device_display(owner_id, device_id)['effective_settings']
-            today = display_now(settings).date().isoformat()
+            settings = None
+            if device_id is not None:
+                owner_id = client['owner_id']
+                access = access_provider()
+                access.management_identity(owner_id, device_id)
+                settings = access.get_device_display(owner_id, device_id)['effective_settings']
+            now = display_now(settings)
+            today = now.date().isoformat()
             if request.method in ('GET', 'HEAD'):
+                if device_id is None:
+                    return jsonify(display_date=today, revision=memo_list_revision())
                 return jsonify(display_date=today)
             body = request.get_json()
-            if (not isinstance(body, dict) or set(body) != {'text', 'display_date'}
-                    or not isinstance(body['display_date'], str)):
+            if not isinstance(body, dict) or not isinstance(body.get('display_date'), str):
                 raise ValueError('Expected reminder text and display date')
             if body['display_date'] != today:
                 raise AccessError('Confirm the new display date before sending', 409, 'reminder_day_changed')
-            reminder, created = save_device_reminder(device_id, body['text'], today)
+            if device_id is None:
+                check_revision(memo_list_revision())
+                reminder, created = save_mobile_memo(body, now)
+            else:
+                if set(body) != {'text', 'display_date'}:
+                    raise ValueError('Expected reminder text and display date')
+                reminder, created = save_device_reminder(device_id, body['text'], today)
         return jsonify(reminder=reminder), 201 if created else 200
 
     def device_sync(device_id):

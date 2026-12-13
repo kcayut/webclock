@@ -25,6 +25,40 @@ class ReminderWindowTest(unittest.TestCase):
         self.client = clock.app.test_client()
         self.client.environ_base['HTTP_X_CSRF_TOKEN'] = self.client.get('/api/csrf').json['csrf_token']
 
+    def note_version(self, note_id):
+        dialog = self.client.get('/admin').text.split(f'id="edit-note-{note_id}"', 1)[1]
+        return dialog.split('name="note_revision" value="', 1)[1].split('"', 1)[0]
+
+    def test_pre_upgrade_recipient_form_cannot_widen_a_selection(self):
+        targets = dict(device_ids=[], group_ids=['one'])
+        clock.save_note('limited', '', targets=targets)
+        for old in (dict(targets_present='1', target_group_ids=['one', 'two']),
+                    dict(announcement='1', announcement_group_ids=['one', 'two']),
+                    dict(targets_present='1', confirm_no_targets='1')):
+            self.assertEqual(self.client.post('/schedule/1', data=old).status_code, 409)
+            self.assertEqual(clock.load_notes()[0]['targets'], targets)
+
+    def test_stale_form_cannot_republish_or_resume_a_changed_memo(self):
+        clock.save_note('notice', '', audience='public')
+        version = self.note_version(1)
+        response = self.client.post('/schedule/1', data=dict(note_text='private', audience='paired', note_revision=version))
+        self.assertEqual(response.status_code, 302)
+        for values in ({}, dict(note_revision=version)):
+            stale = self.client.post('/schedule/1', data=dict(note_text='stale', audience='public', **values))
+            self.assertEqual(stale.status_code, 409)
+            dialog = stale.text.split('id="edit-note-1"', 1)[1].split('</form>', 1)[0]
+            self.assertIn('data-i18n="note_changed"', dialog)
+            self.assertIn('readonly value="stale"', dialog)
+            self.assertRegex(dialog, r'name="note_text"[^>]*value="private"')
+            self.assertIn('name="audience" value="paired" checked', dialog)
+            self.assertNotIn('name="audience" value="public" checked', dialog)
+        self.assertEqual(self.client.get('/api/time?memos=1').json['public_memos'], [])
+        self.assertEqual(clock.load_notes()[0]['text'], 'private')
+        current = dict(note_revision=self.note_version(1))
+        self.assertEqual(self.client.post('/toggle/1', data=current).status_code, 302)
+        self.assertEqual(self.client.post('/toggle/1', data=current).status_code, 409)
+        self.assertFalse(clock.load_notes()[0]['enabled'])
+
     def visible(self, local_time):
         now = datetime.fromisoformat(local_time).replace(tzinfo=timezone(timedelta(hours=8)))
         with patch.object(clock, 'get_local_now', return_value=now):
@@ -85,9 +119,11 @@ class ReminderWindowTest(unittest.TestCase):
             self.assertIn(f'name="audience" value="{name}" checked', form)
             self.assertEqual('value="legacy"' in form, name == 'legacy')
             self.assertIn(f'data-memo-audience="{name}"', page)
-        self.assertEqual(self.client.post('/schedule/1', data=dict(note_text='keep', audience='legacy')).status_code, 302)
+        self.assertEqual(self.client.post('/schedule/1', data=dict(note_text='keep', audience='legacy',
+                                                                 note_revision=self.note_version(1))).status_code, 302)
         self.assertNotIn('targets', clock.load_notes()[0])
-        failed = self.client.post('/schedule/2', data=dict(note_text='draft', audience='public', display_start='bad'))
+        failed = self.client.post('/schedule/2', data=dict(note_text='draft', audience='public',
+                                                           note_revision=self.note_version(2), display_start='bad'))
         self.assertEqual(failed.status_code, 400)
         draft = failed.text.split('id="edit-note-2"', 1)[1].split('</form>', 1)[0]
         self.assertIn('name="audience" value="public" checked', draft)
@@ -124,7 +160,7 @@ class ReminderWindowTest(unittest.TestCase):
         self.assertTrue(clock.note_visible(note, during))
         self.assertFalse(clock.note_visible(note, after))
 
-        failure = self.client.post('/schedule/1', data=dict(fields, display_end=''))
+        failure = self.client.post('/schedule/1', data=dict(fields, note_revision=self.note_version(1), display_end=''))
         self.assertEqual(failure.status_code, 400)
         dialog = failure.text.split('id="edit-note-1"', 1)[1].split('</dialog>', 1)[0]
         self.assertIn('role="alert" data-i18n="window_error"', dialog)
@@ -294,7 +330,7 @@ class ReminderWindowTest(unittest.TestCase):
         self.assertEqual(self.client.post('/schedule/1', data=dict(note_text='stale edit')).status_code, 400)
         self.assertEqual(self.client.get('/api/time?memos=1').json['public_memos'], [dict(text='public', time='')])
         self.assertEqual(self.client.post('/schedule/1', data=dict(audience='selected', confirm_no_targets='1',
-                                                                  note_text='empty')).status_code, 302)
+                                                                  note_revision=self.note_version(1), note_text='empty')).status_code, 302)
         self.assertEqual(self.client.get('/api/time?memos=1').json['public_memos'], [])
         self.assertNotIn('audience', clock.load_notes()[0])
 

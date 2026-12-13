@@ -113,7 +113,9 @@ class ModeSpacesTest(unittest.TestCase):
         updated = self.call(ad, path, headers={'If-None-Match': a.headers['ETag']})
         self.assertEqual([x['text'] for x in updated.json['events']], ['A only'])
         self.assertEqual(self.memo_form(self.admin, '/toggle/1').status_code, 302)
-        self.assertEqual(self.memo_form(self.admin, '/schedule/1', audience='paired', note_text='private').status_code, 302)
+        version = self.call(self.admin, '/admin').text.split('name="note_revision" value="', 1)[1].split('"', 1)[0]
+        self.assertEqual(self.memo_form(self.admin, '/schedule/1', audience='paired', note_text='private',
+                                        note_revision=version).status_code, 302)
         self.assertEqual(self.call(self.anonymous, '/api/status').json['events'], [])
         self.assertEqual([x['text'] for x in self.call(bd, path).json['events']], ['B only'])
         self.assertEqual([x['text'] for x in self.call(ad, path).json['events']], ['private', 'A only'])

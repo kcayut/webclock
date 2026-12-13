@@ -1078,7 +1078,7 @@ def admin(error=None, editing_id=None):
     context['default_alarm_sound'] = available_alarm_sound(settings.get('default_alarm_sound'), clips)
     return render_template(
         'admin.html', browser_sounds=BROWSER_SOUNDS, ringtones=clips,
-        notes=notes,
+        notes=notes, note_revisions={row['id']: revision([owner, row]) for row in notes},
         target_groups=[{key: row[key] for key in ('id', 'name', 'enabled')} for row in groups],
         target_devices=[{key: row[key] for key in ('id', 'name', 'group_id', 'group_name')}
                         for row in devices],
@@ -1259,6 +1259,9 @@ def schedule(id):
         note = next((note for note in notes if note['id'] == id), None)
         if note is None:
             abort(404)
+        if (any(key in request.form for key in ('audience', 'targets_present', 'announcement', 'note_revision'))
+                and request.form.getlist('note_revision') != [revision([content_owner(), note])]):
+            return admin(error='note_changed', editing_id=id), 409
         try:
             updated = note_from_form(note)
         except (ValueError, TypeError):
@@ -1279,6 +1282,8 @@ def toggle(id):
         note = next((note for note in notes if note['id'] == id), None)
         if note is None:
             abort(404)
+        if 'note_revision' in request.form and request.form.getlist('note_revision') != [revision([content_owner(), note])]:
+            return admin(error='note_changed', editing_id=id), 409
         if note.get('audience') == 'public' and not can_publish_memos():
             abort(403)
         note['enabled'] = not note.get('enabled', True)
@@ -1332,6 +1337,10 @@ def backup():
             # Retain the previous data even if interrupted between the two file replacements.
             save_json(os.path.join(str(content_directory()), 'before-import.json'),
                       dict(version=1, settings=active_settings(), notes=previous_notes))
+            # An import can remove a memo just like a deletion. Invalidate old mobile drafts first.
+            if previous_notes != notes:
+                sequence = note_sequence_path()
+                save_json(sequence, max([load_json(sequence, 0) + 1] + [row['id'] for row in previous_notes]))
             save_json(notes_path(), notes)
             try:
                 save_display_settings(settings)
@@ -1925,6 +1934,41 @@ def save_device_reminder(device_id, text, display_date):
     return save_note(note['text'], note['due_date'], targets=note['targets'], deduplicate=True)
 
 
+def memo_list_revision():
+    # Include the deletion watermark so replaying a removed broadcast cannot recreate it.
+    return revision([content_owner(), load_json(note_sequence_path(), 0), load_notes()])
+
+
+def save_mobile_memo(body, now):
+    audience = body.get('audience')
+    fields = {'text', 'display_date', 'audience'}
+    if audience == 'selected':
+        fields.add('targets')
+    if audience not in ('selected', 'paired', 'public') or set(body) != fields:
+        raise ValueError('Expected an explicit memo audience')
+    if audience == 'public' and not can_publish_memos():
+        raise AccessError('Only administrators can publish public memos', 403, 'permission_denied')
+    targets = None
+    if audience == 'selected':
+        targets = validate_targets(body['targets'], 'reminder')
+        if not any(targets.values()):
+            raise ValueError('Select at least one device or group')
+        access = group_service(read_only=True)
+        owner = content_owner()
+        for group_id in targets['group_ids']:
+            if not access.get_group(owner, group_id)['enabled']:
+                raise ValueError('Group is disabled')
+        targets['device_ids'] = [device_id for device_id in targets['device_ids']
+                                 if access.management_identity(owner, device_id)['group_id'] not in targets['group_ids']]
+    # One shared deadline even when recipients use different display timezones.
+    today = now.date()
+    note = validate_note(dict(text=body['text'], due_date=today.isoformat()))
+    return save_note(note['text'], note['due_date'], display_start=today.isoformat() + 'T00:00',
+                     display_end=(today + timedelta(days=1)).isoformat() + 'T00:00',
+                     display_offset_minutes=int(now.utcoffset().total_seconds() / 60),
+                     audience=None if audience == 'selected' else audience, targets=targets, deduplicate=True)
+
+
 def voice_targets(device):
     owner = device['owner_id']
     with storage_lock:
@@ -2035,7 +2079,8 @@ register_control(app, content_directory, auth_service, group_service, group_owne
                  credential_directory=lambda: Path(SETTINGS_FILE).parent)
 
 from webclock.api.mobile import register_mobile
-register_mobile(app, group_service, device_service, managed_alarm_snapshot, save_device_reminder, get_local_now)
+register_mobile(app, group_service, device_service, managed_alarm_snapshot, save_device_reminder, get_local_now,
+                can_publish_memos, memo_list_revision, save_mobile_memo)
 
 
 def validate_backup_content(files):

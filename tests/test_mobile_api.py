@@ -156,6 +156,16 @@ class MobileApiTest(unittest.TestCase):
                                    {'text': 'Another owner'}).status_code, 404)
         self.assertIsNone(self.call(path).json['invite'])
         self.assertEqual(self.call(path, 'DELETE', match=pairing['revision']).status_code, 409)
+        self.assertEqual(self.call(self.mobile + '/targets').json['memo_audiences'], ['paired', 'selected'])
+        memos = self.mobile + '/reminders'
+        info = self.call(memos).json
+        body = dict(text='Member', display_date=info['display_date'])
+        self.assertEqual(self.call(memos, 'POST', dict(body, audience='public'), match=info['revision']).status_code, 403)
+        for targets in (dict(device_ids=[own_device], group_ids=[]), dict(group_ids=[group['id']], device_ids=[])):
+            data = dict(body, audience='selected', targets=targets)
+            self.assertEqual(self.call(memos, 'POST', data, match=info['revision']).status_code, 404)
+        self.assertEqual(self.call(memos, 'POST', dict(body, audience='paired'), match=info['revision']).status_code, 201)
+        self.assertEqual(self.admin.get('/api/time?memos=1', base_url=self.base).json['public_memos'], [])
         self.assertFalse(Path(clock.NOTES_FILE).exists())
 
     def test_mobile_ungrouped_pairing_uses_the_web_pairing_code(self):
@@ -213,6 +223,94 @@ class MobileApiTest(unittest.TestCase):
             self.assertEqual(schedules, expected)
             self.assertEqual([item['text'] for item in self.call(display_path, token=token).json['events']],
                              ['Device memo'])
+
+    def test_import_prevents_replaying_a_mobile_broadcast_even_when_content_matches(self):
+        backup = self.admin.get('/api/backup', base_url=self.base).json
+        path = self.mobile + '/reminders'
+        info = self.call(path).json
+        data = dict(text='Notice', display_date=info['display_date'], audience='public')
+        self.assertEqual(self.call(path, 'POST', data, match=info['revision']).status_code, 201)
+        restored = self.admin.post('/api/backup', base_url=self.base, json=backup,
+                                   headers={'X-CSRF-Token': self.csrf})
+        self.assertEqual(restored.status_code, 200)
+        self.assertNotEqual(self.call(path).json['revision'], info['revision'])
+        self.assertEqual(self.call(path, 'POST', data, match=info['revision']).status_code, 409)
+        self.assertEqual(clock.load_notes(), [])
+
+    def test_old_app_request_cannot_republish_a_restricted_or_deleted_memo(self):
+        path = self.mobile + '/reminders'
+        public = '/api/time?memos=1'
+        info = self.call(path).json
+        body = dict(text='Notice', display_date=info['display_date'], audience='public')
+
+        def send():
+            return self.call(path, 'POST', body, match=info['revision'])
+
+        self.assertEqual(send().status_code, 201)
+        page = self.admin.get('/admin', base_url=self.base).text
+        version = page.split('name="note_revision" value="', 1)[1].split('"', 1)[0]
+        form = dict(note_text='Private', audience='paired', note_revision=version, csrf_token=self.csrf)
+        self.assertEqual(self.admin.post('/schedule/1', base_url=self.base, data=form).status_code, 302)
+        self.assertEqual(send().status_code, 409)
+        self.assertEqual(self.admin.get(public).json['public_memos'], [])
+        self.assertEqual(len(clock.load_notes()), 1)
+        self.admin.post('/delete/1', base_url=self.base, data=dict(csrf_token=self.csrf))
+        self.assertEqual(clock.load_notes(), [])
+        self.assertEqual(send().status_code, 409)
+        self.assertEqual(self.admin.get(public).json['public_memos'], [])
+
+    def test_shared_memo_audiences_require_explicit_scopes_and_expire_together(self):
+        path = self.mobile + '/reminders'
+        self.assertEqual(self.call(self.mobile + '/targets').json['memo_audiences'], ['paired', 'selected', 'public'])
+        group = self.group()
+        device_id, token = self.join(group['id'])
+        _, other = self.join(self.group('Kitchen')['id'])
+        display = f'{self.mobile}/devices/{device_id}/display-settings'
+        revision = self.call(display).json['revision']
+        self.assertEqual(self.call(display, 'PATCH', dict(display_overrides={'timezone_offset': -5},
+                                                         revision=revision)).status_code, 200)
+        instant = datetime.fromisoformat('2026-12-05T15:59:00+00:00')
+
+        class ReminderClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return instant.astimezone(tz)
+
+        def events(credential):
+            return [row['text'] for row in self.call('/api/v2/device/display', token=credential).json['events']]
+
+        with patch.object(clock, 'datetime', ReminderClock):
+            initial = self.call(path).json
+            self.assertEqual(initial['display_date'], '2026-12-05')
+            base = dict(text='  All screens  ', display_date='2026-12-05')
+            public = dict(base, audience='public')
+            self.assertEqual(self.admin.post(path, base_url=self.base, json=public).status_code, 401)
+            self.assertEqual(self.call(path, 'POST', public, token=token).status_code, 401)
+            self.assertEqual(self.call(path, 'POST', public).status_code, 428)
+            targets = dict(group_ids=[group['id']], device_ids=[device_id])
+            for bad in (base, dict(base, audience='legacy'), dict(public, targets=targets), dict(public, text=' '),
+                        dict(public, text='x' * 1001), dict(public, display_date=None), dict(base, audience='selected'),
+                        dict(base, audience='selected', targets=dict(group_ids=[], device_ids=[])),
+                        dict(base, audience='selected', targets=dict(group_ids='all', device_ids=[]))):
+                self.assertEqual(self.call(path, 'POST', bad, match=initial['revision']).status_code, 400, bad)
+            self.assertEqual(clock.load_notes(), [])
+            for body in (public, dict(base, text='My clocks', audience='paired'),
+                         dict(base, text='Bedroom', audience='selected', targets=targets)):
+                version = self.call(path).json['revision']
+                created = self.call(path, 'POST', body, match=version)
+                self.assertEqual(created.status_code, 201, created.json)
+                self.assertEqual(self.call(path, 'POST', body, match=self.call(path).json['revision']).status_code, 200)
+            self.assertEqual(created.json['reminder']['targets'], dict(device_ids=[], group_ids=[group['id']]))
+            self.assertEqual(len(clock.load_notes()), 3)
+            self.assertEqual(self.admin.get('/api/time?memos=1').json['public_memos'], [dict(text='All screens', time='')])
+            self.assertEqual(events(token), ['All screens', 'My clocks', 'Bedroom'])
+            self.assertEqual(events(other), ['All screens', 'My clocks'])
+            instant += timedelta(minutes=1)
+            self.assertEqual(self.admin.get('/api/time?memos=1').json['public_memos'], [])
+            self.assertEqual(events(token), [])
+            self.assertEqual(events(other), [])
+            stale = self.call(path, 'POST', public)
+            self.assertEqual((stale.status_code, stale.json['code']), (409, 'reminder_day_changed'))
 
     def test_mobile_reminder_is_private_to_the_device_and_expires_at_its_midnight(self):
         group = self.group()
