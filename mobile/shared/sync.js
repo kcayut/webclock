@@ -129,8 +129,25 @@
         return { ...current, desired: { ...current.base, ...changed }, issue: collision ? 'conflict' : null };
     }
 
+    function retention(value, profile) {
+        if (!value || !['active', 'paused', 'revoked'].includes(value.state) ||
+            typeof value.revision !== 'string' || !/^[a-f0-9]{64}$/i.test(value.revision) ||
+            typeof value.owner_id !== 'string' || !value.owner_id || value.owner_id !== profile.owner ||
+            typeof value.client_id !== 'string' || !value.client_id || value.client_id !== profile.client ||
+            !Array.isArray(value.keep) || !value.keep.every(item => ['display', 'memos', 'calendar', 'alarms', 'ringtones'].includes(item)) ||
+            new Set(value.keep).size !== value.keep.length || typeof value.public_memos !== 'boolean' ||
+            !Number.isSafeInteger(value.server_timestamp) || value.server_timestamp < 0) return null;
+        return { state: value.state, revision: value.revision, keep: value.keep, url: profile.url,
+            owner: value.owner_id, client: value.client_id };
+    }
+
+    function reviewAlarm(remote, latest) {
+        if (!remote.id || remote.issue || latest?.revision === remote.revision) return remote;
+        return reconcile(remote, latest && { schedule: latest, revision: latest.revision });
+    }
+
     const sync = { clone, uuid, dateAt, localDay, nextLocal, nextTaipei, shape, adopt, diff, plan, acknowledge, reconcile,
-        equal, defaultRingMinutes, requiresServerDuration };
+        equal, defaultRingMinutes, requiresServerDuration, retention, reviewAlarm };
     if (typeof module !== 'undefined') module.exports = sync;
     else globalThis.ClockSync = sync;
 })();

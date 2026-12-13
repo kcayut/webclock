@@ -49,6 +49,29 @@ enum ClockServer {
         kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "org.webclock.mobile", kSecAttrAccount as String: "server"
     ]
     private static let routePattern = #"^(?:/targets|/reminders|/groups/[A-Za-z0-9_-]{1,128}/invite|/devices/[A-Za-z0-9_-]{1,128}/reminders|/(alarms|devices|groups)(/[A-Za-z0-9_-]{1,128})?(/(alarm-sync|authorization|sync|deliveries))?(\?device_id=[A-Za-z0-9_-]{1,128}(&device_id=[A-Za-z0-9_-]{1,128}){0,9})?)$"#
+    private static var restrictedClient: String?
+
+    private static func journal() throws -> [String: Any]? {
+        guard let data = try PhoneJournal.read() else { return nil }
+        return try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private static func matches(_ scope: [String: Any]?, _ link: Link) -> Bool {
+        scope?["url"] as? String == link.url && scope?["owner"] as? String == link.owner && scope?["client"] as? String == link.client
+    }
+
+    private static func serverRestricted(_ journal: [String: Any], _ link: Link) -> Bool {
+        let state = (journal["retention"] as? [String: Any])?["state"] as? String
+        return restrictedClient == link.client || state == "paused" || state == "revoked" || journal["retentionChallenge"] as? Bool == true
+    }
+
+    private static func privateAllowed(_ journal: [String: Any], _ link: Link) -> Bool {
+        let profile = journal["profile"] as? [String: Any]
+        let retention = journal["retention"] as? [String: Any]
+        return matches(profile, link) && profile?["paused"] as? Bool != true && journal["retentionBlocked"] as? Bool != true &&
+            !serverRestricted(journal, link) && (retention?["state"] as? String != "active" ||
+                retention?["revision"] as? String == journal["retentionAck"] as? String)
+    }
 
     private static func credential() throws -> Link? {
         var query = key
@@ -73,24 +96,25 @@ enum ClockServer {
 
     static func unlink(_ input: [String: Any]) async throws {
         if let link = try credential() {
-            guard let scope = input["scope"] as? [String: Any], scope["url"] as? String == link.url,
-                  scope["owner"] as? String == link.owner, scope["client"] as? String == link.client
-            else { throw ClockFailure(code: "scope") }
+            guard matches(input["scope"] as? [String: Any], link) else { throw ClockFailure(code: "scope") }
             if input["localOnly"] as? Bool != true {
-                let result = try await send(method: "POST", url: link.url + mobile + "/auth/revoke",
-                                            token: link.token, body: [:], anchor: try link.ca.map(certificate))
-                guard result["status"] as? String == "revoked" else { throw ClockFailure(code: "invalid") }
-                guard try credential()?.client == link.client else { throw ClockFailure(code: "scope") }
+                // A paused link may still retire its own token.
+                do {
+                    let result = try await send(method: "POST", url: link.url + mobile + "/auth/revoke",
+                                                token: link.token, body: [:], anchor: try link.ca.map(certificate))
+                    guard result["status"] as? String == "revoked" else { throw ClockFailure(code: "invalid") }
+                } catch let error as ClockFailure where error.status == 401 {}
+                guard let current = try credential(), matches(current.publicProfile, link) else { throw ClockFailure(code: "scope") }
             }
         }
         let result = SecItemDelete(key as CFDictionary)
         guard result == errSecSuccess || result == errSecItemNotFound else { throw ClockFailure(code: "storage") }
+        restrictedClient = nil
     }
 
     static func matchesPairingProfile(_ scope: [String: Any], url: String) -> Bool {
-        guard let link = try? credential(), (try? baseURL(url)) == url else { return false }
-        return url == link.url && scope["url"] as? String == link.url && scope["owner"] as? String == link.owner &&
-            scope["client"] as? String == link.client && scope["paused"] as? Bool == false
+        guard let link = try? credential(), let journal = try? journal(), (try? baseURL(url)) == url else { return false }
+        return url == link.url && matches(scope, link) && scope["paused"] as? Bool == false && privateAllowed(journal, link)
     }
 
     private static func baseURL(_ raw: String) throws -> String {
@@ -150,6 +174,9 @@ enum ClockServer {
         let expected = args["expected"] as? [String: Any]
         let existing = try credential()
         if let expected, expected["url"] as? String != base { throw ClockFailure(code: "scope") }
+        if let existing, let journal = try journal(), matches(expected, existing), serverRestricted(journal, existing) {
+            throw ClockFailure(code: "sync_unavailable")
+        }
         var ca = existing?.url == base ? existing?.ca : nil
         if let qr = args["localProfile"] as? String, !qr.isEmpty {
             let local = try localProfile(qr)
@@ -202,15 +229,32 @@ enum ClockServer {
 
     static func request(_ args: [String: Any]) async throws -> Any {
         guard let link = try credential() else { throw ClockFailure(code: "unauthorized") }
-        guard let scope = args["scope"] as? [String: Any], scope["url"] as? String == link.url,
-              scope["owner"] as? String == link.owner, scope["client"] as? String == link.client
-        else { throw ClockFailure(code: "unauthorized") }
-        guard let route = args["route"] as? String, route.range(of: routePattern, options: .regularExpression) != nil,
-              let method = args["method"] as? String, ["GET", "POST", "PATCH", "DELETE"].contains(method)
-        else { throw ClockFailure(code: "invalid") }
-        return try await send(method: method, url: link.url + mobile + route, token: link.token,
-                              body: args["body"] as? [String: Any], match: args["match"] as? String,
-                              anchor: try link.ca.map(certificate))
+        guard matches(args["scope"] as? [String: Any], link) else { throw ClockFailure(code: "unauthorized") }
+        guard let journal = try journal(), matches(journal["profile"] as? [String: Any], link) else { throw ClockFailure(code: "scope") }
+        guard let route = args["route"] as? String, let method = args["method"] as? String else { throw ClockFailure(code: "invalid") }
+        let retention = route == "/retention"
+        if retention {
+            guard ["GET", "POST"].contains(method) else { throw ClockFailure(code: "invalid") }
+        } else {
+            guard ["GET", "POST", "PATCH", "DELETE"].contains(method), route.range(of: routePattern, options: .regularExpression) != nil
+            else { throw ClockFailure(code: "invalid") }
+            guard privateAllowed(journal, link) else { throw ClockFailure(code: "sync_unavailable") }
+        }
+        do {
+            let result = try await send(method: method, url: link.url + mobile + route, token: link.token,
+                                        body: args["body"] as? [String: Any], match: args["match"] as? String,
+                                        anchor: try link.ca.map(certificate))
+            guard let current = try credential(), matches(current.publicProfile, link) else { throw ClockFailure(code: "scope") }
+            if retention && method == "GET" {
+                let active = result["state"] as? String == "active" && result["owner_id"] as? String == link.owner &&
+                    result["client_id"] as? String == link.client
+                restrictedClient = active ? nil : link.client
+            }
+            return result
+        } catch let error as ClockFailure where error.status == 403 && ["sync_paused", "sync_revoked"].contains(error.code) {
+            if let current = try credential(), matches(current.publicProfile, link) { restrictedClient = link.client }
+            throw error
+        }
     }
 
     private static func send(method: String, url: String, token: String? = nil, body: [String: Any]? = nil,

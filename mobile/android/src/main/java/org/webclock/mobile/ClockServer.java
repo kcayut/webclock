@@ -47,6 +47,7 @@ final class ClockServer {
         "^(?:/targets|/reminders|/groups/[A-Za-z0-9_-]{1,128}/invite|/devices/[A-Za-z0-9_-]{1,128}/reminders|/(alarms|devices|groups)(/[A-Za-z0-9_-]{1,128})?(/(alarm-sync|authorization|sync|deliveries))?"
         + "(\\?device_id=[A-Za-z0-9_-]{1,128}(&device_id=[A-Za-z0-9_-]{1,128}){0,9})?)$");
     private final Context context;
+    private volatile String restrictedClient;
 
     ClockServer(Context context) { this.context = context; }
 
@@ -103,13 +104,29 @@ final class ClockServer {
             saved.getString("client").equals(scope.optString("client"));
     }
 
+    private static String retentionState(JSONObject journal) {
+        JSONObject retention = journal.optJSONObject("retention");
+        return retention == null ? "" : retention.optString("state");
+    }
+
+    private boolean serverRestricted(JSONObject journal, JSONObject scope) {
+        return scope.optString("client").equals(restrictedClient) ||
+            List.of("paused", "revoked").contains(retentionState(journal)) || journal.optBoolean("retentionChallenge");
+    }
+
+    private boolean privateAllowed(JSONObject journal, JSONObject scope) throws Exception {
+        if (journal == null || !matchesScope(journal.optJSONObject("profile"), scope) ||
+            journal.getJSONObject("profile").optBoolean("paused") || journal.optBoolean("retentionBlocked") ||
+            serverRestricted(journal, scope)) return false;
+        return !"active".equals(retentionState(journal)) ||
+            journal.optJSONObject("retention").getString("revision").equals(journal.optString("retentionAck"));
+    }
+
     boolean hasDeskPairingScope(String url, JSONObject scope) throws Exception {
         if (scope == null || !url.equals(scope.opt("url")) || scope.optBoolean("paused") ||
             !(scope.opt("owner") instanceof String owner) || owner.isEmpty() || owner.length() > 128 ||
             !(scope.opt("client") instanceof String client) || client.isEmpty() || client.length() > 128) return false;
-        JSONObject state = Journal.load(context);
-        JSONObject profile = state == null ? null : state.optJSONObject("profile");
-        return matchesScope(profile, scope) && !profile.optBoolean("paused") && matchesScope(credentials(), scope);
+        return privateAllowed(Journal.load(context), scope) && matchesScope(credentials(), scope);
     }
 
     static JSONObject localProfile(String raw) throws Exception {
@@ -165,6 +182,8 @@ final class ClockServer {
         JSONObject expected = args.optJSONObject("expected");
         if (expected != null && !base.equals(expected.optString("url"))) throw new Failure("scope");
         JSONObject saved = credentials();
+        JSONObject journal = Journal.load(context);
+        if (expected != null && journal != null && serverRestricted(journal, expected)) throw new Failure("sync_unavailable");
         String ca = "";
         if (saved != null && base.equals(saved.getString("url"))) ca = saved.optString("ca");
         String qr = args.optString("localProfile");
@@ -216,11 +235,29 @@ final class ClockServer {
         if (!matchesScope(saved, scope)) throw new Failure("unauthorized");
         String method = input.getString("method");
         String route = input.getString("route");
-        if (!List.of("GET", "POST", "PATCH", "DELETE").contains(method) || !ROUTE.matcher(route).matches()) {
+        JSONObject journal = Journal.load(context);
+        if (journal == null || !matchesScope(journal.optJSONObject("profile"), scope)) throw new Failure("scope");
+        boolean retention = route.equals("/retention");
+        if (retention ? !List.of("GET", "POST").contains(method) :
+            !List.of("GET", "POST", "PATCH", "DELETE").contains(method) || !ROUTE.matcher(route).matches()) {
             throw new Failure("invalid");
         }
-        return send(method, saved.getString("url") + MOBILE + route, saved.getString("token"),
-            input.optJSONObject("body"), input.optString("match"), null, null, saved.optString("ca"));
+        if (!retention && !privateAllowed(journal, scope)) throw new Failure("sync_unavailable");
+        try {
+            JSONObject result = send(method, saved.getString("url") + MOBILE + route, saved.getString("token"),
+                input.optJSONObject("body"), input.optString("match"), null, null, saved.optString("ca"));
+            if (retention && method.equals("GET")) {
+                boolean active = "active".equals(result.optString("state")) && saved.getString("owner").equals(result.optString("owner_id")) &&
+                    saved.getString("client").equals(result.optString("client_id"));
+                restrictedClient = active ? null : saved.getString("client");
+            }
+            return result;
+        } catch (Failure error) {
+            if (error.status == 403 && List.of("sync_paused", "sync_revoked").contains(error.code)) {
+                restrictedClient = saved.getString("client");
+            }
+            throw error;
+        }
     }
 
     void unlink(JSONObject input) throws Exception {
@@ -228,14 +265,19 @@ final class ClockServer {
         if (saved != null) {
             if (!matchesScope(saved, input.optJSONObject("scope"))) throw new Failure("scope");
             if (!input.optBoolean("localOnly")) {
-                JSONObject result = send("POST", saved.getString("url") + MOBILE + "/auth/revoke",
-                    saved.getString("token"), new JSONObject(), null, null, null, saved.optString("ca"));
-                if (!"revoked".equals(result.optString("status"))) throw new Failure("invalid");
+                // A paused link may still retire its own token.
+                try {
+                    JSONObject result = send("POST", saved.getString("url") + MOBILE + "/auth/revoke",
+                        saved.getString("token"), new JSONObject(), null, null, null, saved.optString("ca"));
+                    if (!"revoked".equals(result.optString("status"))) throw new Failure("invalid");
+                } catch (Failure error) { if (error.status != 401) throw error; }
+                if (!matchesScope(credentials(), saved)) throw new Failure("scope");
             }
         }
         if (!context.getSharedPreferences(KEY, Context.MODE_PRIVATE).edit().remove("link").commit()) {
             throw new Failure("storage");
         }
+        restrictedClient = null;
     }
 
     private JSONObject send(String method, String url, String token, JSONObject body, String match,

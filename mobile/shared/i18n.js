@@ -1,5 +1,9 @@
 (() => {
     const messages = {
+        '伺服器已暫停私人同步。保留的伺服器資料目前唯讀。': ['The server paused private sync. Retained server data is read-only.', 'サーバーが非公開データの同期を一時停止しました。保持されたサーバーデータは読み取り専用です。'],
+        '伺服器已撤銷這支手機的授權。': ['The server revoked access for this phone.', 'サーバーがこのスマートフォンのアクセス権を取り消しました。'],
+        '私人同步目前無法使用。': ['Private sync is currently unavailable.', '現在、非公開データを同期できません。'],
+        '刪除這支手機的鬧鐘？': ['Delete the alarm on this phone?', 'このスマートフォンのアラームを削除しますか？'],
         "備忘清單已變更。請先確認是否已送出，再重新開啟「新增備忘」。": ["The memo list changed. Check whether the memo was sent before reopening New memo.","メモ一覧が変わりました。送信済みか確認してから「メモを追加」を開き直してください。"],
         "新增備忘": ["New memo","メモを追加"],
         "傳送對象": ["Audience","送信先"],
@@ -298,7 +302,7 @@
         '未分組': ['No group', 'グループなし'],
         '週一至週五': ['Mon–Fri', '月〜金'],
         '週末': ['Weekends', '週末'],
-        '還有待同步紀錄。請恢復連結並處理後再移除。': ['Changes are waiting to sync. Reconnect and resolve them before disconnecting.', '同期を待っている変更があります。再接続して確認してから連携を解除してください。'],
+        '移除連結會捨棄這支手機尚未同步的變更。': ['Removing this link discards unsynced changes on this phone.', '連携を解除すると、このスマホで未同期の変更が破棄されます。'],
         '重新建立伺服器排程': ['Recreate server schedule', 'サーバーのスケジュールを再作成'],
         '重新授權': ['Reconnect', '再接続'],
         '重新整理': ['Refresh', '更新'],

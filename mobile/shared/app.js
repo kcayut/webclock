@@ -27,6 +27,7 @@
     let notice = '';
     let syncNotice = '';
     let networkFailures = 0, retryAt = 0;
+    let retentionWork, retentionSignal = '', retentionAt = -Infinity;
     let phone = {};
     let delivery = {};
     let alarmDevices = null;
@@ -75,10 +76,37 @@
             catch (error) { pending.delete(id); reject(error); }
         });
     }
-    const api = (method, route, body, match) => call('api', { method, route, body, match, scope: state.profile });
     const encode = encodeURIComponent;
     const uuid = () => M.uuid();
-    const connected = () => !!state.profile && !state.profile.paused;
+    const sameScope = (a, b) => !!a && !!b && a.url === b.url && a.owner === b.owner && a.client === b.client;
+    const retentionMode = () => state.retention?.state === 'revoked' ? 'revoked' :
+        retentionSignal || state.retentionBlocked ? 'blocked' : state.retention?.state;
+    const connected = () => !!state.profile && !state.profile.paused && !['paused', 'revoked', 'blocked'].includes(retentionMode()) &&
+        (state.retention?.state !== 'active' || state.retentionAck === state.retention.revision);
+    const visibleRemote = () => connected() || (retentionMode() === 'paused' && state.retention.keep.includes('alarms'));
+    const authorizationError = code => Object.assign(new Error(code), { code, status: 403 });
+    async function syncSignal(error, scope) {
+        if (!sameScope(state.profile, scope) || error.status !== 403 || !['sync_paused', 'sync_revoked'].includes(error.code)) return error;
+        retentionSignal = error.code;
+        clearServerViews();
+        drawIfIdle();
+        try { await checkRetention(true); }
+        catch (failure) { if (failure.code === 'unauthorized') return failure; }
+        const mode = retentionMode();
+        return authorizationError(mode === 'paused' ? 'sync_paused' : mode === 'revoked' || !state.profile ? 'sync_revoked' : 'sync_unavailable');
+    }
+    async function api(method, route, body, match) {
+        await retentionWork;
+        const scope = state.profile;
+        if (!connected()) throw authorizationError('sync_unavailable');
+        try {
+            const result = await call('api', { method, route, body, match, scope });
+            if (!sameScope(state.profile, scope) || !connected()) throw authorizationError('sync_unavailable');
+            return result;
+        } catch (error) {
+            throw await syncSignal(error, scope);
+        }
+    }
     const dateLabel = (value, timeZone) => {
         const date = new Date(value);
         return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(locale, {
@@ -95,6 +123,9 @@
     const button = (label, task, value = '', style = 'link') =>
         '<button type="button" class="' + style + '" data-task="' + task + '" data-value="' + safe(value) + '">' + label + '</button>';
     const message = code => ({
+        sync_paused: t('伺服器已暫停私人同步。保留的伺服器資料目前唯讀。'),
+        sync_revoked: t('伺服器已撤銷這支手機的授權。'),
+        sync_unavailable: t('私人同步目前無法使用。'),
         unauthorized: t('伺服器授權已失效。請到設定重新連結，待同步的變更已保留。'),
         network: t('連不到伺服器。已儲存的變更會在可連線時重試。'),
         scope: t('這個伺服器或帳號與目前連結不同。'),
@@ -124,10 +155,164 @@
         serial = work.catch(() => {});
         return work;
     }
+
+    const emptyCache = () => ({ targets: { devices: [], groups: [] }, devices: [], groups: [], schedules: [] });
+    function clearServerData(next, keepAlarms = false) {
+        const schedules = keepAlarms ? next.cache.schedules : [];
+        next.cache = { ...emptyCache(), schedules };
+        if (!keepAlarms) {
+            next.defaults = { phone: next.defaults.phone ?? true };
+            next.alarms = next.alarms.filter(item => item.phone && !item.deleted).map(item => ({ ...item, remote: null }));
+        }
+    }
+
+    function clearServerViews() {
+        alarmDevices = null;
+        delivery = {};
+        deviceDetail = deskPairing = deskInviteToReplace = null;
+        deskPairManual = existingDeskInvite = false;
+        reminderDraft = reminderDate = '';
+        reminderRevision = undefined;
+        if (screen === 'devices' && tool !== 'nearby') tool = null;
+        if (editor?.existing && !editor.original.phone) editor = null;
+        if (editor) {
+            editor.serverEdit = false;
+            editor.alarm.phone = true;
+            const form = app.querySelector('form[data-form="alarm"]');
+            if (form) editDraft(form);
+            draw();
+        }
+    }
+
+    function alarmCount(journal) {
+        const ids = new Set(journal.cache.schedules.map(item => item.id));
+        for (const alarm of journal.alarms) {
+            if (alarm.remote) ids.add(alarm.remote.id || 'draft:' + alarm.id);
+        }
+        return ids.size;
+    }
+
+    async function finishRevocation(scope) {
+        await call('unlink', { scope, localOnly: true });
+        await persist(next => {
+            if (!sameScope(next.profile, scope)) return;
+            next.profile = null;
+            delete next.retention;
+            delete next.retentionAck;
+            delete next.retentionReview;
+            delete next.retentionBlocked;
+            delete next.retentionChallenge;
+        });
+        retentionSignal = '';
+        syncNotice = message('sync_revoked');
+        tool = null;
+    }
+
+    async function readRetention(scope) {
+        const request = (method, body) => call('api', { method, route: '/retention', body, scope });
+        if (retentionSignal && !state.retentionChallenge) await persist(next => {
+            next.retentionBlocked = true;
+            next.retentionReview = true;
+            next.retentionChallenge = true;
+        });
+        for (let attempt = 0; attempt < 2; attempt++) {
+            let response;
+            try { response = await request('GET'); }
+            catch (error) {
+                if (!sameScope(state.profile, scope)) return;
+                if (error.status === 404 && !retentionSignal && !state.retentionChallenge &&
+                    (!state.retention || state.retention.state === 'active')) {
+                    if (state.retention || state.retentionBlocked) await persist(next => {
+                        delete next.retention;
+                        delete next.retentionAck;
+                        delete next.retentionBlocked;
+                    });
+                    return;
+                }
+                if (['unauthorized', 'invalid'].includes(error.code) || error.status === 401 || error.status === 403) {
+                    if (state.retention?.state === 'revoked' && (error.status === 401 || error.code === 'unauthorized')) {
+                        await finishRevocation(scope);
+                        return;
+                    }
+                    if (!state.retentionBlocked) await persist(next => {
+                        next.retentionBlocked = true;
+                        next.retentionReview = true;
+                    });
+                    if (state.retentionBlocked) {
+                        clearServerViews();
+                        drawIfIdle();
+                    }
+                    if (error.code === 'invalid') throw authorizationError('sync_unavailable');
+                    throw Object.assign(error, { code: 'unauthorized' });
+                }
+                throw error;
+            }
+            if (!sameScope(state.profile, scope)) return;
+            const decision = M.retention(response, scope);
+            if (!decision) {
+                await persist(next => { next.retentionBlocked = next.retentionReview = true; });
+                clearServerViews();
+                drawIfIdle();
+                throw authorizationError('sync_unavailable');
+            }
+            const changed = decision.revision !== state.retention?.revision || decision.state !== state.retention?.state;
+            if (changed || state.retentionBlocked || retentionSignal) {
+                const restricted = decision.state !== 'active';
+                await persist(next => {
+                    next.retention = decision;
+                    next.retentionBlocked = false;
+                    delete next.retentionChallenge;
+                    if (restricted) {
+                        clearServerData(next, decision.state === 'paused' && decision.keep.includes('alarms'));
+                        next.retentionReview = decision.state === 'paused';
+                    }
+                    if (changed) delete next.retentionAck;
+                });
+                retentionSignal = '';
+                if (restricted) {
+                    syncNotice = '';
+                    clearServerViews();
+                }
+                if (editor && (decision.state === 'revoked' || (restricted && !decision.keep.includes('alarms')))) {
+                    editor.alarm.remote = editor.original.remote = null;
+                }
+                drawIfIdle();
+            }
+            const count = alarmCount(state);
+            if (state.retentionAck === decision.revision && state.retention.reported === count) return;
+            try {
+                const ack = await request('POST', { state: decision.state, revision: decision.revision,
+                    counts: { alarms: count } });
+                if (ack?.status !== 'acknowledged') throw authorizationError('sync_unavailable');
+            } catch (error) {
+                if (error.status !== 409) throw error;
+                retentionSignal = 'sync_unavailable';
+                await persist(next => { next.retentionBlocked = next.retentionReview = next.retentionChallenge = true; });
+                continue;
+            }
+            if (!sameScope(state.profile, scope)) return;
+            if (decision.state === 'revoked') await finishRevocation(scope);
+            else await persist(next => {
+                next.retentionAck = decision.revision;
+                next.retention.reported = count;
+            });
+            return;
+        }
+        throw authorizationError('sync_unavailable');
+    }
+
+    function checkRetention(force) {
+        if (retentionWork) return retentionWork;
+        if (!state.profile || (!force && performance.now() < retentionAt + 60_000)) return;
+        retentionAt = performance.now();
+        retentionWork = readRetention(state.profile).finally(() => { retentionWork = null; });
+        return retentionWork;
+    }
+
     function row(id, from = state) { return from.alarms.find(alarm => alarm.id === id); }
     function serverRows() {
         const mapped = new Set(state.alarms.map(alarm => alarm.remote?.id).filter(Boolean));
-        return connected() ? state.cache.schedules.filter(alarm => !mapped.has(alarm.id)) : [];
+        return visibleRemote() ? state.cache.schedules.filter(alarm => !mapped.has(alarm.id)) : [];
     }
 
     function remoteStatus(remote) {
@@ -146,7 +331,9 @@
 
     async function applyMutation(id, supportsDuration) {
         let selected;
+        const scope = state.profile;
         await persist(next => {
+            if (!connected() || !sameScope(next.profile, scope)) return;
             const remote = row(id, next)?.remote;
             if (!remote || remote.issue) return;
             if (!supportsDuration && M.requiresServerDuration(remote)) return;
@@ -167,6 +354,7 @@
         try {
             const response = await api(selected.method, selected.route, selected.body, selected.match);
             await persist(next => {
+                if (!connected() || !sameScope(next.profile, scope)) return;
                 const alarm = row(id, next);
                 alarm.remote = M.acknowledge(alarm.remote, selected, response);
                 if (selected.method === 'DELETE') {
@@ -180,6 +368,7 @@
                 try { latest = await api('GET', selected.route); }
                 catch (readError) { if (readError.status !== 404) throw readError; }
                 await persist(next => {
+                    if (!connected() || !sameScope(next.profile, scope)) return;
                     const alarm = row(id, next);
                     alarm.remote = M.reconcile(alarm.remote, latest);
                     if (!latest) next.cache.schedules = next.cache.schedules.filter(item => item.id !== alarmRemoved(selected));
@@ -187,6 +376,7 @@
                 });
             } else if ([400, 409, 415, 422].includes(error.status)) {
                 await persist(next => {
+                    if (!connected() || !sameScope(next.profile, scope)) return;
                     const remote = row(id, next).remote;
                     remote.issue = error.code || 'rejected';
                     if (remote.issue !== 'request_incomplete') remote.flight = null;
@@ -201,13 +391,23 @@
         (alarm.remote.flight || !M.equal(alarm.remote.base, alarm.remote.desired));
 
     async function sync(force = false, checkOffers = false) {
-        if (!state || !connected() || refreshWork) return;
+        if (!state?.profile || refreshWork) return;
         if (!force && performance.now() < retryAt) return;
-        const offersOnly = !force && !networkFailures && !state.alarms.some(outstanding);
-        if (offersOnly && !checkOffers) return;
+        const scope = state.profile;
+        const previousMode = retentionMode();
+        let offersOnly = !force && !networkFailures && !state.alarms.some(outstanding);
         const previousNotice = syncNotice;
         refreshWork = true;
         try {
+            await checkRetention(force);
+            if (!sameScope(state.profile, scope)) return;
+            if (!connected()) {
+                networkFailures = retryAt = 0;
+                return;
+            }
+            const review = state.retentionReview === true;
+            offersOnly = !force && !review && previousMode === retentionMode() && !networkFailures && !state.alarms.some(outstanding);
+            if (offersOnly && !checkOffers) return;
             if (offersOnly) {
                 alarmDevices = await api('GET', '/devices');
                 syncNotice = '';
@@ -215,16 +415,29 @@
             }
             const targets = await api('GET', '/targets');
             const supportsDuration = targets.alarm_ring_duration === true;
+            if (review) {
+                const { schedules } = await api('GET', '/alarms');
+                const latest = new Map(schedules.map(item => [item.id, item]));
+                await persist(next => {
+                    if (!connected() || !sameScope(next.profile, scope)) return;
+                    for (const alarm of next.alarms.filter(outstanding)) {
+                        alarm.remote = M.reviewAlarm(alarm.remote, latest.get(alarm.remote.id));
+                    }
+                    next.alarms = next.alarms.filter(alarm => !alarm.deleted || alarm.remote);
+                    delete next.retentionReview;
+                });
+            }
             for (const id of state.alarms.filter(outstanding).map(alarm => alarm.id)) {
-                if (!connected()) return;
+                if (!connected() || !sameScope(state.profile, scope)) return;
                 await applyMutation(id, supportsDuration);
             }
-            if (!connected()) return;
+            if (!connected() || !sameScope(state.profile, scope)) return;
             const [devices, groups, alarms] = await Promise.all([
                 api('GET', '/devices'), api('GET', '/groups'), api('GET', '/alarms')
             ]);
             alarmDevices = devices;
             await persist(next => {
+                if (!connected() || !sameScope(next.profile, scope)) return;
                 next.cache = { targets, devices: devices.devices, groups: groups.groups, schedules: alarms.schedules };
                 for (const local of next.alarms) {
                     if (!local.remote?.id || outstanding(local) || local.remote.issue) continue;
@@ -241,7 +454,9 @@
                 t('請更新伺服器以同步響鈴時長。') : '';
         } catch (error) {
             alarmDevices = null;
-            if (error.code === 'network' || [408, 429, 502, 503, 504].includes(error.status)) {
+            if (['sync_paused', 'sync_revoked', 'sync_unavailable'].includes(error.code)) {
+                networkFailures = retryAt = 0;
+            } else if (error.code === 'network' || [408, 429, 502, 503, 504].includes(error.status)) {
                 retryAt = performance.now() + [15000, 30000, 60000, 120000, 300000][Math.min(networkFailures++, 4)];
             } else if (!offersOnly || error.status === 401 || error.status === 403 || error.code === 'unauthorized') {
                 networkFailures = 0;
@@ -288,7 +503,7 @@
     }
 
     function skipPlan(alarm, server, now) {
-        const remote = server ? alarm : alarm.remote?.desired;
+        const remote = connected() ? (server ? alarm : alarm.remote?.desired) : null;
         const source = server ? alarm : state.cache.schedules.find(item => item.id === alarm.remote?.id);
         if (remote && (alarm.advanced || isAdvanced(source) || remote.rule?.dates?.length)) return null;
         if (!server && alarm.phone && !alarm.days.length) return null;
@@ -314,7 +529,7 @@
         const time = !server && M.nextLocal(alarm, now);
         const phoneLine = time ? '<p>' + safe([t('這支手機'), dateLabel(time), phone.items?.[alarm.id] === 'armed' &&
             phone.permission === 'ok' ? t('已排程') : t('手機鬧鐘尚未確認')].join(' · ')) + '</p>' : '';
-        const remote = server ? alarm : alarm.remote?.desired;
+        const remote = visibleRemote() ? (server ? alarm : alarm.remote?.desired) : null;
         if (!remote?.enabled) return phoneLine;
 
         const saved = server ? alarm : state.cache.schedules.find(item => item.id === alarm.remote.id);
@@ -374,14 +589,16 @@
 
     function alarmCard(alarm, server = false) {
         const ref = (server ? 'server:' : '') + alarm.id;
+        const locked = !connected() && (server || !alarm.phone);
+        const remote = visibleRemote() ? alarm.remote : null;
         const now = new Date();
         const active = alarm.enabled && (server || !alarm.phone || alarm.days.length || !!M.nextLocal(alarm, now));
-        const skips = server ? alarm.skipped_occurrences : alarm.remote?.desired?.skipped_occurrences;
-        const plan = !active || alarm.skipDate || skips?.length ? skipPlan(alarm, server, now) : null;
+        const skips = server ? alarm.skipped_occurrences : remote?.desired?.skipped_occurrences;
+        const plan = !locked && (!active || alarm.skipDate || skips?.length) ? skipPlan(alarm, server, now) : null;
         const skipped = active && plan?.pending;
-        const showsDestinations = server ? alarm.enabled : alarm.remote?.desired?.enabled || (active && alarm.phone);
+        const showsDestinations = server ? alarm.enabled : remote?.desired?.enabled || (active && alarm.phone);
         const labels = showsDestinations ? [] : server ? [t('伺服器'), ...labelTargets(alarm.targets)]
-            : [alarm.phone ? t('這支手機') : '', ...labelTargets(alarm.remote?.desired?.targets)].filter(Boolean);
+            : [alarm.phone ? t('這支手機') : '', ...labelTargets(remote?.desired?.targets)].filter(Boolean);
         const when = server ? dayLabel(alarm.rule || {}) : alarm.days.length
             ? dayLabel({ weekdays: alarm.days }) : active ? t('一次') : (alarm.enabled ? t('已結束') : t('一次'));
         const states = [];
@@ -389,29 +606,29 @@
         const phoneIssue = !server && alarm.phone && (phoneStatus === 'cancel_failed' ||
             (active && (phoneStatus === 'failed' || phone.permission === 'failed')));
         if (phoneIssue) states.push(t('手機鬧鐘尚未更新'));
-        if (!server && alarm.remote && (alarm.remote.issue || !alarm.remote.desired?.enabled)) {
-            const remoteTime = alarm.remote.desired?.time;
-            states.push((remoteTime && alarm.time !== remoteTime ? t('裝置') + ' ' + remoteTime + ' · ' : '') + remoteStatus(alarm.remote));
+        if (remote && (remote.issue || !remote.desired?.enabled || !connected())) {
+            const remoteTime = remote.desired?.time;
+            states.push((remoteTime && alarm.time !== remoteTime ? t('裝置') + ' ' + remoteTime + ' · ' : '') + remoteStatus(remote));
         }
         const skip = plan && (!active || skipped) ? '<div class="alarm-skip">' +
             (skipped ? '<p role="status">' + (phoneIssue ? t('跳過尚未套用') : t('已設定跳過下一次')) + '</p>' : button(t('跳過下一次'), 'skip-alarm',
                 JSON.stringify([ref, plan.localDate, plan.remoteAt]))) + '<p>' +
             (!active ? t('跳過後') + ' ' : phoneIssue ? t('預定') + ' ' : t('下次') + ' ') + safe(plan.label) + '</p></div>' : '';
         return '<article class="row ' + (active && !skipped ? '' : 'off') + '">' +
-            '<button class="alarm-open" type="button" data-task="edit" data-value="' + safe(ref) +
-            '" aria-label="' + safe(t('編輯 {name}', { name: alarmName(alarm) + ' ' + alarm.time })) + '"><time class="alarm-time">' + safe(alarm.time) +
+            (locked ? '<div class="alarm-open">' : '<button class="alarm-open" type="button" data-task="edit" data-value="' + safe(ref) +
+            '" aria-label="' + safe(t('編輯 {name}', { name: alarmName(alarm) + ' ' + alarm.time })) + '">') + '<time class="alarm-time">' + safe(alarm.time) +
             '</time><span class="meta"><strong>' + safe(alarmName(alarm)) + '</strong> · ' + safe([when, ...labels].join(' · ')) +
-            '</span></button><label class="switch"><input type="checkbox" role="switch" data-toggle="' + safe(ref) +
-            '" aria-label="' + safe(alarmName(alarm)) + '"' + checked(active && !skipped) + '><span aria-hidden="true"></span></label>' +
+            (locked ? '</span></div>' : '</span></button><label class="switch"><input type="checkbox" role="switch" data-toggle="' + safe(ref) +
+            '" aria-label="' + safe(alarmName(alarm)) + '"' + checked(active && !skipped) + '><span aria-hidden="true"></span></label>') +
             skip + '<div class="alarm-occurrences" data-alarm-occurrences="' + safe(ref) + '"' +
-            ((server ? alarm.enabled : alarm.remote?.desired?.enabled) ? ' data-remote-occurrence' : '') + '>' +
+            ((server ? alarm.enabled : remote?.desired?.enabled) ? ' data-remote-occurrence' : '') + '>' +
             alarmOccurrences(alarm, server, now) + '</div>' +
             (states.length ? '<p class="sync">' + safe(states.join(' · ')) + '</p>' : '') + '</article>';
     }
 
     function alarmsView() {
-        const alarms = state.alarms.filter(item => !item.deleted);
-        const deletions = state.alarms.filter(item => item.deleted && item.remote);
+        const alarms = state.alarms.filter(item => !item.deleted && (item.phone || visibleRemote()));
+        const deletions = visibleRemote() ? state.alarms.filter(item => item.deleted && item.remote) : [];
         const upcoming = alarms.map(alarm => ({ alarm, time: M.nextLocal(alarm) }))
             .filter(item => item.time && phone.items?.[item.alarm.id] === 'armed')
             .sort((a, b) => a.time - b.time)[0];
@@ -431,7 +648,7 @@
                 remoteRows.map(item => alarmCard(item, true)).join('') + '</div>' : '') +
             (deletions.length ? '<h2 class="section-title">' + t('待同步的刪除') + '</h2>' + deletions.map(item =>
                 '<div class="panel"><h3>' + safe(alarmName(item)) + '</h3><p class="meta">' + safe(remoteStatus(item.remote)) + '</p>' +
-                (item.remote.issue ? button(t('處理同步'), 'edit', item.id) : '') + '</div>').join('') : '');
+                (connected() && item.remote.issue ? button(t('處理同步'), 'edit', item.id) : '') + '</div>').join('') : '');
     }
 
     function targetInputs(selected, includesPhone = false) {
@@ -468,8 +685,9 @@
     }
     function openEditor(ref) {
         const server = ref.startsWith('server:') ? serverRows().find(item => item.id === ref.slice(7)) : null;
+        if (ref && !connected() && !row(ref)?.phone) throw authorizationError('sync_unavailable');
         const alarm = M.clone(server ? fromServer(server) : row(ref) || newAlarm());
-        editor = { alarm, ref, original: M.clone(alarm), existing: !!(row(ref) || server), remove: false };
+        editor = { alarm, ref, original: M.clone(alarm), existing: !!(row(ref) || server), remove: false, serverEdit: connected() };
         focus = 'select[name=hour]';
         draw();
     }
@@ -487,8 +705,9 @@
     }
     function editView() {
         const { alarm, existing, remove } = editor;
-        const remote = alarm.remote;
-        const target = remote?.desired?.targets || (existing ? {} : defaults());
+        const serverEdit = connected() && editor.serverEdit;
+        const remote = serverEdit ? alarm.remote : null;
+        const target = remote?.desired?.targets || (existing || !serverEdit ? {} : defaults());
         const selected = { ...target, phone: alarm.phone };
         const duration = (supportsServerDuration() ? remote?.desired?.ring_duration_minutes : undefined) ??
             alarm.ring_duration_minutes ?? M.defaultRingMinutes;
@@ -524,7 +743,7 @@
                 '<label class="field">' + t('手機稍後響鈴') + '<select name="snooze">' + [0, 5, 10].map(value =>
                     '<option value="' + value + '"' + (alarm.snooze === value ? ' selected' : '') + '>' + (value ? t('{count} 分鐘', { count: value }) : t('關閉')) + '</option>').join('') +
                 '</select></label>' : '') + '</div>' +
-            (connected() ? '<fieldset class="panel targets"><legend>' + t('在哪裡響鈴') + '</legend>' + targetInputs(selected, !advanced) +
+            (serverEdit ? '<fieldset class="panel targets"><legend>' + t('在哪裡響鈴') + '</legend>' + targetInputs(selected, !advanced) +
                 '<p class="meta">' + t('手機使用本機時區。裝置與群組使用臺北時間。') + '</p></fieldset>' : '') +
             '<details class="panel alarm-advanced"><summary>' + t('進階設定') + '</summary>' +
             '<div data-ring-duration-field' + (allowDuration ? '' : ' hidden') + '><label class="field">' + t('響鈴時長') +
@@ -540,7 +759,7 @@
                     safe(deliveryInfo.states[deliveryInfo.values[d.id]] || (deliveryInfo.upToDate ? t('尚未查詢') : t('等待伺服器同步'))) + '</p>').join('') +
                     (deliveryInfo.upToDate ? button(t('更新套用狀態'), 'deliveries', remote.id) : '') + '</div>' : '') +
             (existing && alarm.enabled && !alarm.deleted && !remove ? button(t('停用鬧鐘'), 'disable-alarm', editor.ref) : '') +
-            (existing ? remove ? '<div class="panel"><p>' + t('刪除這筆鬧鐘及其已連動的排程？') + '</p><div class="actions">' +
+            (existing ? remove ? '<div class="panel"><p>' + t(serverEdit ? '刪除這筆鬧鐘及其已連動的排程？' : '刪除這支手機的鬧鐘？') + '</p><div class="actions">' +
                 button(t('刪除鬧鐘'), 'delete', '', 'link danger') + button(t('取消刪除'), 'cancel-delete') + '</div></div>' :
                 button(t('刪除鬧鐘'), 'confirm-delete', '', 'link danger') : '') + '</section>' +
             (ios ? '' : '<div class="edit-actions"><button type="submit" class="primary">' + t('儲存鬧鐘') + '</button></div>') + '</form>';
@@ -641,7 +860,8 @@
     function devicesView() {
         if (tool === 'nearby') return nearbyView();
         const nearby = button(t('附近桌鐘設定'), 'nearby', 'wifi');
-        if (!connected()) return '<div class="panel"><h2>' + t('連結 WebClock Server') + '</h2><p class="meta">' + t('連結後可管理桌鐘與群組。') + '</p>' +
+        if (!connected()) return '<div class="panel"><h2>' + t('連結 WebClock Server') + '</h2><p class="meta">' +
+            (retentionMode() === 'paused' ? message('sync_paused') : t('連結後可管理桌鐘與群組。')) + '</p>' +
             button(t('前往設定'), 'screen', 'settings') + nearby + '</div>';
         if (tool === 'pair-desk') return deskPairingView();
         if (tool === 'new-reminder') return '<div class="panel"><h2>' + t('新增備忘') + '</h2>' + reminderForm() + '</div>';
@@ -819,19 +1039,25 @@
             if (error.code !== 'desk_scan_cancelled') notice = message(error.code);
         }
     }
+    const hasPendingChanges = () => state.alarms.some(item => outstanding(item) || item.remote?.issue);
     function settingsView() {
+        const discard = hasPendingChanges() ? '<p>' + t('移除連結會捨棄這支手機尚未同步的變更。') + '</p>' : '';
+        const mode = retentionMode();
+        const serverPaused = mode === 'paused' || mode === 'revoked' || !!retentionSignal || state.retentionChallenge || state.retention?.state === 'paused';
         return '<div class="panel"><h2>WebClock Server</h2><p class="meta">' +
-            (connected() ? safe(state.profile.url) : state.profile ? t('連結已暫停。手機鬧鐘可獨立使用。') : t('未連結。手機鬧鐘可獨立使用。')) +
+            (connected() ? safe(state.profile.url) : state.profile ? safe(state.profile.url) + ' · ' +
+                (mode === 'paused' ? message('sync_paused') : mode === 'revoked' ? message('sync_revoked') : mode === 'blocked'
+                    ? message('sync_unavailable') : t('連結已暫停。手機鬧鐘可獨立使用。')) : t('未連結。手機鬧鐘可獨立使用。')) +
             '</p>' + (connected() ? '<div class="actions">' + button(t('暫停連結'), 'pause') +
-                button(t('重新授權'), 'show-link') + '</div>' : state.profile ? button(t('移除連結'), 'confirm-unlink') : '') +
+                button(t('重新授權'), 'show-link') + '</div>' : state.profile && mode !== 'revoked' ? button(t('移除連結'), 'confirm-unlink') : '') +
             (tool === 'unlink-failed' ? '<div class="notice"><p>' +
                 t('未能確認伺服器已撤銷授權。僅清除此手機後，請在伺服器的程式存取頁撤銷舊憑證。') +
-                '</p>' + button(t('重試'), 'unlink') + button(t('僅清除此手機'), 'unlink-local', '', 'link danger') +
+                '</p>' + discard + button(t('重試'), 'unlink') + button(t('僅清除此手機'), 'unlink-local', '', 'link danger') +
                 button(t('取消'), 'cancel-unlink') + '</div>' : '') +
-            (tool === 'confirm-unlink' ? '<div class="notice"><p>' + t('手機鬧鐘及已寫入伺服器的鬧鐘都會保留。') + '</p>' +
+            (tool === 'confirm-unlink' ? '<div class="notice"><p>' + t('手機鬧鐘及已寫入伺服器的鬧鐘都會保留。') + '</p>' + discard +
                 '<div class="actions">' + button(t('移除這個伺服器連結'), 'unlink', '', 'link danger') +
                 button(t('取消'), 'cancel-unlink') + '</div></div>' : '') +
-            (!connected() || tool === 'show-link' ? '<form data-form="link">' +
+            (!serverPaused && (!connected() || tool === 'show-link') ? '<form data-form="link">' +
                 '<label>' + t('伺服器網址') + '<input name="url" type="url" placeholder="https://clock.example.com" required value="' +
                 safe(state.profile?.url || localServer?.url) + '"' + (state.profile || localServer ? ' readonly' : '') + '></label>' +
                 (state.profile ? '' : localServer ? button(t('清除掃碼的伺服器'), 'clear-local-server') :
@@ -1002,14 +1228,18 @@
     function draw() {
         if (!state) return;
         const views = { alarms: alarmsView, world: worldView, watch: watchView, timer: timerView, devices: devicesView, settings: settingsView };
+        const mode = retentionMode();
+        const serverNotice = syncNotice || (mode === 'paused' && screen === 'alarms' ? message('sync_paused') :
+            mode === 'revoked' && screen !== 'settings' ? message('sync_revoked') :
+            mode === 'blocked' && ['alarms', 'devices'].includes(screen) ? message('sync_unavailable') : '');
         const manage = ['devices', 'settings'].map(key => '<button type="button" class="link" data-task="screen" data-value="' + key +
             '"' + (screen === key ? ' aria-current="page"' : '') + '>' + t(labels[key][1]) + '</button>').join('');
         const base = () => '<header class="app-head"><div class="app-bar"><div class="brand"><img src="icon.png" alt="">WebClock</div>' +
             '<div class="app-manage">' + manage + '</div></div><div class="app-bar app-title"><h1>' + t(labels[screen][1]) + '</h1>' +
             (screen === 'alarms' ? '<button type="button" class="add" data-task="edit" aria-label="' + t('新增鬧鐘') + '">＋<span> ' + t('新增') + '</span></button>' :
                 screen === 'world' && cityQuery === null ? button('＋<span> ' + t('新增城市') + '</span>', 'city-open', '', 'link city-add') : '') + '</div>' +
-            '</header><section class="content">' + (notice || (connected() && syncNotice) ?
-                '<p class="notice" role="status">' + safe(notice || syncNotice) + '</p>' : '') +
+            '</header><section class="content">' + (notice || serverNotice ?
+                '<p class="notice" role="status">' + safe(notice || serverNotice) + '</p>' : '') +
             views[screen]() + '</section><nav aria-label="' + t('主要導覽') + '">' +
             Object.entries(tabs).map(([key, [icon, label]]) =>
                 '<button type="button" data-task="screen" data-value="' + key + '"' + (key === screen ? ' aria-current="page"' : '') +
@@ -1042,14 +1272,19 @@
                 sound: data.get('sound'), snooze: Number(data.get('snooze')), vibrate: !ios && data.has('vibrate') });
         }
         alarm.name = data.get('name').trim();
-        if (connected()) alarm.phone = !advanced && data.has('phone');
-        const targets = connected() ? selectedTargets(data) : alarm.remote?.desired?.targets || {};
-        const untargeted = original.remote?.id && original.remote.desired && !hasTargets(original.remote.desired.targets);
-        if (!alarm.phone && !hasTargets(targets) && !untargeted) throw new Error(t('請選擇至少一個響鈴位置。'));
+        const serverEdit = connected() && editor.serverEdit;
+        if (serverEdit) alarm.phone = !advanced && data.has('phone');
         const minutes = data.get('ring_duration_minutes');
         const duration = minutes === null ? M.defaultRingMinutes : Number(minutes);
         const changedDuration = minutes !== null && duration !== Number(form.elements.ring_duration_minutes.defaultValue);
         if (!ios && alarm.phone && minutes !== null) alarm.ring_duration_minutes = duration;
+        if (!serverEdit) {
+            if (!alarm.phone) throw authorizationError('sync_unavailable');
+            return;
+        }
+        const targets = selectedTargets(data);
+        const untargeted = original.remote?.id && original.remote.desired && !hasTargets(original.remote.desired.targets);
+        if (!alarm.phone && !hasTargets(targets) && !untargeted) throw new Error(t('請選擇至少一個響鈴位置。'));
         if (hasTargets(targets) || untargeted) {
             const previous = alarm.remote?.desired;
             let rule = previous?.rule;
@@ -1070,17 +1305,21 @@
                 alarm.remote.desired = desired;
                 if (!['conflict', 'gone', 'token_changed', 'request_incomplete'].includes(alarm.remote.issue)) alarm.remote.issue = null;
             }
-        } else if (connected() && alarm.remote) {
+        } else if (alarm.remote) {
             if (!alarm.remote.id && !alarm.remote.flight) alarm.remote = null;
             else alarm.remote.desired = null;
         }
     }
-    async function keepAlarm(alarm, original = null) {
+    async function keepAlarm(alarm, original = null, serverEdit = connected()) {
+        const scope = state.profile;
         await persist(next => {
             const index = next.alarms.findIndex(item => item.id === alarm.id);
             const stored = next.alarms[index];
             // The form was opened before a possible acknowledgement. Preserve its receipt and merge the edited intent.
-            if (stored?.remote && alarm.remote) {
+            if (!serverEdit || !connected() || !sameScope(next.profile, scope)) {
+                if (!alarm.phone) throw authorizationError('sync_unavailable');
+                alarm.remote = stored?.remote || null;
+            } else if (stored?.remote && alarm.remote) {
                 let desired = alarm.remote.desired;
                 if (original?.remote?.desired && desired && stored.remote.desired) {
                     desired = { ...stored.remote.desired, ...M.diff(original.remote.desired, desired) };
@@ -1095,10 +1334,11 @@
             else next.alarms[index] = alarm;
         }, true);
     }
-    async function toggle(ref, on, skip = null) {
+    async function toggle(ref, on, skip = null, serverEdit = connected()) {
         const server = ref.startsWith('server:') ? serverRows().find(item => item.id === ref.slice(7)) : null;
         const original = server ? fromServer(server) : row(ref);
         if (!original) throw new Error(t('這筆鬧鐘已更新，請重新選擇。'));
+        if (!serverEdit && !original.phone) throw authorizationError('sync_unavailable');
         const now = new Date();
         const plan = skipPlan(server || original, !!server, now);
         if (skip && (!plan || original.enabled || plan.localDate !== skip.localDate || plan.remoteAt !== skip.remoteAt)) {
@@ -1109,7 +1349,7 @@
         if (skip?.localDate) alarm.skipDate = skip.localDate;
         else delete alarm.skipDate;
         if (on && alarm.phone && !alarm.days.length && !M.nextLocal(alarm)) alarm.date = M.dateAt(alarm.time);
-        if (alarm.remote?.desired) {
+        if (serverEdit && alarm.remote?.desired) {
             alarm.remote.desired.enabled = on;
             const remote = alarm.remote.desired;
             if (skip?.remoteAt) {
@@ -1126,11 +1366,12 @@
             }
             if (alarm.remote.issue === 'expired') alarm.remote.issue = null;
         }
-        await keepAlarm(alarm, original);
+        await keepAlarm(alarm, original, serverEdit);
         if (refreshWork) flushAfterRefresh = true;
         else void sync();
     }
     async function resolveIssue(task) {
+        if (!connected() || !editor?.serverEdit) throw authorizationError('sync_unavailable');
         const reference = editor.alarm.id;
         await persist(next => {
             const alarm = row(reference, next);
@@ -1153,6 +1394,7 @@
     }
 
     async function recoverCreation(id) {
+        if (!connected() || !editor?.serverEdit) throw authorizationError('sync_unavailable');
         const reference = editor.alarm.id;
         const latest = id ? await api('GET', '/alarms/' + encode(id)) : null;
         await persist(next => {
@@ -1177,6 +1419,16 @@
     }
     async function deleteAlarm() {
         const alarm = editor.alarm;
+        if (!connected() || !editor.serverEdit) {
+            if (!alarm.phone) throw authorizationError('sync_unavailable');
+            await persist(next => {
+                const stored = row(alarm.id, next);
+                if (stored?.remote) stored.phone = false;
+                else next.alarms = next.alarms.filter(item => item.id !== alarm.id);
+            }, true);
+            editor = null;
+            return;
+        }
         alarm.deleted = true;
         alarm.enabled = false;
         if (alarm.remote) {
@@ -1275,7 +1527,7 @@
             editor = null;
             notice = '';
         } else if (task === 'disable-alarm') {
-            await toggle(value, false);
+            await toggle(value, false, null, connected() && editor?.serverEdit);
             editor = null;
         } else if (task === 'skip-alarm') {
             const [ref, localDate, remoteAt] = JSON.parse(value);
@@ -1346,30 +1598,40 @@
             deskPairing.submitted = true;
             notice = t('已複製配對資料。');
         }
-        else if (task === 'pause') await persist(next => { next.profile.paused = true; });
+        else if (task === 'pause') {
+            await persist(next => { next.profile.paused = true; next.retentionReview = true; });
+            clearServerViews();
+        }
         else if (task === 'confirm-unlink') tool = task;
         else if (task === 'cancel-unlink') tool = null;
         else if (task === 'unlink' || task === 'unlink-local') {
-            if (refreshWork || state.alarms.some(item => outstanding(item) || item.remote?.issue)) {
-                throw new Error(t('還有待同步紀錄。請恢復連結並處理後再移除。'));
-            }
-            try { await call('unlink', { scope: state.profile, localOnly: task === 'unlink-local' }); }
+            if (refreshWork || retentionWork) throw new Error(t('正在同步，請稍後重新連結。'));
+            if (tool !== 'confirm-unlink' && tool !== 'unlink-failed') return;
+            if (task === 'unlink-local' && tool !== 'unlink-failed') return;
+            const scope = state.profile;
+            try { await call('unlink', { scope, localOnly: task === 'unlink-local' }); }
             catch (error) {
+                const observed = await syncSignal(error, scope);
+                if (!sameScope(state.profile, scope)) return;
                 if (task === 'unlink-local' || ['storage', 'scope'].includes(error.code)) throw error;
+                if (observed !== error) notice = message(observed.code);
                 tool = 'unlink-failed';
                 return;
             }
             await persist(next => {
+                if (!sameScope(next.profile, scope)) return;
                 next.profile = null;
-                next.defaults = {};
-                next.cache = { targets: { devices: [], groups: [] }, devices: [], groups: [], schedules: [] };
-                next.alarms = next.alarms.filter(item => item.phone).map(item => ({ ...item, remote: null }));
+                clearServerData(next);
+                delete next.retention;
+                delete next.retentionAck;
+                delete next.retentionReview;
+                delete next.retentionBlocked;
+                delete next.retentionChallenge;
             });
-            delivery = {};
+            retentionSignal = '';
             networkFailures = retryAt = 0;
             syncNotice = '';
-            alarmDevices = null;
-            deskPairing = null;
+            clearServerViews();
             tool = null;
         }
         else if (task === 'show-link' || task === 'rename' || task === 'new-group') tool = task;
@@ -1448,16 +1710,33 @@
             presetEditor = null;
         } else if (kind === 'alarm') {
             editDraft(form);
-            await keepAlarm(editor.alarm, editor.original);
+            await keepAlarm(editor.alarm, editor.original, connected() && editor.serverEdit);
             editor = null;
             if (refreshWork) flushAfterRefresh = true;
             void sync();
         } else if (kind === 'link') {
             if (refreshWork) throw new Error(t('正在同步，請稍後重新連結。'));
+            await checkRetention(true)?.catch(error => {
+                if (error.code !== 'unauthorized') throw error;
+            });
+            if (retentionSignal || state.retentionChallenge || ['paused', 'revoked'].includes(state.retention?.state)) throw authorizationError('sync_unavailable');
+            const expected = state.profile;
             const profile = await call('link', { url: data.get('url'), username: data.get('username'),
-                password: data.get('password'), expected: state.profile || null, localProfile: localServer?.value });
+                password: data.get('password'), expected, localProfile: localServer?.value })
+                .catch(async error => { throw await syncSignal(error, expected); });
             localServer = null;
-            await persist(next => { next.profile = profile; });
+            await persist(next => {
+                if (next.profile && !sameScope(next.profile, profile)) {
+                    delete next.retention;
+                    delete next.retentionAck;
+                    delete next.retentionBlocked;
+                    delete next.retentionChallenge;
+                    next.retentionReview = true;
+                }
+                if (next.profile?.paused) next.retentionReview = true;
+                next.profile = profile;
+            });
+            retentionAt = -Infinity;
             tool = null;
             void sync(true);
         } else if (kind === 'defaults') {
@@ -1482,6 +1761,7 @@
             try {
                 await api('POST', reminderRoute(), body, reminderRevision);
             } catch (error) {
+                if (['sync_paused', 'sync_revoked', 'sync_unavailable'].includes(error.code)) throw error;
                 if (error.code === 'network') throw new Error(t('連不到伺服器。請連線後再送出。'));
                 if (error.code === 'reminder_day_changed') {
                     const info = await api('GET', reminderRoute());
@@ -1551,6 +1831,7 @@
         busy = true;
         app.setAttribute('aria-busy', 'true');
         notice = '';
+        const previousMode = retentionMode();
         let failed = false;
         try { await work(); }
         catch (error) {
@@ -1559,7 +1840,7 @@
         } finally {
             busy = false;
             app.removeAttribute('aria-busy');
-            if (failed && app.querySelector('form')) {
+            if (failed && previousMode === retentionMode() && app.querySelector('form')) {
                 const previous = app.querySelector('[data-error]');
                 if (previous) previous.remove();
                 const error = document.createElement('p');
@@ -1751,7 +2032,15 @@
         try {
             await appearance();
             state = (await call('load')) || { alarms: [], profile: null, defaults: {},
-                cache: { targets: { devices: [], groups: [] }, devices: [], groups: [], schedules: [] } };
+                cache: emptyCache() };
+            if (state.retention && !sameScope(state.profile, state.retention)) await persist(next => {
+                clearServerData(next);
+                delete next.retention;
+                delete next.retentionAck;
+                delete next.retentionChallenge;
+                next.retentionBlocked = true;
+                next.retentionReview = true;
+            });
             for (const alarm of state.alarms) {
                 if (alarm.remote?.base) alarm.remote.base.skipped_occurrences ??= [];
                 if (alarm.remote?.desired) alarm.remote.desired.skipped_occurrences ??= [];

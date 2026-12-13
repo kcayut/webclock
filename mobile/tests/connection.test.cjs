@@ -3,27 +3,47 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-async function phone(linked = true, memoAudiences) {
+async function phone(linked = true, memoAudiences, { initial, decision, configure, ios = false } = {}) {
     const handlers = {}, timers = {}, requests = [];
     const node = {
         style: {}, classList: { toggle() {} }, contains: () => false, querySelector: () => null,
         querySelectorAll: () => [], setAttribute() {}, removeAttribute() {},
         addEventListener(type, fn) { handlers[type] = fn; }
     };
-    const state = { profile: { client: 'phone', url: 'https://clock.local', paused: false }, alarms: [], defaults: {},
+    const state = { profile: { owner: 'owner', client: 'phone', url: 'https://clock.local', paused: false }, alarms: [], defaults: {},
         cache: { devices: [], groups: [], schedules: [], targets: { devices: [], groups: [] } } };
     if (!linked) state.profile = null;
+    Object.assign(state, initial);
     const targets = { ...state.cache.targets, desk_pairing: true, device_pairing_code: true, alarm_ring_duration: true };
     if (memoAudiences) Object.assign(targets, { memo_audiences: memoAudiences,
         devices: [{ id: 'd', name: null }], groups: [{ id: 'g', name: 'Kitchen' }] });
-    const bridge = { invite: null, count: 0, postMessage(input) {
+    const bridge = { invite: null, count: 0, decision, journal: state, schedules: state.cache.schedules, postMessage(input) {
         const req = JSON.parse(input);
         requests.push(req);
         let result = { language: 'zh-Hant', mono: 0 };
-        if (req.op === 'load') result = state;
+        const fail = (code, status) => window.clockReply(req.id, { ok: false, code, status });
+        if (req.op === 'load') result = this.journal;
+        if (req.op === 'save') this.journal = req.state;
         if (req.op === 'api') {
-            if (this.failure) return window.clockReply(req.id, { ok: false, code: this.failure });
-            if (req.route === '/reminders') {
+            if (req.route === '/retention') {
+                if (req.method === 'GET') {
+                    if (this.retentionFailure) return fail(...this.retentionFailure);
+                    if (!this.decision) return fail('not_found', 404);
+                    result = this.decision;
+                } else {
+                    if (this.ackFailure) return fail(...this.ackFailure(req));
+                    result = { status: 'acknowledged' };
+                }
+            } else if (this.privateFailure) return fail(...this.privateFailure(req));
+            else if (this.failure) return fail(this.failure);
+            else if (req.route === '/alarms' && req.method === 'GET') result = { schedules: this.schedules };
+            else if (req.route.startsWith('/alarms/') && req.method === 'PATCH') {
+                const id = req.route.split('/').at(-1);
+                const schedule = { ...this.schedules.find(item => item.id === id), ...req.body, revision: 'acked' };
+                this.schedules = this.schedules.map(item => item.id === id ? schedule : item);
+                result = { schedule, revision: schedule.revision };
+            }
+            else if (req.route === '/reminders') {
                 result = { display_date: '2026-12-05', revision: 'loaded' };
             } else if (req.route === '/devices/pairing-code') {
                 if (this.offline) return window.clockReply(req.id, { ok: false, code: 'network' });
@@ -38,24 +58,32 @@ async function phone(linked = true, memoAudiences) {
             this.lost = false;
             return window.clockReply(req.id, { ok: false, code: 'desk_portal_failed' });
         }
-        if (req.op === 'unlink' && !req.localOnly) return window.clockReply(req.id, { ok: false, code: 'network' });
+        if (req.op === 'unlink' && !req.localOnly && !this.unlinkSuccess) return window.clockReply(req.id, { ok: false, code: 'network' });
         window.clockReply(req.id, { ok: true, result });
     } };
-    const window = { WC: bridge, scrollTo() {}, addEventListener(name, fn) { handlers[name] = fn; } };
+    configure?.(bridge);
+    const window = { WC: bridge, webkit: ios ? { messageHandlers: { WC: bridge } } : null,
+        scrollTo() {}, addEventListener(name, fn) { handlers[name] = fn; } };
+    let now = performance.now();
     const context = { window, document: { body: node, documentElement: node, getElementById: () => node,
         addEventListener() {} }, navigator: { language: 'zh-TW' }, setInterval(fn, ms) { timers[ms] = fn; },
-        setTimeout, clearTimeout, performance, TextEncoder,
+        setTimeout, clearTimeout, performance: { now: () => now }, TextEncoder, crypto: require('node:crypto').webcrypto,
         FormData: class extends Map {
             constructor(form) { super(Object.entries(form.fields || {})); }
             getAll(name) { return this.get(name) || []; }
+            get(name) { return super.get(name) ?? null; }
         },
         ClockSync: require('../shared/sync.js'),
         ClockTools: require('../shared/clock-tools.js'), ClockI18n: require('../shared/i18n.js') };
     vm.runInNewContext(fs.readFileSync(require.resolve('../shared/app.js'), 'utf8'), context);
     const settle = () => new Promise(resolve => setImmediate(resolve));
     await settle();
-    return { node, requests, bridge, timers, settle, handlers, window,
+    return { node, requests, bridge, timers, settle, handlers, window, advance(ms) { now += ms; },
         click(task, value) { handlers.click({ target: { closest: () => ({ dataset: { task, value } }) } }); return settle(); },
+        toggle(id, checked) {
+            handlers.change({ target: { dataset: { toggle: id }, checked, matches: () => false } });
+            return settle();
+        },
         submit(form, fields, submitter) {
             handlers.submit({ preventDefault() {}, target: { dataset: { form }, fields }, submitter });
             return settle();
@@ -63,6 +91,197 @@ async function phone(linked = true, memoAudiences) {
         pair(fields) { return this.submit('pair-desk', fields); }
     };
 }
+
+const sync = require('../shared/sync.js');
+const retention = (state, revision, keep = ['alarms']) => ({ state, revision: revision.repeat(64), owner_id: 'owner',
+    client_id: 'phone', keep, public_memos: false, server_timestamp: 1_800_000_000_000 });
+const remoteSchedule = { id: 'desk', revision: 'old', name: 'Desk clock', time: '07:30', enabled: true,
+    rule: { weekdays: [1, 3, 5] }, targets: { group_ids: ['group'], device_ids: [] } };
+const localId = '128990b7-a4bf-4b92-bfe3-62f8b1e038fe';
+const alarmJournal = () => ({
+    alarms: [{ id: localId, name: 'Phone alarm', time: '06:30', days: [1, 3, 5], date: '', phone: true, enabled: true,
+        remote: { ...sync.adopt(remoteSchedule), desired: { ...sync.shape(remoteSchedule), name: 'Pending name' } } }],
+    defaults: { phone: false, group_ids: ['group'] }, tools: { cities: ['Asia/Taipei'] },
+    cache: { targets: { devices: [], groups: [] }, devices: [], groups: [{ id: 'group', name: 'Private group' }],
+        schedules: [remoteSchedule, { ...remoteSchedule, id: 'other-desk', name: 'Read-only alarm' }] }
+});
+const privateCalls = requests => requests.filter(req => req.op === 'api' && req.route !== '/retention');
+
+for (const ios of [false, true]) {
+    test(`pause preserves the linked scope and queue through local edits and idle checks (${ios ? 'iOS' : 'Android'} bridge)`, async () => {
+        const initial = alarmJournal();
+        const p = await phone(true, null, { initial, decision: retention('paused', 'a'), ios });
+        assert.deepEqual(privateCalls(p.requests), []);
+        assert.deepEqual(p.bridge.journal.profile, { url: 'https://clock.local', owner: 'owner', client: 'phone', paused: false });
+        assert.match(p.node.innerHTML, /伺服器已暫停私人同步/);
+        assert.match(p.node.innerHTML, /Read-only alarm/);
+        assert.doesNotMatch(p.node.innerHTML, /data-(toggle|value)="server:other-desk"/);
+        const ack = p.requests.find(req => req.route === '/retention' && req.method === 'POST');
+        assert.deepEqual(ack.body, { state: 'paused', revision: 'a'.repeat(64), counts: { alarms: 2 } });
+        assert.ok(p.requests.some(req => req.op === 'save' && req.id < ack.id && req.state.retention.state === 'paused'));
+        await p.toggle(localId, false);
+        assert.equal(p.bridge.journal.alarms[0].enabled, false);
+        assert.deepEqual(p.bridge.journal.alarms[0].remote, initial.alarms[0].remote);
+        const before = p.requests.length;
+        p.timers[15000]();
+        await p.settle();
+        assert.equal(p.requests.length, before);
+        p.advance(60_001);
+        p.timers[15000]();
+        await p.settle();
+        assert.deepEqual(p.requests.slice(before).map(req => [req.op, req.method, req.route]), [['api', 'GET', '/retention']]);
+    });
+}
+
+test('resume reads remote revisions first and leaves a conflicting update for the user', async () => {
+    const p = await phone(true, null, { initial: alarmJournal(), decision: retention('paused', 'a') });
+    p.bridge.decision = retention('active', 'b');
+    p.bridge.schedules = [{ ...remoteSchedule, revision: 'remote-change', name: 'Server name' }];
+    const before = p.requests.length;
+    p.advance(60_001);
+    p.timers[15000]();
+    await p.settle();
+    const calls = privateCalls(p.requests.slice(before));
+    assert.ok(calls.some(req => req.method === 'GET' && req.route === '/alarms'));
+    assert.ok(calls.every(req => req.method === 'GET'));
+    assert.equal(p.bridge.journal.alarms[0].remote.issue, 'conflict');
+    assert.equal(p.bridge.journal.alarms[0].remote.base.name, 'Server name');
+    assert.equal(p.bridge.journal.alarms[0].remote.desired.name, 'Pending name');
+    await p.click('edit', localId);
+    assert.match(p.node.innerHTML, /採用伺服器版本/);
+    assert.match(p.node.innerHTML, /以手機變更覆寫/);
+});
+
+test('restore sends a compatible pending edit against the fetched revision and does not rearm local alarms', async () => {
+    const p = await phone(true, null, { initial: alarmJournal(), decision: retention('paused', 'a') });
+    p.bridge.decision = retention('active', 'b');
+    p.bridge.schedules = [{ ...remoteSchedule, revision: 'remote-change', time: '07:45' }];
+    const before = p.requests.length;
+    p.advance(60_001);
+    p.timers[15000]();
+    await p.settle();
+    const calls = privateCalls(p.requests.slice(before));
+    const read = calls.find(req => req.method === 'GET' && req.route === '/alarms');
+    const write = calls.find(req => req.method === 'PATCH');
+    assert.ok(read.id < write.id);
+    assert.equal(write.match, 'remote-change');
+    assert.deepEqual(write.body, { name: 'Pending name' });
+    assert.equal(p.bridge.journal.alarms[0].remote.base.time, '07:45');
+    assert.equal(p.bridge.journal.alarms[0].time, '06:30');
+    assert.ok(!p.requests.slice(before).some(req => req.arm));
+});
+
+test('expired queued single-occurrence alarms are not sent when access resumes', async () => {
+    const initial = alarmJournal();
+    const pending = initial.alarms[0].remote;
+    initial.alarms[0].remote = { ...pending, id: null, base: null, desired: { ...pending.desired, rule: { dates: ['2020-01-01'] } } };
+    const p = await phone(true, null, { initial, decision: retention('paused', 'a') });
+    p.bridge.decision = retention('active', 'b');
+    p.window.clockResume();
+    await p.settle();
+    assert.equal(p.bridge.journal.alarms[0].remote.issue, 'expired');
+    assert.ok(privateCalls(p.requests).every(req => req.method === 'GET'));
+});
+
+test('revocation is written before ACK and survives a lost response and process restart', async () => {
+    const p = await phone(true, null, { initial: alarmJournal(), decision: retention('revoked', 'c'), configure(bridge) {
+        bridge.ackFailure = () => ['network'];
+    } });
+    const ack = p.requests.find(req => req.method === 'POST');
+    const journal = p.bridge.journal;
+    assert.deepEqual(ack.body, { state: 'revoked', revision: 'c'.repeat(64), counts: { alarms: 0 } });
+    assert.equal(journal.alarms[0].remote, null);
+    assert.equal(journal.alarms[0].name, 'Phone alarm');
+    assert.deepEqual(journal.tools, { cities: ['Asia/Taipei'] });
+    assert.deepEqual(journal.defaults, { phone: false });
+    assert.ok(p.requests.some(req => req.op === 'save' && req.id < ack.id && req.state.retention.state === 'revoked'));
+    assert.ok(!p.requests.some(req => req.op === 'unlink'));
+    assert.deepEqual(privateCalls(p.requests), []);
+
+    const resumed = await phone(true, null, { initial: journal, configure(bridge) {
+        bridge.retentionFailure = ['unauthorized', 401];
+    } });
+    assert.equal(resumed.bridge.journal.profile, null);
+    const unlink = resumed.requests.find(req => req.op === 'unlink');
+    assert.equal(unlink.scope.client, 'phone');
+    assert.equal(unlink.localOnly, true);
+    assert.deepEqual(privateCalls(resumed.requests), []);
+    assert.match(resumed.node.innerHTML, /已撤銷/);
+});
+
+test('a stale acknowledgement re-reads the decision and reports only the retained category count', async () => {
+    const p = await phone(true, null, { initial: alarmJournal(), decision: retention('paused', 'a'), configure(bridge) {
+        bridge.ackFailure = () => {
+            bridge.decision = retention('paused', 'b', ['display']);
+            bridge.ackFailure = null;
+            return ['revision_conflict', 409];
+        };
+    } });
+    assert.deepEqual(p.requests.filter(req => req.route === '/retention').map(req => [req.method, req.body?.revision, req.body?.counts.alarms]), [
+        ['GET', undefined, undefined], ['POST', 'a'.repeat(64), 2], ['GET', undefined, undefined], ['POST', 'b'.repeat(64), 0]
+    ]);
+    assert.equal(p.bridge.journal.alarms[0].remote, null);
+    assert.equal(p.bridge.journal.alarms[0].name, 'Phone alarm');
+    assert.doesNotMatch(p.node.innerHTML, /Read-only alarm/);
+});
+
+test('a private 403 sync signal records a pending check when retention is temporarily unavailable', async () => {
+    for (const code of ['sync_paused', 'sync_revoked']) {
+        const p = await phone(true, null, { initial: alarmJournal(), decision: retention('active', 'a'), configure(bridge) {
+            bridge.journal.alarms[0].remote.desired.name = remoteSchedule.name;
+        } });
+        p.bridge.privateFailure = () => {
+            p.bridge.retentionFailure = ['unauthorized', 403];
+            return [code, 403];
+        };
+        const before = p.requests.length;
+        await p.click('screen', 'devices');
+        const apiCalls = p.requests.slice(before).filter(req => req.op === 'api');
+        assert.deepEqual(apiCalls.map(req => req.route), ['/retention', '/targets', '/retention']);
+        assert.equal(p.bridge.journal.retention.state, 'active');
+        assert.equal(p.bridge.journal.retentionChallenge, true);
+        assert.equal(p.bridge.journal.retentionBlocked, true);
+
+        const requests = p.requests.length;
+        p.timers[15000]();
+        await p.settle();
+        assert.equal(p.requests.length, requests);
+        const restarted = await phone(true, null, { initial: p.bridge.journal, decision: retention('paused', 'b') });
+        assert.deepEqual(privateCalls(restarted.requests), []);
+        assert.equal(restarted.bridge.journal.retention.state, 'paused');
+        assert.equal(restarted.bridge.journal.retentionChallenge, undefined);
+    }
+});
+
+test('decisions from another account or client and ordinary authorization failures cannot grant retention', async () => {
+    for (const extra of [{ owner_id: 'other' }, { client_id: 'other' }, { revision: 'old' }, { keep: ['unexpected'] }]) {
+        const p = await phone(true, null, { initial: alarmJournal(), decision: { ...retention('paused', 'a'), ...extra } });
+        assert.equal(p.bridge.journal.retention, undefined);
+        assert.ok(!p.requests.some(req => req.method === 'POST'));
+        assert.deepEqual(privateCalls(p.requests), []);
+        assert.doesNotMatch(p.node.innerHTML, /保留的伺服器資料|Read-only alarm/);
+    }
+    const unauthorized = await phone(true, null, { initial: alarmJournal(), configure(bridge) {
+        bridge.retentionFailure = ['unauthorized', 401];
+    } });
+    assert.deepEqual(privateCalls(unauthorized.requests), []);
+    assert.equal(unauthorized.bridge.journal.retention, undefined);
+    assert.match(unauthorized.node.innerHTML, /授權已失效/);
+});
+
+test('loading a journal associated with another server clears its private records before any sync', async () => {
+    const initial = alarmJournal();
+    initial.retention = { ...retention('paused', 'a'), url: 'https://other.local', owner: 'owner', client: 'phone' };
+    const p = await phone(true, null, { initial, decision: retention('paused', 'b'), configure(bridge) {
+        bridge.schedules = [];
+    } });
+    const ack = p.requests.find(req => req.method === 'POST');
+    assert.equal(ack.scope.url, 'https://clock.local');
+    assert.deepEqual(ack.body.counts, { alarms: 0 });
+    assert.deepEqual(privateCalls(p.requests), []);
+    assert.equal(p.bridge.journal.alarms[0].remote, null);
+    assert.equal(p.bridge.journal.alarms[0].name, 'Phone alarm');
+});
 
 test('a shared memo requires server support and only an authorized publisher can broadcast', async () => {
     const legacy = await phone();
@@ -225,6 +444,35 @@ test('Wi-Fi credentials stay out of invitations, browser pairing, server calls, 
     await p.submit('rescan-desk-pair');
     assert.equal(p.requests.filter(r => r.op === 'scanDeskPairing').length, 2);
     assert.ok(!p.requests.some(r => r !== scan && JSON.stringify(r).includes('test-only')));
+});
+
+test('a paused phone can cancel or explicitly retire its own link with pending edits', async () => {
+    const p = await phone(true, null, { initial: alarmJournal(), decision: retention('paused', 'a') });
+    p.bridge.unlinkSuccess = true;
+    await p.click('screen', 'settings');
+    await p.click('confirm-unlink');
+    assert.match(p.node.innerHTML, /捨棄這支手機尚未同步的變更/);
+    await p.click('cancel-unlink');
+    assert.equal(p.bridge.journal.alarms[0].remote.desired.name, 'Pending name');
+    assert.ok(!p.requests.some(req => req.op === 'unlink'));
+    await p.click('confirm-unlink');
+    await p.click('unlink');
+    assert.equal(p.requests.find(req => req.op === 'unlink').localOnly, false);
+    assert.equal(p.bridge.journal.profile, null);
+    assert.equal(p.bridge.journal.alarms[0].remote, null);
+    assert.equal(p.bridge.journal.alarms[0].name, 'Phone alarm');
+    assert.deepEqual(privateCalls(p.requests), []);
+});
+
+test('a changed alarm count updates the inventory without another policy change', async () => {
+    const p = await phone(true, null, { decision: retention('active', 'a'), configure(bridge) {
+        bridge.schedules = [remoteSchedule];
+    } });
+    p.advance(60_001);
+    p.timers[15000]();
+    await p.settle();
+    const reports = p.requests.filter(req => req.route === '/retention' && req.method === 'POST');
+    assert.deepEqual(reports.map(req => req.body.counts.alarms), [0, 1]);
 });
 
 test('a failed remote unlink retains the link until the user explicitly removes the local copy', async () => {

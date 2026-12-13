@@ -18,7 +18,7 @@ final class Journal {
         return new AtomicFile(new File(c.getFilesDir(), "alarms.json"));
     }
 
-    static JSONObject load(Context c) throws Exception {
+    static synchronized JSONObject load(Context c) throws Exception {
         try {
             return new JSONObject(new String(file(c).readFully(), StandardCharsets.UTF_8));
         } catch (FileNotFoundException absent) {
@@ -50,7 +50,7 @@ final class Journal {
         return items;
     }
 
-    static void save(Context c, JSONObject state) throws Exception {
+    static synchronized void save(Context c, JSONObject state) throws Exception {
         Countdown.validate(state, alarms(state));
         AtomicFile target = file(c);
         FileOutputStream output = target.startWrite();
