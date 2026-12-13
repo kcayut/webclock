@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.2
+
+- 管理頁以日常管理、時鐘設定、系統分區。桌面可收合側欄，手機選單保留文字。
+- Server、Home Assistant App、HACS 整合與卡片版號同步至 1.9.2。
+
 ## 1.8.12
 
 - Server、Home Assistant 附加元件、HACS 整合與卡片版號同步至 1.8.12。
