@@ -77,6 +77,7 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
         state = access._load()
         row = access._device_for_digest(state, digest)
         if row is not None:
+            g.retention_row = row
             retiring = request.endpoint in ('managed_device.leave', 'managed_device.token_leave',
                                             'managed_device.token_unpair', 'managed_device.unpair_ack')
             access._check_mode(row, retention_only=retiring)

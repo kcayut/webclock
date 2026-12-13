@@ -38,11 +38,13 @@
         panel.style.display = opened || joined ? 'block' : 'none';
         fields.style.display = submit.style.display = joined ? 'none' : '';
         cancel.style.display = joined ? 'none' : '';
-        groupName.style.display = leave.style.display = joined ? '' : 'none';
+        leave.style.display = joined ? '' : 'none';
+        groupName.style.display = joined && (state.phase !== 'paused' || state.group) ? '' : 'none';
         title.textContent = text(joined ? 'join_group_title' : 'join_title');
         groupName.textContent = joined ? (state.group ? state.group.name :
             text(state.identity.group_id === null ? 'join_no_group' : 'join_group_unknown')) : '';
-        status.textContent = text(joined && statusKey === 'join_intro' ? 'join_connected' : statusKey);
+        status.textContent = text(state.phase === 'paused' ? 'join_paused' :
+            joined && statusKey === 'join_intro' ? 'join_connected' : statusKey);
         submit.disabled = busy || !attempt;
         retry.disabled = leave.disabled = busy;
         input.disabled = joined || busy || !attempt;

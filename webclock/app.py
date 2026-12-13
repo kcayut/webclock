@@ -49,6 +49,7 @@ from webclock.services.display_settings import (
 )
 from webclock.auth import register_auth
 from webclock.access_control import register_access_control
+from webclock.services import retention
 from webclock.services.device_access_service import AccessError, DeviceAccessService, calendar_content_allows
 from webclock.api.groups import groups_api
 from webclock.api.managed_device import managed_device_api
@@ -1486,6 +1487,8 @@ def calendar_display_events(now, settings, whole_sources=None, targets=None, exc
         elif (event.get('source_id'), event.get('uid'), event.get('recurrence_id', '')) not in base_keys:
             continue
         event = dict(event)
+        if rule:
+            event['visible_until'] = last
         begins = datetime.fromtimestamp(event['starts_at'] / 1000, now.tzinfo)
         event['time'] = '' if event.get('all_day') or begins.date() < now.date() else begins.strftime('%H:%M')
         visible.append(event)
@@ -1637,7 +1640,26 @@ def calendar_display_items():
         return jsonify(error='Calendar catalog is unavailable; retry later', code='calendar_not_ready'), 503
 
 
-def display_snapshot(now, notes, schedules, calendar, calendar_lookup, *, event_kinds=False):
+def memo_visible_until(note, now):
+    # Retain only the current display window, never an unseen future occurrence.
+    start, end = parse_display_window(note)
+    if start:
+        now = now.astimezone(note_display_zone(note, now.tzinfo))
+        if note.get('display_mode') != 'daily':
+            stop = datetime.fromisoformat(end).replace(tzinfo=now.tzinfo)
+        else:
+            hour, minute = map(int, end.split(':'))
+            stop = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if stop <= now:
+                stop += timedelta(days=1)
+    elif note.get('due_date') or note.get('weekdays'):
+        stop = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    else:
+        return None
+    return int(stop.timestamp() * 1000)
+
+
+def display_snapshot(now, notes, schedules, calendar, calendar_lookup, *, event_kinds=False, retain=False):
     events, upcoming = [], []
     for note in notes:
         try:
@@ -1645,6 +1667,8 @@ def display_snapshot(now, notes, schedules, calendar, calendar_lookup, *, event_
                 due = note.get('due_date', '')
                 events.append({'text': note['text'], 'time': due[11:] if len(due) > 10 else '', 'kind': 'reminder',
                                '_sort': (due + ' 99:99' if len(due) == 10 else due) or '9999'})
+                if retain:
+                    events[-1].update(audience='paired', visible_until=memo_visible_until(note, now))
             candidate = next_note_time(note, now)
             if candidate:
                 upcoming.append({'text': note['text'], 'starts_at': int(candidate.timestamp() * 1000)})
@@ -1660,6 +1684,10 @@ def display_snapshot(now, notes, schedules, calendar, calendar_lookup, *, event_
                '_sort': datetime.fromtimestamp(event['starts_at'] / 1000, now.tzinfo).strftime(
                    '%Y-%m-%d 99:99' if event.get('all_day') else '%Y-%m-%d %H:%M')}
               for event in calendar] + events
+    if retain:
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        for display, event in zip(events, calendar):
+            display['visible_until'] = event.get('visible_until', int(midnight.timestamp() * 1000))
     events.sort(key=lambda event: event['_sort'])
     for event in events:
         del event['_sort']
@@ -1891,6 +1919,8 @@ def managed_response(identity, group, notes, schedules, source_revision, payload
                    config_revision=revision([scope, group['effective_settings']]),
                    schedule_revision=revision([scope, group['content'], notes, schedules, source_revision]),
                    holiday_revision=revision(holiday_service.export()))
+    if request.headers.get('X-WebClock-Retention') == '1' and getattr(g, 'retention_row', None):
+        payload['retention_revision'] = retention.snapshot(auth_service().state(), g.retention_row)['revision']
     # Exclude only time and lease from ETag; visible events still change it.
     digest = revision(payload)
     stamp = int(time.time() * 1000)
@@ -1899,7 +1929,7 @@ def managed_response(identity, group, notes, schedules, source_revision, payload
     response.headers['X-WebClock-Server-Timestamp'] = str(stamp)
     response.headers['X-WebClock-Lease-Expires-At'] = str(stamp + 300000)
     response.headers['X-WebClock-Identity-Revision'] = scope
-    response.headers['Vary'] = 'Cookie, Authorization'
+    response.headers['Vary'] = 'Cookie, Authorization, X-WebClock-Retention'
     return response
 
 
@@ -1913,8 +1943,9 @@ def managed_display(identity):
                                        group['content']['calendar_source_ids'],
                                        group['content'].get('calendar_targets', []),
                                        group['content'].get('calendar_exclusions', []), device_id=device_id)
+    retain = request.headers.get('X-WebClock-Retention') == '1'
     payload = display_snapshot(now, notes, schedules, calendar, partial(managed_calendar_events, device_id=device_id),
-                               event_kinds=request.headers.get('X-WebClock-Event-Kinds') == '1')
+                               event_kinds=retain or request.headers.get('X-WebClock-Event-Kinds') == '1', retain=retain)
     if request.args.get('week') == '1':
         payload['calendar_week'] = desk_calendar_week(now, calendar_settings, group['content'], device_id=device_id)
     if request.args.get('month') == '1':

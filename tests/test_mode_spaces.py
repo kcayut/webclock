@@ -645,6 +645,33 @@ class ModeSpacesTest(unittest.TestCase):
         self.assertEqual(row['counts'], ack['counts'])
         self.assertTrue(row['reported_current'] and row['cleared_at'])
 
+    def test_browser_retention_metadata_is_scoped_and_public_memos_stay_separate(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime(2026, 4, 1, 23, 30, tzinfo=timezone(timedelta(hours=8)))
+        self.assertIsNone(clock.memo_visible_until(dict(due_date=''), now))
+        for row, minutes in ((dict(due_date='2026-04-01'), 30),
+                             (dict(display_mode='daily', display_start='23:00', display_end='01:00'), 90),
+                             (dict(display_start='2026-04-01T23:00', display_end='2026-04-02T08:00'), 510)):
+            self.assertEqual(clock.memo_visible_until(row, now), int((now + timedelta(minutes=minutes)).timestamp() * 1000))
+        self.note(self.member, 'private')
+        self.memo_form(self.admin, audience='public', note_text='public')
+        device, _ = self.group_device(self.member)
+        path = '/api/v2/device/'
+        plain = self.call(device, path + 'display')
+        self.assertNotIn('retention_revision', plain.json)
+        self.assertNotIn('visible_until', plain.json['events'][-1])
+        headers = {'X-WebClock-Retention': '1', 'X-WebClock-Event-Kinds': '1', 'If-None-Match': plain.headers['ETag']}
+        display = self.call(device, path + 'display', headers=headers)
+        self.assertEqual(display.status_code, 200)
+        self.assertIn('X-WebClock-Retention', display.vary)
+        self.assertEqual([ev.get('audience') for ev in display.json['events']], [None, 'paired'])
+        self.assertEqual([ev['text'] for ev in display.json['events']], ['public', 'private'])
+        self.assertIsNone(display.json['events'][1]['visible_until'])
+        version = self.call(device, path + 'retention').json['revision']
+        self.assertEqual(display.json['retention_revision'], version)
+        alarms = self.call(device, path + 'browser-alarms', headers=headers)
+        self.assertEqual(alarms.json['retention_revision'], version)
+
     def test_clock_can_detect_mode_without_upgrading_a_rejected_credential(self):
         path = '/api/v2/device/identity'
         header = 'X-WebClock-Deployment-Mode'

@@ -16,6 +16,7 @@ DEVICE_ENROLLMENT_TRANSLATIONS = {
         'join_unpaired_by_server': '伺服器已解除配對。請用新的配對碼重新配對。',
         'join_rate_limited': '嘗試次數過多，請稍候再試。',
         'join_retry_hint': '暫時無法確認配對結果。請重新輸入配對碼。',
+        'join_paused': '已配對，私人資料暫停同步。',
     },
     'en': {
         'join_open': 'Pair this device', 'join_title': 'Pair this device', 'join_intro': 'Ask the administrator for a six-character code.',
@@ -33,6 +34,7 @@ DEVICE_ENROLLMENT_TRANSLATIONS = {
         'join_unpaired_by_server': 'The server unpaired this browser. Use a new join code to reconnect.',
         'join_rate_limited': 'Too many attempts. Wait before trying again.',
         'join_retry_hint': 'The result could not be confirmed. Enter the code again to retry; the basic clock keeps running.',
+        'join_paused': 'Paired. Private sync is paused.',
     },
     'ja': {
         'join_open': '端末のペアリング', 'join_title': '端末のペアリング', 'join_intro': '管理者から6文字のペアリングコードを取得してください。',
@@ -50,5 +52,6 @@ DEVICE_ENROLLMENT_TRANSLATIONS = {
         'join_unpaired_by_server': 'サーバーがペアリングを解除しました。再接続には新しい参加コードが必要です。',
         'join_rate_limited': '試行回数が多すぎます。しばらく待ってから再試行してください。',
         'join_retry_hint': '結果を確認できません。コードを再入力して再試行できます。基本の時計は動き続けます。',
+        'join_paused': 'ペアリング済みです。個人データの同期は停止中です。',
     },
 }

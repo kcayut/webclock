@@ -809,13 +809,14 @@
                 if (!event || typeof event !== 'object' || typeof event.text !== 'string' ||
                         (event.time !== undefined && typeof event.time !== 'string')) return false;
             }
-            if (privateSnapshot && (!data.settings || ['mode', 'brightness', 'timezone_offset', 'language', 'time_format'].some(function (key) {
+            if (privateSnapshot && !data.retained && (!data.settings || ['mode', 'brightness', 'timezone_offset', 'language', 'time_format'].some(function (key) {
                 return !owns(data.settings, key);
             }))) return false;
             if (privateSnapshot && data.settings && !normalizeDisplaySettings(data.settings, activeSettings)) return false;
             connectionMode = 'server';
             publicMemos = [];
-            if (data.settings && applySettings(data.settings, true, !privateSnapshot)) {
+            if (data.retained && !data.settings) applySettings(defaultDisplaySettings());
+            if (data.settings && applySettings(data.settings, true, !privateSnapshot) && !data.retained) {
                 saveSettings(activeSettings);
             }
             setClockBase(data.server_timestamp);
@@ -1139,7 +1140,7 @@
             deviceSession.setSource(serverUrl, deploymentMode);
             deviceSession.subscribe(function (event) {
                 if (event.type === 'display_revision') { maybeReloadForDisplayRevision(event.revision); return; }
-                if (event.type === 'sync' || event.type === 'joined' ||
+                if (event.type === 'sync' || event.type === 'joined' || event.type === 'paused' ||
                         (event.type === 'identity' && event.state && event.state.phase === 'active')) {
                     fetchStatus();
                     return;
@@ -1147,6 +1148,9 @@
                 if (event.resource === 'display' || event.resource === 'all') {
                     // Rechecking an already anonymous browser must not restart a long carousel.
                     if (event.type === 'revoked' && connectionMode === 'standalone' && publicMemos.length) return;
+                    if (event.type === 'revoked' || event.type === 'unpaired-by-server' || event.type === 'left') {
+                        applySettings(getStoredSettings());
+                    }
                     enterStandaloneMode('connection_standalone');
                     document.getElementById('day-part').classList.remove('holiday-highlight');
                 }

@@ -38,7 +38,9 @@
         cachedRingtone = null;
         if (previous && previous.cancel) previous.cancel();
     }
+    window.WebClockHasRingtone = function () { return !!(cachedRingtone && cachedRingtone.buffer); };
     function prepareRingtone(ringing, instant) {
+        if (session && session.getState().phase === 'paused') return;
         var audio = window.AlarmAudio;
         var local = window.webclockBase || window.location.origin;
         if (!ready() || sourceUrl() !== local || !audio.loadRingtone) { clearRingtone(); return; }
@@ -84,7 +86,7 @@
         var manage = document.getElementById('alarm-manage');
         if (manage) text(manage, t('alarm_manage'));
     }
-    function stopRing(save) {
+    function stopRing(save, retainTone) {
         if (save) {
             for (var i = 0; i < active.length; i++) {
                 dismissed.push({id: active[i].occurrence_id, starts_at: active[i].starts_at});
@@ -95,7 +97,7 @@
         if (vibrating) window.AlarmAudio.vibrate(0);
         vibrating = false;
         active = [];
-        clearRingtone();
+        if (!retainTone) clearRingtone();
         text(document.getElementById('alarm-name'), '');
         text(document.getElementById('alarm-prompt'), '');
         confirmed = false;
@@ -163,10 +165,11 @@
         for (var key in handled) if (handled[key] < now() - 60000) delete handled[key];
         tick();
     }
-    function reset() {
+    function reset(preserve) {
         requestNumber += 1;
-        queue = []; enabled = 0; handled = {}; dismissed = []; baseTime = null;
-        stopRing(false);
+        queue = []; enabled = 0; dismissed = []; baseTime = null;
+        if (!preserve) handled = {};
+        stopRing(false, preserve && window.WebClockHasRingtone());
     }
     function poll() {
         var target = sourceUrl();
@@ -277,8 +280,16 @@
         if (window.AlarmAudio) window.AlarmAudio.stop();
     });
     if (session) session.subscribe(function (event) {
+        if (event.type === 'paused') {
+            if (event.state.keep.indexOf('ringtones') < 0 || event.state.keep.indexOf('alarms') < 0) clearRingtone();
+            poll(); return;
+        }
         if (event.type === 'sync' || event.type === 'joined') { poll(); return; }
-        if (event.resource === 'alarms' || event.resource === 'all') { reset(); source = sourceScope(); privateData = !!event.state.identity; }
+        if (event.resource === 'alarms' || event.resource === 'all') {
+            reset(event.type === 'retention-check' || event.type === 'retention-change');
+            source = sourceScope(); privateData = !!event.state.identity;
+            if (event.type === 'identity' && event.state.phase === 'active') poll();
+        }
     });
     setInterval(tick, 1000);
     setInterval(poll, 15000);

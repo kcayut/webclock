@@ -15,6 +15,8 @@ function browser(mode = 'managed', storageWorks = true) {
     const window = {location: {origin: 'https://clock.example', hash: '', pathname: '/', search: ''}, performance: {now: () => elapsed}, addEventListener: listen, confirm: () => true,
         history: {replaceState(state, title, url) { window.location.hash = ''; window.location.replaced = url; }},
         localStorage: {getItem(key) { if (!storageWorks) throw Error('storage unavailable'); return stored[key] || null; },
+            removeItem(key) { if (!storageWorks) throw Error('storage unavailable'); delete stored[key]; },
+            get length() { return Object.keys(stored).length; }, key(index) { return Object.keys(stored)[index]; },
             setItem(key, value) { if (!storageWorks) throw Error('storage unavailable'); stored[key] = value; }},
         WebClockEnrollmentTranslations: {'zh-TW': {}}, currentLanguage: 'zh-TW'};
     const context = vm.createContext({window, document: {hidden: false, documentElement: {lang: 'zh-TW'},
@@ -407,3 +409,84 @@ for (const failure of ['network', 'storage']) {
     assert.equal(concurrentApplied, 2);
 }
 console.log('Membership UI checks passed: restore, real recheck, hidden code, confirmed leave, stale responses, local reminders and failed leave.');
+
+// Paused copies are owner-bound, limited by the server and never a side effect of losing connectivity.
+const keep = browser(); keep.activate();
+const permission = {device_id: keep.identity.device_id, owner_id: keep.identity.owner_id,
+    state: 'paused', revision: 'b'.repeat(64), keep: ['memos', 'alarms'], public_memos: false, server_timestamp: keep.now()};
+const snapshotInfo = {retention_revision: 'a'.repeat(64)};
+keep.session.fetchDisplay(() => true);
+assert.equal(keep.pending('/display').headers['X-WebClock-Retention'], '1');
+keep.respond('/display', keep.snapshot({...snapshotInfo, events: [
+    {kind: 'reminder', text: 'All screens', time: '', visible_until: null},
+    {kind: 'reminder', audience: 'paired', text: 'Only mine', time: '', visible_until: keep.now() + 360000},
+    {kind: 'calendar', text: 'Secret calendar', time: '07:00', visible_until: keep.now() + 600000}
+]}));
+keep.csrf(); keep.respond('/status', {identity: keep.identity});
+keep.session.fetchAlarms(() => true);
+keep.respond('/browser-alarms', keep.snapshot({...snapshotInfo, alarms: [
+    {id: 'wake', name: 'Wake up', starts_at: keep.now() + 480000, custom_sound: 'tone'}
+]}));
+keep.csrf();
+assert.deepEqual(JSON.parse(keep.pending('/retention').body).counts, {display: 1, memos: 1, calendar: 1, alarms: 1, ringtones: 0});
+keep.respond('/retention', {status: 'acknowledged'});
+assert.ok(!JSON.stringify(keep.stored).includes('Only mine'));
+keep.session.fetchAlarms(() => assert.fail('late private response'));
+const lateQueue = keep.pending('/browser-alarms');
+keep.session.fetchDisplay(() => true);
+keep.respond('/display', {code: 'sync_paused'}, 403);
+assert.equal(keep.session.hasLease('display'), false);
+assert.equal(keep.pending('/retention').method, 'GET');
+keep.respond('/retention', permission);
+keep.reply(lateQueue, keep.snapshot());
+assert.equal(keep.session.getState().phase, 'paused');
+assert.equal(keep.session.getState().shared, false);
+assert.deepEqual(Object.keys(keep.stored).filter(k => k.startsWith('webclock.paused.')), ['webclock.paused.https://clock.example']);
+const savedCopies = JSON.stringify(keep.stored);
+assert.ok(savedCopies.includes('Only mine') && savedCopies.includes('Wake up'));
+for (const hidden of ['Secret calendar', 'All screens', 'tone', 'brightness', 'scope-a']) assert.ok(!savedCopies.includes(hidden), hidden);
+keep.csrf();
+assert.deepEqual(JSON.parse(keep.pending('/retention').body), {state: 'paused', revision: permission.revision,
+    counts: {display: 0, memos: 1, calendar: 0, alarms: 1, ringtones: 0}});
+keep.respond('/retention', {status: 'acknowledged'});
+keep.advance(310000);
+let retained;
+keep.session.fetchDisplay(data => { retained = data; });
+assert.equal(retained.events[0].text, 'Only mine');
+assert.equal(retained.settings, undefined);
+keep.pending('/api/time').onerror();
+keep.session.fetchAlarms(data => { retained = data; });
+assert.equal(retained.alarms[0].id, 'wake');
+assert.equal(retained.alarms[0].custom_sound, undefined);
+const reload = browser();
+Object.assign(reload.stored, JSON.parse(savedCopies));
+reload.session.checkIdentity(); reload.respond('/identity', {code: 'sync_paused'}, 403);
+assert.equal(reload.session.hasLease('display'), false, 'cold page requires cookie-bound permission');
+reload.respond('/retention', {...permission, public_memos: true, revision: 'c'.repeat(64)});
+reload.session.fetchDisplay(data => { retained = data; });
+reload.respond('/api/time?memos=1', {server_timestamp: reload.now(), public_memos: [{text: 'Fresh bulletin', time: ''}]});
+assert.equal(retained.events.map(e => e.text).join(','), 'Fresh bulletin,Only mine');
+reload.csrf(); reload.respond('/retention', {status: 'acknowledged'});
+reload.advance(360001);
+reload.session.fetchDisplay(data => { retained = data; });
+assert.equal(retained.events.some(e => e.text === 'Only mine'), false);
+assert.ok(!JSON.stringify(reload.stored).includes('Only mine'));
+reload.respond('/retention', {...permission, state: 'active', revision: 'd'.repeat(64)});
+reload.respond('/identity', {status: 'active', identity: reload.identity});
+assert.equal(reload.session.getState().phase, 'active');
+assert.ok(!JSON.stringify(reload.stored).includes('Wake up'));
+const other = browser();
+Object.assign(other.stored, JSON.parse(savedCopies));
+other.session.checkIdentity(); other.respond('/identity', {code: 'sync_paused'}, 403);
+other.respond('/retention', {...permission, device_id: 'device-b', owner_id: 'someone-else'});
+other.session.fetchDisplay(data => { retained = data; });
+assert.equal(retained.events.length, 0);
+assert.ok(!JSON.stringify(other.stored).includes('Only mine'));
+keep.respond('/retention', {...permission, state: 'revoked', keep: [], revision: 'e'.repeat(64)});
+assert.ok(!JSON.stringify(keep.stored).includes('Only mine'));
+assert.equal(keep.session.hasLease('alarms'), false);
+keep.csrf();
+assert.deepEqual(JSON.parse(keep.pending('/retention').body).counts, {display: 0, memos: 0, calendar: 0, alarms: 0, ringtones: 0});
+keep.respond('/retention', {status: 'acknowledged'});
+assert.equal(keep.session.getState().phase, 'revoked');
+console.log('Paused browser, retained categories, public memos, deadlines, reload, owner isolation and revoke ACK passed.');

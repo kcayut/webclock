@@ -1,4 +1,4 @@
-/* Optional ES5 device authorization. Private snapshots live in memory only. */
+/* Optional ES5 device authorization. Only explicitly retained copies survive a page refresh. */
 (function () {
     'use strict';
     var origin = window.webclockBase || window.location.origin || (window.location.protocol + '//' + window.location.host);
@@ -42,11 +42,13 @@
         checking = false; identityWaiters = [];
         handled = {}; resources = {}; commands = []; revisions = {}; applied = {display: 0, alarms: 0};
         reporting = false; unpairAck = null;
+        copies = {}; permission = null; lastAck = ''; acknowledging = checkingRetention = false;
+        nextCheck = lastPublic = 0; publicItems = [];
         if (forget) { identity = null; group = null; pending = null; }
         notify(reason || 'clear');
     }
     function getState() {
-        return {source: source, mode: mode, phase: phase, identity: identity, group: group, scope: scope(),
+        return {source: source, mode: mode, phase: phase, keep: permission ? permission.keep.slice() : [], identity: identity, group: group, scope: scope(),
             sameOrigin: sameOrigin(), attempt_id: pending ? pending.attempt_id : null,
             generation: generation, shared: mode === 'self' && checked && (!sameOrigin() || phase === 'unpaired') && !bound && !identity && !pending};
     }
@@ -124,9 +126,172 @@
             request('POST', path, body, channel, callback, {'X-CSRF-Token': data.csrf_token});
         });
     }
+    // Only an explicit paused decision can turn the last in-memory snapshot into a retained copy.
+    var copies = {}, permission = null, lastAck = '', acknowledging = false, checkingRetention = false;
+    var nextCheck = 0, lastPublic = 0, publicItems = [], calibrated = 0, calibratedAt = 0, storageReady = false;
+    var retentionPath = '/api/v2/device/retention';
+    var categories = ['display', 'memos', 'calendar', 'alarms', 'ringtones'];
+    function copyKey() { return 'webclock.paused.' + source; }
+    function permitted(name) { return permission && permission.keep.indexOf(name) !== -1; }
+    function retainedNow() { return calibrated + Math.max(0, mono() - calibratedAt); }
+    function eraseCopies(settings) {
+        if (!sameOrigin()) return true;
+        try {
+            var store = window.localStorage;
+            if (store.getItem(copyKey())) store.removeItem(copyKey());
+            if (settings) {
+                var prefix = 'webclock.settings.' + encodeURIComponent(source + '|');
+                for (var i = store.length - 1; i >= 0; i--) {
+                    var key = store.key(i);
+                    if (key && key.indexOf(prefix) === 0) store.removeItem(key);
+                }
+            }
+            return true;
+        } catch (error) { return false; }
+    }
+    function counts() {
+        var result = {display: copies.settings ? 1 : 0, memos: 0, calendar: 0, alarms: (copies.alarms || []).length,
+            ringtones: window.WebClockHasRingtone && window.WebClockHasRingtone() ? 1 : 0};
+        (copies.events || []).forEach(function (row) { result[row.kind === 'calendar' ? 'calendar' : 'memos'] += 1; });
+        return result;
+    }
+    function acknowledge(state, revision) {
+        if (acknowledging || !revision || !sameOrigin() || (state === 'paused' && !storageReady)) return;
+        var body = {state: state, revision: revision, counts: counts()}, key = JSON.stringify(body);
+        if (key === lastAck) return;
+        acknowledging = true;
+        post(retentionPath, body, 'retention-ack', function (error, data) {
+            acknowledging = false;
+            if (!error && data && data.status === 'acknowledged') {
+                lastAck = key;
+                if (state === 'revoked') { phase = 'revoked'; clear('revoked', true); }
+            } else if (error && error.status === 409) {
+                nextCheck = 0;
+                if (phase === 'active') checkIdentity();
+            } else if (error && error.code !== 'csrf_failed') unauthorized(error);
+        });
+    }
+    function remember(kind, data) {
+        if (!/^[a-f0-9]{64}$/.test(data.retention_revision || '')) return;
+        copies.device_id = identity.device_id; copies.owner_id = identity.owner_id;
+        if (kind === 'display') {
+            copies.settings = data.settings;
+            copies.events = data.events.filter(function (row) {
+                return row.kind === 'calendar' || (row.kind === 'reminder' && row.audience === 'paired');
+            });
+        } else copies.alarms = data.alarms;
+        copies.revision = data.retention_revision;
+        if (copies.settings && copies.alarms) acknowledge('active', data.retention_revision);
+    }
+    function prune() {
+        var now = retainedNow();
+        copies.events = (copies.events || []).filter(function (row) {
+            return object(row) && (row.kind === 'reminder' ? permitted('memos') : row.kind === 'calendar' && permitted('calendar')) &&
+                typeof row.text === 'string' && (row.visible_until === null || (number(row.visible_until) && row.visible_until > now));
+        });
+        copies.alarms = (copies.alarms || []).filter(function (alarm) {
+            return permitted('alarms') && object(alarm) && number(alarm.starts_at) && alarm.starts_at > now - (alarm.ring_duration_minutes || 10) * 60000;
+        });
+        if (!permitted('ringtones')) copies.alarms.forEach(function (alarm) { delete alarm.custom_sound; });
+        if (!permitted('display')) delete copies.settings;
+    }
+    function saveCopies() {
+        try { window.localStorage.setItem(copyKey(), JSON.stringify(copies)); return true; }
+        catch (error) { return false; }
+    }
+    function readCopies(view) {
+        var copy = copies;
+        if (!copy.device_id) {
+            try { copy = JSON.parse(window.localStorage.getItem(copyKey())); } catch (error) { copy = null; }
+        }
+        if (!object(copy) || copy.device_id !== view.device_id || copy.owner_id !== view.owner_id ||
+            !Array.isArray(copy.events || []) || !Array.isArray(copy.alarms || [])) copy = {};
+        return {device_id: view.device_id, owner_id: view.owner_id, settings: copy.settings,
+            events: copy.events || [], alarms: copy.alarms || []};
+    }
+    function validPermission(data) {
+        return object(data) && ['active', 'paused', 'revoked'].indexOf(data.state) >= 0 &&
+            typeof data.owner_id === 'string' && data.owner_id && typeof data.device_id === 'string' && data.device_id &&
+            typeof data.revision === 'string' && /^[a-f0-9]{64}$/.test(data.revision) &&
+            number(data.server_timestamp) && data.server_timestamp > 0 && typeof data.public_memos === 'boolean' &&
+            Array.isArray(data.keep) && data.keep.every(function (key) { return categories.indexOf(key) >= 0; });
+    }
+    function checkRetention() {
+        if (checkingRetention || !sameOrigin() || enrolling) return;
+        checkingRetention = true; nextCheck = mono() + 30000;
+        request('GET', retentionPath, null, 'retention', function (error, view) {
+            checkingRetention = false;
+            if (error) { unauthorized(error); return; }
+            if (!validPermission(view)) return;
+            if (view.state === 'active') {
+                eraseCopies(false); checked = false; phase = 'unknown';
+                clear('identity', true); checkIdentity(); return;
+            }
+            if (view.state === 'revoked') {
+                phase = 'clearing'; clear('revoked', true); nextCheck = mono() + 15000;
+                if (eraseCopies(true)) acknowledge('revoked', view.revision);
+                return;
+            }
+            calibrated = view.server_timestamp; calibratedAt = mono();
+            if (!permission || permission.revision !== view.revision) {
+                var previous = readCopies(view);
+                if (identity && (identity.owner_id !== view.owner_id || identity.device_id !== view.device_id)) {
+                    clear('identity', true); eraseCopies(true);
+                }
+                phase = 'paused'; checked = true;
+                identity = identity || {device_id: view.device_id, owner_id: view.owner_id, group_id: null,
+                    credential_generation: 0, assignment_revision: 0, identity_revision: view.revision};
+                clear('retention-change', false);
+                permission = view; copies = previous; prune(); nextCheck = mono() + 30000;
+                storageReady = eraseCopies(!permitted('display'));
+                saveCopies();
+                notify('paused');
+            } else if (!storageReady) {
+                storageReady = eraseCopies(!permitted('display')); saveCopies();
+            }
+            acknowledge('paused', view.revision);
+        }, {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'});
+    }
+    function retainedData(kind, accept, failure) {
+        if (mono() >= nextCheck || nextCheck - mono() > 30000) checkRetention();
+        if (!permission || phase !== 'paused') return;
+        function deliver() {
+            var n = copies.events.length + copies.alarms.length;
+            prune();
+            if (n !== copies.events.length + copies.alarms.length) { saveCopies(); acknowledge('paused', permission.revision); }
+            var data = {retained: true, server_timestamp: retainedNow()};
+            if (kind === 'alarms') {
+                data.alarms = copies.alarms; data.enabled_count = data.alarms.length;
+                data.enabled_ids = data.alarms.map(function (row) { return row.id; });
+            } else {
+                data.settings = copies.settings; data.events = publicItems.concat(copies.events);
+            }
+            try { if (accept(data, true, 0) === false) throw new Error('Invalid copy'); }
+            catch (invalid) { failure({code: 'invalid_response'}); }
+        }
+        deliver();
+        if (kind !== 'display' || (lastPublic && mono() - lastPublic >= 0 && mono() - lastPublic < 15000)) return;
+        lastPublic = mono();
+        request('GET', permission.public_memos ? '/api/time?memos=1' : '/api/time', null, 'time', function (error, data) {
+            if (error || !data || !number(data.server_timestamp) || data.server_timestamp <= 0) { publicItems = []; return; }
+            calibrated = data.server_timestamp; calibratedAt = mono();
+            publicItems = permission.public_memos && Array.isArray(data.public_memos) ? data.public_memos : [];
+            deliver();
+        });
+    }
     function unauthorized(error) {
         if (error && (error.status === 401 || error.status === 403)) {
+            if (error.status === 403 && (error.code === 'sync_paused' || error.code === 'sync_revoked')) {
+                markBound(); checked = true;
+                var previous = copies;
+                phase = error.code === 'sync_paused' ? 'retention' : 'clearing';
+                clear(phase === 'retention' ? 'retention-check' : 'revoked', phase === 'clearing');
+                if (phase === 'retention') copies = previous;
+                else eraseCopies(true);
+                checkRetention(); return true;
+            }
             if (error.code === 'csrf_failed') { phase = 'unknown'; checked = false; clear('authorization-check', true); checkIdentity(); return true; }
+            eraseCopies(true);
             if (error.code === 'device_unpaired') {
                 if (phase !== 'unpaired') {
                     markBound(); phase = 'unpaired'; checked = true; clear('unpaired-by-server', true);
@@ -150,12 +315,15 @@
         identity = value; pending = null; phase = 'active'; checked = true; markBound();
         group = object(membership) && membership.id === value.group_id && typeof membership.name === 'string' ?
             {id: membership.id, name: membership.name} : null;
-        if (changed) clear('identity', false);
+        if (changed) { eraseCopies(true); clear('identity', false); }
         return true;
     }
     function checkIdentity(callback) {
         callback = callback || function () {};
         if (!sameOrigin()) { checked = true; callback({code: 'same_origin_required'}); return; }
+        if (phase === 'paused' || phase === 'retention' || phase === 'clearing') {
+            checkRetention(); callback({code: 'sync_' + phase}); return;
+        }
         identityWaiters.push(callback);
         if (checking) return;
         checking = true; lastIdentityCheck = wall();
@@ -201,6 +369,7 @@
         });
     }
     function checkLease(kind) {
+        if (phase === 'paused' && permission) return kind === 'display' || permitted('alarms');
         var item = resources[kind];
         if (!item) return false;
         var currentWall = wall(), currentMono = mono();
@@ -224,7 +393,7 @@
     function fetchPrivate(kind, accept, failure) {
         expire();
         var old = resources[kind], currentIdentity = identityKey(identity);
-        var headers = {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'};
+        var headers = {'Cache-Control': 'no-cache', 'Pragma': 'no-cache', 'X-WebClock-Retention': '1', 'X-WebClock-Event-Kinds': '1'};
         if (old && old.etag) headers['If-None-Match'] = old.etag;
         request('GET', '/api/v2/device/' + (kind === 'alarms' ? 'browser-alarms' : 'display'), null, kind, function (error, data, xhr, stamp) {
             if (error) { unauthorized(error); expire(); failure(error); return; }
@@ -239,7 +408,10 @@
                 data = {server_timestamp: Number(header(xhr, 'X-WebClock-Server-Timestamp')),
                     lease: {issued_at: Number(header(xhr, 'X-WebClock-Server-Timestamp')), expires_at: Number(header(xhr, 'X-WebClock-Lease-Expires-At'))}};
                 var renewal = leaseValue(data, stamp);
-                if (renewal) { renewal.etag = old.etag; resources[kind] = renewal; applied[kind] += 1; report(); }
+                if (renewal) {
+                    renewal.etag = old.etag; resources[kind] = renewal; applied[kind] += 1; report();
+                    if (copies.settings && copies.alarms) acknowledge('active', copies.revision);
+                }
                 else { old.etag = ''; failure({code: 'invalid_response'}); }
                 return;
             }
@@ -254,6 +426,7 @@
             if (kind === 'display') {
                 ['config_revision', 'schedule_revision', 'holiday_revision'].forEach(function (key) { if (typeof data[key] === 'string') revisions[key] = data[key]; });
             }
+            remember(kind, data);
             report();
         }, headers);
     }
@@ -267,6 +440,9 @@
     function fetchData(kind, accept, failure) {
         failure = failure || function () {};
         if (enrolling) { if (kind === 'display') publicTime(accept, failure); return; }
+        if (phase === 'paused' || phase === 'retention' || phase === 'clearing') {
+            retainedData(kind, accept, failure); return;
+        }
         discover(function (error) {
             if (error) { if (kind === 'display') publicTime(accept, failure); else failure(error); return; }
             if (sameOrigin() && (!checked || (!identity && (wall() < lastIdentityCheck || wall() - lastIdentityCheck >= 15000)))) {
@@ -352,16 +528,18 @@
     function leave(callback) {
         if (!sameOrigin() || !identity) { callback({code: 'device_authentication_required'}); return; }
         var attemptGeneration = ++joining;
+        var wasPaused = phase === 'paused';
         enrolling = true; phase = 'leaving';
         clear('leaving', false);
         post('/api/v2/device/leave', {}, 'leave', function (error, data) {
             if (attemptGeneration !== joining) return;
             enrolling = false;
             if (error || !data || data.status !== 'left') {
-                phase = 'active'; unauthorized(error);
+                phase = wasPaused ? 'retention' : 'active';
+                if (!unauthorized(error) && wasPaused) checkRetention();
                 callback(error || {code: 'invalid_response'}); return;
             }
-            phase = 'unpaired'; checked = true; clear('left', true);
+            eraseCopies(true); phase = 'unpaired'; checked = true; clear('left', true);
             try { window.localStorage.setItem('webclock.deviceChanged.' + source, String(wall()) + '.' + sequence); } catch (failure) {}
             callback(null, data);
         });
@@ -375,6 +553,7 @@
     document.addEventListener('visibilitychange', function () { if (!document.hidden) resume(); });
     window.addEventListener('pageshow', resume);
     window.addEventListener('storage', function (event) {
+        if (event.key === copyKey() && phase === 'paused') { checkRetention(); return; }
         if (event.key === 'webclock.deviceChanged.' + source || event.key === storageKey()) {
             phase = 'unknown'; checked = false; joining += 1; enrolling = false; clear('identity', true); checkIdentity();
         }
