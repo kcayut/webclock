@@ -17,6 +17,13 @@
             choices[row.key] = {state: row.recommended, owner: row.owner_id, current: row.current,
                 recommended: row.recommended, keep: row.keep.slice(), public_memos: row.public_memos};
         }
+        function supports(row, category) {
+            if (row.kind === 'mobile') return category === 'alarms';
+            if (row.kind !== 'device') return false;
+            if (row.counts && row.counts[category] !== undefined) return true;
+            if (category === 'display' && row.device_type === 'ee04') return false;
+            return category !== 'ringtones' || ['rlcd', 'esp32-rlcd', 'ee04', 'homeassistant'].indexOf(row.device_type) < 0;
+        }
         function set(row, action) {
             if (row.locked || (action === 'active' && !row.can_sync)) return;
             if (action === 'reset') reset(row);
@@ -38,7 +45,7 @@
             });
             return {decisions: changes, clear: clear, totals: totals};
         }
-        return {choices: choices, set: set, result: result};
+        return {choices: choices, set: set, result: result, supports: supports};
     }
 
     function mount(text, notify) {
@@ -94,8 +101,7 @@
                 if (key === 'kind' && v.indexOf('type:') === 0) return row.kind === 'device' && row.device_type === v.slice(5);
                 if (key !== 'category') return value(row, key) === v;
                 var choice = model.choices[row.key];
-                return choice.state !== 'revoked' && choice.keep.indexOf(v) >= 0 &&
-                    (row.kind !== 'mobile' || v === 'alarms');
+                return choice.state !== 'revoked' && choice.keep.indexOf(v) >= 0 && model.supports(row, v);
             });
         }
         function writeSummary() {
@@ -174,7 +180,7 @@
                 body.appendChild(element('p', text('pause_hint'), 'help'));
                 var options = element('div', undefined, 'mode-actions');
                 row.keep.forEach(function (k) {
-                    if (row.kind === 'mobile' && k !== 'alarms') return;
+                    if (!model.supports(row, k)) return;
                     options.appendChild(check(text(k), choice.keep.indexOf(k) >= 0, function (on) {
                         if (on) choice.keep.push(k);
                         else choice.keep = choice.keep.filter(function (item) { return item !== k; });

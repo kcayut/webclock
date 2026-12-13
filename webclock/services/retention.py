@@ -151,25 +151,26 @@ def exchange(service, row, data=None):
         if data['revision'] != view['revision'] or data['state'] != view['state']:
             return dict(code='retention_changed'), 409
         counts = data['counts']
-        if not valid_counts(counts) or any(v and k not in view['keep'] for k, v in counts.items()):
+        if not counts or not valid_counts(counts) or any(v and k not in view['keep'] for k, v in counts.items()):
             raise ValueError('Invalid retained counts')
+        directory = service.path.parent
+        try:
+            entries = reports(directory)
+        except (ValueError, OSError):
+            if view['state'] != 'revoked':
+                raise
+            entries = {}
+        existing = entries.get(key(row), {})
+        if existing.get('binding') == binding(row):
+            removed = {k for k, v in existing['counts'].items() if v and k not in view['keep']}
+            if removed - set(counts):
+                raise ValueError('Explicit zero counts are required to acknowledge removal')
         if view['state'] == 'revoked':
             # Persist terminal acknowledgement with the policy, never in disposable telemetry.
-            try:
-                previous = reports(service.path.parent).get(key(row), {})
-            except (ValueError, OSError):
-                previous = {}
-            required = {k for k, v in previous.get('counts', {}).items()
-                        if v and previous.get('binding') == binding(row)}
-            if not counts or required - set(counts):
-                raise ValueError('Explicit zero counts are required to acknowledge removal')
             item.update(cleared_at=view['server_timestamp'], cleared=sorted(counts))
             save_json(service.path, auth)
         else:
-            directory = service.path.parent
-            entries = reports(directory)
             record = dict(binding=binding(row), revision=view['revision'], counts=counts)
-            existing = entries.get(key(row), {})
             if any(existing.get(k) != v for k, v in record.items()):
                 entries[key(row)] = dict(record, at=view['server_timestamp'])
                 if len(entries) > 4096:

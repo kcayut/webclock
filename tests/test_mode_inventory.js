@@ -7,6 +7,16 @@ const phone = {...desk, key: 'client:phone', current: 'paused', recommended: 'ac
 const retired = {...desk, key: 'device:old', current: 'revoked', recommended: 'revoked', locked: true};
 const preview = [desk, phone, retired];
 const state = plan(preview);
+for (const device_type of ['rlcd', 'esp32-rlcd', 'ee04', 'homeassistant', 'browser']) {
+    const row = {kind: 'device', device_type};
+    assert.equal(state.supports(row, 'ringtones'), device_type === 'browser');
+    assert.equal(state.supports(row, 'display'), device_type !== 'ee04');
+    assert.equal(state.supports(row, 'alarms'), true);
+    assert.equal(state.supports({...row, counts: {ringtones: 1}}, 'ringtones'), true);
+}
+assert.equal(state.supports({kind: 'mobile'}, 'alarms'), true);
+assert.equal(state.supports({kind: 'mobile'}, 'calendar'), false);
+assert.equal(state.supports({kind: 'api'}, 'memos'), false);
 assert.deepEqual(state.result(), {totals: {active: 1, paused: 1, revoked: 0}, decisions: {}, clear: []});
 state.set(desk, 'active');
 state.set(retired, 'active');

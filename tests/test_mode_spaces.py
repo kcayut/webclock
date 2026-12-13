@@ -526,7 +526,10 @@ class ModeSpacesTest(unittest.TestCase):
         self.assertEqual(view['history'][0]['backup_id'], response.json['backup_id'])
         ack.update(state='paused', revision=status['revision'])
         self.assertEqual(self.call(device, path, 'POST', ack).status_code, 400)
-        ack['counts'] = dict(memos=1)
+        for incomplete in ({}, dict(memos=1)):
+            self.assertEqual(self.call(device, path, 'POST', dict(ack, counts=incomplete)).status_code, 400)
+        self.assertTrue(self.review(self.anonymous)['inventory'][0]['pending'])
+        ack['counts'] = dict(memos=1, display=0)
         self.assertEqual(self.call(device, path, 'POST', ack).status_code, 200)
         self.assertFalse(self.review(self.anonymous)['inventory'][0]['pending'])
         self.assertEqual(self.switch(self.anonymous, self.a, 'managed',
