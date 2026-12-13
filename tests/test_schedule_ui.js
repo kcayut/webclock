@@ -179,7 +179,7 @@ const context = vm.createContext({
             if (selector === '[data-management-tab-panel]') return deviceSections.map(name => $("devices-panel-" + name));
             if (selector === '[data-device-section]') return deviceSections.map(name => $("devices-tab-" + name));
             if (selector === '[data-management-link]' || selector.startsWith('[data-schedule-')
-                || selector === '[data-management-tab]'
+                || selector === '[data-management-section]' || selector === '[data-management-tab]'
                 || selector === '[data-filter-value]' || selector === '[data-filter-list]'
                 || selector === '[data-dialog-open]' || selector === '[data-dialog-close]'
                 || selector === 'dialog.management-dialog') return [];
