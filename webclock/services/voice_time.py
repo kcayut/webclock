@@ -306,6 +306,8 @@ def _compact(text):
 
 def literal_timer(text):
     text = _compact(text)
+    if '倒數' in text or '倒数' in text:
+        text = re.sub(r'分[板班]$', '分半', text)
     for phrase in _TIMER_PHRASES:
         match = phrase.fullmatch(text)
         if not match:

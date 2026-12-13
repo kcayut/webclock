@@ -386,7 +386,13 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                         text = voice.wyoming(config['url'], pcm, language)
                     elif stt is not None:
                         if stt.provider == 'wyoming':
-                            text = voice.wyoming(stt.url, pcm, language)
+                            hint = language or (request.headers.get('X-WebClock-Voice-Language')
+                                                if stt.language == 'device' else stt.language)
+                            # Short Mandarin words need context at both edges. Preserve the original recording.
+                            audio = pcm
+                            if hint == 'zh' and len(pcm) < 2 * voice.SAMPLE_RATE:
+                                audio = bytes(voice.SAMPLE_RATE // 5) + pcm + bytes(voice.SAMPLE_RATE)
+                            text = voice.wyoming(stt.url, audio, hint)
                         else:
                             text = voice_providers.transcribe(stt, pcm, language)
                     else:

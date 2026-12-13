@@ -361,6 +361,7 @@ class VoiceSettingsTest(unittest.TestCase):
                  ('帮我设定明天早上10点的闹钟', '2030-04-03T10:00:00+08:00'),
                  ('幫我設定明天早上十點的鬧鐘', '2030-04-03T10:00:00+08:00'),
             ('在這台桌鐘設定明天早上七點的鬧鐘', '2030-04-03T07:00:00+08:00'),
+            ('在這台桌中設定明天早上7點的鬧鐘', '2030-04-03T07:00:00+08:00'),
             ('幫我在明天早上七點設鬧鐘', '2030-04-03T07:00:00+08:00'),
             ('設定明天凌晨十二點的鬧鐘', '2030-04-03T00:00:00+08:00'),
                  ('明天早上七點半叫我起床。', '2030-04-03T07:30:00+08:00'),
@@ -642,6 +643,7 @@ class VoiceSettingsTest(unittest.TestCase):
             '倒數三分鐘？', '請播放番茄鐘音樂', '開始和暫停番茄鐘', '我喜歡專注',
             '先不開始倒數', '明天有七點的鬧鐘', '九點的會議改到十一點', '把提醒延到明天',
             'set a timer in the living room', '我不想要一個倒數', '我有沒有設定明天早上八點的鬧鐘',
+            '我想要重設番茄鐘', '想要歸零倒數', '請在廚房的桌中開始番茄鐘',
         ), 10):
             with self.subTest(text=text[:60]):
                 stt.return_value = text
@@ -779,6 +781,42 @@ class VoiceSettingsTest(unittest.TestCase):
                                                         content_type='audio/wav', headers=headers)
                 self.assertEqual((response.status_code, response.json['code']), (401, 'device_authentication_required'))
         self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+
+    @patch.object(voice_providers, 'read_response', side_effect=AssertionError('unexpected model request'))
+    @patch.object(voice, 'wyoming')
+    def test_wyoming_short_commands_require_the_whole_phrase(self, stt, model):
+        config = self.admin.get('/api/voice/config-example/local', base_url=self.base).json
+        save_json(self.root / voice_providers.FILENAME, config)
+        save_json(self.root / voice.SETTINGS_FILENAME, {'provider': 'configured'})
+        _, token = self.pair(clock.auth_service().owner_id())
+        manifest = 'timer.start@1,pomodoro.start@1,stopwatch.start@1,stopwatch.reset@1,display.next@1'
+        cases = (('帮我倒数三分板', 'timer.start'), ('开始番茄中', 'pomodoro.start'),
+                 ('开始马表', 'stopwatch.start'), ('重设马表', 'stopwatch.reset'),
+                 ('請切換到下一頁', 'display.next'), ('下一頁', 'display.next'),
+                 ('像一頁', None), ('三分板', None), ('不要开始番茄中', None), ('說明重设马表', None),
+                 ('帮我在客厅的时钟到处5分钟', None), ('倒数三分钟,然后开始翻茄中。', None))
+        for turn, (text, action) in enumerate(cases, 350):
+            with self.subTest(text=text):
+                stt.return_value = text
+                r = self.device_voice(token, manifest, turn, **{'X-WebClock-Voice-Language': 'zh'}).json
+                self.assertEqual(r.get('command', {}).get('action'), action, r)
+                self.assertEqual(stt.call_args.args[-1], 'zh')
+                self.assertEqual(stt.call_args.args[1], bytes(3200) + voice.wav_pcm(wav()) + bytes(16000))
+                if action == 'timer.start':
+                    self.assertEqual(r['command']['arguments'], {'duration_seconds': 210})
+                self.assertEqual(r['text'], text)
+        model.assert_not_called()
+        config['stt']['language'] = 'en'
+        save_json(self.root / voice_providers.FILENAME, config)
+        self.device_voice(token, manifest, 365, **{'X-WebClock-Voice-Language': 'ja'})
+        self.assertEqual(stt.call_args.args[-1], 'en')
+        self.assertEqual(stt.call_args.args[1], voice.wav_pcm(wav()))
+        del config['stt']['language']
+        save_json(self.root / voice_providers.FILENAME, config)
+        self.device_voice(token, manifest, 366, **{'X-WebClock-Voice-Language': 'ja'})
+        self.assertIsNone(stt.call_args.args[-1])
+        with self.assertRaises(ValueError):
+            voice_providers.validate_backend('stt', dict(config['stt'], language='bad'))
 
     @patch.object(voice, 'wyoming', return_value='開始番茄鐘')
     def test_basic_commands_can_run_without_an_llm(self, backend):

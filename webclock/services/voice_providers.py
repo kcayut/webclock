@@ -31,8 +31,8 @@ EXAMPLES = {
         'tts': {'provider': 'deepseek', 'api_key_env': 'DEEPSEEK_API_KEY', 'voices': {'zh': 'stella'}},
     },
     'local': {
-        'llm': {'provider': 'ollama', 'base_url': 'http://127.0.0.1:11434', 'model': 'qwen2.5:1.5b-instruct'},
-        'stt': {'provider': 'wyoming', 'url': 'tcp://127.0.0.1:10300'},
+        'llm': {'provider': 'ollama', 'base_url': 'http://127.0.0.1:11434', 'model': 'qwen2.5:0.5b-instruct'},
+        'stt': {'provider': 'wyoming', 'url': 'tcp://127.0.0.1:10300', 'language': 'device'},
         'tts': {'provider': 'off'},
     },
 }
@@ -53,6 +53,7 @@ class Backend:
     model: str = ''
     key_env: str = ''
     voices: dict | None = None
+    language: str | None = None
 
     def status(self):
         if self.provider == 'off':
@@ -75,9 +76,12 @@ def validate_backend(role, config):
     provider = config.get('provider')
     if provider == 'off' and set(config) == {'provider'}:
         return OFF
-    if role == 'stt' and provider == 'wyoming' and set(config) == {'provider', 'url'}:
+    if role == 'stt' and provider == 'wyoming':
+        if (set(config) - {'provider', 'url', 'language'} or 'url' not in config
+                or ('language' in config and config['language'] not in (*LANGUAGES, 'device'))):
+            raise ValueError('Invalid Wyoming configuration')
         external_address(config['url'])
-        return Backend(provider, config['url'])
+        return Backend(provider, config['url'], language=config.get('language'))
 
     def field(name, default=''):
         value = config.get(name, default)

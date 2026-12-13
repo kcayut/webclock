@@ -69,7 +69,8 @@ LOCAL_ACTIONS = {
     'clock.speak_time': {'description': 'Say the current local time aloud using the device language.', 'parameters': {}},
 }
 SHORTCUTS = {
-    'display.next': ('下一頁', '下一页', '翻下一頁', 'next page', 'go to the next page', '次のページ', '次のページへ'),
+    'display.next': ('下一頁', '下一页', '翻下一頁', '翻下一页', '切到下一頁', '切到下一页',
+                     '請切換到下一頁', '请切换到下一页', 'next page', 'go to the next page', '次のページ', '次のページへ'),
     'display.confirm': ('確定', '確認', '确定', 'confirm', 'ok', '決定', '確認する'),
     'clock.speak_time': ('現在幾點', '現在幾點了', '现在几点', '现在几点了', '報時', '幾點了', 'what time is it',
                          'tell me the time', 'current time', '今何時', '今何時ですか', '時刻を教えて'),
@@ -83,8 +84,11 @@ STOP_PHRASES = {
     'prompt': ('停止提示音', '關掉提示音', '关掉提示音', 'stop the alert sound', '通知音を止めて'),
     'all': ('停止', '關掉', '关掉', '停鈴', '停铃', '停止聲音', '停止声音', 'stop', 'stop ringing', '音を止めて'),
 }
-TOOL_ZH = {'timer': '倒數', 'pomodoro': '番茄鐘', 'stopwatch': '碼表'}
-VERB_ZH = {'start': '開始', 'pause': '暫停', 'resume': '繼續', 'reset': '重設', 'status': '查詢'}
+# Whisper homophones are accepted only in complete, explicit commands.
+TOOL_ZH = {'timer': ('倒數', '倒数'), 'pomodoro': ('番茄鐘', '番茄钟', '番茄中'),
+           'stopwatch': ('碼表', '码表', '馬表', '马表', '秒錶', '秒表')}
+VERB_ZH = {'start': ('開始', '开始'), 'pause': ('暫停', '暂停'), 'resume': ('繼續', '继续'),
+           'reset': ('重設', '重设'), 'status': ('查詢', '查询')}
 TOOL_JA = {'timer': 'タイマー', 'pomodoro': 'ポモドーロ', 'stopwatch': 'ストップウォッチ'}
 VERB_JA = {'start': '開始して', 'pause': '一時停止して', 'resume': '再開して', 'reset': 'リセットして', 'status': '状況を教えて'}
 PAGE_PHRASES = ('轉到{}', '切到{}', '開啟{}', 'go to {}', 'go to the {}', 'open {}', 'open the {}', '{}を開いて', '{}へ切り替えて')
@@ -92,8 +96,10 @@ FIXED_COMMANDS = {
     **{phrase: (action, {}) for action, phrases in SHORTCUTS.items() for phrase in phrases},
     **{pattern.format(name): ('display.show_page', {'page': page})
        for page, names in PAGES.items() for name in names for pattern in PAGE_PHRASES},
+    **{verb + name: (f'{tool}.{operation}', {}) for tool, names in TOOL_ZH.items()
+       for operation, verbs in VERB_ZH.items() for name in names for verb in verbs},
     **{phrase: (f'{tool}.{operation}', {}) for tool in TOOLS for operation in OPERATIONS
-       for phrase in (VERB_ZH[operation] + TOOL_ZH[tool], f'{operation} {tool}', f'{operation} the {tool}',
+       for phrase in (f'{operation} {tool}', f'{operation} the {tool}',
                       f'{TOOL_JA[tool]}を{VERB_JA[operation]}')},
 }
 STOP_COMMANDS = {phrase: source for source, phrases in STOP_PHRASES.items() for phrase in phrases}
@@ -137,9 +143,9 @@ def normalized_phrase(text):
 
 
 _UNSAFE_REQUEST = re.compile(
-    r"不|別|别|[沒没]有|取消|修改|更改|改[成到為为]|延[後后到]|刪除|删除|移除|關掉|关掉|關閉|关闭|忽略|然[後后]|[並并]且|接著|同時|同时|"
+    r"不|別|别|[沒没]有|取消|重[設设置]|歸零|归零|修改|更改|改[成到為为]|延[後后到]|刪除|删除|移除|關掉|关掉|關閉|关闭|忽略|然[後后]|[並并]且|接著|同時|同时|"
     r"桌[鐘钟]|[裝装]置|[時时][鐘钟]|[這这那另]一?[台臺]|所有|全[部體体]|"
-    r"\b(?:never|not|don['’]t|cancel|delete|remove|ignore|then|move|change|reschedule|devices?|clocks?|all (?:rooms?|displays?))\b|"
+    r"\b(?:never|not|don['’]t|cancel|delete|remove|ignore|then|reset|move|change|reschedule|devices?|clocks?|all (?:rooms?|displays?))\b|"
     r"しない|やめて|消して|削除|キャンセル|無視|そして|時計|端末|デバイス"
 )
 _ROOM = re.compile(r'[廚厨]房|臥室|卧室|客[廳厅]|[書书]房|\b(?:kitchen|bedroom|living room|study)\b|台所|寝室|リビング')
@@ -153,7 +159,7 @@ _MODEL_TOOLS = {
     'reminder': r'提醒|備忘|备忘|リマインダ|メモ|\b(?:remind|reminder|memo)\b',
     'timer': r'倒[數数]|[計计][時时]|タイマー|\b(?:timer|countdown)\b',
     'pomodoro': r'番茄|[專专]注|ポモドーロ|集中|\b(?:pomodoro|focus)\b',
-    'stopwatch': r'[碼码]表|秒[錶表]|ストップウォッチ|\bstopwatch\b',
+    'stopwatch': r'[碼码馬马]表|秒[錶表]|ストップウォッチ|\bstopwatch\b',
     'display': r'畫面|画面|[頁页]面|切換|切换|切り替|\b(?:page|screen)\b',
     'clock': r'幾點|几点|報時|报时|何時|\btime\b',
 }
@@ -208,7 +214,7 @@ def stop_phrase(text, sources):
 
 
 def basic_decision(text, actions):
-    text = re.sub(r'^\s*(?:在|用)[這这][台臺](?:桌[鐘钟]|[時时][鐘钟]|[裝装]置)\s*', '', text)
+    text = re.sub(r'^\s*(?:在|用)[這这][台臺](?:桌[鐘钟中]|[時时][鐘钟]|[裝装]置)\s*', '', text)
     phrase = normalized_phrase(text)
     action, arguments = FIXED_COMMANDS.get(phrase, (None, None))
     if re.search(r'[?？]', text) and action != 'clock.speak_time':
@@ -307,21 +313,19 @@ def _local_decision(text, actions, backend):
         return {'kind': 'clarify'}
     options = choices + ['clarify', 'unsupported']
     payload = {
-        'model': backend.model, 'stream': False, 'keep_alive': '30s',
+        'model': backend.model, 'stream': False, 'keep_alive': '2m',
         'options': {'temperature': 0, 'num_ctx': 1024, 'num_predict': 24, 'num_thread': 1},
         'format': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': options}},
                    'required': ['action'], 'additionalProperties': False},
         'messages': [
-            {'role': 'system', 'content': '判斷一句時鐘指令，只選明確要求的動作。專注就是番茄鐘 pomodoro。'
-             '開始 start，暫停 pause，繼續 resume，查詢 status。語意不明選 clarify，其他要求選 unsupported。'
-             '只能回傳 JSON，action 的選項為 ' + ', '.join(options)},
+            {'role': 'system', 'content': '時鐘指令，專注=pomodoro。只選明確要求的動作，否則拒絕。JSON action: ' + ', '.join(options)},
             {'role': 'user', 'content': phrase},
         ],
     }
     if not _OLLAMA_LOCK.acquire(blocking=False):
         return {'kind': 'model_unavailable'}
     try:
-        body = voice_providers.read_response(backend.url, json=payload, limit=8192)
+        body = voice_providers.read_response(backend.url, json=payload, timeout=(2, 8), limit=8192)
     finally:
         _OLLAMA_LOCK.release()
     try:
