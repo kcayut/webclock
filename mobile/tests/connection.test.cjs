@@ -19,6 +19,7 @@ async function phone() {
         let result = { language: 'zh-Hant', mono: 0 };
         if (req.op === 'load') result = state;
         if (req.op === 'api') {
+            if (this.failure) return window.clockReply(req.id, { ok: false, code: this.failure });
             if (req.route === '/devices/pairing-code') {
                 if (this.offline) return window.clockReply(req.id, { ok: false, code: 'network' });
                 if (req.method === 'POST') this.invite = { id: String(++this.count), status: 'active', used: 0,
@@ -33,7 +34,7 @@ async function phone() {
         if (req.op === 'unlink' && !req.localOnly) return window.clockReply(req.id, { ok: false, code: 'network' });
         window.clockReply(req.id, { ok: true, result });
     } };
-    const window = { WC: bridge, scrollTo() {} };
+    const window = { WC: bridge, scrollTo() {}, addEventListener(name, fn) { handlers[name] = fn; } };
     const context = { window, document: { body: node, documentElement: node, getElementById: () => node,
         addEventListener() {} }, navigator: { language: 'zh-TW' }, setInterval(fn, ms) { timers[ms] = fn; },
         setTimeout, clearTimeout, performance, FormData: class {}, ClockSync: require('../shared/sync.js'),
@@ -41,11 +42,34 @@ async function phone() {
     vm.runInNewContext(fs.readFileSync(require.resolve('../shared/app.js'), 'utf8'), context);
     const settle = () => new Promise(resolve => setImmediate(resolve));
     await settle();
-    return { node, requests, bridge, timers, settle,
+    return { node, requests, bridge, timers, settle, handlers,
         click(task, value) { handlers.click({ target: { closest: () => ({ dataset: { task, value } }) } }); return settle(); },
         pair() { handlers.submit({ preventDefault() {}, target: { dataset: { form: 'pair-desk' } } }); return settle(); }
     };
 }
+
+test('offline retries stay quiet until the phone reconnects, without hiding authorization failures', async () => {
+    const p = await phone();
+    p.bridge.failure = 'network';
+    await p.click('screen', 'devices');
+    assert.match(p.node.innerHTML, /連線恢復後會自動同步/);
+    assert.doesNotMatch(p.node.innerHTML, /連不到伺服器/);
+    await p.click('screen', 'alarms');
+    assert.doesNotMatch(p.node.innerHTML, /連不到伺服器|連線恢復後會自動同步/);
+    const before = p.requests.length;
+    await p.timers[15000]();
+    assert.equal(p.requests.length, before);
+    p.bridge.failure = null;
+    p.handlers.online();
+    await p.settle();
+    assert.ok(p.requests.slice(before).some(r => r.route === '/alarms'));
+    p.bridge.failure = 'unauthorized';
+    await p.click('screen', 'devices');
+    assert.match(p.node.innerHTML, /伺服器授權已失效/);
+    p.bridge.failure = 'network';
+    await p.click('refresh');
+    assert.match(p.node.innerHTML, /伺服器授權已失效/);
+});
 
 test('a lost acknowledgement permits retry, a consumed code cannot be sent to a second clock', async () => {
     const p = await phone();

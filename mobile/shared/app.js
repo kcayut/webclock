@@ -25,6 +25,7 @@
     let localServer = null;
     let notice = '';
     let syncNotice = '';
+    let networkFailures = 0, retryAt = 0;
     let phone = {};
     let delivery = {};
     let alarmDevices = null;
@@ -198,7 +199,8 @@
 
     async function sync(force = false, checkOffers = false) {
         if (!state || !connected() || refreshWork) return;
-        const offersOnly = !force && !state.alarms.some(outstanding);
+        if (!force && performance.now() < retryAt) return;
+        const offersOnly = !force && !networkFailures && !state.alarms.some(outstanding);
         if (offersOnly && !checkOffers) return;
         const previousNotice = syncNotice;
         refreshWork = true;
@@ -231,12 +233,16 @@
                 }
                 next.alarms = next.alarms.filter(local => local.phone || outstanding(local) || local.remote?.issue);
             });
+            networkFailures = retryAt = 0;
             syncNotice = !supportsDuration && state.alarms.some(alarm => outstanding(alarm) && M.requiresServerDuration(alarm.remote)) ?
                 t('請更新伺服器以同步響鈴時長。') : '';
         } catch (error) {
             alarmDevices = null;
-            if (!offersOnly || error.status === 401 || error.status === 403) {
-                syncNotice = error.code === 'network' && screen === 'alarms' ? '' : message(error.code);
+            if (error.code === 'network' || [408, 429, 502, 503, 504].includes(error.status)) {
+                retryAt = performance.now() + [15000, 30000, 60000, 120000, 300000][Math.min(networkFailures++, 4)];
+            } else if (!offersOnly || error.status === 401 || error.status === 403 || error.code === 'unauthorized') {
+                networkFailures = retryAt = 0;
+                syncNotice = message(error.code);
             }
         } finally {
             refreshWork = false;
@@ -559,7 +565,7 @@
             const canSendReminder = paired && state.cache.targets.desk_reminders === true &&
                 item.can_revoke && item.group_enabled && item.enabled && !item.rejoin_required;
             const sendingReminder = selected && tool === 'send-reminder';
-            const info = paired ? [item.online === true ? t('上線') : item.online === false ? t('離線') : t('尚未回報'),
+            const info = paired ? [networkFailures ? t('上次同步的資料') : item.online === true ? t('上線') : item.online === false ? t('離線') : t('尚未回報'),
                 groupName].filter(Boolean).join(' · ')
                 : t('{count} 台裝置', { count: state.cache.devices.filter(d => d.group_id === item.id).length });
             return '<article class="panel"><h2>' + safe(item.name || item.id) + '</h2><p class="meta">' + safe(info) + '</p>' +
@@ -588,7 +594,8 @@
                         safe(item.name) + '"></label><button class="link" type="submit">' + t('儲存名稱') + '</button></form>' : '') :
                     button(t('查看'), 'device', type + ':' + item.id)) + '</article>';
         }).join('');
-        return '<div class="actions">' + button(t('新增裝置'), 'pair-desk') + button(t('重新整理'), 'refresh') +
+        return (networkFailures ? '<p class="meta">' + t('連線恢復後會自動同步。') + '</p>' : '') +
+            '<div class="actions">' + button(t('新增裝置'), 'pair-desk') + button(t('重新整理'), 'refresh') +
             button(t('新增群組'), 'new-group') + '</div>' +
             (tool === 'new-group' ? '<form class="panel" data-form="group"><label>' + t('群組名稱') + '<input name="name" required maxlength="60"></label>' +
                 '<button class="primary" type="submit">' + t('建立群組') + '</button></form>' : '') +
@@ -601,7 +608,7 @@
         const back = button(t('返回裝置'), 'close-desk-pair');
         if (state.cache.targets.desk_pairing !== true) {
             const status = refreshWork ? t('正在讀取裝置…') : t('請更新 WebClock Server 以使用手機配對。');
-            return '<div data-pairing-support>' + (!refreshWork && syncNotice ? button(t('重新整理'), 'refresh') :
+            return '<div data-pairing-support>' + (!refreshWork && (syncNotice || networkFailures) ? button(t('重新整理'), 'refresh') :
                 '<p>' + status + '</p>') + back + '</div>';
         }
         const heading = '<h2>' + t('新增裝置') + '</h2>';
@@ -1264,6 +1271,8 @@
                 next.alarms = next.alarms.filter(item => item.phone).map(item => ({ ...item, remote: null }));
             });
             delivery = {};
+            networkFailures = retryAt = 0;
+            syncNotice = '';
             alarmDevices = null;
             deskPairing = null;
             tool = null;
@@ -1596,6 +1605,9 @@
         updateAlarmOccurrences();
         if (screen === 'alarms' && app.querySelector('.alarm-skip') && !app.contains(document.activeElement)) drawIfIdle();
     }, 15000);
+    window.addEventListener?.('online', () => {
+        if (!busy && !document.hidden && networkFailures) void sync(true);
+    });
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) finishPresetDrag(false);
         else window.clockResume();

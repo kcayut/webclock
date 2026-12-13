@@ -4,9 +4,11 @@
 #include "menu.h"
 #if __has_include("esphome/components/webclock/voice_protocol.h")
 #include "esphome/components/webclock/alarm_core.h"
+#include "esphome/components/webclock/desk_link.h"
 #include "esphome/components/webclock/voice_protocol.h"
 #else
 #include "alarm_core.h"
+#include "desk_link.h"
 #include "voice_protocol.h"
 #endif
 #include <array>
@@ -220,6 +222,7 @@ struct ServerClock {
 };
 
 inline ServerClock server_clock;
+inline esphome::webclock::WifiIcon wifi_icon;
 
 struct Tools {
   enum Screen {

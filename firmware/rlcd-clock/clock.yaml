@@ -311,6 +311,8 @@ esphome:
                       id(wifi_enabled) = true;
                       id(desk_wifi).disable();
                       deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
+                    } else {
+                      id(service_clock).request_sync();
                     }
                     break;
                   case Tools::LinkAction::SetupWifi: id(begin_wifi_settings).execute(); break;
@@ -606,10 +608,19 @@ interval:
             id(dirty) = true;
           }
           if (notice.expire(millis())) id(dirty) = true;
-          static bool previous_wifi = false;
           const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();
-          if (connected != previous_wifi) id(dirty) = true;
-          previous_wifi = connected;
+          const uint32_t seconds = esp_timer_get_time() / 1000000;
+          if (rlcd_tools::wifi_icon.update(id(wifi_enabled), connected, seconds)) id(dirty) = true;
+          const auto &link = id(service_clock).link();
+          static bool previous_sync = false;
+          if (previous_sync != link.recent(seconds)) id(dirty) = true;
+          previous_sync = link.recent(seconds);
+          if (tools.link_screen()) {
+            static uint32_t previous_status = 0;
+            const auto status = (link.age(seconds) / 60) * 4 + 2 * connected + link.restricted();
+            if (status != previous_status) id(dirty) = true;
+            previous_status = status;
+          }
           auto &source = rlcd_tools::server_clock;
           static bool previous_waiting = false;
           const bool waiting = source.waiting_for_first_sync(id(service_clock).has_desk_time_source(),

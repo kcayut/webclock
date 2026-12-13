@@ -1,5 +1,7 @@
 (() => {
     const messages = {
+        "上次同步的資料": ["Last synced data","前回同期した情報"],
+        "連線恢復後會自動同步。": ["Sync resumes automatically when connected.","接続が戻ると自動で同期します。"],
         "請掃描可信任的 HTTPS 管理頁「新增裝置 → 連結手機 App」或安裝主機上的 pairing.html。": ["Scan the QR code in Add device → Link a phone on your trusted HTTPS server, or use pairing.html on the host.","信頼する HTTPS 管理画面の「端末を追加 → スマートフォンを連携」またはインストール先の pairing.html を読み取ってください。"],
         "此裝置不提供逐筆鬧鐘回報": ["This device does not report individual alarm delivery","この端末はアラームごとの受信結果を報告しません"],
         "伺服器已接受配對碼，請查看裝置的連線狀態。": ["The server accepted the code. Check the device’s connection status.","サーバーがコードを受け付けました。端末の接続状態を確認してください。"],

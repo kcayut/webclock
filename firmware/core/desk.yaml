@@ -47,6 +47,8 @@ esphome:
 wifi:
   power_save_mode: LIGHT
   reboot_timeout: 0s
+  on_connect:
+    - lambda: id(service_clock).request_sync();
 
 improv_serial:
   id: wifi_setup

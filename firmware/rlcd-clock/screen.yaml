@@ -29,7 +29,7 @@
       service.has_desk_time_source(), wifi_on, esp_timer_get_time() / 1000);
   const char *time_wait = waiting_server_time
       ? language("Waiting for server time", "等待伺服器校正時間", "サーバーの時刻同期待ち")
-      : wifi_on ? language("Waiting for network time", "等待網路校時", "ネット時刻同期待ち")
+      : wifi_on && esp_timer_get_time() < 30000000 ? language("Waiting for network time", "等待網路校時", "ネット時刻同期待ち")
                      : language("Time not set", "尚未設定時間", "時刻未設定");
   using rlcd_buttons::Action;
   using rlcd_buttons::Context;
@@ -264,14 +264,18 @@
     for (int bar = 0; bar < battery; ++bar)
       it.filled_rectangle(battery_x + 3 + bar * 4, status_y - 4, 3, 9, ink);
   }
-  if (wifi_connected && id(show_wifi)) {
+  const uint32_t uptime = esp_timer_get_time() / 1000000;
+  const auto &link = service.link();
+  if (rlcd_tools::wifi_icon.shown && id(show_wifi)) {
     stroke(wifi_x + 1, status_y - 3, wifi_x + 5, status_y - 6);
     it.filled_rectangle(wifi_x + 5, status_y - 7, 10, 2, ink);
     stroke(wifi_x + 14, status_y - 6, wifi_x + 18, status_y - 3);
     stroke(wifi_x + 4, status_y + 1, wifi_x + 7, status_y - 2);
     it.filled_rectangle(wifi_x + 7, status_y - 3, 6, 2, ink);
     stroke(wifi_x + 12, status_y - 2, wifi_x + 15, status_y + 1);
-    it.filled_circle(wifi_x + 9, status_y + 4, 2, ink);
+    if (service.has_desk_time_source() && !link.recent(uptime))
+      it.circle(wifi_x + 9, status_y + 4, 2, ink);
+    else it.filled_circle(wifi_x + 9, status_y + 4, 2, ink);
   }
   if (armed) page_icon(Menu::NextAlarms, 22, status_y);
   const int status_text_x = armed ? 44 : 12;
@@ -756,6 +760,19 @@
     option(44, "Wi-Fi", tools.row == Tools::WifiEntry);
     option(97, server_settings_title(), tools.row == Tools::PairingEntry);
     option(150, rlcd_tools::server_download_title(lang), tools.row == Tools::DownloadEntry);
+    const auto status = !service.has_desk_time_source() ? language("Not paired", "尚未配對", "未ペアリング") :
+        link.restricted() ? language("Check pairing", "請確認配對", "ペアリングを確認") :
+        !wifi_on ? language("Wi-Fi paused", "Wi-Fi 已暫停", "Wi-Fi 停止中") :
+        wifi_connected && link.recent(uptime) ? language("Server connected", "伺服器已連線", "サーバーに接続済み") :
+        language("Auto reconnect", "自動重新連線", "自動で再接続");
+    it.print(200, body_y(220), id(compact_label), ink, TextAlign::CENTER, status);
+    const auto age = link.age(uptime);
+    if (age < 60)
+      it.print(200, body_y(250), id(compact_title), ink, TextAlign::CENTER,
+               language("Synced within 1 min", "上次同步 < 1 分鐘", "最終同期 < 1 分"));
+    else if (age != UINT32_MAX)
+      it.printf(200, body_y(250), id(compact_title), ink, TextAlign::CENTER,
+                language("Last sync %u min ago", "上次同步 %u 分鐘前", "最終同期 %u 分前"), unsigned(age / 60));
     return;
   }
   if (tools.screen == Tools::Pairing) {
@@ -782,12 +799,13 @@
   if (tools.screen == Tools::Wifi) {
     header("Wi-Fi", Menu::Settings);
     const auto status = wifi_connected ? language("Wi-Fi connected", "Wi-Fi 已連線", "Wi-Fi 接続済み") :
-        !id(wifi_enabled) ? language("Wi-Fi disconnected", "Wi-Fi 已斷線", "Wi-Fi 切断中") :
+        !id(wifi_enabled) ? language("Wi-Fi paused", "Wi-Fi 已暫停", "Wi-Fi 停止中") :
         id(desk_wifi).has_sta() ? language("Wi-Fi connecting", "Wi-Fi 連線中", "Wi-Fi 接続中") :
         language("No saved Wi-Fi", "尚未儲存 Wi-Fi", "保存済み Wi-Fi なし");
     body_text(200, 66, status, 376, true);
     option(99, language("Disconnect Wi-Fi", "中斷連線", "Wi-Fi を切断"), tools.row == Tools::DisconnectEntry);
-    option(151, language("Reconnect to saved Wi-Fi", "重新連接上次的 Wi-Fi", "前回の Wi-Fi に再接続"), tools.row == Tools::ReconnectEntry);
+    option(151, wifi_connected && service.has_desk_time_source() ? language("Sync now", "重新同步", "再同期") :
+        language("Reconnect to saved Wi-Fi", "重新連接上次的 Wi-Fi", "前回の Wi-Fi に再接続"), tools.row == Tools::ReconnectEntry);
     option(203, language("Set up Wi-Fi with phone", "用手機設定 Wi-Fi", "スマホで Wi-Fi を設定"), tools.row == Tools::SetupWifiEntry);
     return;
   }
@@ -1229,7 +1247,6 @@
         if (message.visible(prefs.reminders, prefs.calendar)) memos.push_back(&message);
 
     const char *empty = !prefs.reminders && !prefs.calendar ? tr(Text::Hidden) :
-        !week.front().day && memos.empty() ? language("Not synced", "尚未同步", "同期待ち") :
         language("No memos", "無備忘", "メモなし");
     auto memo_text = [&](const webclock::DeskMessage &message) {
       const auto time = rlcd_home::reminder_time(message.time, prefs, lang);

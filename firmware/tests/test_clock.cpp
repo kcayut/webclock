@@ -4,9 +4,26 @@
 #include "../views/ticker.h"
 #include <cassert>
 #include "phone_pairing.h"
+#include "desk_link.h"
 
 int main() {
   using namespace deskclock;
+  esphome::webclock::DeskLink link;
+  assert(!link.recent(0) && !link.restricted());
+  for (auto expected : {5000u, 15000u, 30000u, 60000u, 120000u, 300000u, 300000u})
+    assert(link.finish(false, false, 10) == expected);
+  assert(link.finish(true, false, 100) == 30000 && link.recent(159) && !link.recent(160));
+  assert(link.finish(false, false, 130) == 5000 && link.age(130) == 30);
+  assert(link.finish(false, true, 131) == 300000 && !link.recent(131) && link.restricted());
+  assert(link.finish(false, false, 132) == 300000 && link.restricted());
+  assert(link.finish(true, false, 133) == 30000 && !link.restricted());
+  esphome::webclock::WifiIcon icon;
+  assert(!icon.update(true, false, 1) && !icon.shown);
+  assert(icon.update(true, true, 5) && icon.shown);
+  assert(!icon.update(true, false, 34) && icon.shown);
+  assert(icon.update(true, false, 35) && !icon.shown);
+  assert(icon.update(true, true, UINT32_MAX - 4) && !icon.update(true, false, 1));
+  assert(icon.update(false, false, 2) && !icon.shown);
   int saved = 1439;
   Editor edit;
   edit.begin(saved, 0, 0);

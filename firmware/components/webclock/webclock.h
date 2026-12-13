@@ -4,6 +4,7 @@
 #include "alarm_core.h"
 #ifdef USE_WEBCLOCK_DESK
 #include "desk_sync.h"
+#include "desk_link.h"
 #include "phone_pairing.h"
 #include "voice_protocol.h"
 #include <atomic>
@@ -63,6 +64,8 @@ class WebClock : public Component {
   void enable_rlcd_display() { rlcd_display_ = true; }
   void set_desk_time_handler(void (*handler)(int64_t, uint32_t)) { desk_time_handler_ = handler; }
   bool has_desk_time_source() const { return !server_url_.empty() && (!display_token_.empty() || !control_token_.empty()); }
+  void request_sync() { if (sync_worker_) xTaskNotifyGive(sync_worker_); }
+  const DeskLink &link() const { return link_; }
   void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
   std::string_view voice_server_url() const { return server_url_; }
   bool voice_paired() const { return !display_token_.empty() && server_url_.starts_with("https://"); }
@@ -104,7 +107,9 @@ class WebClock : public Component {
     uint32_t deadline, received_at;
     int64_t server_time;
   };
-  void sync_desk_();
+  bool sync_desk_();
+  DeskLink link_;
+  bool access_refused_{false};
   bool sync_phone_alarms_(bool &reported);
   void report_phone_status_(std::string &pending_sync, bool synced, bool &named);
   bool persist_desk_(const DeskJournal &journal, const char *key = "desk_alarm_v1");

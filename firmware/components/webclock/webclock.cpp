@@ -8,6 +8,7 @@
 #include <esp_http_client.h>
 #include <esp_random.h>
 #include <esp_wifi.h>
+#include <esp_timer.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/sha256.h>
 #include <nvs.h>
@@ -895,6 +896,7 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
   lease.started = millis();
   auto response = request(url, display_token_, server_ca_);
   lease.received = millis();
+  access_refused_ = response.status == 401 || response.status == 403;
   if (response.status == 401 || response.status == 403 || response.status == 404 || response.status == 409) {
     publish_(nullptr, false);
     if (response.status == 403) handle_unpair_notice_(parse(response)["code"] | "");
@@ -935,6 +937,7 @@ bool WebClock::sync_phone_alarms_(bool &reported) {
   });
   response = request(url, display_token_, server_ca_, std::string_view(body.data(), body.size()));
   reported = response.status == 200;
+  access_refused_ = response.status == 401 || response.status == 403;
   if (response.status == 401 || response.status == 403 || response.status == 409) publish_(nullptr, false);
   return reported && ready;
 }
@@ -949,6 +952,7 @@ void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool
                           std::string_view(body.data(), body.size()));
   if (response.status == 401 || response.status == 403 || response.status == 409) {
     publish_(nullptr, false);
+    access_refused_ |= response.status == 401 || response.status == 403;
     pending_sync.clear();
     named = false;
     if (response.status == 403) handle_unpair_notice_(parse(response)["code"] | "");
@@ -965,7 +969,7 @@ void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool
   }
 }
 
-void WebClock::sync_desk_() {
+bool WebClock::sync_desk_() {
   DeskJournal journal;
   if (daily_sync_ && desk_out_ && desk_in_ && xQueuePeek(desk_out_, &journal, 0)) {
     const bool native = control_token_.empty();
@@ -998,20 +1002,24 @@ void WebClock::sync_desk_() {
         : sync_daily(ack.poll, device, mirror_id_, now.is_valid() ? now.timestamp / 60 : 0, call, false);
     if (synced) xQueueOverwrite(desk_in_, &ack);
   }
-  if (!ticker_in_) return;
+  if (!ticker_in_) return false;
   const bool managed = !display_token_.empty();
   const uint32_t started = millis();
   const auto url = server_url_ + (managed ? "/api/v2/device/display" : "/api/status");
   auto response = request(url + (rlcd_display_ ? "?week=1&month=1" : ""),
                           display_token_, server_ca_, "", "", HTTP_METHOD_GET, /*event_kinds=*/true);
   const uint32_t received_at = millis();
+  access_refused_ |= response.status == 401 || response.status == 403;
+  // A failed connection must neither erase a live lease nor extend it.
+  if (!access_refused_ && (!response.status || response.status >= 500)) return false;
   auto doc = parse(response);
   auto content = std::make_unique<DeskTicker>();
   uint32_t lifetime = 0;
-  if (response.status == 200) lifetime = ticker_lines(doc, managed, *content, rlcd_display_);
+  if (!access_refused_ && response.status == 200) lifetime = ticker_lines(doc, managed, *content, rlcd_display_);
   const auto server_time = lifetime && has_desk_time_source() ? desk_server_time(doc) : 0;
   TickerUpdate update{content.get(), started + lifetime, received_at, server_time};
   if (xQueueSend(ticker_in_, &update, pdMS_TO_TICKS(100))) content.release();
+  return lifetime > 0;
 }
 #endif
 
@@ -1064,8 +1072,11 @@ void WebClock::sync_task_() {
     wifi_ap_record_t ap;
     if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || !storage_ready_) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)); continue; }
 #ifdef USE_WEBCLOCK_DESK
+    access_refused_ = false;
+    bool alarms_synced = !has_phone_alarms();
     if (voice_paired()) {
       const bool synced = has_phone_alarms() && sync_phone_alarms_(phone_reported);
+      alarms_synced |= synced;
       if (phone_pair_state() == PhonePairState::UnpairedByServer) continue;
       if (millis() - last_status >= 60000 || (synced && !pending_sync.empty())) {
         report_phone_status_(pending_sync, synced, phone_named);
@@ -1073,8 +1084,12 @@ void WebClock::sync_task_() {
       }
       if (phone_pair_state() == PhonePairState::UnpairedByServer) continue;
     }
-    sync_desk_();
-    if (!subscribe_legacy_schedules(usb_desk_only_, !display_token_.empty())) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(30000)); continue; }
+    const bool display_synced = sync_desk_();
+    const auto interval = link_.finish(display_synced && alarms_synced, access_refused_, esp_timer_get_time() / 1000000);
+    if (!subscribe_legacy_schedules(usb_desk_only_, !display_token_.empty())) {
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(interval + esp_random() % 1000));
+      continue;
+    }
 #endif
     bool ok = false, denied = false, synced = false;
     if (!registered) {
@@ -1164,7 +1179,7 @@ void WebClock::sync_task_() {
     else { ESP_LOGW(TAG, "Sync incomplete; retaining the previous valid snapshot where authorized"); retry_ms = std::min(retry_ms * 2, uint32_t(300000)); }
     uint32_t delay_ms = ok && !denied ? (force ? 1000 : 30000) : retry_ms;
 #ifdef USE_WEBCLOCK_DESK
-    delay_ms = std::min(delay_ms, uint32_t(30000));
+    delay_ms = std::min(delay_ms, interval);
 #endif
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(delay_ms + (esp_random() % 1000)));
   }
