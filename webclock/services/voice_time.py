@@ -269,13 +269,73 @@ def _next_time(now, hours, minute, repeat):
                     return candidate
 
 
+# Adjacent spoken digits such as 三五 do not specify one duration.
+_DIGIT = '一二三四五六七八九'
+_NUMBER = rf'(?:[0-9]{{1,4}}|[{_DIGIT}]?十[{_DIGIT}]?|[零〇]?[{_DIGIT}]|[零〇兩两])'
+_DIGITS = str.maketrans('零〇一二三四五六七八九兩两', '0012345678922')
+
+
+def _number(text):
+    if '十' in text:
+        tens, ones = text.translate(_DIGITS).split('十')
+        return int(tens or 1) * 10 + int(ones or 0)
+    return int(text.translate(_DIGITS))
+
+
+_PREFACE = r'(?:請|请)?(?:幫我|帮我|給我|给我)?'
+_MINUTES = rf'(?P<minutes>{_NUMBER})分(?:鐘|钟)?'
+_SECONDS = rf'(?P<seconds>{_NUMBER})秒(?:鐘|钟)?'
+_DURATION = (rf'(?:{_MINUTES}(?:(?P<half>半)|{_SECONDS})?|(?P<only_seconds>{_NUMBER})秒(?:鐘|钟)?|'
+             r'(?P<half_minute>半分[鐘钟]?)|(?P<hours>(?:[一1][個个]?半?|半[個个]?)小[時时]))')
+_TIMER_PHRASES = tuple(re.compile(pattern) for pattern in (
+    rf'{_PREFACE}(?:開始|开始|設定|设定|設置|设置|設|设)?(?:一[個个])?(?:倒[數数](?:計時|计时)?|計時|计时){_DURATION}',
+    rf'{_PREFACE}(?:開始|开始|設定|设定|設置|设置|設|设){_DURATION}的?(?:倒[數数](?:計時|计时)?|計時器|计时器)',
+    rf'{_DURATION}のタイマーを(?:セット|開始)(?:して(?:ください)?)?',
+    r'(?:please )?(?:start|set) (?:a )?(?:timer|countdown) for '
+    r'(?:(?P<minutes>[0-9]{1,2}) minutes?(?: (?:and )?(?P<seconds>[0-9]{1,2}) seconds?)?|(?P<only_seconds>[0-9]{1,4}) seconds?)',
+))
+
+
+def _compact(text):
+    if text.isascii():
+        return text
+    if re.search(r'[0-9]\s+[0-9]', text):
+        return text
+    return ''.join(text.split())
+
+
+def literal_timer(text):
+    text = _compact(text)
+    for phrase in _TIMER_PHRASES:
+        match = phrase.fullmatch(text)
+        if not match:
+            continue
+        fields = match.groupdict()
+        minutes = _number(fields['minutes'] or '0')
+        seconds = _number(fields['seconds'] or fields.get('only_seconds') or '0')
+        if fields.get('half') or fields.get('half_minute'):
+            seconds = 30
+        if fields['minutes'] and seconds >= 60:
+            raise VoiceTimeError('Invalid timer seconds')
+        if hours := fields.get('hours'):
+            if hours.startswith('半'):
+                return 1800
+            return 5400 if '半' in hours else 3600
+        return minutes * 60 + seconds
+    return None
+
+
 _CLOCK = r'(?P<hour>[01]?[0-9]|2[0-3]):(?P<minute>[0-5][0-9])'
 _ASIAN_DAY = r'(?P<day>今天|今日|明天|明日|後天|后天|明後日|あさって)?'
 _ASIAN_PERIOD = r'(?P<period>早上|上午|凌晨|中午|下午|晚上|晚間|晚间|午前|午後)?'
+_SPOKEN_CLOCK = rf'(?P<spoken_hour>{_NUMBER})[點点時时](?:(?P<half>半)|(?P<spoken_minute>{_NUMBER})分(?:鐘|钟)?|整)?'
+_WHEN = (rf'(?P<day>今天|今日|明天|明日|後天|后天|每天|每日|每(?:個|个)?工作日|每[週周]末|平日|'
+         rf'(?P<week>下|這|这|本|每)?(?:星期|週|周)(?P<weekday>[一二三四五六日天]))?'
+         rf'{_ASIAN_PERIOD}(?:{_CLOCK}|{_SPOKEN_CLOCK})')
 _ALARM_PHRASES = tuple(re.compile(pattern) for pattern in (
-    rf'(?:請|请)?\s*(?:幫我|帮我|給我|给我)?\s*(?:設定|设定|設置|设置|設|设|訂|订)\s*(?:一[個个])?\s*'
-    rf'{_ASIAN_DAY}\s*{_ASIAN_PERIOD}\s*{_CLOCK}\s*(?:的)?(?:鬧鐘|闹钟)',
-    rf'{_ASIAN_DAY}(?:の)?\s*{_ASIAN_PERIOD}\s*{_CLOCK}\s*(?:に|の)\s*'
+    rf'{_PREFACE}(?:設定|设定|設置|设置|設|设|訂|订)(?:一[個个])?{_WHEN}的?[鬧闹][鐘钟]',
+    rf'{_PREFACE}{_WHEN}(?:叫我(?:起床)?|叫醒我|喊我起床)',
+    rf'{_ASIAN_DAY}(?:の)?{_ASIAN_PERIOD}(?:{_CLOCK}|{_SPOKEN_CLOCK})(?:に|の)'
     r'(?:アラーム|目覚まし)を(?:セット|設定)(?:して(?:ください)?)?',
     rf'(?:please )?set (?:me )?(?:an? |the )?alarm (?:for|at) '
     rf'(?:(?P<day>the day after tomorrow|today|tomorrow)(?: at)? )?{_CLOCK}'
@@ -294,8 +354,9 @@ _SPOKEN_PERIODS = {
 
 
 def literal_alarm(transcript):
-    """Recognize a complete single-alarm HH:MM command without an LLM."""
+    """Extract only spoken fields. Resolve dates and repetition against the original utterance."""
     text = ' '.join(unicodedata.normalize('NFKC', transcript).casefold().strip(' \t\n。.!！').split())
+    text = _compact(text).replace('明早', '明天早上').replace('明晚', '明天晚上').replace('今晚', '今天晚上')
     for phrase in _ALARM_PHRASES:
         match = phrase.fullmatch(text)
         if not match:
@@ -304,13 +365,31 @@ def literal_alarm(transcript):
         day, after = fields['day'], fields.get('after')
         if day and after:
             return None
-        result = {'hour': int(fields['hour']), 'minute': int(fields['minute'])}
-        if day or after:
+        if fields.get('spoken_hour'):
+            hour = _number(fields['spoken_hour'])
+            minute = 30 if fields['half'] else _number(fields['spoken_minute'] or '0')
+            if hour > 23 or minute > 59:
+                raise VoiceTimeError('Invalid clock time')
+        else:
+            hour, minute = int(fields['hour']), int(fields['minute'])
+        result = {'hour': hour, 'minute': minute}
+        if fields.get('weekday'):
+            result['weekday'] = _ZH_WEEKDAY_DIGITS.index(fields['weekday'].replace('天', '日'))
+            if fields['week'] in ('下', '這', '这', '本'):
+                result['week'] = 'next' if fields['week'] == '下' else 'this'
+        elif (day or after) in _SPOKEN_DAYS:
             result['day'] = _SPOKEN_DAYS[day or after]
+        elif day and not fields['period'] and 1 <= hour <= 12:
+            return None
         period = (fields['period'] or '').replace('.', '')
         if period == '中午' and result['hour'] != 12:
             return None
         if period:
             result['period'] = 'pm' if period == '中午' else _SPOKEN_PERIODS[period]
-        return {'time': result}
+        params = {'time': result}
+        if day and day not in _SPOKEN_DAYS and (not fields.get('weekday') or fields['week'] == '每'):
+            # A split transcription like 每 週三 must never silently become a one-off alarm.
+            if not repeat_rule(params, transcript):
+                raise VoiceTimeError('Unclear repeat rule')
+        return params
     return None

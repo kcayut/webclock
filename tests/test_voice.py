@@ -291,6 +291,9 @@ class VoiceSettingsTest(unittest.TestCase):
         now = datetime(2030, 4, 2, 16, tzinfo=TAIPEI)
         cases = [('幫我設定10:30的鬧鐘', '2030-04-02T22:30:00+08:00'),
                  ('幫我設定明天10:30的鬧鐘', '2030-04-03T10:30:00+08:00'),
+                 ('帮我设定明天早上10点的闹钟', '2030-04-03T10:00:00+08:00'),
+                 ('幫我設定明天早上十點的鬧鐘', '2030-04-03T10:00:00+08:00'),
+                 ('明天早上七點半叫我起床。', '2030-04-03T07:30:00+08:00'),
                  ('set an alarm for 10:30 tomorrow', '2030-04-03T10:30:00+08:00'),
                  ('明日の10:30にアラームをセットして', '2030-04-03T10:30:00+08:00')]
         with patch('webclock.api.voice.datetime', wraps=datetime) as clock_time:
@@ -308,6 +311,34 @@ class VoiceSettingsTest(unittest.TestCase):
         other_rows = self.anonymous.get('/api/v2/device/alarm-sync', base_url=self.base,
                                         headers={'Authorization': 'Bearer ' + other}).json['schedules']
         self.assertEqual(other_rows, [])
+
+    @patch.object(voice_actions, 'model_decision', side_effect=AssertionError('unexpected LLM'))
+    @patch.object(voice, 'wyoming')
+    def test_spoken_durations_are_bounded_and_echo_the_voice_id(self, stt, model):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        cases = [('幫我倒數三分半。', 210), ('请帮我倒数 3 分钟 30 秒', 210),
+                 ('計時兩分鐘', 120), ('設定半小時的倒數計時', 1800), ('倒數一秒', 1),
+                 ('設定一個半小時的倒數計時', 5400), ('倒數半分鐘', 30),
+                 ('倒數99分59秒', 5999), ('Start a timer for 3 minutes and 30 seconds', 210),
+                 ('３分３０秒のタイマーをセットして。', 210)]
+        for turn, (text, seconds) in enumerate(cases, 90):
+            with self.subTest(text=text):
+                stt.return_value = text
+                response = self.device_voice(token, 'timer.start@1', turn).json
+                command = response['command']
+                self.assertEqual(command['arguments'], {'duration_seconds': seconds})
+                self.assertEqual((command['version'], command['action'], command['voice_id']),
+                                 (1, 'timer.start', f'{turn:032x}'))
+        for turn, text in enumerate(('倒數零秒', '倒數三分六十秒', '倒數100分鐘', '幫我設定早上八點七十分的鬧鐘'), 100):
+            stt.return_value = text
+            response = self.device_voice(token, 'alarm.create@1,timer.start@1', turn).json
+            self.assertEqual(response['intent'], 'clarify')
+            self.assertNotIn('command', response)
+        stt.return_value = '倒數三分鐘'
+        self.assertEqual(self.device_voice(token, 'pomodoro.start@1', 110).json['intent'], 'unsupported')
+        self.assertEqual(read_schedules(self.root), [])
+        model.assert_not_called()
 
     @patch.object(voice_actions, 'model_decision')
     @patch.object(voice, 'wyoming', return_value='幫我在明天早上七點設鬧鐘')
@@ -599,7 +630,7 @@ class VoiceSettingsTest(unittest.TestCase):
         model.assert_not_called()
 
     @patch.object(voice_providers.requests, 'post')
-    @patch.object(voice, 'wyoming', return_value='幫我倒數三分半')
+    @patch.object(voice, 'wyoming', return_value='我需要一個三分半鐘的計時器')
     def test_model_sees_only_advertised_actions_and_arguments_are_validated(self, backend, model):
         self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
         _, token = self.pair(clock.auth_service().owner_id())

@@ -13,6 +13,12 @@ class VoiceTimeTest(unittest.TestCase):
             ('幫我設定10:30的鬧鐘', '2026-12-08T22:30:00+08:00'),
             ('幫我設定明天10:30的鬧鐘', '2026-12-09T10:30:00+08:00'),
             ('帮我设置明天上午１０：３０的闹钟。', '2026-12-09T10:30:00+08:00'),
+            ('請幫我設一個明天上午七點零五分的鬧鐘。', '2026-12-09T07:05:00+08:00'),
+            ('設定明天 18 點 30 分的鬧鐘', '2026-12-09T18:30:00+08:00'),
+            ('明早七點叫我', '2026-12-09T07:00:00+08:00'),
+            ('明天晚上十點半叫醒我', '2026-12-09T22:30:00+08:00'),
+            ('設定下週一下午兩點的鬧鐘', '2026-12-14T14:00:00+08:00'),
+            ('明日の午前七時半にアラームを設定して', '2026-12-09T07:30:00+08:00'),
             ('Please set an alarm at 10:30.', '2026-12-08T22:30:00+08:00'),
             ('Set an alarm for tomorrow at 10:30 AM.', '2026-12-09T10:30:00+08:00'),
             ('Set an alarm for 10:30 p.m. tomorrow.', '2026-12-09T22:30:00+08:00'),
@@ -31,6 +37,7 @@ class VoiceTimeTest(unittest.TestCase):
 
     def test_literal_alarm_requires_a_complete_unambiguous_command(self):
         for text in (
+            '明天10:30的鬧鐘', '設定明天1 2點的鬧鐘', '取消明早七點的鬧鐘', '幫我設定明天七點和八點的鬧鐘', '七點叫醒我嗎',
             '不要幫我設定10:30的鬧鐘', '幫我設定10:30的鬧鐘和11:30的鬧鐘',
             '幫我設定每天10:30的鬧鐘', '幫我設定明天10:30的鬧鐘叫做上班',
             'Set an alarm for today at 10:30 tomorrow', 'Set an alarm for 24:30',
@@ -38,6 +45,18 @@ class VoiceTimeTest(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertIsNone(literal_alarm(text))
+
+    def test_spoken_alarm_preserves_explicit_repeat_only(self):
+        with self.assertRaises(VoiceTimeError):
+            literal_alarm('幫我設每 週三上午七點的鬧鐘')
+        for text, expected in [('幫我設定每天上午七點半的鬧鐘', list(range(1, 8))),
+                               ('設每週三晚上七點半的鬧鐘', [3]),
+                               ('每天早上七點半叫我起床', list(range(1, 8))),
+                               ('每個工作日早上七點半叫我', list(range(1, 6)))]:
+            with self.subTest(text=text):
+                args = literal_alarm(text)
+                self.assertEqual(repeat_rule(args, text), {'weekdays': expected})
+                self.assertEqual(args['time']['minute'], 30)
 
     def test_closest_future_time_including_noon_and_midnight(self):
         for clock, fields, expected in (

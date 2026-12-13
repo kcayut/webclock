@@ -156,12 +156,24 @@ def stop_phrase(text, sources):
 
 
 def basic_decision(text, actions):
-    action, arguments = FIXED_COMMANDS.get(normalized_phrase(text), (None, None))
-    if action in actions:
-        return {'kind': 'call', 'action': action, 'arguments': arguments}
-    if 'alarm.create' in actions and (literal := voice_time.literal_alarm(text)) is not None:
-        return {'kind': 'call', 'action': 'alarm.create', 'arguments': literal}
-    return None
+    phrase = normalized_phrase(text)
+    action, arguments = FIXED_COMMANDS.get(phrase, (None, None))
+    if not action:
+        try:
+            if (alarm := voice_time.literal_alarm(text)) is not None:
+                action, arguments = 'alarm.create', alarm
+            elif (seconds := voice_time.literal_timer(phrase)) is not None:
+                action, arguments = 'timer.start', {'duration_seconds': seconds}
+        except voice_time.VoiceTimeError:
+            return {'kind': 'clarify'}
+    if not action:
+        return None
+    if action not in actions:
+        return {'kind': 'unsupported'}
+    schema = actions[action]
+    if not valid_parameters(arguments, schema['parameters'], schema.get('required', ())):
+        return {'kind': 'clarify'}
+    return {'kind': 'call', 'action': action, 'arguments': arguments}
 
 
 def valid_parameter(value, schema):
