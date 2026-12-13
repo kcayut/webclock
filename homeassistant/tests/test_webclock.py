@@ -168,6 +168,62 @@ class WebClockHATest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(sensor.extra_state_attributes['sync_paused'])
         self.assertIsNone(await self.coordinator._copies.async_load())
 
+    async def test_pause_interrupts_inflight_event_before_retention_can_be_read(self):
+        original = self.client.snapshot.return_value
+        original['display']['identity']['owner_id'] = 'alice'
+        original['display']['retention_revision'] = 'a' * 64
+        original['display']['events'] = [dict(text='Held', kind='reminder', time='', audience='paired', visible_until=None)]
+        self.client.request.return_value = {'status': 'acknowledged'}
+        self.coordinator.entry = entry(options={'emit_alarm_events': True})
+        await self.update()
+        row = self.coordinator.data['alarms']['alarms'][0]
+        self.client.snapshot.side_effect = ApiError('sync_paused', 403)
+        self.client.retention.side_effect = ApiError('cannot_connect', 503)
+        received = []
+        self.hass.bus.async_listen('webclock_alarm', lambda event: received.append(event.data))
+
+        async def pause_while_saving(history):
+            with self.assertRaises(UpdateFailed):
+                await self.update()
+
+        self.coordinator._store.async_save.side_effect = pause_while_saving
+        with patch.object(self.coordinator, 'server_now', return_value=row['starts_at'] + 1):
+            await self.coordinator._fire_alarm(row, 'inflight', 'revision')
+        await self.hass.async_block_till_done()
+        self.assertFalse(received)
+        self.assertFalse(self.coordinator.lease_valid())
+        self.assertIsNone(self.coordinator.data)
+        self.assertIsNone(await self.coordinator._copies.async_load())
+        self.client.retention.side_effect = None
+        self.client.retention.return_value = dict(state='paused', device_id='device', owner_id='alice',
+            revision='b' * 64, keep=['memos'], public_memos=False, server_timestamp=time() * 1000)
+        await self.update()
+        self.assertEqual(self.client.snapshot.await_count, 2)
+        self.assertEqual([e['text'] for e in self.coordinator.data['display']['events']], ['Held'])
+        self.assertFalse(self.coordinator.data['alarms']['alarms'])
+
+    async def test_clear_checks_real_storage_after_failed_readback(self):
+        self.client.snapshot.side_effect = ApiError('sync_paused', 403)
+        view = dict(state='paused', device_id='device', owner_id='alice',
+            revision='b' * 64, keep=['memos'], public_memos=False, server_timestamp=time() * 1000)
+        self.client.retention.return_value = view
+        storage = self.coordinator._copies
+        with patch.object(storage, 'async_load', side_effect=OSError('read failed')):
+            with self.assertRaises(UpdateFailed):
+                await self.update()
+        self.assertIsNotNone(await storage.async_load())
+        self.client.snapshot.side_effect = ApiError('sync_revoked', 403)
+        self.client.retention.return_value = dict(view, state='revoked', revision='c' * 64, keep=[])
+        with patch.object(storage, 'async_remove', return_value=None):
+            with self.assertRaises(UpdateFailed):
+                await self.update()
+        self.assertIsNotNone(await storage.async_load())
+        self.client.request.assert_not_awaited()
+        with self.assertRaisesRegex(UpdateFailed, 'sync_revoked'):
+            await self.update()
+        self.assertIsNone(await storage.async_load())
+        self.assertEqual(self.client.request.call_args.args[1]['state'], 'revoked')
+
     async def test_retention_storage_failure_never_confirms_an_unsaved_copy(self):
         self.client.snapshot.side_effect = ApiError('sync_paused', 403)
         self.client.retention.return_value = dict(state='paused', device_id='device', owner_id='alice',

@@ -37,7 +37,7 @@ class WebClockCoordinator(DataUpdateCoordinator):
         self._closed = False
         self._fired = {}
         self._copies = retained_store(hass, entry)
-        self._copy = self._paused = self._reported = None
+        self._copy = self._candidate = self._paused = self._reported = None
         self._source = sha256((entry.data[CONF_URL] + "\n" + entry.data[CONF_TOKEN]).encode()).hexdigest()
         self._store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.fired")
 
@@ -61,16 +61,16 @@ class WebClockCoordinator(DataUpdateCoordinator):
         return self.private_valid and monotonic() < self.deadline and time() < self.wall_deadline
 
     async def _save_copy(self, copy):
-        if copy == self._copy:
+        if copy is not None and copy == self._copy:
             return
-        # Remove a broader grant first. A failed replacement must never resurrect it.
-        if self._copy is not None:
-            await self._copies.async_remove()
+        # A failed readback can leave a file even when no copy was confirmed in memory.
+        self._candidate, self._copy = copy, None
+        await self._copies.async_remove()
         if copy is not None:
             await self._copies.async_save(copy)
-            if await self._copies.async_load() != copy:
-                raise OSError("Retention save failed")
-        self._copy = copy
+        if await self._copies.async_load() != copy:
+            raise OSError("Unable to confirm retained storage")
+        self._copy, self._candidate = copy, None
 
     async def _report(self, state, revision, copy):
         events = copy.get("events", [])
@@ -92,11 +92,9 @@ class WebClockCoordinator(DataUpdateCoordinator):
 
     def _project(self, identity, keep, now):
         binding = [self._source, identity["device_id"], identity["owner_id"]]
-        source = self._copy if self._copy and self._copy.get("binding") == binding else {}
-        if self.data and not self.data.get("paused"):
-            source = self._active_copy(self.data) if self.data["display"].get("retention_revision") else {}
-            if source.get("binding") != binding:
-                source = {}
+        source = self._candidate or self._copy or {}
+        if source.get("binding") != binding:
+            source = {}
         return {"binding": binding, "settings": source.get("settings") if "display" in keep else None,
                 "events": [row for row in source.get("events", [])
                            if ("memos" if row["kind"] == "reminder" else "calendar") in keep
@@ -161,7 +159,7 @@ class WebClockCoordinator(DataUpdateCoordinator):
                 "alarms": dict(common, alarms=copy["alarms"], enabled_count=len(copy["alarms"]))}
 
     async def _read_snapshot(self):
-        if self._paused or self._copy:
+        if self._paused or self._copy or self._candidate is not None:
             projected = await self._paused_snapshot()
             if projected is not None:
                 return projected
@@ -170,10 +168,13 @@ class WebClockCoordinator(DataUpdateCoordinator):
         except ApiError as error:
             if error.status != 403 or error.code not in ("sync_paused", "sync_revoked"):
                 raise
-            self._cancel_alarms()
+            previous = self.data
+            self._clear_private()
             if error.code == "sync_revoked":
-                self._clear_private()
                 await self._save_copy(None)
+            else:
+                # Stop event delivery before awaiting the server, and hold the candidate only in memory.
+                self._candidate = self._active_copy(previous) if previous and previous["display"].get("retention_revision") else {}
             projected = await self._paused_snapshot()
             if projected is not None:
                 return projected
@@ -290,4 +291,5 @@ class WebClockCoordinator(DataUpdateCoordinator):
 
     def close(self):
         self._closed = True
+        self._candidate = None
         self._clear_private()
