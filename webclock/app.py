@@ -2162,7 +2162,7 @@ register_backup(app, auth_service, lambda: NOTES_FILE, lambda: {'url': ICAL_URL}
 register_diagnostics(app, diagnostics, auth_service, template_context)
 register_voice(app, auth_service, template_context, upload_window, content_directory,
                lambda: Path(SETTINGS_FILE).parent / voice_providers.FILENAME,
-               item_execute=execute_voice_item, other_names=other_clock_names)
+               groups=lambda: group_service(read_only=True), item_execute=execute_voice_item, other_names=other_clock_names)
 
 
 def collect_api_history():

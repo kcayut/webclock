@@ -12,6 +12,8 @@ esphome:
         - lambda: |-
             rlcd_voice::capture.setup(*id(service_clock));
             rlcd_voice::load_words();
+            ESP_LOGI("rlcd_voice", "Loaded custom phrases: wake=%d stop=%d",
+                     rlcd_voice::words.profiles[0].present(), rlcd_voice::words.profiles[1].present());
 
 esp32:
   framework:

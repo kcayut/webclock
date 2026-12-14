@@ -17,6 +17,7 @@ struct WakeEntry {
   time_t timestamp = 0;
   size_t bytes = 0;
   bool collecting = false;
+  bool personal = false;
 };
 
 class WakeLog {
@@ -26,14 +27,14 @@ class WakeLog {
   static constexpr size_t clip_limit = 4 * bytes_per_second;
   using Allocate = uint8_t *(*)(size_t);
 
-  void begin(time_t timestamp, Allocate allocate) {
+  void begin(time_t timestamp, Allocate allocate, bool personal = false) {
     finish();
     newest_ = (newest_ + 1) % limit;
     auto &slot = slots_[newest_];
     slot = {};
     if (++next_id_ == 0) ++next_id_;
     if (allocate) slot.pcm.data.reset(allocate(clip_limit));
-    slot.entry = {next_id_, timestamp, 0, bool(slot.pcm.data)};
+    slot.entry = {next_id_, timestamp, 0, bool(slot.pcm.data), personal};
     ++revision_;
   }
 

@@ -23,7 +23,10 @@ inline const char *wake_label(Language lang, uint8_t wake) {
   return deskclock::translate(lang, Text::Disabled);
 }
 inline const char *web_title(Language lang) {
-  return localized(lang, "Local web setup", "本機網頁設定", "端末の Web 設定");
+  return localized(lang, "Set up clock in browser", "用瀏覽器設定桌鐘", "Web で時計を設定");
+}
+inline const char *wake_name(Language lang, bool personal) {
+  return personal ? localized(lang, "My wake phrase", "自錄喚醒詞", "自分の起動ワード") : "Hey Jarvis";
 }
 inline const char *mode_label(Language lang, uint8_t mode) {
   if (mode == 1) return localized(lang, "Text over Wi-Fi", "文字回覆（Wi-Fi）", "テキスト（Wi-Fi）");

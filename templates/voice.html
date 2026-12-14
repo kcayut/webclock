@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='management.css') }}">
     <script id="voice-i18n" type="application/json">{{ voice_languages|tojson }}</script>
     <script defer src="{{ url_for('static', filename='mono-wave.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='voice-phrase.js') }}"></script>
     <script defer src="{{ url_for('static', filename='voice.js') }}"></script>
     <script defer src="{{ url_for('static', filename='management.js') }}"></script>
 </head>
@@ -26,6 +27,9 @@
             <button type="button" id="voice-tab-test" role="tab" aria-controls="voice-panel-test"
                     aria-selected="false" tabindex="-1" data-tab-group="voice" data-management-tab="test"
                     data-voice-text="test_tab">{{ voice_text.test_tab }}</button>
+            <button type="button" id="voice-tab-wake" role="tab" aria-controls="voice-panel-wake"
+                    aria-selected="false" tabindex="-1" data-tab-group="voice" data-management-tab="wake"
+                    data-voice-text="wake_tab">{{ voice_text.wake_tab }}</button>
         </div>
         <div id="voice-panel-models" class="management-tab-panel is-current" role="tabpanel"
              aria-labelledby="voice-tab-models" data-tab-group="voice" data-management-tab-panel="models">
@@ -159,6 +163,7 @@
         <form id="voice-test" class="panel" action="{{ url_for('voice.transcribe') }}" method="post">
             <h2 data-voice-text="test_title">{{ voice_text.test_title }}</h2>
             <p class="help" data-voice-text="file_hint">{{ voice_text.file_hint }}</p>
+            <div id="voice-test-slot"><div id="voice-recorder">
             <div class="actions">
                 <button id="voice-record" type="button" disabled>{{ voice_text.record }}</button>
                 <button id="voice-open" type="button" data-voice-text="file">{{ voice_text.file }}</button>
@@ -169,6 +174,8 @@
             <p id="voice-mic-hint" class="help" data-voice-text="mic_hint" hidden>{{ voice_text.mic_hint }}</p>
             <p id="voice-audio-status" class="help" role="status"></p>
             <audio id="voice-preview" aria-labelledby="voice-audio-status" controls hidden></audio>
+            <p id="voice-test-error" class="error" role="alert"></p>
+            </div></div>
             <div class="field">
                 <label for="voice-language" data-voice-text="test_language">{{ voice_text.test_language }}</label>
                 <select id="voice-language" name="language">
@@ -180,7 +187,6 @@
             <p id="voice-test-unavailable" class="help" data-voice-text="test_unavailable">{{ voice_text.test_unavailable }}</p>
             <button id="voice-transcribe" type="submit" class="primary" data-voice-text="test" disabled>{{ voice_text.test }}</button>
             <p id="voice-test-status" role="status" aria-live="polite"></p>
-            <p id="voice-test-error" class="error" role="alert"></p>
             <div id="voice-result" hidden>
                 <h3 data-voice-text="transcript">{{ voice_text.transcript }}</h3>
                 <p id="voice-transcript" style="overflow-wrap:anywhere" aria-live="polite"></p>
@@ -195,6 +201,43 @@
             <p id="voice-history-status" role="status"></p>
             <ul id="voice-history" data-url="{{ url_for('voice.history') }}"></ul>
         </section>
+        </div>
+        <div id="voice-panel-wake" class="management-tab-panel" role="tabpanel" aria-labelledby="voice-tab-wake"
+             data-tab-group="voice" data-management-tab-panel="wake" hidden>
+            <section class="panel" aria-labelledby="voice-wake-title">
+                <h2 id="voice-wake-title" data-voice-text="wake_title">{{ voice_text.wake_title }}</h2>
+                <div id="voice-phrase-kind" role="group" aria-labelledby="voice-wake-title">
+                    <button type="button" value="wake" aria-pressed="true" data-voice-text="wake_kind">{{ voice_text.wake_kind }}</button>
+                    <button type="button" value="stop" aria-pressed="false" data-voice-text="stop_kind">{{ voice_text.stop_kind }}</button>
+                </div>
+                <p id="voice-kind-hint"></p>
+                <p class="help" data-voice-text="wake_hint">{{ voice_text.wake_hint }}</p>
+                <ol id="voice-wake-steps">
+                    {% for key in ('wake_first', 'wake_second', 'wake_third', 'wake_check') %}
+                    <li data-voice-text="{{ key }}">{{ voice_text[key] }}</li>
+                    {% endfor %}
+                </ol>
+                <p id="voice-wake-guide" role="status"></p>
+                <div id="voice-wake-slot"></div>
+                <div class="actions">
+                    <button id="voice-wake-accept" type="button" class="primary" disabled>{{ voice_text.wake_accept }}</button>
+                    <button id="voice-wake-reset" type="button" data-voice-text="wake_reset" hidden>{{ voice_text.wake_reset }}</button>
+                </div>
+            </section>
+            <section class="panel" aria-labelledby="voice-wake-destination">
+                <h2 id="voice-wake-destination" data-voice-text="wake_ota">{{ voice_text.wake_ota }}</h2>
+                <p class="help" data-voice-text="wake_privacy">{{ voice_text.wake_privacy }}</p>
+                <div class="field">
+                    <label for="voice-wake-device" data-voice-text="wake_device">{{ voice_text.wake_device }}</label>
+                    <select id="voice-wake-device" data-url="{{ url_for('voice.phrase_devices') }}" disabled></select>
+                </div>
+                <div class="actions">
+                    <button id="voice-wake-send" type="button" class="primary" disabled data-voice-text="wake_send">{{ voice_text.wake_send }}</button>
+                    <button id="voice-wake-refresh" type="button" data-voice-text="wake_refresh">{{ voice_text.wake_refresh }}</button>
+                </div>
+                <p id="voice-wake-status" role="status"></p>
+                <p id="voice-wake-error" class="error" role="alert"></p>
+            </section>
         </div>
     </section>
 </main>

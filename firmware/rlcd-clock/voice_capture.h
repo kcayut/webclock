@@ -102,7 +102,7 @@ class Capture {
         (personal_pause_ && sound_.pause_after_wake(local_sound_, now, local_stop_until_))) return;
     ++view_.wakes;
     local_wake_only_ = false;
-    wake_log_.begin(timestamp, buffer_ ? allocate_audio_ : nullptr);
+    wake_log_.begin(timestamp, buffer_ ? allocate_audio_ : nullptr, personal);
     wake_recording_until_ = now + 4000;
     read_preroll_(preroll_size_, [this](const uint8_t *pcm, size_t size) { wake_log_.append(pcm, size); });
     if (!buffer_ || !result_ || local_stop_pending_) return;

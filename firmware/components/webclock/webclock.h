@@ -85,6 +85,7 @@ class WebClock : public Component {
   uint32_t server_ring_start() const { return ring_started_; }
   VoiceReply upload_voice(std::string_view wav, const char *sounds, const char *language) const;
   VoiceReply poll_voice() const;
+  size_t fetch_phrase(bool stop, std::string_view training, void *destination, size_t capacity) const;
   VoiceFeedback fetch_voice_feedback(std::string_view id) const;
   void report_voice_result(const VoiceCommand &command, const VoiceResult &result) const;
   bool has_phone_alarms() const {

@@ -16,7 +16,7 @@ from flask import Request
 from requests import RequestException
 
 import app as clock
-from webclock.services import voice, voice_actions, voice_providers, voice_tts
+from webclock.services import voice, voice_actions, voice_phrases, voice_providers, voice_tts
 from webclock.services.auth_service import AuthService
 from webclock.services.schedule_service import TAIPEI, read_schedules
 from webclock.services.storage import revision, save_json
@@ -28,6 +28,15 @@ def wav(rate=16000):
         recording.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
         recording.writeframes(b'\x00\x00' * 160)
     return stream.getvalue()
+
+
+def phrase_packet(kind='wake', training=False):
+    tag = b'WKW' if kind == 'wake' else b'WKS'
+    frames = [(bytes([8 + i]) * 80 + bytes([248 - i]) * 80).ljust(992, b'\0') + b'\x0a' for i in range(4)]
+    clips = [bytes([12 + i]) * 2560 for i in range(4)]
+    if training:
+        return tag + b'T' + b''.join(frames + clips)
+    return tag + b'1' + b''.join(frames[:3]) + clips[0]
 
 
 class VoiceSettingsTest(unittest.TestCase):
@@ -85,8 +94,10 @@ class VoiceSettingsTest(unittest.TestCase):
         page = self.admin.get('/admin/voice', base_url=self.base)
         self.assertEqual(page.status_code, 200)
         self.assertIn('data-voice-text="guide_ollama"', page.text)
-        for element in ('json-toggle', 'json-file', 'json', 'record', 'audio', 'preview', 'transcribe'):
+        for element in ('json-toggle', 'json-file', 'json', 'record', 'audio', 'preview', 'transcribe',
+                        'tab-wake', 'phrase-kind', 'wake-accept', 'wake-send', 'wake-device'):
             self.assertIn(f'id="voice-{element}"', page.text)
+        self.assertLess(page.text.index('voice-phrase.js'), page.text.index('voice.js'))
         self.assertLess(page.text.index('mono-wave.js'), page.text.index('voice.js'))
         for role in ('stt', 'llm', 'tts'):
             self.assertIn(f'id="voice-service-{role}"', page.text)
@@ -96,7 +107,8 @@ class VoiceSettingsTest(unittest.TestCase):
             self.assertIn(model, labels['guide_ollama'])
             self.assertIn('device', labels['guide_wyoming'])
             for key in ('provider_ollama', 'parser_ollama', 'parser_llm', 'parser_fixed',
-                        'json_edit', 'json_open', 'json_save', 'json_hint', 'record', 'mic_hint', 'mic_failed', 'reload'):
+                        'json_edit', 'json_open', 'json_save', 'json_hint', 'record', 'mic_hint', 'mic_failed', 'reload',
+                        'wake_tab', 'wake_kind', 'stop_kind', 'stop_wait', 'wake_wait', 'wake_received'):
                 self.assertTrue(labels[key])
 
     @patch.object(voice_providers, 'read_response')
@@ -493,6 +505,180 @@ class VoiceSettingsTest(unittest.TestCase):
         prepared = access.prepare(owner, 'test')
         identity = access.join(owner, prepared['token'], prepared['attempt_id'], invite['code'], 'test')['identity']
         return identity['device_id'], prepared['token']
+
+    def wake_clock(self, device_type='rlcd', owner=None):
+        device, token = self.pair(owner or clock.auth_service().owner_id())
+        headers = {'Authorization': 'Bearer ' + token}
+        report = self.anonymous.post('/api/v2/device/status', json={'name': 'Desk', 'device_type': device_type},
+                                     base_url=self.base, headers=headers)
+        self.assertEqual(report.status_code, 200)
+        return device, headers
+
+    def test_phrase_transfer_requires_matching_paired_clock_and_is_one_use(self):
+        device, headers = self.wake_clock()
+        _, wrong = self.wake_clock('ee04')
+        url = '/api/voice/phrases'
+        path = '/api/v2/device/voice/phrases/wake'
+        targets = lambda: self.admin.get(url + '?kind=wake', base_url=self.base).json['devices']
+        target, = targets()
+        self.assertEqual(target['id'], device)
+        self.assertEqual(self.member.get(url, base_url=self.base).status_code, 403)
+        self.assertEqual(self.anonymous.get(url, base_url=self.base).status_code, 401)
+        self.assertEqual(self.admin.get(path, base_url=self.base).status_code, 401)
+        self.assertEqual(self.anonymous.get(path, base_url='http://localhost', headers=headers).status_code, 403)
+        submit = url + '/wake/' + device
+        data = phrase_packet()
+        options = dict(content_type='application/octet-stream', headers={'X-Phrase-Revision': target['revision']})
+        self.assertEqual(self.admin.post(submit, data=data, base_url=self.base, **options).status_code, 403)
+        for bad in (b'', b'bad', data[:-1], data + b'\0', data[:4] + b'\x7f' + data[5:],
+                    data[:996] + b'\xff' + data[997:], data[:2983] + bytes(2560), bytes(voice_phrases.MAX_SAMPLE + 1)):
+            self.assertEqual(self.post(self.admin, submit, data=bad, **options).status_code, 400)
+        self.assertEqual(self.post(self.admin, submit, data=data, content_type=options['content_type']).status_code, 409)
+        self.assertEqual(self.post(self.admin, submit, data=data, **options).status_code, 202)
+        self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=wrong).status_code, 204)
+        self.assertEqual(self.anonymous.head(path, base_url=self.base, headers=headers).status_code, 204)
+        self.assertFalse(targets()[0]['fetched'])
+        result = self.anonymous.get(path, base_url=self.base, headers=headers)
+        self.assertEqual((result.data, result.mimetype, result.headers['Cache-Control']),
+                         (data, 'application/octet-stream', 'no-store'))
+        self.assertTrue(targets()[0]['fetched'])
+        self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).status_code, 204)
+        self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+        self.assertFalse(list(self.root.rglob('*.wav')))
+
+    def test_phrase_transfer_expires_or_is_revoked(self):
+        device, headers = self.wake_clock()
+        other, other_headers = self.wake_clock()
+        url = '/api/voice/phrases'
+        path = '/api/v2/device/voice/phrases/wake'
+        target = next(d for d in self.admin.get(url + '?kind=wake', base_url=self.base).json['devices'] if d['id'] == device)
+        data = phrase_packet()
+        def send(device_id):
+            return self.post(self.admin, url + '/wake/' + device_id, data=data, content_type='application/octet-stream',
+                             headers={'X-Phrase-Revision': target['revision']})
+        self.assertEqual(send(other).status_code, 409)
+        self.assertEqual(send(device).status_code, 202)
+        self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=other_headers).status_code, 204)
+        with patch('webclock.api.voice.time.monotonic', return_value=10 ** 12):
+            self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).status_code, 204)
+        self.assertEqual(send(device).status_code, 202)
+        clock.group_service(read_only=True).revoke(clock.auth_service().owner_id(), device)
+        self.assertEqual(send(device).status_code, 409)
+        self.assertIn(self.anonymous.get(path, base_url=self.base, headers=headers).status_code, (401, 403))
+
+    def test_self_mode_phrase_transfer_still_needs_a_paired_clock(self):
+        auth = clock.auth_service()
+        auth.switch_mode('self', auth.owner_id(), admin_owner_id=auth.owner_id(), password='administrator test password',
+                         expected_generation=auth.state()['generation'], confirm_shared=True)
+        device, headers = self.wake_clock()
+        url = '/api/voice/phrases'
+        path = '/api/v2/device/voice/phrases/stop'
+        self.assertEqual(self.anonymous.get(url + '?kind=stop', base_url='http://localhost').status_code, 403)
+        target, = self.anonymous.get(url + '?kind=stop', base_url=self.base).json['devices']
+        packet = phrase_packet('stop')
+        response = self.post(self.anonymous, url + '/stop/' + device, data=packet,
+                             content_type='application/octet-stream', headers={'X-Phrase-Revision': target['revision']})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(self.anonymous.get(path, base_url=self.base).status_code, 401)
+        self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).data, packet)
+
+    def test_phrase_transfer_keeps_each_kind_separate_and_rechecks_during_upload(self):
+        device, headers = self.wake_clock()
+        url = '/api/voice/phrases'
+        path = '/api/v2/device/voice/phrases/'
+        revisions = {kind: self.admin.get(url + '?kind=' + kind, base_url=self.base).json['devices'][0]['revision']
+                     for kind in ('wake', 'stop')}
+        self.assertNotEqual(revisions['wake'], revisions['stop'])
+
+        def send(kind, body, stamp, **options):
+            return self.post(self.admin, f'{url}/{kind}/{device}', data=body, content_type='application/octet-stream',
+                             headers={'X-Phrase-Revision': revisions[stamp]}, **options)
+
+        self.assertEqual(send('stop', phrase_packet('stop'), 'wake').status_code, 409)
+        self.assertEqual(send('wake', phrase_packet('stop'), 'wake').status_code, 400)
+        self.assertEqual(send('other', phrase_packet(), 'wake').status_code, 404)
+        for kind in ('wake', 'stop'):
+            self.assertEqual(send(kind, phrase_packet(kind), kind).status_code, 202)
+        for kind in ('stop', 'wake'):
+            received = self.anonymous.get(path + kind, base_url=self.base, headers=headers)
+            self.assertEqual(received.data, phrase_packet(kind))
+
+        class RevokedStream(io.BytesIO):
+            def readinto(self, data):
+                clock.group_service(read_only=True).revoke(clock.auth_service().owner_id(), device)
+                return super().readinto(data)
+
+        packet = phrase_packet()
+        self.assertEqual(send('wake', packet, 'wake',
+                              environ_overrides={'wsgi.input': RevokedStream(packet)}).status_code, 409)
+
+    @patch.object(voice, 'wyoming', side_effect=AssertionError('training must not invoke STT'))
+    def test_device_phrase_training_is_isolated_and_validates_the_fourth_take(self, _stt):
+        device, headers = self.wake_clock()
+        _, other = self.wake_clock('ee04')
+        request = phrase_packet(training=True)
+        path = '/api/v2/device/voice/phrases/'
+
+        def train(data, kind='wake', auth=headers, base=self.base):
+            return self.anonymous.post(path + kind, data=data, headers=auth, base_url=base,
+                                       content_type='application/octet-stream')
+
+        self.assertEqual(train(request, auth={}).status_code, 401)
+        self.assertEqual(train(request, auth=other).status_code, 403)
+        self.assertEqual(train(request, base='http://localhost').status_code, 403)
+        self.assertEqual(train(request, auth={**headers, 'Origin': 'https://other.invalid'}).status_code, 403)
+        self.assertEqual(train(bytes(voice_phrases.MAX_TRAINING + 1)).status_code, 400)
+        self.assertEqual(train(request, 'stop').status_code, 422)
+        for bad in (request[:-1], request + b'\0', request[:4] + b'\x7f' + request[5:],
+                    request[:-2560] + request[-5120:-2560], request[:2983] + b'\xf4' * 80 + b'\x0c' * 80 + request[3143:]):
+            self.assertEqual(train(bad).status_code, 422)
+        for kind in ('wake', 'stop'):
+            packet = phrase_packet(kind, training=True)
+            result = train(packet, kind)
+            self.assertEqual((result.status_code, result.mimetype, result.headers['Cache-Control']),
+                             (200, 'application/octet-stream', 'no-store'))
+            self.assertTrue(voice_phrases.valid_sample(result.data, kind))
+            self.assertEqual(result.data[2983:], packet[3976:3976 + 2560])
+            self.assertNotEqual(result.data[4:2983], packet[4:2983])
+            self.assertEqual(self.anonymous.get(path + kind, base_url=self.base, headers=headers).status_code, 204)
+        self.assertFalse(list(self.root.rglob('*.wav')))
+        self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+        original = voice_phrases.train
+
+        def revoke(data, kind):
+            clock.group_service(read_only=True).revoke(clock.auth_service().owner_id(), device)
+            return original(data, kind)
+
+        with patch.object(voice_phrases, 'train', side_effect=revoke):
+            self.assertIn(train(request).status_code, (401, 403))
+
+    def test_device_phrase_training_rechecks_admin_role_after_read_and_training(self):
+        auth = clock.auth_service()
+        owner = auth.create_account('second', 'another administrator password', 'admin')['owner_id']
+        _, headers = self.wake_clock(owner=owner)
+        packet = phrase_packet(training=True)
+        path = '/api/v2/device/voice/phrases/wake'
+        options = dict(headers=headers, content_type='application/octet-stream', data=packet, base_url=self.base)
+        self.assertEqual(self.anonymous.post(path, **options).status_code, 200)
+        self.assertFalse(self.admin.get('/api/voice/phrases?kind=wake', base_url=self.base).json['devices'])
+
+        class DemotedStream(io.BytesIO):
+            def readinto(self, data):
+                auth.update_account(owner, role='member')
+                return super().readinto(data)
+
+        with patch.object(voice_phrases, 'train', side_effect=AssertionError('role revoked before training')):
+            response = self.anonymous.post(path, **options, environ_overrides={'wsgi.input': DemotedStream(packet)})
+            self.assertEqual(response.status_code, 403)
+        auth.update_account(owner, role='admin')
+        original = voice_phrases.train
+
+        def demote(data, kind):
+            auth.update_account(owner, role='member')
+            return original(data, kind)
+
+        with patch.object(voice_phrases, 'train', side_effect=demote):
+            self.assertEqual(self.anonymous.post(path, **options).status_code, 403)
 
     def device_voice(self, token, manifest, turn, **headers):
         return self.anonymous.post('/api/v2/device/voice', data=wav(), content_type='audio/wav', base_url=self.base,

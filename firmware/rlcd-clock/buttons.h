@@ -5,7 +5,7 @@
 namespace rlcd_buttons {
 enum class Context {
   Page, SinglePage, MusePage, MuseMenu, MuseBackOnly, MuseConfirmBack, Settings, Menu, Adjust,
-  BackOnly, ConfirmBack, PairingGuide, PairingReview, Ringing, StopPrompt, Unavailable
+  BackOnly, ConfirmBack, Recording, PairingGuide, PairingReview, Ringing, StopPrompt, Unavailable
 };
 enum class Gesture { None, KeyTap, KeyHold, BootTap };
 enum class Action { None, Select, Confirm, Back, NextPairingPage };
@@ -45,15 +45,22 @@ struct Press {
 
   void begin(bool visible, uint32_t now, Context context = Context::Unavailable) {
     down = true;
-    armed = visible || context == Context::PairingReview;
+    armed = visible || context == Context::PairingReview || context == Context::Recording;
     started = now;
     context_at_press = context;
   }
-  Gesture release(uint32_t now, bool boot, Context context = Context::Unavailable) {
+  Gesture release(uint32_t now, bool boot, Context context = Context::Unavailable, bool keep_back = false) {
     if (!down) return Gesture::None;
     down = false;
-    if (context_at_press != context) return Gesture::None;
     const bool held = now - started >= hold_ms;
+    if (context_at_press != context) {
+      // Recording and download can finish while the user is holding Back.
+      if (keep_back && held && !boot &&
+          (context_at_press == Context::Recording || context_at_press == Context::BackOnly ||
+           context_at_press == Context::ConfirmBack) &&
+          (context == Context::Menu || context == Context::ConfirmBack)) return Gesture::KeyHold;
+      return Gesture::None;
+    }
     // With hints hidden, only a navigation hold can act on the first press.
     if (!armed && (boot || !held || context == Context::StopPrompt ||
                    action(context, Gesture::KeyHold) != Action::Back)) return Gesture::None;

@@ -429,6 +429,18 @@ int main() {
   assert(action(Context::PairingReview, Gesture::BootTap) == Action::Confirm);
   assert(action(Context::PairingReview, Gesture::KeyHold) == Action::Back);
   rlcd_buttons::Press press_state;
+  press_state.begin(false, 1000, Context::Recording);
+  assert(press_state.release(1100, true, Context::Recording) == Gesture::BootTap);
+  press_state.begin(true, 1000, Context::Recording);
+  assert(press_state.release(1100, true, Context::ConfirmBack) == Gesture::None);
+  press_state.begin(true, 1000, Context::Recording);
+  assert(press_state.release(1750, false, Context::ConfirmBack, true) == Gesture::KeyHold);
+  press_state.begin(false, 1000, Context::BackOnly);
+  assert(press_state.release(1750, false, Context::Menu, true) == Gesture::KeyHold);
+  press_state.begin(true, 1000, Context::Recording);
+  assert(press_state.release(1750, false, Context::Ringing, true) == Gesture::None);
+  assert(action(Context::Recording, Gesture::BootTap) == Action::Confirm);
+  assert(action(Context::Recording, Gesture::KeyHold) == Action::Back);
   press_state.begin(false, 1000, Context::PairingReview);
   assert(press_state.release(1100, true, Context::PairingReview) == Gesture::BootTap);
   press_state.begin(false, 1000, Context::PairingReview);

@@ -86,7 +86,8 @@ Response request(const std::string &url, const std::string &token, std::string_v
   if (!client) return response;
   const std::string authorization = "Bearer " + token;
   if (!token.empty()) esp_http_client_set_header(client, "Authorization", authorization.c_str());
-  esp_http_client_set_header(client, "Accept", "application/json");
+  esp_http_client_set_header(client, "Accept", std::string_view(content_type) == "application/octet-stream" ?
+      content_type : "application/json");
   if (event_kinds) {
     esp_http_client_set_header(client, "X-WebClock-Event-Kinds", "1");
     if (!token.empty()) esp_http_client_set_header(client, "X-WebClock-Retention", "1");
@@ -527,6 +528,22 @@ VoiceReply WebClock::poll_voice() const {
                                 HTTP_METHOD_GET, false, false, "application/json", 15'000, &headers, 2048);
   observe_voice_error_(response.status, parse(response));
   return decode_voice_reply(response, {}, false);
+}
+
+size_t WebClock::fetch_phrase(bool stop, std::string_view training, void *destination, size_t capacity) const {
+  if (!voice_paired() || !private_sync_allowed()) return SIZE_MAX;
+  const auto response = request(server_url_ + "/api/v2/device/voice/phrases/" + (stop ? "stop" : "wake"),
+                                display_token_, server_ca_, training, "",
+                                training.empty() ? HTTP_METHOD_GET : HTTP_METHOD_POST, false, false,
+                                "application/octet-stream", 10000, nullptr, capacity);
+  if (response.status == 204 || response.status == 422) return 0;
+  if (response.status != 200 || response.content_type != "application/octet-stream" || !response.length ||
+      !private_sync_allowed()) {
+    observe_voice_error_(response.status, parse(response));
+    return SIZE_MAX;
+  }
+  std::memcpy(destination, response.body.get(), response.length);
+  return response.length;
 }
 
 VoiceFeedback WebClock::fetch_voice_feedback(std::string_view id) const {

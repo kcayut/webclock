@@ -133,7 +133,7 @@
         invalid_login: t('帳號、密碼或手機憑證無法驗證。'),
         desk_scan_unavailable: t(state?.profile?.local_https ? '目前無法使用相機掃碼。請允許相機權限，或改用電腦和 USB 配對。' :
             '目前無法使用相機掃碼。請允許相機權限，或使用瀏覽器配對。'),
-        desk_ble_unavailable: t('請允許相機與藍牙權限，並掃描桌鐘「手機設定 (BLE)」的 QR Code。'),
+        desk_ble_unavailable: t('請允許相機與藍牙權限，再掃描桌鐘的 BLE 設定 QR Code。'),
         desk_hotspot_failed: t('無法加入桌鐘 Wi-Fi。請重新開啟桌鐘的手機 App 配對再掃碼。'),
         desk_portal_failed: t(state?.profile?.local_https ? '無法確認桌鐘收到資料。請查看桌鐘畫面，或改用電腦和 USB 配對。' :
             '無法確認桌鐘收到資料。請查看桌鐘畫面，或使用瀏覽器配對。'),
@@ -805,7 +805,7 @@
     function nearbyView() {
         const modes = { wifi: t('設定 Wi-Fi'), clock: t('校正時間'), alarm: t('每日鬧鐘') };
         return '<form class="panel" data-form="nearby"><h2>' + t('附近桌鐘設定') + '</h2>' +
-            '<p class="meta">' + t('在桌鐘開啟「手機設定 (BLE)」，掃碼後在桌鐘確認。無須連上伺服器。') + '</p>' +
+            '<p class="meta">' + t('在 RLCD 開啟「用手機 App 掃碼 (BLE)」，或在 EE04 開啟「手機設定 (BLE)」，掃碼後在桌鐘確認。無須連上伺服器。') + '</p>' +
             '<div class="actions">' + Object.entries(modes).map(([mode, label]) =>
                 '<button type="button" class="link" data-task="nearby" data-value="' + mode +
                 '" aria-pressed="' + (nearbyMode === mode) + '">' + label + '</button>').join('') + '</div>' +
@@ -924,7 +924,7 @@
                 '<p>' + status + '</p>') + back + '</div>';
         }
         const heading = '<h2>' + t('新增裝置') + '</h2>';
-        const scanHint = t('在桌鐘開啟「手機設定 (BLE)」再掃碼。已連上 Wi-Fi 的舊版桌鐘可選「手機 App 配對」。');
+        const scanHint = t('在 RLCD 開啟「用手機 App 掃碼 (BLE)」，或在 EE04 開啟「手機設定 (BLE)」再掃碼。已連上 Wi-Fi 的舊版桌鐘可選「手機 App 配對」。');
         const canIssueCode = state.cache.targets.device_pairing_code === true;
         if (available) {
             const panel = '<section class="panel">' + heading;

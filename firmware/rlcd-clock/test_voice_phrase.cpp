@@ -27,9 +27,11 @@ int main() {
   bool writing = true;
   int commits = 0;
   auto key = [&](Menu::Key action, bool enabled = true) {
-    return words.key(action, now, enabled, [&](bool stop, const PhraseProfile *profile) {
+    return words.key(action, now, enabled, [&](bool stop, const PhraseProfile *profile, const PhraseSample *sample) {
       assert(stop == words.stop);
       if (profile) assert(profile->valid());
+      assert(bool(sample) == bool(profile));
+      if (sample) assert(sample->valid(sample->size(), stop));
       if (writing) ++commits;
       return writing;
     });
@@ -63,8 +65,11 @@ int main() {
       assert(words.step == (i < 3 ? Words::Next : Words::Save));
       assert(!words.has_word());
     }
-    key(Menu::Confirm);
+    assert(key(Menu::Confirm));
     assert(words.has_word() && words.notice == Words::Saved);
+    const auto replay = words.replay();
+    assert(replay.data && replay.size == 24 * Spectrum::bytes);
+    assert(std::any_of(replay.data.get(), replay.data.get() + replay.size, [](auto byte) { return byte; }));
   };
 
   assert(hear(false, false) == Words::Nothing);
@@ -79,6 +84,10 @@ int main() {
   key(Menu::Back);
   assert(commits == 0 && !words.has_word());
   enroll(false);
+  auto shifted = words.profiles[0].samples[0];
+  for (auto &spectrum : std::span(shifted.frames).first(shifted.length))
+    for (int k = 0; k < 16; ++k) spectrum.bands[k] += std::round((2 * k - 15) * 0.45f);
+  assert(!words.profiles[0].matches(shifted.view()) && words.profiles[0].wakes(shifted.view()));
   assert(hear(false, false, ring) == Words::Nothing);  // No stop phrase yet.
   words.open(true);
   key(Menu::Confirm);
@@ -142,17 +151,20 @@ int main() {
     assert(words.tick(now, false, enabled, true, ring) == Words::Nothing);
   }
 
+  auto choose = [&](Words::Action action) {
+    for (int i = 0; i < Words::ActionCount && words.action != action; ++i) key(Menu::Select);
+    assert(words.action == action);
+    key(Menu::Confirm);
+  };
   words.open(true);
-  key(Menu::Select);
-  key(Menu::Confirm);
+  assert(!words.available(Words::ServerRecord));
+  choose(Words::Test);
   assert(together(true, {}, 2) == Words::Redraw && words.notice == Words::Matched);
-  key(Menu::Select);
-  key(Menu::Confirm);
+  choose(Words::Test);
   assert(hear(true, false) == Words::Redraw && words.notice == Words::SayStop);
   assert(hear(true, true) == Words::Redraw && words.notice == Words::Matched && commits == 2);
   // A real alarm between the two parts of a dry run cannot claim the second word.
-  key(Menu::Select);
-  key(Menu::Confirm);
+  choose(Words::Test);
   assert(hear(true, false) == Words::Redraw && words.notice == Words::SayStop);
   assert(words.tick(now, true, true, true, ring) == Words::Redraw && words.notice == Words::Interrupted);
   const auto trial_end = now + 4000;
@@ -166,18 +178,15 @@ int main() {
     assert(words.trial_active(now) == (i < 24 + PhraseInput::gap - 1));
   }
   assert(hear(true, true, ring) == Words::StopRing);
-  key(Menu::Select);
-  key(Menu::Confirm);
+  choose(Words::Test);
   assert(hear(true, false) == Words::Redraw && words.notice == Words::SayStop);
   now += 4000;
   assert(words.tick(now, true, true, true, {}) == Words::Redraw && words.notice == Words::Retry);
   key(Menu::Back);
-  key(Menu::Select);
-  key(Menu::Confirm);
+  choose(Words::Test);
   assert(hear(true, true) == Words::Redraw && words.notice == Words::Matched);
-  key(Menu::Select);
-  key(Menu::Select);
-  key(Menu::Confirm);
+  auto stop_sample = std::make_unique<PhraseSample>(*words.saved[1]);
+  choose(Words::Remove);
   assert(words.step == Words::Erase && commits == 2);
   writing = false;
   key(Menu::Confirm);
@@ -185,8 +194,66 @@ int main() {
   writing = true;
   key(Menu::Confirm);
   assert(!words.has_word() && words.profiles[0].present() && commits == 3);
+  assert(!words.available(Words::Replay) && !words.replay().data);
   assert(hear(false, true, ring) == Words::Nothing);
   assert(together(false, ring, 0) == Words::Nothing);
+
+  // A confirmed upload is distinct from confirming the returned template.
+  words.open(true, true);
+  choose(Words::ServerRecord);
+  for (int i = 0; i < 4; ++i) {
+    if (i) key(Menu::Confirm);
+    now += 400;
+    words.tick(now, true, true, false, {});
+    speak(true, 6, 0);
+    key(Menu::Confirm);  // End before the automatic silence detector.
+    assert(words.tick(now, true, true, false, {}) == Words::Redraw);
+    assert(words.step == (i == 3 ? Words::Submit : Words::Next));
+  }
+  assert(!words.has_word() && commits == 3);
+  key(Menu::Confirm);
+  words.cancel_download(true);
+  assert(words.step == Words::Submit && words.notice == Words::NeedServer);
+  key(Menu::Confirm);
+  auto batch = words.take_training();
+  assert(words.step == Words::Download && batch && batch->body().substr(0, 4) == "WKST");
+  assert(batch->body().size() == 3976 + 4 * 24 * 256);
+  assert(std::equal(batch->clips.begin(), batch->clips.begin() + 24 * 256, stop_sample->clip.begin()));
+  words.received(std::make_unique<PhraseSample>(*stop_sample), stop_sample->size(), now);
+  assert(words.review() && words.action == Words::Replay && words.replay().data);
+  assert(words.tick(now, true, false, false, {}) == Words::Nothing && words.review());
+  assert(!key(Menu::Back) && !words.has_word() && commits == 3);
+
+  auto receive = [&](const PhraseSample &sample, size_t size) {
+    choose(Words::Fetch);
+    words.received(std::make_unique<PhraseSample>(sample), size, now);
+  };
+  receive(*words.saved[0], words.saved[0]->size());
+  assert(words.notice == Words::DownloadError);
+  auto conflict = std::make_unique<PhraseSample>(*words.saved[0]);
+  conflict->magic = PhraseSample::tag(true);
+  receive(*conflict, conflict->size());
+  assert(words.notice == Words::TooSimilar);
+  receive(*stop_sample, stop_sample->size() - 1);
+  assert(words.notice == Words::DownloadError);
+  receive(*stop_sample, stop_sample->size());
+  now += 120000;
+  assert(words.tick(now, true, true, false, {}) == Words::Redraw);
+  assert(!words.review() && !words.has_word() && commits == 3);
+  receive(*stop_sample, stop_sample->size());
+  key(Menu::Select);
+  writing = false;
+  key(Menu::Confirm);
+  assert(words.review() && words.notice == Words::StorageError && !words.has_word());
+  writing = true;
+  assert(key(Menu::Confirm) && words.has_pair() && commits == 4);
+  assert(together(false, ring, 1) == Words::StopRing);
+  words.saved[1].reset();  // A legacy profile has features but no recording.
+  words.open(true);
+  assert(words.has_word() && !words.available(Words::Replay) && words.action == Words::Record);
+  key(Menu::Confirm);
+  key(Menu::Confirm);
+  assert(words.notice == Words::Retry && !words.count && words.has_word());
 
   PhraseInput input;
   const auto tone = Spectrum::extract(sounds[0].data());

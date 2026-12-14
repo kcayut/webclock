@@ -137,9 +137,10 @@ esphome:
                 case Tools::VoiceServer: return Context::BackOnly;
                 case Tools::VoicePhrase: {
                   const auto &words = rlcd_voice::words;
-                  if (words.step == rlcd_voice::PersonalWords::Listening) return Context::BackOnly;
-                  return words.step == rlcd_voice::PersonalWords::Options && words.has_word() ?
-                      Context::Menu : Context::ConfirmBack;
+                  if (words.recording()) return Context::Recording;
+                  if (words.step == rlcd_voice::PersonalWords::Listening || words.step == rlcd_voice::PersonalWords::Download)
+                    return Context::BackOnly;
+                  return words.selectable() && !rlcd_voice::speech.replaying() ? Context::Menu : Context::ConfirmBack;
                 }
                 case Tools::VoiceWake: {
                   const auto entry = rlcd_voice::capture.find_wake(rlcd_tools::tools.selected_wake);
@@ -247,31 +248,49 @@ esphome:
                   return true;
                 }
                 using namespace rlcd_voice;
-                if (tools.screen == Tools::VoicePhrase) {
-                  if (words.key(key, esp_timer_get_time() / 1000, id(wake_mode) != rlcd_settings::Off, save_word))
-                    tools.screen = Tools::VoiceSettings;
-                  return true;
-                }
+                const bool phrase = tools.screen == Tools::VoicePhrase;
                 const bool was_replaying = speech.replaying();
                 if (was_replaying && (key == Menu::Back || key == Menu::Confirm)) {
                   speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
                   id(mix_audio).execute();
+                  if (key == Menu::Confirm) return true;
                 }
-                const bool replay = tools.voice_key(key, capture.wake_entry(tools.row).id,
-                                                    capture.wake_entry(tools.row + 1).id != 0);
-                if (tools.screen == Tools::VoicePhrase) {
-                  capture.suspend(true);
-                  words.open(tools.row == Tools::StopPhraseEntry);
+                const uint64_t now = esp_timer_get_time() / 1000;
+                bool replay = false;
+                if (phrase) {
+                  if (words.review() && (!id(service_clock).private_sync_allowed() || !id(service_clock).voice_paired())) {
+                    words.cancel_download();
+                    return true;
+                  }
+                  replay = key == Menu::Confirm && words.action == PersonalWords::Replay;
+                  if (words.key(key, now, id(wake_mode) != rlcd_settings::Off, save_word)) {
+                    tools.screen = Tools::VoiceSettings;
+                  } else if (key == Menu::Confirm && words.step == PersonalWords::Download) {
+                    const bool offline = !id(wifi_enabled) || !id(desk_wifi).is_connected();
+                    if (words.action == PersonalWords::ServerRecord && id(wake_mode) != rlcd_settings::Paired)
+                      words.cancel_download();
+                    else if (offline || !download.start(*id(service_clock)))
+                      words.cancel_download(offline);
+                  }
+                } else {
+                  replay = tools.voice_key(key, capture.wake_entry(tools.row).id, capture.wake_entry(tools.row + 1).id != 0);
+                  if (tools.screen == Tools::VoicePhrase) {
+                    capture.suspend(true);
+                    words.open(tools.row == Tools::StopPhraseEntry,
+                        id(wake_mode) == rlcd_settings::Paired && id(wifi_enabled) && id(desk_wifi).is_connected() &&
+                        id(service_clock).voice_paired() && id(service_clock).private_sync_allowed());
+                  }
                 }
-                if (replay && !was_replaying && !speech.active() && !id(rlcd_alarm_i2s).is_failed()) {
-                  const auto current = capture.view(esp_timer_get_time() / 1000);
+                if (replay && !speech.active() && !id(rlcd_alarm_i2s).is_failed()) {
+                  const auto current = capture.view(now);
                   if (current.listening || current.state == Capture::Queued) return true;
-                  auto pcm = capture.replay(tools.selected_wake);
-                  tools.wake_replay_failed = !pcm.data;
+                  auto pcm = phrase ? words.replay() : capture.replay(tools.selected_wake);
+                  if (phrase) words.notice = pcm.data ? PersonalWords::None : PersonalWords::PlaybackError;
+                  else tools.wake_replay_failed = !pcm.data;
                   if (pcm.data) {
-                    const auto now = millis();
-                    rlcd_audio::alarm.update(0.0f, now, *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), false);
-                    if (speech.begin(std::move(pcm), now, *id(rlcd_alarm_speaker), false, true)) id(mix_audio).execute();
+                    const auto started = millis();
+                    rlcd_audio::alarm.update(0.0f, started, *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), false);
+                    if (speech.begin(std::move(pcm), started, *id(rlcd_alarm_speaker), false, true)) id(mix_audio).execute();
                   }
                 }
                 return true;
@@ -500,7 +519,8 @@ esphome:
           if (rlcd_voice::speech.active() && (sound.active() || blocked)) id(mix_audio).execute();
           static bool was_replaying = false;
           const bool replaying = rlcd_voice::speech.replaying();
-          if (tools.screen == rlcd_tools::Tools::VoiceWake && replaying != was_replaying) id(dirty) = true;
+          if ((tools.screen == rlcd_tools::Tools::VoiceWake || tools.screen == rlcd_tools::Tools::VoicePhrase) &&
+              replaying != was_replaying) id(dirty) = true;
           was_replaying = replaying;
           if (tools.screen == rlcd_tools::Tools::VoiceServer) {
             static bool previous_wifi = false, previous_sync = false;
@@ -572,12 +592,19 @@ esphome:
           };
           const bool voice_online = id(wake_mode) == rlcd_settings::Paired && connected && !blocked;
           using Words = rlcd_voice::PersonalWords;
+          auto &words = rlcd_voice::words;
+          if ((words.step == Words::Download || words.step == Words::Submit || words.review()) &&
+              (blocked || !id(service_clock).private_sync_allowed() || !id(service_clock).voice_paired())) {
+            words.cancel_download();
+            id(dirty) = true;
+          }
+          if (rlcd_voice::download.poll(now)) id(dirty) = true;
           const bool word_enabled = !blocked && id(wake_mode) != rlcd_settings::Off &&
               id(rlcd_voice_mic).is_running() && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active();
           const auto voice = rlcd_voice::capture.view(now);
-          const auto word = rlcd_voice::words.tick(now, tools.screen == rlcd_tools::Tools::VoicePhrase,
-                                                  word_enabled, menu.page != Menu::Muse, sound,
-                                                  voice.listening || voice.state == rlcd_voice::Capture::Queued);
+          const auto word = words.tick(now, tools.screen == rlcd_tools::Tools::VoicePhrase,
+                                       word_enabled, menu.page != Menu::Muse, sound,
+                                       voice.listening || voice.state == rlcd_voice::Capture::Queued);
           if (word == Words::WakeClock) {
             const auto timestamp = id(wall).now();
             rlcd_voice::capture.wake(voice_online, now, timestamp.is_valid() ? timestamp.timestamp : 0, true);
@@ -746,7 +773,8 @@ binary_sensor:
       - lambda: |-
           const auto controls = rlcd_buttons::context();
           if (rlcd_buttons::key_press.down) {
-            id(onboard_button).execute(int(rlcd_buttons::key_press.release(millis(), false, controls)));
+            const bool editor = rlcd_tools::tools.screen == rlcd_tools::Tools::VoicePhrase;
+            id(onboard_button).execute(int(rlcd_buttons::key_press.release(millis(), false, controls, editor)));
           } else if (controls == rlcd_buttons::Context::MusePage) {
             const auto now = millis();
             const bool tap = rlcd_muse::muse.key_is_tap(now);

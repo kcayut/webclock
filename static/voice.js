@@ -41,6 +41,20 @@
     const transcript = byId('voice-transcript');
     const history = byId('voice-history');
     const testPanel = byId('voice-panel-test');
+    const wakePanel = byId('voice-panel-wake');
+    const recorderBox = byId('voice-recorder');
+    const accept = byId('voice-wake-accept');
+    const device = byId('voice-wake-device');
+    const wakeSend = byId('voice-wake-send');
+    const kinds = byId('voice-phrase-kind').querySelectorAll('button');
+    const phrases = {wake: {takes: []}, stop: {takes: []}};
+    let kind = 'wake';
+    let phrase = phrases.wake;
+    let targets = [];
+    let wakeTimer;
+    let wakeGeneration = 0;
+    let wakeError = '';
+    let sending = false;
     let clips = [];
     let historyTimer;
     let readingHistory = false;
@@ -49,12 +63,16 @@
     let timer;
     let configGeneration = 0;
 
-    async function request(url, body) {
+    async function request(url, body, phraseRevision) {
         const options = {cache: 'no-store'};
         if (body) {
             options.method = 'POST';
             options.headers = {'X-CSRF-Token': byId('csrf-token').content};
-            if (body instanceof Blob) {
+            if (phraseRevision) {
+                options.headers['Content-Type'] = 'application/octet-stream';
+                options.headers['X-Phrase-Revision'] = phraseRevision;
+                options.body = body;
+            } else if (body instanceof Blob) {
                 options.headers['Content-Type'] = 'audio/wav';
                 options.headers['X-Voice-Revision'] = saved.revision;
                 options.body = body;
@@ -176,9 +194,120 @@
         clear.disabled = busy;
         clear.textContent = labels[take ? 'cancel' : 'clear'];
         byId('voice-audio-status').textContent = take ? labels[take.state] : audio?.name || '';
-        transcribe.disabled = busy || !!take || !ready || !audio;
+        transcribe.disabled = busy || !!take || !ready || !audio || testPanel.hidden || audio.wake;
         byId('voice-language').disabled = busy;
+        if (!wakePanel.hidden) renderWake();
     }
+
+    function renderWake() {
+        const {packet, takes, transfer} = phrase;
+        const step = packet ? 4 : takes.length;
+        for (const button of kinds) {
+            button.setAttribute('aria-pressed', String(button.value === kind));
+            button.disabled = !!take || sending;
+        }
+        byId('voice-kind-hint').textContent = labels[kind + '_usage'];
+        Array.from(byId('voice-wake-steps').children).forEach((item, i) => {
+            item.classList.toggle('done', i < step);
+            if (i === step) item.setAttribute('aria-current', 'step');
+            else item.removeAttribute('aria-current');
+        });
+        byId('voice-wake-guide').textContent = labels[packet ? 'wake_ready' : step === 3 ? 'wake_try' : 'wake_record'];
+        byId('voice-wake-slot').hidden = accept.hidden = !!packet;
+        accept.textContent = labels[step === 3 ? 'wake_validate' : 'wake_accept'];
+        accept.disabled = !!take || !audio?.wake || busy;
+        byId('voice-wake-reset').hidden = !step;
+        byId('voice-wake-reset').disabled = !!take || sending;
+        device.disabled = !targets.length || sending;
+        byId('voice-wake-refresh').disabled = sending;
+        wakeSend.disabled = !packet || !device.value || sending ||
+            (transfer?.device === device.value && transfer.state === 'wake_wait');
+        byId('voice-wake-status').textContent = sending ? labels.saving :
+            transfer && transfer.device === device.value ? labels[transfer.state === 'wake_wait' ? kind + '_wait' : transfer.state] : '';
+        byId('voice-wake-error').textContent = wakeError ? labels[wakeError] || labels.failed : '';
+    }
+
+    async function refreshDevices() {
+        clearTimeout(wakeTimer);
+        if (document.hidden || wakePanel.hidden || sending) return;
+        const generation = ++wakeGeneration;
+        const {transfer} = phrase;
+        try {
+            const data = await request(device.dataset.url + '?kind=' + kind);
+            if (generation !== wakeGeneration) return;
+            const selected = device.value;
+            targets = data.devices;
+            device.replaceChildren(new Option(labels.wake_choose, ''));
+            for (const t of targets) {
+                device.add(new Option(t.name + ' · ' + t.id.slice(-6) + (t.online ? '' : ' · ' + labels.wake_offline), t.id));
+            }
+            device.value = targets.some(t => t.id === selected) ? selected : '';
+            wakeError = targets.length ? '' : 'wake_none';
+            if (transfer?.state === 'wake_wait') {
+                const target = targets.find(t => t.id === transfer.device);
+                if (target?.transfer !== transfer.id) transfer.state = 'wake_expired';
+                else if (target.fetched) transfer.state = 'wake_received';
+            }
+        } catch (error) {
+            if (generation !== wakeGeneration) return;
+            targets = [];
+            device.replaceChildren();
+            wakeError = error.message;
+            if (transfer?.state === 'wake_wait' && Date.now() >= transfer.until) transfer.state = 'wake_expired';
+        }
+        renderWake();
+        if (transfer?.state === 'wake_wait' && !document.hidden && !wakePanel.hidden)
+            wakeTimer = setTimeout(refreshDevices, 5000);
+    }
+
+    for (const button of kinds) button.addEventListener('click', () => {
+        if (button.value === kind || take || sending) return;
+        kind = button.value;
+        phrase = phrases[kind];
+        targets = [];
+        resetAudio(null, true);
+        refreshDevices();
+    });
+    accept.addEventListener('click', async () => {
+        if (accept.disabled || phrase.packet || wakePanel.hidden) return;
+        const clip = audio;
+        const bytes = await clip.wav.arrayBuffer();
+        if (clip !== audio || take || wakePanel.hidden) return;
+        try {
+            phrase.packet = window.VoicePhrase.train(phrase.takes, new Int16Array(bytes, 44), kind);
+            resetAudio(null, true);
+            (phrase.packet ? device : record).focus();
+        } catch (error) {
+            byId('voice-test-error').textContent = labels[error.message] || labels.failed;
+        }
+    });
+    byId('voice-wake-reset').addEventListener('click', () => {
+        clearTimeout(wakeTimer);
+        phrase = phrases[kind] = {takes: []};
+        resetAudio(null, true);
+    });
+    byId('voice-wake-refresh').addEventListener('click', refreshDevices);
+    device.addEventListener('change', renderWake);
+    wakeSend.addEventListener('click', async () => {
+        const target = targets.find(t => t.id === device.value);
+        if (!target || !phrase.packet || sending || wakePanel.hidden) return;
+        wakeGeneration++;
+        sending = true;
+        wakeError = '';
+        renderWake();
+        try {
+            const url = device.dataset.url + '/' + kind + '/' + encodeURIComponent(target.id);
+            const data = await request(url, phrase.packet, target.revision);
+            phrase.transfer = {device: target.id, id: data.transfer, state: 'wake_wait', until: Date.now() + 300000};
+            clearTimeout(wakeTimer);
+            wakeTimer = setTimeout(refreshDevices, 5000);
+        } catch (error) {
+            wakeError = error.message;
+        } finally {
+            sending = false;
+            renderWake();
+        }
+    });
 
     function renderCommand(item, clip) {
         const output = item.querySelector('[data-voice-command]');
@@ -445,18 +574,20 @@
         render();
         try {
             const rate = 16000;
-            const limit = 30 * rate;
+            const seconds = session.wake ? 4 : 30;
+            const limit = seconds * rate;
+            const tooLong = session.wake ? 'wake_limits' : 'audio_limits';
             if (!file.size || file.size > 8 * 1024 * 1024 ||
-                (file.name && await window.readAudioDuration(file, file.type) > 30.1)) {
-                if (take === session) resetAudio('audio_limits');
+                (file.name && await window.readAudioDuration(file, file.type) > seconds + 0.1)) {
+                if (take === session) resetAudio(tooLong);
                 return;
             }
             if (take !== session) return;
             const decoder = new OfflineContext(1, 1, rate);
             const decoded = await decoder.decodeAudioData(await file.arrayBuffer());
             if (take !== session) return;
-            if (file.name && decoded.length > limit) return resetAudio('audio_limits');
-            // Recorder codecs may pad the last packet beyond the 30 second cutoff.
+            if (file.name && decoded.length > limit) return resetAudio(tooLong);
+            // Recorder codecs may pad the last packet beyond the cutoff.
             const renderer = new OfflineContext(1, Math.min(decoded.length, limit), rate);
             const source = renderer.createBufferSource();
             source.buffer = decoded;
@@ -467,7 +598,7 @@
             const wav = new Blob([window.encodeMonoWave(mono)], {type: 'audio/wav'});
             if (audio) URL.revokeObjectURL(preview.src);
             preview.src = URL.createObjectURL(wav);
-            audio = {wav, name: (file.name || labels.mic) + ' · ' + mono.duration.toFixed(1) + ' s'};
+            audio = {wav, wake: session.wake, name: (file.name || labels.mic) + ' · ' + mono.duration.toFixed(1) + ' s'};
             take = null;
             render();
         } catch {
@@ -482,7 +613,7 @@
             return;
         }
         resetAudio();
-        const session = take = {state: 'asking_mic'};
+        const session = take = {state: 'asking_mic', wake: !wakePanel.hidden};
         render();
         try {
             const stream = await navigator.mediaDevices.getUserMedia({audio: true});
@@ -507,8 +638,9 @@
             const start = performance.now();
             session.timer = setInterval(() => {
                 const seconds = Math.floor((performance.now() - start) / 1000);
-                byId('voice-record-time').textContent = seconds + ' / 30 s';
-                if (seconds >= 30) {
+                const limit = session.wake ? 4 : 30;
+                byId('voice-record-time').textContent = seconds + ' / ' + limit + ' s';
+                if (seconds >= limit) {
                     stopMic();
                     render();
                 }
@@ -525,7 +657,7 @@
         audioFile.value = '';
         if (!file || take || busy) return;
         resetAudio();
-        take = {};
+        take = {wake: !wakePanel.hidden};
         prepareAudio(file, take);
     });
     testForm.addEventListener('submit', async event => {
@@ -560,16 +692,30 @@
         });
         render();
         renderHistory();
+        if (!wakePanel.hidden) refreshDevices();
     };
     function visibilityChanged() {
-        if (document.hidden || testPanel.hidden) {
+        const slot = byId(wakePanel.hidden ? 'voice-test-slot' : 'voice-wake-slot');
+        if (recorderBox.parentElement !== slot) {
+            resetAudio(null, true);
+            slot.append(recorderBox);
+        }
+        if (document.hidden || (testPanel.hidden && wakePanel.hidden)) {
             if (take) resetAudio();
             preview.pause();
         }
+        render();
+        refreshDevices();
         refreshHistory();
     }
-    window.addEventListener('pagehide', () => resetAudio(null, true));
+    window.addEventListener('pagehide', () => {
+        for (const key of Object.keys(phrases)) phrases[key] = {takes: []};
+        phrase = phrases[kind];
+        clearTimeout(wakeTimer);
+        resetAudio(null, true);
+    });
     document.addEventListener('visibilitychange', visibilityChanged);
-    new MutationObserver(visibilityChanged).observe(testPanel, {attributeFilter: ['hidden']});
+    const tabs = new MutationObserver(visibilityChanged);
+    for (const panel of [testPanel, wakePanel]) tabs.observe(panel, {attributeFilter: ['hidden']});
     refresh();
 })();

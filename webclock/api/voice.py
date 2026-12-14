@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import os
 import subprocess
-from threading import BoundedSemaphore, Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread, Timer
 import time
 from uuid import uuid4
 
@@ -13,7 +13,8 @@ from flask import Blueprint, Response, abort, g, jsonify, render_template, reque
 from requests import RequestException
 
 from webclock.csrf import same_origin
-from webclock.services import voice, voice_actions, voice_providers, voice_tts
+from webclock.services import voice, voice_actions, voice_phrases, voice_providers, voice_tts
+from webclock.services.device_access_service import AccessError
 from webclock.services.schedule_service import TAIPEI
 from webclock.services.storage import load_json, revision, save_json, storage_lock
 from webclock.translations.voice import VOICE_TEXT
@@ -45,12 +46,14 @@ _FEEDBACK_DEFAULT = ('Done.', '已執行。', '完了しました。')
 
 
 def register_voice(app, auth, context, upload_window, owner_directory, providers_path, *,
-                   item_execute=None, other_names=None):
+                   groups, item_execute=None, other_names=None):
     api = Blueprint('voice', __name__)
     test_lock = Lock()
     feedback_slots = BoundedSemaphore(2)
     preparations = {}
     recordings = deque(maxlen=8)
+    phrase_transfers = {}
+    phrase_training = Lock()
     turns = OrderedDict()
     backend_errors = (OSError, ValueError, RecursionError, subprocess.SubprocessError)
 
@@ -254,6 +257,123 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
     @api.get('/api/voice')
     def status():
         return jsonify(snapshot())
+
+    def phrase_targets(kind, device_id=None):
+        if kind not in voice_phrases.TAGS:
+            abort(404)
+        access = groups()
+        for row in access.list_devices(owner()):
+            if row.get('device_type') != 'rlcd' or (device_id and row['id'] != device_id):
+                continue
+            try:
+                identity = access.management_identity(owner(), row['id'])
+            except AccessError:
+                continue
+            yield dict(id=row['id'], name=row['name'] or row['id'], online=row['online'],
+                       revision=revision([g.diagnostic_scope, identity, kind]))
+
+    def phrase_transfer(target, kind):
+        key = (*recording_scope(), target['id'], kind)
+        item = phrase_transfers.get(key)
+        if item and (item['revision'] != target['revision'] or time.monotonic() >= item['until']):
+            phrase_transfers.pop(key)['timer'].cancel()
+            item = None
+        return key, item
+
+    @api.get('/api/voice/phrases')
+    def phrase_devices():
+        if not request.is_secure:
+            return error('wake_https', 403)
+        kind = request.args.get('kind')
+        devices = list(phrase_targets(kind))
+        for target in devices:
+            _, item = phrase_transfer(target, kind)
+            if item:
+                target.update(transfer=item['id'], fetched=item['data'] is None)
+        return jsonify(devices=devices)
+
+    @api.post('/api/voice/phrases/<kind>/<device_id>')
+    def send_phrase(kind, device_id):
+        if not request.is_secure:
+            return error('wake_https', 403)
+        if (request.mimetype != 'application/octet-stream' or not request.content_length
+                or request.content_length > voice_phrases.MAX_SAMPLE):
+            return error('wake_invalid', 400)
+        target = next(phrase_targets(kind, device_id), None)
+        if not target or target['revision'] != request.headers.get('X-Phrase-Revision'):
+            return error('wake_target', 409)
+        with upload_window():
+            data = request.stream.read(voice_phrases.MAX_SAMPLE + 1)
+        authorize()
+        if not any(t['revision'] == target['revision'] for t in phrase_targets(kind, device_id)):
+            return error('wake_target', 409)
+        if not voice_phrases.valid_sample(data, kind):
+            return error('wake_invalid', 400)
+        key, previous = phrase_transfer(target, kind)
+        if not previous and len(phrase_transfers) >= 8:
+            for old, entry in phrase_transfers.items():
+                if entry['data'] is None or time.monotonic() >= entry['until']:
+                    phrase_transfers.pop(old)['timer'].cancel()
+                    break
+            else:
+                return error('busy', 409)
+        ticket = uuid4().hex
+
+        def expire():
+            with storage_lock:
+                if phrase_transfers.get(key, {}).get('id') == ticket:
+                    phrase_transfers.pop(key)
+
+        timer = Timer(300, expire)
+        timer.daemon = True
+        timer.start()
+        if previous:
+            previous['timer'].cancel()
+        phrase_transfers[key] = dict(id=ticket, data=data, revision=target['revision'],
+                                   until=time.monotonic() + 300, timer=timer)
+        return jsonify(transfer=ticket), 202
+
+    def receive_phrase(kind):
+        identity = g.device_identity
+        expected = revision([g.diagnostic_scope, identity, kind])
+
+        def current():
+            authorize_owner()
+            target = next(phrase_targets(kind, identity['device_id']), None)
+            if target and g.device_identity == identity and target['revision'] == expected:
+                return target
+
+        target = current()
+        if request.method == 'HEAD':
+            return '', 204
+        if not target:
+            return ('', 204) if request.method == 'GET' else error('wake_target', 403)
+        if request.method == 'POST':
+            if (request.mimetype != 'application/octet-stream' or not request.content_length
+                    or request.content_length > voice_phrases.MAX_TRAINING):
+                return error('wake_invalid', 400)
+            with upload_window():
+                training = request.stream.read(voice_phrases.MAX_TRAINING + 1)
+            if not current():
+                return error('wake_target', 403)
+            if not phrase_training.acquire(blocking=False):
+                return error('busy', 409)
+            try:
+                with upload_window():
+                    try:
+                        data = voice_phrases.train(training, kind)
+                    except ValueError:
+                        return error('wake_mismatch', 422)
+            finally:
+                phrase_training.release()
+            if not current():
+                return error('wake_target', 403)
+            return Response(data, mimetype='application/octet-stream')
+        _, item = phrase_transfer(target, kind)
+        if not item or item['data'] is None:
+            return '', 204
+        data, item['data'] = item['data'], None
+        return Response(data, mimetype='application/octet-stream')
 
     @api.post('/api/voice/models')
     def select_models():
@@ -602,6 +722,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
 
     app.register_blueprint(api)
     app.extensions['webclock_device_voice'] = receive_recording
+    app.extensions['webclock_device_phrase'] = receive_phrase
     app.extensions['webclock_device_voice_result'] = receive_result
     app.extensions['webclock_device_voice_pending'] = pending
     app.extensions['webclock_device_voice_feedback'] = receive_feedback

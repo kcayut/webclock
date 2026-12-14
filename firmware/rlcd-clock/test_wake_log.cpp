@@ -13,7 +13,7 @@ int main() {
   assert(log.recent(0).id && !log.recent(0).timestamp && !log.recent(0).collecting);
   assert(!log.replay(log.recent(0).id, allocate_pcm).data);
 
-  log.begin(1000, allocate_pcm);
+  log.begin(1000, allocate_pcm, true);
   const auto wake = log.recent(0).id;
   const uint8_t pcm[] = {1, 2, 3, 4};
   log.append(pcm, sizeof(pcm));
@@ -24,6 +24,7 @@ int main() {
   assert(log.find(wake).timestamp == 1000);
 
   log.begin(1001, allocate_pcm);
+  assert(log.find(wake).personal && !log.recent(0).personal);
   std::array<uint8_t, WakeLog::clip_limit + 2> long_audio{};
   log.append(long_audio.data(), long_audio.size());
   assert(log.recent(0).bytes == WakeLog::clip_limit && !log.recent(0).collecting);
