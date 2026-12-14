@@ -14,10 +14,6 @@ constexpr bool in_page(Context context) {
   return context == Context::Page || context == Context::SinglePage || context == Context::MusePage;
 }
 
-constexpr bool muse_menu(Context context) {
-  return context == Context::MuseMenu || context == Context::MuseBackOnly || context == Context::MuseConfirmBack;
-}
-
 constexpr Action action(Context context, Gesture gesture) {
   if (context == Context::Unavailable) return Action::None;
   switch (gesture) {
@@ -47,6 +43,14 @@ struct Press {
   uint32_t started = 0;
   Context context_at_press = Context::Unavailable;
 
+  // Hidden hints still consume the first tap. Only a navigation hold can act directly.
+  int back_tenths(uint32_t now, Context context) const {
+    if (!down || context != context_at_press || context == Context::StopPrompt ||
+        action(context, Gesture::KeyHold) != Action::Back) return -1;
+    const uint32_t elapsed = now - started;
+    return elapsed >= hold_ms ? 0 : int((hold_ms - elapsed + 99) / 100);
+  }
+
   void begin(bool visible, uint32_t now, Context context = Context::Unavailable) {
     down = true;
     armed = visible || context == Context::PairingReview;
@@ -55,10 +59,11 @@ struct Press {
   }
   Gesture release(uint32_t now, bool boot, Context context = Context::Unavailable) {
     if (!down) return Gesture::None;
+    const bool back = !boot && back_tenths(now, context) == 0;
     down = false;
     if (context_at_press != context) return Gesture::None;
     const bool held = now - started >= hold_ms;
-    if (!armed && !(held && !boot && muse_menu(context))) return Gesture::None;
+    if (!armed && !back) return Gesture::None;
     if (boot) return held ? Gesture::None : Gesture::BootTap;
     return held ? Gesture::KeyHold : Gesture::KeyTap;
   }

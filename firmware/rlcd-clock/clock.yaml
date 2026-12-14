@@ -407,6 +407,12 @@ esphome:
     then:
       - lambda: |-
           using deskclock::Menu;
+          if (rlcd_buttons::key_press.down) {
+            static int last_tenths = -1;
+            const int tenths = rlcd_buttons::key_press.back_tenths(millis(), rlcd_buttons::context());
+            if (tenths != last_tenths) id(dirty) = true;
+            last_tenths = tenths;
+          }
           auto &tools = rlcd_tools::tools;
           const uint64_t now = esp_timer_get_time() / 1000;
           if (tools.alert_page != Menu::Clock && (!id(ringing) || id(ring_start) != tools.alert_started))
@@ -690,23 +696,15 @@ binary_sensor:
           if (controls == rlcd_buttons::Context::MusePage) {
             rlcd_muse::muse.key_down(millis(), rlcd_buttons::hints_visible);
             id(muse_key_hold).execute();
-          } else if (rlcd_buttons::muse_menu(controls) || controls == rlcd_buttons::Context::PairingReview) {
-            rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible, millis(), controls);
           } else {
-            rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible, millis());
+            rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible, millis(), controls);
             id(refresh_button_hints).execute();
           }
     on_release:
       - lambda: |-
-          using rlcd_buttons::Gesture;
           const auto controls = rlcd_buttons::context();
-          const auto pressed = rlcd_buttons::key_press.context_at_press;
-          if (rlcd_buttons::key_press.down && (rlcd_buttons::muse_menu(pressed) || pressed == rlcd_buttons::Context::PairingReview)) {
-            const auto gesture = rlcd_buttons::key_press.release(millis(), false, controls);
-            if (gesture == Gesture::KeyHold) id(desk_back).execute();
-            else id(onboard_button).execute(int(gesture));
-          } else if (rlcd_buttons::key_press.down) {
-            id(onboard_button).execute(int(rlcd_buttons::key_press.release(millis(), false)));
+          if (rlcd_buttons::key_press.down) {
+            id(onboard_button).execute(int(rlcd_buttons::key_press.release(millis(), false, controls)));
           } else if (controls == rlcd_buttons::Context::MusePage) {
             const auto now = millis();
             const bool tap = rlcd_muse::muse.key_is_tap(now);

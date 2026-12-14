@@ -67,7 +67,8 @@
     portal_action = language("Clear pairing", "刪除本機配對", "端末だけ解除");
   const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
   const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation;
-  const bool show_button_hints = controls == Context::PairingReview ||
+  const int back_tenths = rlcd_buttons::key_press.back_tenths(millis(), controls);
+  const bool show_button_hints = back_tenths >= 0 || controls == Context::PairingReview ||
       (rlcd_buttons::hints_visible && controls != Context::Unavailable);
   constexpr int button_hint_top = 8, button_hint_step = 14;
   const int button_hint_height = show_button_hints ? 24 + (tap_left && hold_left ? button_hint_step : 0) : 0;
@@ -135,7 +136,14 @@
           unpair_confirmation ? language("Cancel", "取消", "キャンセル") :
           language("Back", "返回", "戻る");
       const int y = button_hint_top + (tap_left ? button_hint_step : 0);
-      hint(left_x, y, std::string(language("Hold", "長按", "長押し")) + "  " + label);
+      std::string line = std::string(language("Hold", "長按", "長押し")) + "  " + label;
+      if (back_tenths > 0) line += " (0." + std::to_string(back_tenths) + language("s)", "秒)", "秒)");
+      if (back_tenths == 0)
+        line = language(controls == Context::Settings ? "Release to exit" :
+                        unpair_confirmation ? "Release to cancel" : "Release to go back",
+                        "放開", "離して");
+      if (back_tenths == 0 && lang != deskclock::Language::English) line += label;
+      hint(left_x, y, line);
     }
     if (tap_right) {
       const char *label = calendar_face && memo_list ? language("Setup", "設定", "設定") :
@@ -341,6 +349,9 @@
     if (service.desk_save_error())
       ui_text(200, 279, tr(Text::AlarmNotSaved), 376, TextAlign::CENTER, ink);
   };
+  constexpr int settings_rows = std::size(Menu::rlcd_items);
+  const int settings_top = header_y + 45;
+  const int settings_step = (279 - settings_top) / settings_rows;
   auto draw_option = [&](int y, int height, const char *s, bool selected, const char *state,
                          bool fit_height, esphome::font::Font *preferred_font = nullptr) {
     if (selected) it.filled_rectangle(12, y, 376, height, ink);
@@ -353,10 +364,12 @@
       title_width -= width + 12;
       it.print(372, y + height / 2, id(compact_title), color, TextAlign::CENTER_RIGHT, state);
     }
-    if (!fit_height) {
+    const bool device_settings = menu.page == Menu::Settings;
+    if (!fit_height && !device_settings) {
       ui_text(28, y + height / 2, s, title_width, TextAlign::CENTER_LEFT, color);
       return;
     }
+    const int available = device_settings ? std::min(height, settings_step - 3) : height;
     const std::string label(s);
     for (auto *font : {preferred_font ? preferred_font : fit(s, title_width), id(compact_label), id(compact_title)}) {
       int ink_top = font->get_height(), ink_bottom = 0;
@@ -367,7 +380,7 @@
         ink_bottom = std::max(ink_bottom, glyph->offset_y + glyph->height);
       }
       const int ink_height = std::max(0, ink_bottom - ink_top);
-      if (ink_height > height - 2 && font != id(compact_title)) continue;
+      if (ink_height > available - 2 && font != id(compact_title)) continue;
       const int centered_y = y + (height - ink_height) / 2 - ink_top;
       it.print(28, centered_y, font, color, TextAlign::TOP_LEFT, s);
       break;
@@ -989,6 +1002,17 @@
     return;
   }
 
+  if (menu.page == Menu::Settings && (menu.screen == Menu::Home || menu.screen == Menu::List)) {
+    tool_header(menu.page);
+    for (int i = 0; i < settings_rows; ++i) {
+      const auto item = Menu::rlcd_items[i];
+      draw_option(settings_top + i * settings_step, settings_step - 3, settings_label(item),
+                  menu.active() && menu.item == item, nullptr, true);
+    }
+    page_dots();
+    return;
+  }
+
   if (menu.active()) {
     constexpr int rows_per_page = 4;
     const int page = menu.selected() / rows_per_page;
@@ -1250,18 +1274,6 @@
     page_dots();
     return;
   }
-
-  if (menu.page == deskclock::Menu::Settings) {
-    tool_header(menu.page);
-    constexpr int rows = std::size(Menu::rlcd_items);
-    const int top = header_y + 45;
-    const int step = (279 - top) / rows;
-    for (int i = 0; i < rows; ++i)
-      draw_option(top + i * step, step - 3, settings_label(Menu::rlcd_items[i]), false, nullptr, true);
-    page_dots();
-    return;
-  }
-
 
   if (calendar_face) {
     constexpr int sidebar = 120;
