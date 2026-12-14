@@ -1,4 +1,4 @@
-"""Durable receipts for edits made on a desk clock's own daily alarm."""
+"""Durable receipts for edits made on a device's own daily alarm."""
 from datetime import datetime
 import os
 from pathlib import Path
@@ -154,7 +154,7 @@ def recover_desk_operations(path, raw, rows):
 
 
 def _initial_alarm(device_id):
-    return {'name': '桌鐘每日鬧鐘 ' + device_id, 'time': '07:00', 'enabled': False}
+    return {'name': '裝置每日鬧鐘 ' + device_id, 'time': '07:00', 'enabled': False}
 
 
 def device_daily_alarm(controller, device_id, generation, *, create=False, operations=None):

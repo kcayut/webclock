@@ -43,7 +43,7 @@
                     <option value="local">Wyoming + Ollama</option>
                     <option value="openai">OpenAI</option>
                     <option value="deepseek">DeepSeek</option>
-                    <option value="inherit" data-voice-text="inherit">{{ voice_text.inherit }}</option>
+                    <option value="inherit" data-voice-text="reset_defaults">{{ voice_text.reset_defaults }}</option>
                 </select>
                 <button type="button" id="voice-json-toggle" aria-controls="voice-json-panel" aria-expanded="false" disabled>{{ voice_text.json_edit }}</button>
             </div>
@@ -88,8 +88,8 @@
                 <div class="fields">
                     <div class="field">
                         <label for="voice-service-{{ role }}" data-voice-text="service">{{ voice_text.service }}</label>
-                        <select id="voice-service-{{ role }}" name="provider">
-                            <option value="inherit" data-voice-text="inherit">{{ voice_text.inherit }}</option>
+                        <select id="voice-service-{{ role }}" name="provider" aria-describedby="voice-details-{{ role }} voice-model-{{ role }}">
+                            <option value="inherit">{{ voice_text.inherit }}</option>
                             {% for service in (['wyoming'] if role == 'stt' else ['off', 'ollama'] if role == 'llm' else ['off']) + ['openai','deepseek','openai-compatible'] %}
                             <option value="{{ service }}" data-voice-text="provider_{{ service }}">{{ voice_text['provider_' ~ service] }}</option>
                             {% endfor %}
@@ -123,8 +123,9 @@
                     <datalist id="voice-tones"></datalist>
                     {% endif %}
                 </div>
-                <p class="help" data-voice-details></p>
+                <p class="help" id="voice-details-{{ role }}" data-voice-details></p>
                 <p class="voice-model-status"><span data-voice-text="current">{{ voice_text.current }}</span> · <span id="voice-model-{{ role }}">{{ voice_text.loading }}</span></p>
+                {% if role == 'stt' %}<p id="voice-active-stt" class="help" hidden></p>{% endif %}
             </fieldset>
             {% endfor %}
             <div class="actions">

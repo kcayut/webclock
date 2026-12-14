@@ -23,8 +23,8 @@ struct Spectrum {
   std::array<int8_t, 16> bands{};
   bool silent() const { return bands == Spectrum{}.bands; }
 
-  static Spectrum extract(const uint8_t *pcm) {
-    if (!esphome::webclock::voice_activity_bytes(pcm, bytes)) return {};
+  static Spectrum extract(const uint8_t *pcm, int *wake_floor = nullptr, bool continuing = false) {
+    if (!esphome::webclock::voice_activity_bytes(pcm, bytes, wake_floor, continuing)) return {};
     // Goertzel coefficients 2 cos(2 pi f / 16000), from 250 Hz to 4750 Hz.
     constexpr float coefficients[] = {1.9903695f, 1.9783530f, 1.9615706f, 1.9400625f, 1.9138807f, 1.8830881f,
       1.8477591f, 1.8079786f, 1.7638425f, 1.6629392f, 1.5460209f, 1.3431179f, 1.1111405f, 0.7653669f,
@@ -317,7 +317,7 @@ static_assert(sizeof(PhraseTraining) == 67464);
 class PhraseDetector {
  public:
   using Sound = esphome::webclock::VoiceSoundState;
-  enum Mode { Idle, Wake, Stop, Learn, FirstTake, TestStop, Command, Drain };
+  enum Mode { Idle, Wake, Stop, Learn, FirstTake, TestWake, TestStop, Command, Drain };
 
   void mic(const uint8_t *pcm, size_t size) {
     if (size != Spectrum::bytes) return;
@@ -326,7 +326,8 @@ class PhraseDetector {
     if (mode_ == Drain) {
       input.quiet = esphome::webclock::voice_activity_bytes(pcm, size) ? 0 : std::min(input.quiet + 1, PhraseInput::gap);
     } else if (mode_ != Idle && !pending_) {
-      const auto frame = Spectrum::extract(pcm);
+      const bool waking = mode_ == Wake || mode_ == TestWake;
+      const auto frame = Spectrum::extract(pcm, waking ? &wake_floor_ : nullptr, input.active != 0);
       const int gap = input.quiet;
       pending_ = input.append(frame, mode_ == Stop || mode_ == TestStop);
       if (take_ && !frame.silent() && !input.overflow) take_->record(input.length - 1, gap, pcm);
@@ -379,6 +380,7 @@ class PhraseDetector {
  private:
   std::mutex lock_;
   Mode mode_ = Idle;
+  int wake_floor_ = 125;
   Sound sound_{};
   PhraseInput buffers_[2];
   std::unique_ptr<PhraseSample> take_;
@@ -389,8 +391,8 @@ class PersonalWords {
  public:
   using Key = deskclock::Menu::Key;
   using Sound = PhraseDetector::Sound;
-  enum Step { Options, Listening, Next, Save, Erase, Submit, Download };
-  enum Action { Replay, Record, ServerRecord, Test, Fetch, Remove, ActionCount };
+  enum Step { Options, Listening, Next, Save, Erase, Submit, Download, Rejected };
+  enum Action { Replay, Record, ServerRecord, Test, Remove, ActionCount };
   enum Notice { None, Retry, TooSimilar, Matched, Saved, Removed, StorageError, Disabled, MicUnavailable, SayStop,
                 Interrupted, NeedServer, NoDownload, DownloadError, PlaybackError };
   enum Event { Nothing, Redraw, WakeClock, ListenForStop, StopRing, DiscardStop };
@@ -416,11 +418,12 @@ class PersonalWords {
   bool testing() const { return action == Test || count == repeats; }
   bool recording() const { return step == Listening && action != Test; }
   bool review() const { return step == Save && expires_ != 0; }
+  bool incoming() const { return review() || step == Rejected; }
   bool available(Action choice) const {
     if (review()) return choice == Replay || choice == Record;
     if (choice == Replay) return bool(saved[stop]);
     if (choice == ServerRecord) return server_training;
-    return choice == Record || choice == Fetch || has_word();
+    return choice == Record || has_word();
   }
   bool selectable() const { return review() || step == Options; }
   esphome::webclock::VoicePcm replay() const {
@@ -440,6 +443,17 @@ class PersonalWords {
     action = Replay;
     expires_ = now + 120000;
   }
+  // An unsolicited delivery can only open a preview. Never displace a local edit.
+  void offer(bool stop_word, std::unique_ptr<PhraseSample> sample, size_t bytes, uint64_t now) {
+    if (step != Options || !bytes || bytes == SIZE_MAX) return;
+    open(stop_word, true);
+    step = Download;
+    received(std::move(sample), bytes, now);
+    if (!review()) {
+      step = Rejected;
+      expires_ = now + 5000;
+    }
+  }
   void cancel_download(bool offline = false) {
     if (offline && step == Download && training_) {
       step = Submit;
@@ -457,7 +471,7 @@ class PersonalWords {
   // Only the physical button handler calls this. Leave the saved profile untouched until confirmation.
   bool key(Key key, uint64_t now, bool enabled, auto store) {
     using Menu = deskclock::Menu;
-    if (key == Menu::Back) {
+    if (key == Menu::Back || step == Rejected) {
       const bool exit = step == Options;
       reset_();
       return exit;
@@ -489,7 +503,9 @@ class PersonalWords {
       step = Erase;
     } else if (!enabled) {
       notice = Disabled;
-    } else if (action == Fetch || step == Submit) {
+    } else if (step == Options && action == ServerRecord && !server_training) {
+      notice = NeedServer;
+    } else if (step == Submit) {
       notice = None;
       step = Download;
     } else {
@@ -509,7 +525,7 @@ class PersonalWords {
     using D = PhraseDetector;
     D::Mode mode = D::Idle;
     Event event = Nothing;
-    if (review() && now >= expires_) {
+    if (incoming() && now >= expires_) {
       reset_(NoDownload);
       event = Redraw;
     }
@@ -529,6 +545,7 @@ class PersonalWords {
           event = Redraw;
         } else if (step == Listening && now >= start_) {
           mode = stop && action == Test && has_pair() ? D::TestStop :
+              !stop && testing() && action != ServerRecord ? D::TestWake :
               action == ServerRecord || (action == Record && !count) ? D::FirstTake : D::Learn;
         }
       } else if (listening) {
@@ -548,7 +565,7 @@ class PersonalWords {
       return Redraw;
     }
     const Frames phrase = input->view();
-    if (mode == D::Learn || mode == D::FirstTake) {
+    if (mode == D::Learn || mode == D::FirstTake || mode == D::TestWake) {
       step = Next;
       trial_until_ = 0;
       if (mode == D::FirstTake && !clip_) reset_(StorageError);

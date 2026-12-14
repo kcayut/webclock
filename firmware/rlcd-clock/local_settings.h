@@ -17,6 +17,14 @@ using deskclock::Text;
 using rlcd_tools::localized;
 
 enum Wake : uint8_t { Off, Local, Paired };
+inline void voice_mode_key(rlcd_tools::Tools &tools, Menu::Key key, uint8_t &mode) {
+  if (key == Menu::Select) {
+    tools.field = (tools.field + 1) % (Paired + 1);
+    return;
+  }
+  if (key == Menu::Confirm && tools.field <= Paired) mode = tools.field;
+  tools.screen = rlcd_tools::Tools::VoiceSettings;
+}
 inline const char *wake_label(Language lang, uint8_t wake) {
   if (wake == Paired) return localized(lang, "Send when paired", "配對後傳送", "ペアリング時に送信");
   if (wake == Local) return localized(lang, "Local only", "本機", "端末のみ");

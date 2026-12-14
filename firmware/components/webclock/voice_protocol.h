@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -103,7 +104,9 @@ inline constexpr char remote_voice_manifest[] = "1 timer.start@1";
 
 inline constexpr size_t voice_min_active_bytes = 3840;  // 120 ms of active post-wake samples at 16 kHz.
 
-inline size_t voice_activity_bytes(const uint8_t *pcm, size_t size) {
+inline size_t voice_activity_bytes(const uint8_t *pcm, size_t size, int *wake_floor = nullptr, bool continuing = false) {
+  // Once the word starts, keep softer syllables above the room's noise floor.
+  const int threshold = wake_floor ? std::clamp(2 * *wake_floor, continuing ? 110 : 200, 480) : 250;
   size_t active = 0, crossings = 0;
   int64_t sum = 0, level = 0;
   int sign = 0;
@@ -112,7 +115,7 @@ inline size_t voice_activity_bytes(const uint8_t *pcm, size_t size) {
     const auto magnitude = std::abs(int(sample));
     sum += sample;
     level += magnitude;
-    if (magnitude >= 250) active += 2;
+    if (magnitude >= threshold) active += 2;
     if (sample) {
       const int next = sample < 0 ? -1 : 1;
       if (sign && sign != next) ++crossings;
@@ -120,8 +123,10 @@ inline size_t voice_activity_bytes(const uint8_t *pcm, size_t size) {
     }
   }
   const size_t samples = size / 2;
+  // Follow quieter rooms immediately. A voiced syllable must not raise the floor in one frame.
+  if (wake_floor && samples) *wake_floor = std::min(int(level / samples), *wake_floor + 1);
   // Reject quiet, DC-heavy and fast-alternating frames before accumulating duration.
-  return level < int64_t(250 * samples) || std::abs(sum) * 4 > level * 3 || crossings * 5 > samples * 2 ? 0 : active;
+  return level < int64_t(threshold * samples) || std::abs(sum) * 4 > level * 3 || crossings * 5 > samples * 2 ? 0 : active;
 }
 
 inline bool voice_feedback_current(uint32_t reply_turn, uint32_t wake_turn, uint64_t now, uint64_t expires) {

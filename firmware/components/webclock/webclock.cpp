@@ -62,11 +62,30 @@ esp_err_t receive(esp_http_client_event_t *event) {
   }
   return ESP_OK;
 }
+esp_err_t send_recording(esp_http_client_handle_t client, std::string_view wav,
+                         const std::atomic<bool> &allowed, const Response &response) {
+  if (!allowed || esp_http_client_open(client, wav.size()) != ESP_OK) return ESP_FAIL;
+  // Recheck after the TLS handshake and between writes so switching to local cannot resume this recording.
+  while (!wav.empty()) {
+    const int count = std::min<size_t>(wav.size(), 4096);
+    if (!allowed || esp_http_client_write(client, wav.data(), count) != count) return ESP_FAIL;
+    wav.remove_prefix(count);
+  }
+  const auto length = esp_http_client_fetch_headers(client);
+  if (length < 0 || size_t(length) > response.capacity) return ESP_FAIL;
+  if (esp_http_client_get_status_code(client) == 204) return ESP_OK;
+  // receive() collects both headers and body, including data delivered while fetching headers.
+  char chunk[512];
+  while (!response.overflow && !esp_http_client_is_complete_data_received(client))
+    if (esp_http_client_read(client, chunk, sizeof(chunk)) <= 0) break;
+  return ESP_OK;
+}
 Response request(const std::string &url, const std::string &token, std::string_view ca,
                  std::string_view body = "", const std::string &etag = "",
                  esp_http_client_method_t method = HTTP_METHOD_POST, bool event_kinds = false,
                  bool native_pairing = false, const char *content_type = "application/json", int timeout_ms = 5000,
-                 const VoiceHeaders *voice = nullptr, size_t capacity = MAX_RESPONSE) {
+                 const VoiceHeaders *voice = nullptr, size_t capacity = MAX_RESPONSE,
+                 const std::atomic<bool> *upload_allowed = nullptr) {
   Response response(capacity);
   if (!response.body) return response;
   esp_http_client_config_t config{};
@@ -103,9 +122,10 @@ Response request(const std::string &url, const std::string &token, std::string_v
   if (!body.empty()) {
     esp_http_client_set_method(client, method);
     esp_http_client_set_header(client, "Content-Type", content_type);
-    esp_http_client_set_post_field(client, body.data(), body.size());
+    if (!upload_allowed) esp_http_client_set_post_field(client, body.data(), body.size());
   }
-  const auto error = esp_http_client_perform(client);
+  const auto error = upload_allowed ? send_recording(client, body, *upload_allowed, response) :
+                                      esp_http_client_perform(client);
   const int status = esp_http_client_get_status_code(client);
   if (error == ESP_OK && !response.overflow &&
       (status == 204 || status == 304 || esp_http_client_is_complete_data_received(client))) response.status = status;
@@ -496,8 +516,9 @@ VoiceReply decode_voice_reply(const Response &response, std::string_view voice_i
 }
 }  // namespace
 
-VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, const char *language) const {
-  if (!voice_paired() || !private_sync_allowed()) return {.status = 401};
+VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, const char *language,
+                                  const std::atomic<bool> &allowed) const {
+  if (!allowed || !voice_paired() || !private_sync_allowed()) return {.status = 401};
   const auto url = server_url_ + "/api/v2/device/voice";
   char voice_id[33];
   uint32_t random[4];
@@ -511,22 +532,31 @@ VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, cons
     observe_voice_error_(ready.status, parse(ready));
     return {.status = ready.status};
   }
-  if (!private_sync_allowed()) return {.status = 403};
+  // A physical mode change during the readiness check cancels this recording.
+  if (!allowed || !private_sync_allowed()) return {.status = 403};
   const bool supports_actions = parse(ready)["action_protocol"] == 1;
   const VoiceHeaders language_header{.language = language};
   const auto response = request(url, display_token_, server_ca_, wav, "", HTTP_METHOD_POST,
                                 false, false, "audio/wav", *sounds ? 8000 : 50'000,
-                                supports_actions ? &headers : &language_header);
+                                supports_actions ? &headers : &language_header, MAX_RESPONSE, &allowed);
   observe_voice_error_(response.status, parse(response));
   return supports_actions ? decode_voice_reply(response, voice_id, *sounds) : VoiceReply{.status = response.status};
 }
 
-VoiceReply WebClock::poll_voice() const {
+VoiceReply WebClock::poll_voice() {
   if (!voice_paired() || !private_sync_allowed()) return {.status = 401};
   const VoiceHeaders headers{remote_voice_manifest};
-  const auto response = request(server_url_ + "/api/v2/device/voice/pending", display_token_, server_ca_, "", "",
+  const auto response = request(server_url_ + "/api/v2/device/voice/pending?phrases=1", display_token_, server_ca_, "", "",
                                 HTTP_METHOD_GET, false, false, "application/json", 15'000, &headers, 2048);
-  observe_voice_error_(response.status, parse(response));
+  const auto doc = parse(response);
+  observe_voice_error_(response.status, doc);
+  if (response.status == 200 && private_sync_allowed()) {
+    const auto kind = voice_string(doc["phrase"]);
+    if (kind == "wake" || kind == "stop") {
+      phrase_offer_ = kind == "stop" ? PhraseOffer::Stop : PhraseOffer::Wake;
+      return {.status = 204};
+    }
+  }
   return decode_voice_reply(response, {}, false);
 }
 

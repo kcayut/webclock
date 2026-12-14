@@ -56,17 +56,18 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 
 [操作說明](../../firmware/rlcd-clock/使用手冊.md#語音設定)涵蓋本機、管理頁和桌鐘上傳。喚醒詞與緊急停鈴詞分別使用 `wake` 和 `stop`。兩條無線路徑都需要 HTTPS，裝置端只能使用逐台配對憑證，多帳號模式限管理員自己的 RLCD。自訂詞不進入轉錄、語音紀錄、LLM 或裝置指令流程。
 
-- 管理頁在瀏覽器內訓練。選定桌鐘並按下傳送後，`POST /api/voice/phrases/<kind>/<device_id>` 只送三份範本和第一段重播音訊。伺服器核對 CSRF 與裝置修訂，暫存在記憶體，供該桌鐘透過 `GET /api/v2/device/voice/phrases/<kind>` 取用一次。最長五分鐘，逾期、服務重啟或下載中斷後要重新傳送。
-- 桌鐘選擇「錄音後上傳」並按鍵確認後，向同一裝置路徑送出 POST。四次錄音各含 16 kHz 收音擷取的特徵和 8 kHz 壓縮音訊。伺服器對前三段做動態時間校準，依音量加權，第四段獨立試說通過後直接回傳範本及第一段錄音。請求結束後不留訓練錄音。
-- 桌鐘驗證詞種、尺寸、各次錄音的一致性與另一個用詞的差異。收到資料只進入預覽，按鍵確認才會把範本與重播音訊一起寫入 NVS。每次套用都不改動另一個詞。舊格式只載入辨識範本。
+- 管理頁在瀏覽器內訓練。選定裝置並按下傳送後，`POST /api/voice/phrases/<kind>/<device_id>` 只送三份範本和第一段重播音訊。伺服器核對 CSRF 與裝置修訂，暫存在記憶體，供該裝置透過 `GET /api/v2/device/voice/phrases/<kind>` 取用一次。最長五分鐘，逾期、服務重啟或下載中斷後要重新傳送。
+- 使用「配對後傳送」時，裝置透過原有的 `GET /api/v2/device/voice/pending?phrases=1` 查詢，回應只指明有待取的 `wake` 或 `stop`。沒有待取項目時回傳 204。裝置離開選單且閒置時才下載，管理頁顯示的下載請求無法證明已儲存。舊韌體仍須手動接收。
+- 裝置選擇「錄音後上傳伺服器訓練」並按鍵確認後，向同一裝置路徑送出 POST。四次錄音各含 16 kHz 收音擷取的特徵和 8 kHz 壓縮音訊。伺服器對前三段做動態時間校準，依音量加權，第四段獨立試說通過後直接回傳範本及第一段錄音。請求結束後不留訓練錄音。
+- 裝置驗證詞種、尺寸、各次錄音的一致性與另一個用詞的差異。收到資料只進入預覽，按鍵確認才會把範本與重播音訊一起寫入 NVS。每次套用都不改動另一個詞。舊格式只載入辨識範本。
 
 ### 設定語音模型
 
 在「時鐘設定 → 語音設定 → 模型設定」分別選擇 STT、LLM、TTS 的服務商和模型，或用「快速套用組合」帶入 OpenAI、DeepSeek 或 Wyoming 搭配 Ollama。名稱可以自行輸入。按「儲存模型」後，使用中的階段立即切換。初次使用還要到下方選「使用上方的轉錄模型」並按「啟用所選模型」。停用語音會保留模型選擇。設為「停用此階段」的 LLM 仍可使用內建口令查表。
 
-網頁設定由管理者儲存在自己的 `voice-settings.json`。多帳號模式限管理員，自用模式請限制管理頁的存取範圍。網頁只接受內建雲端服務與免金鑰的區網位址，API 金鑰保留在伺服器環境變數。區網相容服務的位址可使用根目錄或 `/v1`。恢復個別階段的 JSON 或環境設定時，選「沿用伺服器設定」並儲存。
+網頁設定由管理者儲存在自己的 `voice-settings.json`。多帳號模式限管理員，自用模式請限制管理頁的存取範圍。網頁只接受內建雲端服務與免金鑰的區網位址，API 金鑰保留在伺服器環境變數。區網相容服務的位址可使用根目錄或 `/v1`。恢復個別階段的 JSON 或環境設定時，選「伺服器預設」並儲存。管理頁會顯示各階段的預設服務商或未指定時的行為。使用本機 Whisper 或另外指定 Wyoming 時，頁面會分開列出已儲存的模型和實際轉錄來源。
 
-`GET /api/voice` 回傳實際模型狀態、可選的 `selection` 和 `revision`。同源管理頁用 CSRF token 與 `X-Voice-Revision` 呼叫 `POST /api/voice/models`，傳入要覆寫的階段物件，未列的階段沿用伺服器設定。`{}` 會清除全部網頁覆寫。舊版設定回傳 409。此操作不會自動啟用錄音或改寫伺服器的模型檔。
+`GET /api/voice` 回傳有效模型 `models`、網頁覆寫前的 `defaults`、帳號選擇 `selection` 和 `revision`。同源管理頁用 CSRF token 與 `X-Voice-Revision` 呼叫 `POST /api/voice/models`，傳入要覆寫的階段物件，未列的階段使用伺服器預設。`{}` 會清除全部網頁覆寫。舊版設定回傳 409。此操作不會自動啟用錄音或改寫伺服器的模型檔。
 
 #### 網頁上傳與編輯 JSON
 
@@ -107,9 +108,9 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 
 只用固定口令時，可把 `llm` 也設成 `{"provider":"off"}`。啟用 Ollama 時，每個 WebClock 處理程序一次只送出一筆推論，要求使用一條執行緒、1,024 個 token 的上下文，閒置兩分鐘後釋放模型。辨識失敗或逾時會停止這次操作。地端範例不會自動將音檔或文字轉送至雲端。
 
-金鑰放在服務環境變數或伺服器的 `.env`。若要自訂變數名稱，在該段加入 `"api_key_env": "MY_VOICE_API_KEY"`。有金鑰的端點必須使用 HTTPS。沿用伺服器設定的階段會在下一次語音請求套用 JSON 改動，修改環境變數後需重啟 WebClock。省略 `llm` 或 `tts` 時，WebClock 繼續讀取既有的 `WEBCLOCK_VOICE_LLM_*` 或 `WEBCLOCK_VOICE_TTS_*`。可攜式備份獨立處理使用者資料，遷移語音模型時請一併搬移伺服器的 JSON 和所需環境變數。[環境變數範例](../../.env.example)
+金鑰放在服務環境變數或伺服器的 `.env`。若要自訂變數名稱，在該段加入 `"api_key_env": "MY_VOICE_API_KEY"`。有金鑰的端點必須使用 HTTPS。使用伺服器預設的階段會在下一次語音請求套用 JSON 改動，修改環境變數後需重啟 WebClock。省略 `llm` 或 `tts` 時，WebClock 繼續讀取既有的 `WEBCLOCK_VOICE_LLM_*` 或 `WEBCLOCK_VOICE_TTS_*`。可攜式備份獨立處理使用者資料，遷移語音模型時請一併搬移伺服器的 JSON 和所需環境變數。[環境變數範例](../../.env.example)
 
-在頁面選「沿用伺服器設定」並儲存，啟用上方的轉錄模型，再到「測試與錄音」錄音或選擇音檔驗證。也可繼續選擇本機 Whisper 或手動設定 Wyoming。STT 會收到完整錄音，LLM 會收到轉錄文字及允許的操作，TTS 會收到要播放的回覆文字。報時語言由桌鐘介面語言決定。 [OpenAI 轉錄](https://developers.openai.com/api/docs/guides/speech-to-text) · [OpenAI 語音合成](https://developers.openai.com/api/docs/guides/text-to-speech) · [DeepSeek 轉錄](https://api-docs.deepseek.com/guides/asr/) · [DeepSeek 語音合成](https://api-docs.deepseek.com/guides/tts/)
+在頁面選「伺服器預設」並儲存，啟用上方的轉錄模型，再到「測試與錄音」錄音或選擇音檔驗證。也可繼續選擇本機 Whisper 或手動設定 Wyoming。STT 會收到完整錄音，LLM 會收到轉錄文字及允許的操作，TTS 會收到要播放的回覆文字。報時語言由桌鐘介面語言決定。 [OpenAI 轉錄](https://developers.openai.com/api/docs/guides/speech-to-text) · [OpenAI 語音合成](https://developers.openai.com/api/docs/guides/text-to-speech) · [DeepSeek 轉錄](https://api-docs.deepseek.com/guides/asr/) · [DeepSeek 語音合成](https://api-docs.deepseek.com/guides/tts/)
 
 ### 收件提示與執行回覆
 

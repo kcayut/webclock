@@ -308,6 +308,36 @@ int main() {
   assert(voice_menu.page == Menu::Settings && voice_menu.item == Menu::VoiceSettings);
   assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == 0);
   assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+  assert(voice_clock.row == Tools::VoiceModeEntry);
+  uint8_t mode = rlcd_settings::Paired;
+  for (auto key : {Menu::Back, Menu::Confirm}) {
+    voice_clock.voice_key(Menu::Confirm, 0, false);
+    assert(voice_clock.screen == Tools::VoiceMode && voice_clock.voice_screen());
+    assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+    voice_clock.field = mode;
+    rlcd_settings::voice_mode_key(voice_clock, Menu::Select, mode);
+    assert(voice_clock.field == rlcd_settings::Off && mode == rlcd_settings::Paired);
+    rlcd_settings::voice_mode_key(voice_clock, key, mode);
+    assert(voice_clock.screen == Tools::VoiceSettings);
+    assert(mode == (key == Menu::Confirm ? rlcd_settings::Off : rlcd_settings::Paired));
+  }
+  for (auto next : {rlcd_settings::Local, rlcd_settings::Paired}) {
+    voice_clock.voice_key(Menu::Confirm, 0, false);
+    rlcd_settings::voice_mode_key(voice_clock, Menu::Select, mode);
+    rlcd_settings::voice_mode_key(voice_clock, Menu::Confirm, mode);
+    assert(mode == next);
+  }
+  assert(std::string(rlcd_settings::wake_name(deskclock::Language::TraditionalChinese, false)) == "Hey Jarvis");
+  for (auto row : {Tools::WakePhraseEntry, Tools::StopPhraseEntry}) {
+    voice_clock.voice_key(Menu::Select, 0, false);
+    assert(voice_clock.row == size_t(row) && !rlcd_voice::confirm_display(voice_menu, voice_clock));
+    voice_clock.voice_key(Menu::Confirm, 0, false);
+    assert(voice_clock.screen == Tools::VoicePhrase && voice_clock.voice_screen());
+    assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+    voice_clock.screen = Tools::VoiceSettings;
+  }
+  voice_clock.voice_key(Menu::Select, 0, false);
+  assert(voice_clock.row == Tools::ServerEntry);
   assert(!voice_clock.voice_key(Menu::Confirm, 0, false) && voice_clock.screen == Tools::VoiceServer);
   voice_clock.voice_key(Menu::Back, 0, false);
   voice_clock.voice_key(Menu::Select, 0, false);
@@ -324,19 +354,11 @@ int main() {
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == 0);
   voice_clock.voice_key(Menu::Back, 0, false);
-  assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == 1);
+  assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == Tools::HistoryEntry);
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::VoiceWebEntry && !rlcd_voice::confirm_display(voice_menu, voice_clock));
-  for (auto row : {Tools::WakePhraseEntry, Tools::StopPhraseEntry}) {
-    voice_clock.voice_key(Menu::Select, 0, false);
-    assert(voice_clock.row == size_t(row) && !rlcd_voice::confirm_display(voice_menu, voice_clock));
-    voice_clock.voice_key(Menu::Confirm, 0, false);
-    assert(voice_clock.screen == Tools::VoicePhrase && voice_clock.voice_screen());
-    assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
-    voice_clock.screen = Tools::VoiceSettings;
-  }
   voice_clock.voice_key(Menu::Select, 0, false);
-  assert(voice_clock.row == Tools::ServerEntry);
+  assert(voice_clock.row == Tools::VoiceModeEntry);
   voice_clock.voice_key(Menu::Back, 0, false);
   assert(voice_clock.screen == Tools::Closed);
   assert(rlcd_voice::server_origin("https://[::1]:8443/application?token=secret") == "https://[::1]:8443");
@@ -632,6 +654,10 @@ int main() {
     }
     guide.next_pairing_guide(usb);
     assert(guide.pairing_guide_page == 0);
+  }
+  for (int page : {1, 2, 3, 0}) {
+    guide.next_pairing_guide(false, true);
+    assert(guide.pairing_guide_page == page);
   }
   tools.screen = Tools::Connection;
   tools.sync_requested = UINT32_MAX - 1000;

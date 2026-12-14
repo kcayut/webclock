@@ -91,16 +91,16 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
     def settings_revision(config, stamp):
         return revision(config) if stamp is None else revision([config, stamp])
 
-    def model_settings(config):
-        invalid = False
+    def server_models():
         try:
-            models = voice_providers.load(providers_path())
+            return voice_providers.load(providers_path()), False
         except (OSError, ValueError, RecursionError):
             # Never fall through to legacy credentials when the operator file is broken.
-            models = dict.fromkeys(voice_providers.PATHS, voice_providers.OFF)
-            invalid = True
-        models.update(voice_providers.web_models(config.get('selection', {})))
-        return models, invalid
+            return dict.fromkeys(voice_providers.PATHS, voice_providers.OFF), True
+
+    def model_settings(config):
+        models, _ = server_models()
+        return models | voice_providers.web_models(config.get('selection', {}))
 
     def error(code, status):
         return jsonify(code=code), status
@@ -204,10 +204,18 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
     def storage_error(_error):
         return error('voice_settings_unavailable', 503)
 
+    def describe_model(role, backend):
+        if backend:
+            return {'provider': backend.provider, 'model': backend.model, 'status': backend.status()}
+        prefix = 'WEBCLOCK_VOICE_' + role.upper()
+        model = os.getenv(prefix + '_MODEL') if role != 'stt' and os.getenv(prefix + '_URL') else None
+        return {'provider': 'legacy', 'model': model, 'status': 'configured'} if model else {'status': 'unset'}
+
     def snapshot():
         stamp = settings_stamp()
         config = settings()
-        models, invalid = model_settings(config)
+        models, invalid = server_models()
+        selection = voice_providers.web_models(config.get('selection', {}))
         if settings_stamp() != stamp:
             raise VoiceSettingsChanged
         provider = config['provider']
@@ -215,20 +223,13 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         if provider == 'local':
             cache = cache_path()
             status = preparations.get(cache) or ('ready' if voice.local_ready(cache) else 'not_ready')
-        details = {}
-        for role in voice_providers.PATHS:
-            backend = models.get(role)
-            if invalid and role not in config.get('selection', {}):
-                details[role] = {'status': 'invalid'}
-            elif backend:
-                details[role] = {'provider': backend.provider, 'model': backend.model, 'status': backend.status()}
-            else:
-                prefix = 'WEBCLOCK_VOICE_' + role.upper()
-                model = os.getenv(prefix + '_MODEL') if role != 'stt' and os.getenv(prefix + '_URL') else None
-                details[role] = {'provider': 'legacy', 'model': model, 'status': 'configured'} if model else {'status': 'unset'}
+        # A draft can switch back to a server default without saving or exposing backend URLs and keys.
+        defaults = {role: {'status': 'invalid'} if invalid else describe_model(role, models.get(role))
+                    for role in voice_providers.PATHS}
+        details = defaults | {role: describe_model(role, backend) for role, backend in selection.items()}
         if provider == 'configured':
             status = 'configured_ready' if details['stt']['status'] == 'configured' else 'configured_unavailable'
-        return dict(config, status=status, revision=settings_revision(config, stamp[1]), models=details,
+        return dict(config, status=status, revision=settings_revision(config, stamp[1]), models=details, defaults=defaults,
                     model_config_invalid=invalid)
 
     def prepare(cache):
@@ -333,17 +334,16 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                                    until=time.monotonic() + 300, timer=timer)
         return jsonify(transfer=ticket), 202
 
+    def current_phrase_target(identity, kind):
+        authorize_owner()
+        target = next(phrase_targets(kind, identity['device_id']), None)
+        if (target and g.device_identity == identity and
+                target['revision'] == revision([g.diagnostic_scope, identity, kind])):
+            return target
+
     def receive_phrase(kind):
         identity = g.device_identity
-        expected = revision([g.diagnostic_scope, identity, kind])
-
-        def current():
-            authorize_owner()
-            target = next(phrase_targets(kind, identity['device_id']), None)
-            if target and g.device_identity == identity and target['revision'] == expected:
-                return target
-
-        target = current()
+        target = current_phrase_target(identity, kind)
         if request.method == 'HEAD':
             return '', 204
         if not target:
@@ -354,7 +354,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 return error('wake_invalid', 400)
             with upload_window():
                 training = request.stream.read(voice_phrases.MAX_TRAINING + 1)
-            if not current():
+            if not current_phrase_target(identity, kind):
                 return error('wake_target', 403)
             if not phrase_training.acquire(blocking=False):
                 return error('busy', 409)
@@ -366,7 +366,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                         return error('wake_mismatch', 422)
             finally:
                 phrase_training.release()
-            if not current():
+            if not current_phrase_target(identity, kind):
                 return error('wake_target', 403)
             return Response(data, mimetype='application/octet-stream')
         _, item = phrase_transfer(target, kind)
@@ -463,7 +463,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         initial_settings_stamp = settings_stamp()
         config = settings()
         provider = config['provider']
-        models, _ = model_settings(config)
+        models = model_settings(config)
         if settings_stamp() != initial_settings_stamp:
             raise VoiceSettingsChanged
         stt = models.get('stt') if provider == 'configured' else None
@@ -621,6 +621,20 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         authorize_owner()
         if request.method != 'GET':
             return '', 204
+        if request.args.get('phrases') == '1':
+            # Advertise the kind only. The separately authenticated download consumes it once.
+            if not phrase_transfers:
+                return '', 204
+            identity = g.device_identity
+            scope = recording_scope()
+            for kind in voice_phrases.TAGS:
+                item = phrase_transfers.get((*scope, identity['device_id'], kind))
+                if not item or item['data'] is None:
+                    continue
+                target = current_phrase_target(identity, kind)
+                if target and phrase_transfer(target, kind)[1]:
+                    return jsonify(phrase=kind)
+            return '', 204
         # Older clocks back off for a minute on not_ready instead of polling an empty queue every second.
         return error('not_ready', 409)
 
@@ -671,7 +685,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             return (g.device_identity == device and settings_stamp() == receipt.stamp
                     and time.monotonic() < receipt.expires and record in recordings)
 
-        models, _ = model_settings(settings())
+        models = model_settings(settings())
         if not current():
             return error('not_found', 404)
         command, item = metadata.get('command'), metadata.get('item')

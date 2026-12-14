@@ -6,11 +6,11 @@ using Words = PersonalWords;
 using deskclock::Menu;
 
 // Four changing tone pairs exercise the real 16 kHz microphone path without a speech fixture.
-static auto frame(int syllable) {
+static auto frame(int syllable, int divisor = 1) {
   std::array<uint8_t, Spectrum::bytes> pcm{};
   for (size_t i = 0; i < pcm.size() / 2; ++i) {
     const double t = i * 6.283185307 / 128;
-    const int16_t v = 4000 * std::sin((3 + syllable * 2) * t) + 2500 * std::sin((10 + syllable * 4) * t);
+    const int16_t v = (4000 * std::sin((3 + syllable * 2) * t) + 2500 * std::sin((10 + syllable * 4) * t)) / divisor;
     pcm[2 * i] = uint8_t(v);
     pcm[2 * i + 1] = uint8_t(uint16_t(v) >> 8);
   }
@@ -83,7 +83,33 @@ int main() {
   assert(words.tick(now, true, true, false, {}) == Words::Redraw && words.notice == Words::Retry);
   key(Menu::Back);
   assert(commits == 0 && !words.has_word());
+  // Both kinds offer the same training paths even when nothing is saved yet.
+  for (bool stop : {false, true}) {
+    words.open(stop, true);
+    assert(words.available(Words::Record) && words.available(Words::ServerRecord));
+    assert(!words.available(Words::Test) && !words.available(Words::Replay) && !words.available(Words::Remove));
+    key(Menu::Select);
+    assert(words.action == Words::ServerRecord);
+    words.server_training = false;
+    key(Menu::Confirm);
+    assert(words.step == Words::Options && words.notice == Words::NeedServer);
+    words.server_training = true;
+    key(Menu::Select);
+    assert(words.action == Words::Record);
+  }
   enroll(false);
+  // A quieter repeat after a quiet room should wake, without lowering the stop or upload gate.
+  words.tick(now, false, true, true, {});
+  for (int i = 0; i < 6; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes);
+  for (int i = 0; i < 24; ++i) {
+    const auto quiet = frame(i / 6, i ? 16 : 12);
+    assert(Spectrum::extract(quiet.data()).silent());
+    words.detector.mic(quiet.data(), quiet.size());
+  }
+  for (int i = 0; i < 6; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes);
+  now += 36 * 32;
+  assert(words.tick(now, false, true, true, {}) == Words::WakeClock);
+  now += 3000;
   auto shifted = words.profiles[0].samples[0];
   for (auto &spectrum : std::span(shifted.frames).first(shifted.length))
     for (int k = 0; k < 16; ++k) spectrum.bands[k] += std::round((2 * k - 15) * 0.45f);
@@ -225,18 +251,23 @@ int main() {
   assert(!key(Menu::Back) && !words.has_word() && commits == 3);
 
   auto receive = [&](const PhraseSample &sample, size_t size) {
-    choose(Words::Fetch);
-    words.received(std::make_unique<PhraseSample>(sample), size, now);
+    words.offer(true, std::make_unique<PhraseSample>(sample), size, now);
   };
   receive(*words.saved[0], words.saved[0]->size());
-  assert(words.notice == Words::DownloadError);
+  assert(words.notice == Words::DownloadError && words.step == Words::Rejected);
+  key(Menu::Confirm);
   auto conflict = std::make_unique<PhraseSample>(*words.saved[0]);
   conflict->magic = PhraseSample::tag(true);
   receive(*conflict, conflict->size());
-  assert(words.notice == Words::TooSimilar);
+  assert(words.notice == Words::TooSimilar && !words.review());
+  key(Menu::Back);
   receive(*stop_sample, stop_sample->size() - 1);
-  assert(words.notice == Words::DownloadError);
+  assert(words.notice == Words::DownloadError && words.step == Words::Rejected);
+  key(Menu::Confirm);
   receive(*stop_sample, stop_sample->size());
+  assert(words.review() && !words.has_word() && words.action == Words::Replay);
+  key(Menu::Confirm);
+  assert(words.review() && commits == 3);
   now += 120000;
   assert(words.tick(now, true, true, false, {}) == Words::Redraw);
   assert(!words.review() && !words.has_word() && commits == 3);
@@ -248,6 +279,20 @@ int main() {
   writing = true;
   assert(key(Menu::Confirm) && words.has_pair() && commits == 4);
   assert(together(false, ring, 1) == Words::StopRing);
+  // An incoming wake clip cannot override the existing word or act while another edit is open.
+  words.open(false, true);
+  auto original = words.saved[0].get();
+  auto wake = std::make_unique<PhraseSample>(*original);
+  wake->clip[0] ^= 7;
+  words.offer(false, std::move(wake), original->size(), now);
+  assert(words.review() && words.saved[0].get() == original);
+  key(Menu::Back);
+  assert(!words.review() && words.saved[0].get() == original && commits == 4);
+  choose(Words::Record);
+  words.offer(true, std::make_unique<PhraseSample>(*stop_sample), stop_sample->size(), now);
+  assert(words.step == Words::Listening && !words.stop);
+  key(Menu::Back);
+  words.open(true);
   words.saved[1].reset();  // A legacy profile has features but no recording.
   words.open(true);
   assert(words.has_word() && !words.available(Words::Replay) && words.action == Words::Record);
@@ -255,6 +300,12 @@ int main() {
   key(Menu::Confirm);
   assert(words.notice == Words::Retry && !words.count && words.has_word());
 
+  words.open(false);
+  choose(Words::Remove);
+  key(Menu::Confirm);
+  assert(!words.has_word() && !words.saved[0] && words.profiles[1].present() && commits == 5);
+  assert(hear(false, false) == Words::Nothing);
+  assert(hear(false, true, ring) == Words::StopRing);
   PhraseInput input;
   const auto tone = Spectrum::extract(sounds[0].data());
   for (int i = 0; i < 40; ++i) assert(!input.append(tone));

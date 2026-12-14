@@ -238,12 +238,12 @@ struct Tools {
   enum Screen {
     Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview, RemoteAlarms,
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
-    VoiceSettings, VoiceServer, VoiceHistory, VoiceWake, VoicePhrase, About
+    VoiceSettings, VoiceServer, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About
   };
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, RemoteAlarmEntry, MuteAlarms, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
   enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, WebEntry, ConnectionRowCount };
-  enum VoiceRow { ServerEntry, HistoryEntry, VoiceWebEntry, WakePhraseEntry, StopPhraseEntry, VoiceRowCount };
+  enum VoiceRow { VoiceModeEntry, WakePhraseEntry, StopPhraseEntry, ServerEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
   enum PairingRow { UsbEntry, PhoneEntry, ManualPairingEntry, UnpairEntry, PairingRowCount };
   enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, SetupBle, SetupDevice, PairUsb, PairPhone, PairManually, Unpair };
@@ -335,7 +335,7 @@ struct Tools {
   }
 
   bool voice_screen() const {
-    return screen == VoiceSettings || screen == VoiceServer || screen == VoicePhrase || voice_diagnostics();
+    return screen == VoiceSettings || screen == VoiceServer || screen == VoicePhrase || screen == VoiceMode || voice_diagnostics();
   }
 
   bool voice_key(Menu::Key key, uint32_t wake, bool has_next) {
@@ -344,17 +344,18 @@ struct Tools {
         if (key == Menu::Back) screen = Closed;
         else if (key == Menu::Select) row = (row + 1) % VoiceRowCount;
         else if (row == WakePhraseEntry || row == StopPhraseEntry) screen = VoicePhrase;
+        else if (row == VoiceModeEntry) screen = VoiceMode;
         else if (row != VoiceWebEntry) {
           screen = row == HistoryEntry ? VoiceHistory : VoiceServer;
           row = 0;
         }
         break;
       case VoiceServer:
-        if (key == Menu::Back) screen = VoiceSettings;
+        if (key == Menu::Back) { row = ServerEntry; screen = VoiceSettings; }
         break;
       case VoiceHistory:
         if (key == Menu::Back) {
-          row = 1;
+          row = HistoryEntry;
           screen = VoiceSettings;
         } else if (key == Menu::Select) {
           row = has_next ? row + 1 : 0;
@@ -376,8 +377,10 @@ struct Tools {
   bool link_screen() const {
     return screen == Connection || screen == Wifi || screen == Pairing || screen == GetServer;
   }
-  static constexpr uint8_t pairing_guide_steps(bool usb) { return usb ? 3 : 1; }
-  void next_pairing_guide(bool usb) { pairing_guide_page = (pairing_guide_page + 1) % (pairing_guide_steps(usb) + 1); }
+  static constexpr uint8_t pairing_guide_steps(bool usb, bool ble = false) { return usb || ble ? 3 : 1; }
+  void next_pairing_guide(bool usb, bool ble = false) {
+    pairing_guide_page = (pairing_guide_page + 1) % (pairing_guide_steps(usb, ble) + 1);
+  }
   LinkAction link_key(Menu::Key key, bool paired = false) {
     if (key == Menu::Back) {
       if (screen == Connection) screen = Closed;

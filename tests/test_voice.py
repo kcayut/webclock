@@ -105,8 +105,13 @@ class VoiceSettingsTest(unittest.TestCase):
         model = voice_providers.EXAMPLES['local']['llm']['model']
         for labels in VOICE_TEXT.values():
             self.assertIn(model, labels['guide_ollama'])
+            for phrase in ('桌鐘', '卓上時計', 'desk clock', '從伺服器接收', 'Receive from server', 'サーバーから受信',
+                           '沿用伺服器設定'):
+                self.assertNotIn(phrase, ' '.join(labels.values()))
             self.assertIn('device', labels['guide_wyoming'])
-            for key in ('provider_ollama', 'parser_ollama', 'parser_llm', 'parser_fixed',
+            for key in ('inherit', 'inherit_key', 'inherit_hint', 'unset_stt', 'unset_llm', 'unset_tts', 'reset_defaults',
+                        'fallback_stt', 'fallback_llm', 'fallback_tts',
+                        'provider_ollama', 'parser_ollama', 'parser_llm', 'parser_fixed',
                         'json_edit', 'json_open', 'json_save', 'json_hint', 'record', 'mic_hint', 'mic_failed', 'reload',
                         'wake_tab', 'wake_kind', 'stop_kind', 'stop_wait', 'wake_wait', 'wake_received'):
                 self.assertTrue(labels[key])
@@ -124,6 +129,9 @@ class VoiceSettingsTest(unittest.TestCase):
         old = {'X-Voice-Revision': status['revision']}
         selection = voice_providers.EXAMPLES['local']
         saved = self.post(self.admin, url, json=selection, headers=old)
+        self.assertEqual(saved.json['defaults'], status['models'])
+        self.assertEqual(saved.json['defaults']['llm']['model'], 'operator')
+        self.assertEqual(saved.json['models']['llm']['provider'], 'ollama')
         self.assertEqual(saved.json['selection'], selection)
         self.assertEqual(saved.json['provider'], 'off')
         self.assertNotIn('PRIVATE_KEY', saved.text)
@@ -153,6 +161,7 @@ class VoiceSettingsTest(unittest.TestCase):
         selected = self.post(self.admin, '/api/voice/models', json={'stt': {'provider': 'wyoming', 'url': self.url}},
                              headers={'X-Voice-Revision': initial['revision']})
         self.assertTrue(selected.json['model_config_invalid'])
+        self.assertEqual(selected.json['defaults']['stt'], {'status': 'invalid'})
         self.assertEqual(selected.json['models']['stt']['status'], 'configured')
         self.assertEqual(selected.json['models']['llm']['status'], 'invalid')
         active = self.post(self.admin, '/api/voice', json={'provider': 'configured'},
@@ -546,6 +555,34 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
         self.assertFalse(list(self.root.rglob('*.wav')))
 
+    def test_background_phrase_offer_is_authenticated_scoped_and_non_consuming(self):
+        device, headers = self.wake_clock()
+        _, other = self.wake_clock()
+        path = '/api/v2/device/voice/pending?phrases=1'
+        def poll(auth=headers):
+            return self.anonymous.get(path, base_url=self.base, headers=auth)
+        self.assertEqual(poll({}).status_code, 401)
+        self.assertEqual(self.anonymous.get(path, base_url='http://localhost', headers=headers).status_code, 403)
+        self.assertEqual(poll().status_code, 204)
+        for kind in ('stop', 'wake'):
+            url = '/api/voice/phrases'
+            targets = self.admin.get(url + '?kind=' + kind, base_url=self.base).json['devices']
+            target = next(d for d in targets if d['id'] == device)
+            response = self.post(self.admin, url + '/' + kind + '/' + device, data=phrase_packet(kind),
+                                 content_type='application/octet-stream', headers={'X-Phrase-Revision': target['revision']})
+            self.assertEqual(response.status_code, 202)
+        self.assertEqual(poll(other).status_code, 204)
+        self.assertEqual(self.anonymous.head(path, base_url=self.base, headers=headers).status_code, 204)
+        self.assertEqual(self.anonymous.get(path.split('?')[0], base_url=self.base, headers=headers).status_code, 409)
+        for kind in ('wake', 'stop'):
+            for _ in range(2):
+                offer = poll()
+                self.assertEqual(offer.json, {'phrase': kind})
+                self.assertEqual(offer.headers['Cache-Control'], 'no-store')
+            get = self.anonymous.get('/api/v2/device/voice/phrases/' + kind, base_url=self.base, headers=headers)
+            self.assertEqual(get.data, phrase_packet(kind))
+        self.assertEqual(poll().status_code, 204)
+
     def test_phrase_transfer_expires_or_is_revoked(self):
         device, headers = self.wake_clock()
         other, other_headers = self.wake_clock()
@@ -560,6 +597,8 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(send(device).status_code, 202)
         self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=other_headers).status_code, 204)
         with patch('webclock.api.voice.time.monotonic', return_value=10 ** 12):
+            self.assertEqual(self.anonymous.get('/api/v2/device/voice/pending?phrases=1',
+                                                base_url=self.base, headers=headers).status_code, 204)
             self.assertEqual(self.anonymous.get(path, base_url=self.base, headers=headers).status_code, 204)
         self.assertEqual(send(device).status_code, 202)
         clock.group_service(read_only=True).revoke(clock.auth_service().owner_id(), device)

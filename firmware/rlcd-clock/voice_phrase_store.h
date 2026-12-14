@@ -46,14 +46,49 @@ inline bool save_word(bool stop, const PhraseProfile *profile, const PhraseSampl
 // The worker owns the buffer until completion. Only the physical editor can accept it.
 class PhraseDownload {
  public:
-  bool start(esphome::webclock::WebClock &clock) {
-    if (running_ || !clock.voice_paired() || !clock.private_sync_allowed()) return false;
-    training_ = words.take_training();
-    if (words.action == PersonalWords::ServerRecord && !training_) return false;
+  using Clock = esphome::webclock::WebClock;
+  bool start(Clock &clock) { return begin_(clock, words.stop, 0); }
+
+  bool poll(Clock &clock, uint64_t now, bool allowed, bool idle) {
+    if (!allowed) {
+      clock.take_phrase_offer();
+      discard_ = true;
+    }
+    if (running_) return false;
+    if (sample_) {
+      if (discard_ || (deadline_ && now >= deadline_)) {
+        sample_.reset();
+        return false;
+      }
+      if (deadline_) {
+        if (!idle) return false;
+        words.offer(stop_, std::move(sample_), bytes_, now);
+        return words.incoming();
+      }
+      words.received(std::move(sample_), bytes_, now);
+      return true;
+    }
+    if (idle && allowed) {
+      const auto offer = clock.take_phrase_offer();
+      if (offer != Clock::PhraseOffer::None)
+        begin_(clock, offer == Clock::PhraseOffer::Stop, now + 120000);
+    }
+    return false;
+  }
+
+ private:
+  bool begin_(Clock &clock, bool stop, uint64_t deadline) {
+    if (running_ || sample_ || !clock.voice_paired() || !clock.private_sync_allowed()) return false;
     sample_.reset(new (std::nothrow) PhraseSample);
-    if (!sample_) { training_.reset(); return false; }
+    if (!sample_) return false;
+    if (!deadline) {
+      training_ = words.take_training();
+      if (!training_) { sample_.reset(); return false; }
+    }
     clock_ = &clock;
-    stop_ = words.stop;
+    stop_ = stop;
+    deadline_ = deadline;
+    discard_ = false;
     running_ = true;
     if (xTaskCreate(fetch_, "phrase_download", 8192, this, 1, nullptr) == pdPASS) return true;
     sample_.reset();
@@ -62,15 +97,10 @@ class PhraseDownload {
     return false;
   }
 
-  bool poll(uint64_t now) {
-    if (running_ || !sample_) return false;
-    words.received(std::move(sample_), bytes_, now);
-    return true;
-  }
-
- private:
   std::atomic<bool> running_{false};
-  esphome::webclock::WebClock *clock_ = nullptr;
+  Clock *clock_ = nullptr;
+  uint64_t deadline_ = 0;
+  bool discard_ = false;
   std::unique_ptr<PhraseSample> sample_;
   std::unique_ptr<PhraseTraining> training_;
   size_t bytes_ = 0;

@@ -83,8 +83,11 @@ class WebClock : public Component {
   }
   bool voice_paired() const { return !display_token_.empty() && server_url_.starts_with("https://"); }
   uint32_t server_ring_start() const { return ring_started_; }
-  VoiceReply upload_voice(std::string_view wav, const char *sounds, const char *language) const;
-  VoiceReply poll_voice() const;
+  VoiceReply upload_voice(std::string_view wav, const char *sounds, const char *language,
+                          const std::atomic<bool> &allowed) const;
+  enum class PhraseOffer { None, Wake, Stop };
+  PhraseOffer take_phrase_offer() { return phrase_offer_.exchange(PhraseOffer::None); }
+  VoiceReply poll_voice();
   size_t fetch_phrase(bool stop, std::string_view training, void *destination, size_t capacity) const;
   VoiceFeedback fetch_voice_feedback(std::string_view id) const;
   void report_voice_result(const VoiceCommand &command, const VoiceResult &result) const;
@@ -164,6 +167,7 @@ class WebClock : public Component {
   bool persist_desk_(const DeskJournal &journal, const char *key = "desk_alarm_v1");
   void restore_desk_(DeskAlarm &state, int legacy_value);
   std::atomic<bool> daily_sync_{false};
+  std::atomic<PhraseOffer> phrase_offer_{PhraseOffer::None};
   DeskJournal desk_journal_;
   bool desk_loaded_{false}, desk_storage_ready_{false}, desk_save_error_{false}, desk_rule_changed_{false};
   std::string control_token_, display_token_, mirror_id_;

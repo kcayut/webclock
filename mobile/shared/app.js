@@ -805,7 +805,7 @@
     function nearbyView() {
         const modes = { wifi: t('設定 Wi-Fi'), clock: t('校正時間'), alarm: t('每日鬧鐘') };
         return '<form class="panel" data-form="nearby"><h2>' + t('附近桌鐘設定') + '</h2>' +
-            '<p class="meta">' + t('在 RLCD 開啟「用手機 App 掃碼 (BLE)」，或在 EE04 開啟「手機設定 (BLE)」，掃碼後在桌鐘確認。無須連上伺服器。') + '</p>' +
+            '<p class="meta">' + t('在 RLCD 開啟「用手機藍牙設定」，或在 EE04 開啟「手機設定 (BLE)」，掃碼後在桌鐘確認。無須連上伺服器。') + '</p>' +
             '<div class="actions">' + Object.entries(modes).map(([mode, label]) =>
                 '<button type="button" class="link" data-task="nearby" data-value="' + mode +
                 '" aria-pressed="' + (nearbyMode === mode) + '">' + label + '</button>').join('') + '</div>' +
@@ -924,7 +924,7 @@
                 '<p>' + status + '</p>') + back + '</div>';
         }
         const heading = '<h2>' + t('新增裝置') + '</h2>';
-        const scanHint = t('在 RLCD 開啟「用手機 App 掃碼 (BLE)」，或在 EE04 開啟「手機設定 (BLE)」再掃碼。已連上 Wi-Fi 的舊版桌鐘可選「手機 App 配對」。');
+        const scanHint = t('在 RLCD 開啟「用手機藍牙設定」，或在 EE04 開啟「手機設定 (BLE)」再掃碼。已連上 Wi-Fi 的舊版桌鐘可選「手機 App 配對」。');
         const canIssueCode = state.cache.targets.device_pairing_code === true;
         if (available) {
             const panel = '<section class="panel">' + heading;

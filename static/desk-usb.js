@@ -1,4 +1,4 @@
-/* The desk clock joins WebClock itself after confirming the HTTPS server on its screen. */
+/* The device joins WebClock itself after confirming the HTTPS server on its screen. */
 "use strict";
 
 function deskUsbReader(reader) {

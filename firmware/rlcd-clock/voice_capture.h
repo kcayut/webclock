@@ -212,6 +212,8 @@ class Capture {
     if (suspended && !suspended_) clear_feedback_();
     suspended_ = suspended;
     if (!suspended) return;
+    upload_allowed_ = false;
+    remote_allowed_ = false;
     wake_log_.finish();
     local_stop_until_ = 0;
     interrupt_recording_();
@@ -222,6 +224,7 @@ class Capture {
     std::lock_guard guard(lock_);
     if (now >= wake_recording_until_) wake_log_.finish();
     const bool poll = connected && !suspended_ && clock_ && clock_->voice_paired();
+    if (!poll) upload_allowed_ = false;
     remote_allowed_.store(poll, std::memory_order_relaxed);
     if (poll && remote_result_ && !remote_started_ && now >= remote_retry_) {
       remote_started_ = xTaskCreate(poll_, "voice_poll", 8192, this, 1, nullptr) == pdPASS;
@@ -230,7 +233,7 @@ class Capture {
     // A full eight-second clip can be queued before the local matcher hears the final pause.
     if (now - started_ >= 9000 && (view_.state == Recording || checking_stop)) interrupt_recording_();
     if (view_.state != Queued || checking_stop) return;
-    if (!connected) {
+    if (!poll) {
       view_.state = Offline;
       return;
     }
@@ -243,6 +246,7 @@ class Capture {
     write_size_(buffer_ + 4, clip_size_ + header_size - 8);
     write_size_(buffer_ + 40, clip_size_);
     view_.state = Sending;
+    upload_allowed_ = true;
     sent_ = now;
     upload_turn_ = feedback_turn_;
     language_ = language;
@@ -349,6 +353,7 @@ class Capture {
   VoiceCommand remote_pending_;
   QueueHandle_t remote_result_{nullptr};
   std::atomic<bool> remote_allowed_{false};
+  std::atomic<bool> upload_allowed_{false};
   uint64_t remote_arrived_ = 0, remote_retry_ = 0;
   int64_t remote_expires_ = 0;
   bool remote_started_ = false;
@@ -464,7 +469,7 @@ class Capture {
     const auto turn = self.upload_turn_;
     const std::string_view wav(reinterpret_cast<const char *>(self.buffer_), header_size + self.clip_size_);
     const auto sounds = self.captured_sound_.sources();
-    auto reply = self.clock_->upload_voice(wav, sounds.c_str(), self.language_);
+    auto reply = self.clock_->upload_voice(wav, sounds.c_str(), self.language_, self.upload_allowed_);
     VoiceResult result;
     if (reply.command.id[0]) {
       {
@@ -525,7 +530,7 @@ class Capture {
         xQueueReceive(self.remote_result_, &result, portMAX_DELAY);
         self.clock_->report_voice_result(reply.command, result);
       }
-      const int delay_ms = reply.status == 200 || reply.status == 204 ? 1000 :
+      const int delay_ms = reply.status == 200 ? 1000 : reply.status == 204 ? 15'000 :
                            reply.status == 0 ? 5000 : 60'000;
       vTaskDelay(pdMS_TO_TICKS(delay_ms));
     }

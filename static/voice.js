@@ -136,6 +136,12 @@
         return values;
     }
 
+    function describeModel(model) {
+        if (!model) return labels.loading;
+        const name = model.provider !== 'off' && labels['provider_' + model.provider];
+        return [name, model.model, labels['model_' + model.status]].filter(Boolean).join(' · ');
+    }
+
     function render() {
         const external = provider.value === 'external';
         const configured = provider.value === 'configured';
@@ -161,23 +167,37 @@
         for (const stage of stages) {
             stage.hidden = !jsonPanel.hidden;
             stage.disabled = preset.disabled || stage.hidden;
+            const role = stage.dataset.voiceRole;
             const service = stage.elements.provider.value;
+            const fallback = saved?.defaults?.[role];
+            const defaultName = !fallback ? labels.loading :
+                fallback.status === 'unset' ? labels['fallback_' + role] :
+                labels['provider_' + fallback.provider] || labels['model_' + fallback.status];
+            stage.elements.provider.options[0].textContent = labels.inherit + ' · ' + defaultName;
             const key = service === 'openai' ? 'OPENAI_API_KEY' : service === 'deepseek' ? 'DEEPSEEK_API_KEY' : '';
-            const auto = service === 'deepseek' && stage.dataset.voiceRole !== 'llm';
-            stage.querySelector('[data-voice-details]').textContent = key ?
-                (auto ? labels.auto_model + ' ' : '') + labels.key_hint + ' ' + key : endpoints[service] ? labels.lan_hint : '';
+            const auto = service === 'deepseek' && role !== 'llm';
+            const help = stage.querySelector('[data-voice-details]');
+            if (service === 'inherit' && fallback) {
+                const hint = fallback.status === 'configured' ? labels.inherit_hint :
+                    fallback.status === 'invalid' ? labels.json_invalid :
+                    fallback.status === 'missing_key' ? labels.inherit_key : labels['unset_' + role];
+                const preview = saved.selection?.[role] && fallback.provider && fallback.provider !== 'off';
+                help.textContent = preview ? describeModel(fallback) + ' · ' + hint : hint;
+            } else {
+                help.textContent = key ? (auto ? labels.auto_model + ' ' : '') + labels.key_hint + ' ' + key :
+                    endpoints[service] ? labels.lan_hint : '';
+            }
         }
         deactivate.disabled = configuring;
         deactivate.hidden = !saved || saved.provider === 'off';
         if (saved) {
             byId('voice-status').textContent = labels[saved.status === 'external' ? 'external_ready' : saved.status];
             byId('voice-file-error').hidden = !saved.model_config_invalid;
-            for (const [role, model] of Object.entries(saved.models)) {
-                const backend = labels['provider_' + model.provider];
-                const config = [backend, model.model, labels['model_' + model.status]].filter(Boolean).join(' · ');
-                const active = role === 'stt' && saved.provider !== 'configured' ? labels['active_' + saved.provider] : '';
-                byId('voice-model-' + role).textContent = active ? active + ' ｜ ' + config : config;
-            }
+            for (const [role, model] of Object.entries(saved.models))
+                byId('voice-model-' + role).textContent = describeModel(model);
+            const active = byId('voice-active-stt');
+            active.hidden = saved.provider === 'configured';
+            active.textContent = active.hidden ? '' : labels['active_' + saved.provider];
         } else {
             for (const role of ['stt', 'llm', 'tts']) byId('voice-model-' + role).textContent = labels.loading;
         }
