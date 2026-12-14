@@ -5,7 +5,7 @@
 namespace rlcd_buttons {
 enum class Context {
   Page, SinglePage, MusePage, MuseMenu, MuseBackOnly, MuseConfirmBack, Settings, Menu, Adjust,
-  BackOnly, ConfirmBack, Recording, PairingGuide, PairingReview, Ringing, StopPrompt, Unavailable
+  BackOnly, ConfirmBack, Recording, VoiceGuide, PairingGuide, PairingReview, Ringing, StopPrompt, Unavailable
 };
 enum class Gesture { None, KeyTap, KeyHold, BootTap };
 enum class Action { None, Select, Confirm, Back, NextPairingPage };
@@ -45,7 +45,7 @@ struct Press {
 
   void begin(bool visible, uint32_t now, Context context = Context::Unavailable) {
     down = true;
-    armed = visible || context == Context::PairingReview || context == Context::Recording;
+    armed = visible || context == Context::PairingReview || context == Context::Recording || context == Context::VoiceGuide;
     started = now;
     context_at_press = context;
   }

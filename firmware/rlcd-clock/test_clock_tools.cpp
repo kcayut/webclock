@@ -172,7 +172,7 @@ int main() {
   hidden_key.begin(false, 0, Context::MuseMenu);
   assert(hidden_key.release(700, false, Context::MuseMenu) == Gesture::KeyHold);
   for (const auto context : {Context::Menu, Context::Settings, Context::BackOnly, Context::Adjust, Context::MuseMenu,
-                             Context::PairingGuide, Context::PairingReview, Context::ConfirmBack}) {
+                             Context::PairingGuide, Context::PairingReview, Context::ConfirmBack, Context::VoiceGuide}) {
     hidden_key.begin(false, 0, context);
     assert(hidden_key.release(650, false, context) == Gesture::KeyHold);
     assert(hidden_key.release(651, false, context) == Gesture::None);
@@ -535,6 +535,14 @@ int main() {
   assert(action(Context::PairingReview, Gesture::BootTap) == Action::Confirm);
   assert(action(Context::PairingReview, Gesture::KeyHold) == Action::Back);
   rlcd_buttons::Press press_state;
+  press_state.begin(false, 1000, Context::VoiceGuide);
+  assert(action(Context::VoiceGuide, press_state.release(1100, true, Context::VoiceGuide)) == Action::Confirm);
+  for (const auto context : {Context::Ringing, Context::ConfirmBack, Context::PairingReview}) {
+    press_state.begin(false, 1000, Context::VoiceGuide);
+    assert(press_state.release(1100, true, context) == Gesture::None);
+  }
+  press_state.begin(false, 1000, Context::ConfirmBack);
+  assert(press_state.release(1100, true, Context::ConfirmBack) == Gesture::None);
   press_state.begin(false, 1000, Context::Recording);
   assert(press_state.release(1100, true, Context::Recording) == Gesture::BootTap);
   press_state.begin(true, 1000, Context::Recording);
