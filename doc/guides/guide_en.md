@@ -73,6 +73,27 @@ At the bottom of the sidebar, choose the sun for **Light** or the moon for **Dar
 
 Enter calendar URLs in the admin page, not in `.env`. Existing installations may continue using `ICAL_URL` until calendar sources are first saved in the admin page.
 
+<a id="rlcd-voice"></a>
+
+## RLCD voice commands
+
+Pair your device with WebClock over HTTPS and enable transcription on the server. On the device, go to **Voice settings → Voice control → Send when paired**. Say “Hey Jarvis” or your own wake phrase. When **Listening** appears, try one command.
+
+- **Clock** — “Open clock”
+- **World clock** — “Open world clock”
+- **Alarm** — “Open alarm” shows the list
+- **Calendar** — “Open calendar”
+- **Timer** — “Open timer” shows the page. “Start a timer for 30 seconds” starts the countdown.
+- **Pomodoro** — “Open Pomodoro” or “Start Pomodoro”
+- **Stopwatch** — “Open stopwatch” or “Start stopwatch”
+- **Device settings** — “Open device settings”
+- **Voice settings** — “Open voice settings”, then select **Voice commands** for examples.
+- **Muse** — Use the buttons to open Muse. It has its own voice service.
+
+You can also say “Next page”. Opening a hidden page by name leaves it hidden in the page list. Finish any edits, recording or pairing and dismiss ringing alerts before switching pages.
+
+Changing the device language keeps the selected model. For Wyoming, set `language` to `device` in the transcription settings to follow the device language.
+
 ## Calendars and text reminders
 
 Under **Calendars & reminders** in `/admin`, expand **Calendar source settings** to add named Google, Apple iCloud, or other ICS sources. Multiple sources are supported. URLs remain masked until the eye button is pressed and are masked again after saving.

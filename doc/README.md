@@ -8,6 +8,7 @@
 | --- | --- |
 | [`installation.md`](installation.md) | Linux／Docker／HA 安裝指令、首次設定與排錯 |
 | [`guides/`](guides/guide.md) | [繁中](guides/guide.md)、[English](guides/guide_en.md)、[日本語](guides/guide_jp.md)使用指南、[HA 整合與卡片](home-assistant.md)、[顯示裝置](guides/display-devices.md)、[ESPHome](guides/esp-home.md) |
+| RLCD 語音指令 | [繁中](guides/guide.md#rlcd-voice)、[English](guides/guide_en.md#rlcd-voice)、[日本語](guides/guide_jp.md#rlcd-voice) 逐頁列出切頁與計時的說法 |
 | [MCP 安裝與使用指南](guides/mcp.md) | 設定 Codex 或桌面 AI 助理、授權時鐘與測試文字指令 |
 | [`api/`](api/server-api.md) | Server／裝置 API、[程式寫入 API](api/control-api.md)與多語參考 |
 | [`operations/`](operations/update-operations.md) | [更新與復原](operations/update-operations.md)、[HTTPS 與帳號管理](operations/accounts-and-https.md) |

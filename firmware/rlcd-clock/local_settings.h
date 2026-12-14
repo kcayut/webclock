@@ -194,23 +194,23 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
     };
     note(t("This clock only. Confirm on the clock after sending. The hotspot closes on submission or after 5 minutes.",
            "只設定這台桌鐘。送出後，請在桌鐘確認。熱點會在送出或 5 分鐘後關閉。",
-           "この時計だけに適用します。送信後に時計で確認してください。送信時または5分後に接続が終了します。"));
+           "ここでの設定はこの時計にだけ反映されます。送信後は時計で内容をご確認ください。設定用の Wi-Fi は送信時に切れます。送信しない場合も 5 分で切れます。"));
     form("settings");
     section(t("Voice", "語音設定", "音声設定"), true);
     select("wake", t("Wake and send", "喚醒與傳送", "起動と送信"));
     for (int i = Off; i <= Paired; ++i) choice(i, current.wake, wake_label(lang, i));
     h += "</select></label>";
-    note(t("Close setup and record the wake and stop phrases separately in Voice settings on the clock. During a ring, say the stop phrase alone or after the wake phrase. Samples stay on this clock.",
-           "關閉設定後，到桌鐘「語音設定」分別錄製喚醒詞和停鈴詞。響鈴時可直接說停鈴詞，或先說喚醒詞再說停鈴詞。範本只留在這台桌鐘。",
-           "設定を閉じ、時計の音声設定で起動ワードと停止ワードを別々に録音します。鳴動中は停止ワードだけでも、起動ワードに続けても使えます。サンプルは時計内に留まります。"));
+    note(t("Close setup and record the wake and stop phrases separately in Voice settings on the clock. When an alert rings, say the stop phrase alone or after the wake phrase. See Voice commands for examples.",
+           "關閉設定後，到桌鐘「語音設定」分別錄製喚醒詞和停鈴詞。響鈴時可直接說停鈴詞，或先說喚醒詞再說停鈴詞。想試試其他指令，請看「指令說明」。",
+           "設定を閉じたら、時計の「音声設定」で起動ワードと停止ワードを別々に録音してください。音が鳴ったら、停止ワードだけでも、起動ワードに続けて言っても止められます。ほかの例は「声のかけ方」をご覧ください。"));
     note(t("Local mode keeps wake recordings in RAM and supports Stop during alarms. Sending requires WebClock HTTPS pairing. Muse uses its own push-to-talk.",
            "本機模式只在記憶體保留喚醒錄音，響鈴時可喚醒後說 Stop。傳送錄音須先配對 WebClock HTTPS。Muse 長按說話獨立運作。",
-           "端末のみでは起動時の録音をメモリに保持し、アラーム時は起動後に Stop と言えます。送信には WebClock HTTPS ペアリングが必要です。Muse の長押し操作は独立しています。"));
+           "「端末のみ」では、呼びかけたときの音声は時計のメモリにだけ残ります。アラームが鳴ったら、起動ワードに続けて「Stop」と言ってみてください。音声を送信するには HTTPS で WebClock とペアリングしてください。Muse の長押し操作には影響しません。"));
     h += "</details>";
     section("Muse", true);
     note(muse_linked ? t("Muse paired", "Muse 已配對", "Muse ペアリング済み") :
-        token_set ? t("Token saved. Check pairing on the Muse page.", "已儲存 token，請在桌鐘的 Muse 頁查看配對狀態。", "トークン設定済み。時計の Muse 画面でペアリング状態を確認してください。") :
-                    t("Set a Muse SDK token below, then pair in the app.", "請在下方設定 Muse SDK token，再用 App 配對。", "下で Muse SDK トークンを設定し、アプリでペアリングしてください。"));
+        token_set ? t("Token saved. Check pairing on the Muse page.", "已儲存 token，請在桌鐘的 Muse 頁查看配對狀態。", "トークンを保存しました。時計の Muse 画面でペアリング状態をご確認ください。") :
+                    t("Set a Muse SDK token below, then pair in the app.", "請在下方設定 Muse SDK token，再用 App 配對。", "下の欄に Muse SDK トークンを入力してから、アプリでペアリングしてください。"));
     select("mode", t("Preferred mode", "偏好模式", "優先モード"));
     for (int i = 0; i <= 2; ++i) choice(i, current.mode, mode_label(lang, i));
     h += "</select></label>";

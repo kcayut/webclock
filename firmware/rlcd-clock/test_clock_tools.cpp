@@ -80,7 +80,7 @@ static void test_voice_navigation() {
   const auto apply = [&](VoiceCommand command) {
     return rlcd_voice::page_action(menu, tools, command, 1000, prefs).status == VoiceStatus::Applied;
   };
-  for (auto screen : {Tools::Closed, Tools::VoiceSettings, Tools::VoiceHistory, Tools::VoiceServer, Tools::VoiceWake,
+  for (auto screen : {Tools::Closed, Tools::VoiceSettings, Tools::VoiceGuide, Tools::VoiceHistory, Tools::VoiceServer, Tools::VoiceWake,
                       Tools::VoicePhrase, Tools::About, Tools::Connection, Tools::PageList, Tools::CalendarMemos,
                       Tools::AlarmActions, Tools::Actions, Tools::RemoteAlarms, Tools::StatusBar}) {
     menu.page = Menu::Settings;
@@ -409,6 +409,17 @@ int main() {
     assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
     voice_clock.screen = Tools::VoiceSettings;
   }
+  voice_clock.voice_key(Menu::Select, 0, false);
+  assert(voice_clock.row == Tools::VoiceGuideEntry);
+  assert(!voice_clock.voice_key(Menu::Confirm, 0, false));
+  assert(voice_clock.screen == Tools::VoiceGuide && voice_clock.voice_screen() && voice_clock.row == 0);
+  assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+  for (int page : {1, 2, 0}) {
+    assert(!voice_clock.voice_key(Menu::Confirm, 42, true));
+    assert(voice_clock.screen == Tools::VoiceGuide && voice_clock.row == page);
+  }
+  voice_clock.voice_key(Menu::Back, 0, false);
+  assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == Tools::VoiceGuideEntry);
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::ServerEntry);
   assert(!voice_clock.voice_key(Menu::Confirm, 0, false) && voice_clock.screen == Tools::VoiceServer);

@@ -149,6 +149,7 @@ esphome:
                   return (entry.bytes && !entry.collecting) || rlcd_voice::speech.replaying() ?
                       Context::ConfirmBack : Context::BackOnly;
                 }
+                case Tools::VoiceGuide:
                 case Tools::AlarmPreview: return Context::ConfirmBack;
                 case Tools::PickCity:
                 case Tools::EditDuration: return Context::Adjust;

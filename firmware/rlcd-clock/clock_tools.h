@@ -238,12 +238,13 @@ struct Tools {
   enum Screen {
     Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview, RemoteAlarms,
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
-    VoiceSettings, VoiceServer, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About
+    VoiceSettings, VoiceGuide, VoiceServer, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About
   };
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, RemoteAlarmEntry, MuteAlarms, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
   enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, WebEntry, ConnectionRowCount };
-  enum VoiceRow { VoiceModeEntry, WakePhraseEntry, StopPhraseEntry, ServerEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
+  enum VoiceRow { VoiceModeEntry, WakePhraseEntry, StopPhraseEntry, VoiceGuideEntry, ServerEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
+  static constexpr int voice_guide_pages = 3;
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
   enum PairingRow { UsbEntry, PhoneEntry, ManualPairingEntry, UnpairEntry, PairingRowCount };
   enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, SetupBle, SetupDevice, PairUsb, PairPhone, PairManually, Unpair };
@@ -335,7 +336,8 @@ struct Tools {
   }
 
   bool voice_screen() const {
-    return screen == VoiceSettings || screen == VoiceServer || screen == VoicePhrase || screen == VoiceMode || voice_diagnostics();
+    return screen == VoiceSettings || screen == VoiceGuide || screen == VoiceServer ||
+           screen == VoicePhrase || screen == VoiceMode || voice_diagnostics();
   }
 
   bool voice_key(Menu::Key key, uint32_t wake, bool has_next) {
@@ -346,9 +348,13 @@ struct Tools {
         else if (row == WakePhraseEntry || row == StopPhraseEntry) screen = VoicePhrase;
         else if (row == VoiceModeEntry) screen = VoiceMode;
         else if (row != VoiceWebEntry) {
-          screen = row == HistoryEntry ? VoiceHistory : VoiceServer;
+          screen = row == VoiceGuideEntry ? VoiceGuide : row == HistoryEntry ? VoiceHistory : VoiceServer;
           row = 0;
         }
+        break;
+      case VoiceGuide:
+        if (key == Menu::Confirm) row = (row + 1) % voice_guide_pages;
+        if (key == Menu::Back) { row = VoiceGuideEntry; screen = VoiceSettings; }
         break;
       case VoiceServer:
         if (key == Menu::Back) { row = ServerEntry; screen = VoiceSettings; }

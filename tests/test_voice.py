@@ -739,6 +739,7 @@ class VoiceSettingsTest(unittest.TestCase):
             ('幫我在明天早上七點設鬧鐘', '2030-04-03T07:00:00+08:00'),
             ('設定明天凌晨十二點的鬧鐘', '2030-04-03T00:00:00+08:00'),
                  ('明天早上七點半叫我起床。', '2030-04-03T07:30:00+08:00'),
+                 ('Hey Jarvis，設定明天早上七點的鬧鐘', '2030-04-03T07:00:00+08:00'),
                  ('set an alarm for 10:30 tomorrow', '2030-04-03T10:30:00+08:00'),
                  ('明日の10:30にアラームをセットして', '2030-04-03T10:30:00+08:00')]
         with patch('webclock.api.voice.datetime', wraps=datetime) as clock_time:
@@ -1170,6 +1171,42 @@ class VoiceSettingsTest(unittest.TestCase):
 
     @patch.object(voice_actions, 'model_decision', side_effect=AssertionError('unexpected LLM'))
     @patch.object(voice, 'wyoming')
+    def test_builtin_wake_prefix_in_device_transcript(self, stt, model):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        manifest = 'timer.start@1,display.show_page@1,sound.stop@1'
+        spoken = 'Hey Jebus,倒數計時三秒'
+        for turn, text in enumerate((spoken, 'Hey Jarvis，倒數計時三秒。', 'HEY, JARVIS 倒数计时3秒',
+                                      'Hey Jarvis倒數三秒', 'Hey Jarvis! Start a timer for 3 seconds'), 1):
+            with self.subTest(text=text):
+                stt.return_value = text
+                data = self.device_voice(token, manifest, turn).json
+                self.assertEqual(data['text'], text)
+                self.assertEqual(data['intent'], 'call')
+                self.assertEqual(data['command']['action'], 'timer.start')
+                self.assertEqual(data['command']['arguments'], {'duration_seconds': 3})
+        stt.return_value = 'Hey Jarvis，倒數計時'
+        page = self.device_voice(token, manifest, 10).json['command']
+        self.assertEqual((page['action'], page['arguments']), ('display.show_page', {'page': 'timer'}))
+        ringing = {'X-WebClock-Sound': 'timer'}
+        stt.return_value = spoken
+        self.assertNotIn('command', self.device_voice(token, 'display.show_page@1', 11).json)
+        self.assertNotIn('command', self.device_voice(token, manifest, 12, **ringing).json)
+        stt.return_value = 'Hey Jarvis，停止'
+        self.assertEqual(self.device_voice(token, manifest, 13, **ringing).json['command']['action'], 'sound.stop')
+        self.assertEqual(self.device_voice(token, manifest, 14).json['intent'], 'no_sound')
+        stt.return_value = 'Hey Jebus,不要停止'
+        self.assertNotIn('command', self.device_voice(token, manifest, 15, **ringing).json)
+        for turn, text in enumerate(('Hey Jebus,不要倒數三秒', 'Hey Jarvis,倒數三秒？', '不要 Hey Jarvis,倒數三秒',
+                                     'Hey Jasper,倒數三秒', 'Hey Jarvis,倒數三秒然後翻頁', 'Hey Jarvis,讓客廳倒數三秒',
+                                     'Hey Jarvis,Hey Jarvis,倒數三秒', 'Hey Jebus,倒數計時零秒'), 20):
+            with self.subTest(text=text):
+                stt.return_value = text
+                self.assertNotIn('command', self.device_voice(token, manifest, turn).json)
+        model.assert_not_called()
+
+    @patch.object(voice_actions, 'model_decision', side_effect=AssertionError('unexpected LLM'))
+    @patch.object(voice, 'wyoming')
     def test_whisper_page_names_and_countdown_boundaries(self, stt, model):
         self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
         _, token = self.pair(clock.auth_service().owner_id())
@@ -1181,6 +1218,9 @@ class VoiceSettingsTest(unittest.TestCase):
             ('請顯示倒數計時', 'timer'), ('請開啟蕃茄鐘', 'pomodoro'), ('番茄鐘', 'pomodoro'),
             ('开启番茄钟', 'pomodoro'), ('打开番茄中', 'pomodoro'), ('碼表', 'stopwatch'),
             ('切換到世界时钟', 'world'), ('開啟秒錶', 'stopwatch'),
+            ('開啟語音設定', 'voice'), ('打开语音设置', 'voice'), ('Open voice settings', 'voice'),
+            ('音声設定を開いてください', 'voice'), ('語音測試', 'unsupported'), ('開啟語音測試', 'voice'),
+            ('开启装置设定', 'settings'), ('端末設定を開いてください', 'settings'),
             ('到数计时', 'timer'), ('到數計時。', 'timer'), ('切換到世界史中', 'world'), ('开启马表', 'stopwatch'),
             ('世界史中', 'unsupported'), ('馬表', 'unsupported'), ('像一頁', 'unsupported'),
             ('显示时钟', 'clock'), ('回到時鐘', 'clock'), ('倒熟5分钟', 300),
@@ -1195,7 +1235,7 @@ class VoiceSettingsTest(unittest.TestCase):
             ('切到客廳的倒數計時', 'unsupported'), ('開啟蕃茄鐘和碼表', 'unsupported'),
             ('倒熟5分钟然后翻页', 'unsupported'), ('月裡', 'unsupported'), ('倒熟', 'unsupported'),
         ]
-        for turn, (text, expected) in enumerate(cases, 500):
+        for turn, (text, expected) in enumerate(cases, 400):
             with self.subTest(text=text):
                 stt.return_value = text
                 response = self.device_voice(token, manifest, turn).json

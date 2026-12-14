@@ -1,20 +1,32 @@
 # WebClock Server：集中管理と端末 API
 
-プログラムからの書き込み：管理画面「プログラムアクセス」(`/integrations`) で個別の認証情報を発行し、`/api/v1/control/*` からアラーム、ローカル予定、表示期間、グループ／端末への割り当てを編集できます。self でもプログラム認証が必要です。managed では管理者による発行が必要です。既定は HTTPS ですが、ホストで明示的に LAN の HTTP を許可できます（[接続設定](../operations/accounts-and-https.md#https)）。表示用の参加コードに書き込み権限はありません。[契約と使用例（繁體中文）](control-api.md)を参照してください。音声ファイルのアップロードは含みません。
+外部のプログラムからアラームや予定を編集する場合は、管理画面の「プログラムアクセス」（`/integrations`）で専用の認証情報を発行してください。操作例は[プログラム用 API の仕様と使用例](control-api.md)をご覧ください（繁体字中国語）。
 
-Home Assistant のネイティブ参加: `POST /api/v2/device/token/prepare`, `token/join`, `token/leave`; JSON + `X-WebClock-Client: native-v1`, no browser cookies/headers. See the [native transport contract](server-api.md#非瀏覽器加入home-assistant) and [installation guide](../home-assistant.md).
+- `/api/v1/control/*` では、アラーム、ローカルの予定、表示期間、グループや端末への割り当てを編集できます。音声ファイルのアップロードには対応していません。
+- `self` モードでもプログラム専用の認証が必要です。`managed` モードでは管理者に発行を依頼してください。時計を表示するための参加コードには、書き込み権限はありません。
+- 初期設定では HTTPS を使います。LAN 内で HTTP を使う場合は、ホスト側で明示的に許可してください。詳しくは[接続設定](../operations/accounts-and-https.md#https)をご覧ください。
 
-## B0–B4 管理・グループ・受管端末（2026-10-06）
+Home Assistant から直接参加する場合は、`POST /api/v2/device/token/prepare`、`token/join`、`token/leave` を使います。リクエストは JSON で送り、`X-WebClock-Client: native-v1` を指定してください。ブラウザー用の Cookie やヘッダーは送信しないでください。詳しくは[通信仕様](server-api.md#非瀏覽器加入home-assistant)と[導入ガイド](../home-assistant.md)をご覧ください（繁体字中国語）。
 
-管理者session、owner別グループ、招待、原子的な参加、認証に基づく表示・アラーム、グループ管理に対応します。既存環境は `self` を維持し、`managed` はホスト側で明示的に有効化します。端末の退出と、管理者による個別移動・無効化／再開・取り消しが可能です。操作は[ガイド](../guides/guide_jp.md)、保存と更新・復元は [B0–B1 契約](../development/b0-b1-contract.md)を参照してください。
+## B0–B4 管理画面、グループ、管理対象の端末（2026-10-06）
 
-公開 `GET /api/time` は時刻のみを返します。`GET /api/time?memos=1` は表示中の公開メモの本文と時刻だけを `public_memos` に含めます。managed の `/api/status` はこれらのメモを `events` に含め、`next_event` は `null` になります。旧 `/api/v1/device/*` は 403、`/api/v1/browser-alarms` は 401 を返します。管理 session は端末認証を代替しません。非公開情報を含まない `/api/health` の `managed_device_schema: 3` と `managed_devices_ready: true` は endpoint の実装を示し、本番移行や実機検収の完了ではありません。以下の旧 schema 2 API は self が前提です。旧 ESP codec が自動的に schema 3 に対応するわけではありません。
+管理者のセッション、所有者ごとのグループや招待、端末の参加、認証に応じた表示とアラーム配信を扱います。参加に必要な変更はまとめて確定します。端末からグループを抜けることも、管理者が端末ごとに移動、無効化、再開、アクセスの取り消しを行うこともできます。
+
+既存の環境は `self` モードのまま使えます。`managed` モードに切り替えるには、ホスト側で明示的に有効にしてください。操作は[日本語ガイド](../guides/guide_jp.md)、保存や更新、復元の仕組みは [B0–B1 の仕様](../development/b0-b1-contract.md)をご覧ください。
+
+認証なしで取得できる情報は、次のとおりです。
+
+- `GET /api/time` は時刻だけを返します。`GET /api/time?memos=1` を使うと、現在表示中の公開メモの本文と時刻だけが `public_memos` に含まれます。
+- `managed` モードの `/api/status` は、これらのメモを `events` に含め、`next_event` には `null` を返します。旧 `/api/v1/device/*` は 403、`/api/v1/browser-alarms` は 401 を返します。管理画面にログインしていても、端末の認証は別に必要です。
+- `/api/health` には非公開の情報は含まれません。`managed_device_schema: 3` と `managed_devices_ready: true` は、対応する機能が実装されていることを示します。本番環境への移行状況や実機の動作は、別途ご確認ください。
+
+この先に出てくる旧 schema 2 の API は `self` モード向けです。旧 ESP 用のコーデックは、自動では schema 3 に対応しません。
 
 self モードの `GET /api/status` は既定値から変更されたアラーム効果を返します。省略された場合、`settings.alarm_flash` は `pulse`、`settings.alarm_vibration` は `false` として扱います。
 
 ### グループ管理 API
 
-managed は管理 session、両モードの書き込みは CSRF が必要です。`/schedules#devices` で同じ操作を行えます。
+`managed` モードでは管理セッションが必要です。どちらのモードでも、書き込み時には CSRF トークンを指定してください。同じ操作は管理画面の `/schedules#devices` からも行えます。
 
 | パス | メソッドと用途 |
 | --- | --- |
@@ -22,9 +34,9 @@ managed は管理 session、両モードの書き込みは CSRF が必要です�
 | `/api/v1/groups/initialize` | POST 既存内容を取り込む既定グループの明示的な初期化 |
 | `/api/v1/groups/<id>` | GET、PATCH 名前・有効状態・表示設定・内容、DELETE メンバーのないグループ |
 | `/api/v1/groups/catalog` | GET 表示既定値と内容の ID・ラベル。参照元 URL は含めない |
-| `/api/v1/groups/<id>/members` | GET メンバーの認証状態と安全な観察項目。認証情報は含めない |
+| `/api/v1/groups/<id>/members` | GET メンバーの認証状態と公開可能な端末情報。認証情報は含めない |
 | `/api/v1/groups/<id>/invite` | POST 生成・再生成、GET 状態、DELETE 終了 |
-| `/api/management/language` | POST `{"language":"ja"}`。ブラウザー session の管理言語だけを変更 |
+| `/api/management/language` | POST `{"language":"ja"}`。ブラウザーのセッション の管理言語だけを変更 |
 
 `display_overrides` で省略した項目は共通設定を継承し、`night` 内も項目ごとに継承します。`false` と `0` は有効な指定値です。`content` は `calendar_source_ids`、`manual_note_ids`、`schedule_ids` と任意の `calendar_targets` を含み、空配列は選択なし、メモ ID は正の整数です。グループの表示言語は管理画面言語と独立し、共通の表示 `language` は引き続き `/api/control` で更新します。
 
@@ -48,7 +60,7 @@ managed は管理 session、両モードの書き込みは CSRF が必要です�
 | `/api/v2/device/browser-alarms` | GET 選択済みアラームと計算結果 |
 | `/api/v2/device/status` | POST 名前・能力・revision・指令 ACK。認証情報から端末を決定し、`id`・`group_id` の自己指定は不可 |
 
-ブラウザーは prepare → identity による Cookie 確認 → join の順で参加します。待機中の秘密は確定後も同じ端末認証情報として使用するため、成功応答を失って再送しても二重に枠を消費しません。コードは URL やブラウザー保存領域に書きません。`webclock_device` は host-only・HttpOnly・SameSite=Lax、パス `/api/v2/device` の Cookie です。managed の既定は HTTPS ですが、明示的に許可した LAN の HTTP も使用できます。HTTPS の Cookie は Secure、HTTP の Cookie は非 Secure です。prepare・join・leave は Bearer を拒否し、それ以外は独立した端末 Bearer を受け付けます。管理 session や旧共有 `DEVICE_API_TOKEN` は使用できません。Cookie 書き込みには同一オリジンと CSRF が必要です。有効な端末 Bearer は Cookie CSRF を免除しますが、Origin は検査し、クロスオリジン読み取りを許可しません。
+ブラウザーは prepare → identity による Cookie 確認 → join の順で参加します。待機中の秘密は確定後も同じ端末認証情報として使用するため、成功応答を失って再送しても二重に枠を消費しません。コードは URL やブラウザー保存領域に書きません。`webclock_device` は host-only・HttpOnly・SameSite=Lax、パス `/api/v2/device` の Cookie です。managed の既定は HTTPS ですが、明示的に許可した LAN の HTTP も使用できます。HTTPS の Cookie は Secure、HTTP の Cookie は非 Secure です。prepare・join・leave は Bearer を拒否し、それ以外は独立した端末 Bearer を受け付けます。管理セッション や旧共有 `DEVICE_API_TOKEN` は使用できません。Cookie 書き込みには同一オリジンと CSRF が必要です。有効な端末 Bearer は Cookie CSRF を免除しますが、Origin は検査し、クロスオリジン読み取りを許可しません。
 
 退出と管理者による個別アクセスの取り消しは、対象端末の認可、完了済み参加試行、`devices.json` の観測記録を削除します。管理一覧からも消え、全体の上限 100 台の枠を解放します。旧認証情報と旧参加試行の再送は永久に無効となり、API は直ちに拒否します。オフライン端末には既存の最大 300 秒のリースが適用されます。他のメンバー、グループ、ローカルのリマインダーは保持し、元の招待の使用済み枠は戻しません。無効化されたグループからも退出できます。成功後は再度 prepare し、新しい招待で新しい端末 ID として参加できます。保存失敗は 500（端末の退出は `storage_failure`）を返し、Cookie を削除せず、成功とも報告しません。観測記録の削除後に認可の保存が失敗した場合、元の認可は有効なままで、観測記録は次回の status で再作成されます。複数ファイルの原子的なロールバックは保証しません。無効化と移動は認証情報・観察記録を維持します。取り消し後は直接再開できません。
 
@@ -56,17 +68,19 @@ display・alarms は `schema_version: 3`、`identity`、config・schedule・holi
 
 端末にコピーを保持できる場合は、表示とアラームの取得時に `X-WebClock-Retention: 1` を指定します。`403 sync_paused` または `403 sync_revoked` を受けたら非公開データの読み書きを止め、同じ端末の認証情報で `GET /api/v2/device/retention` を確認します。端末と所有者が一致し、`paused` の場合に限り、`keep` で許可された取得済みの項目を表示期限まで保持できます。`public_memos` が真なら現在の公開メモを別途取得できます。保存または削除を確認してから、同じパスに `state`、`revision`、空でない `counts` を POST します。削除した項目は 0 件と明記し、409 の場合は最新の設定を確認します。
 
-非公開キャッシュは端末別に管理します。その他の認証エラー、認証の変更、期限切れで非公開予定・ブラウザーアラームを消去し、通信エラー時はその実行中の期限内データだけを維持できます。アラームはグループの表示タイムゾーンと独立して `Asia/Taipei` で計算します。連動参照元が欠ける場合は該当アラームを除外し、毎日発音へ戻しません。ESP の 7 日間オフライン発生一覧や、旧 iPad・ロック画面音声・実機検収を意味する機能ではありません。
+非公開キャッシュは端末別に管理します。その他の認証エラー、認証の変更、期限切れで非公開予定・ブラウザーアラームを消去し、通信エラー時はその実行中の期限内データだけを維持できます。アラームはグループの表示タイムゾーンと独立して `Asia/Taipei` で計算します。連動参照元が欠ける場合は該当アラームを除外し、毎日発音へ戻しません。ESP の 7 日間オフライン発生一覧や、旧 iPad・ロック画面音声・実機での確認を意味する機能ではありません。
 
 [繁體中文](server-api.md) · [English](server-api_en.md) · **日本語** · [README](../../README_jp.md)
 
-このプロジェクトは、予定、台湾の勤務日データ、端末登録、同期リビジョン、端末状態を管理します。self モードのセルフホスト時計ではブラウザーアラームも実行します。`/schedules` でアラームを編集・プレビューし、`/` で内蔵音と赤い枠の通知を表示します。`/admin` は表示設定、購読カレンダー、文字リマインダーを別に管理します。参加済みの schema 3 時計は所属グループの非公開内容だけを取得します。
+WebClock では予定、台湾の勤務日、端末登録、同期リビジョン、端末の状態を管理できます。`self` モードのセルフホスト版では、ブラウザーのアラームもご利用いただけます。アラームを編集したり、次に鳴る時刻を確認したりするには `/schedules` を開いてください。`/` では内蔵音と赤い枠でお知らせします。表示設定、購読中のカレンダー、文字リマインダーは `/admin` で管理できます。参加済みの schema 3 端末には、割り当てに応じた非公開の内容が届きます。
 
-EE04 電子ペーパー時計は単体で毎日のアラームを設定でき、RTC による時刻保持、ペアリング後のアラーム同期と予定表示に対応します。[ファームウェアガイド](../../firmware/ee04-clock/README.md)にコンパイル、書き込み、実機検証の状況を記載しています。 4.2 インチ反射型液晶モデルの画面と操作は [RLCD ファームウェアガイド](../../firmware/rlcd-clock/README.md)を参照してください。
+EE04 電子ペーパー時計では、単体で毎日のアラームを設定できます。RTC で時刻を保持し、ペアリング後はアラームの同期や予定の表示もできます。ビルドと書き込みの手順、実機で確認済みの項目は [EE04 ガイド](../../firmware/ee04-clock/README.md)をご覧ください。
 
-現在の試作版の使用手順と制限は [ESPHome 端末ガイド](../guides/esp-home.md)、完全な応答例は [API 詳細](server-api.md#裝置-api)を参照してください。どちらも繁体字中国語です。
+4.2 インチの反射型液晶モデルをお使いの方は、[RLCD の操作ガイド](../../firmware/rlcd-clock/README.md)と[音声でページを開く例](../guides/guide_jp.md#rlcd-voice)もご覧ください。
 
-管理データは操作中の owner ごとに分離されます。**旧 self モードの端末は同じ予定とカレンダーを使用します**。schema 3 は認証済み端末に端末指定とグループを解決した内容を配信します。managed モードは管理者・メンバーのアカウントと個別のデータ領域を提供し、self モードは選択した主要ユーザーの内容を配信します。詳細は[アカウント管理](../operations/accounts-and-https.md)を参照してください。
+現在の試作版の使用手順と制限は [ESPHome 端末ガイド](../guides/esp-home.md)、完全な応答例は [API 詳細](server-api.md#裝置-api)をご覧ください。どちらも繁体字中国語です。
+
+管理データはアカウントごとに分かれています。**旧 `self` モードの端末では、同じ予定とカレンダーが共有されます。** schema 3 では、端末ごとの指定と所属グループの設定をもとに、認証済みの端末に配信する内容が決まります。`managed` モードでは管理者とメンバーのアカウントごとにデータが保存されます。`self` モードでは選択した主要ユーザーの内容が配信されます。詳しくは[アカウント管理](../operations/accounts-and-https.md)をご覧ください。
 
 ### 項目ごとのグループ割り当てと表示区間
 
@@ -95,11 +109,11 @@ EE04 電子ペーパー時計は単体で毎日のアラームを設定でき、
 
 このエンドポイントと self モードの `GET /api/status` では、卓上時計が `X-WebClock-Event-Kinds: 1` を送ると `events[].kind`（`reminder` または `calendar`）を取得できます。指定しない場合は従来の形式です。配信先を指定した通知は該当する端末にだけ届きます。受信した内容の表示は端末ごとに設定できます。
 
-フォームは存在しない対象や他 owner の対象を拒否します。version 1 `/api/backup` の `notes` は `audience` と `targets` を保持し、インポート時に公開権限を確認します。完全ホストバックアップは元データを保持し、履歴復元時は端末資格情報を無効化します。
+存在しない配信先や、ほかのアカウントの配信先は指定できません。バージョン 1 の `/api/backup` では、`notes` に `audience` と `targets` が保存されます。インポート時には公開権限が確認されます。ホスト全体のバックアップには元のデータが含まれます。過去の状態に復元すると、端末の認証情報は無効になります。
 
 ## 起動と構成
 
-`python app.py`、Docker Compose、または既存の systemd サービスを使用します。`/admin` からアラーム管理に進むか、`/schedules` を直接開きます。
+環境に合わせて、`python app.py`、Docker Compose、既存の systemd サービスのいずれかで起動してください。アラームの管理画面は `/admin` から開けます。`/schedules` を直接開いてもかまいません。
 
 ```text
 app.py / setup.sh / update_clock.py  互換デプロイ入口
@@ -207,11 +221,11 @@ managed の `GET /api/v1/devices` は現在の owner の認可済み端末を、
 
 入力不正は 400。存在しない端末、他 owner、legacy 観測だけの端末、および存在しない／他 owner の移動先は 404 `not_found` です。無効なグループへの移動は 409 `group_disabled`。取り消し済み、再参加が必要、または認証情報が消去済みの記録は 409 `device_rejoin_required` で、過去の認証情報を復活させません。管理認証／CSRF エラーは 401／403、保存失敗は 500 で元の認可ファイルを保持し、破損した認可データは 503 `access_not_ready` です。改名は従来の PATCH `/api/v1/devices/<id>` に分け、複数ファイルの一括更新にはしません。
 
-自用モードは信頼できる LAN の共通管理を維持し、managed モードは管理 session を要求します。Origin/CSRF は認証ではありません。外部公開には HTTPS と適切なプロキシ設定が必要です。
+自用モードは信頼できる LAN の共通管理を維持し、managed モードは管理セッション を要求します。Origin/CSRF は認証ではありません。外部公開には HTTPS と適切なプロキシ設定が必要です。
 
-管理用 POST／PUT／PATCH／DELETE はすべて CSRF token と同じセッションの `webclock_csrf` cookie が必要です。設定、リマインダー、バックアップ読み込み、プレビュー、端末への同期要求も含みます。管理画面は自動で送信します。外部 client は GET `/api/csrf` の cookie を保持し、応答の `csrf_token` を `X-CSRF-Token` で送信してください。HTML フォームでは hidden の `csrf_token` を使います。managed では HTTPS または明示的に許可した LAN の HTTP の `/login` でログインし、成功後に更新された CSRF token を使います。Origin を省略しても token は必要です。CSRF token の不足・不一致は 403 `csrf_failed`、管理 session の不足・失効は API/JSON 要求の管理書き込み前に 401 `authentication_required` です。クロスオリジン情報は 403 で拒否し、managed の権限チェックでは `cross_origin_forbidden`、CSRF チェックでは `csrf_failed` を返します。[要求例](server-api.md#管理-api)を参照してください。
+管理用 POST／PUT／PATCH／DELETE はすべて CSRF トークン と同じセッションの `webclock_csrf` cookie が必要です。設定、リマインダー、バックアップ読み込み、プレビュー、端末への同期要求も含みます。管理画面は自動で送信します。外部 client は GET `/api/csrf` の cookie を保持し、応答の `csrf_token` を `X-CSRF-Token` で送信してください。HTML フォームでは hidden の `csrf_token` を使います。managed では HTTPS または明示的に許可した LAN の HTTP の `/login` でログインし、成功後に更新された CSRF トークン を使います。Origin を省略しても token は必要です。CSRF トークン の不足・不一致は 403 `csrf_failed`、管理セッション の不足・失効は API/JSON 要求の管理書き込み前に 401 `authentication_required` です。クロスオリジン情報は 403 で拒否し、managed の権限チェックでは `cross_origin_forbidden`、CSRF チェックでは `csrf_failed` を返します。[要求例](server-api.md#管理-api)をご覧ください。
 
-リマインダー削除 `/delete/<id>` は token 付き POST のみ受け付け、GET／HEAD は 405 です。管理 HTML、エラーページ、token 応答は `no-store` で、クロスオリジン読み取りを許可しません。未初期化の自用モードは一時署名秘密を使うため、再起動で CSRF cookie が失効します。初期化後の署名秘密は通常の再起動で維持されます。ログイン/ログアウトで CSRF token を更新し、ホストのパスワード復元で全管理 session を失効させます。失効後は管理画面を再読み込みするか、新しい CSRF token を取得してください。公開時計に CSRF cookie は不要です。`/api/v1/device/*` の独立した `DEVICE_API_TOKEN` と CSRF 不要の契約は self モードのみで、managed はこれらの旧端末呼び出しを拒否します。CSRF 対策自体は利用者の認証ではありません。
+リマインダー削除 `/delete/<id>` は token 付き POST のみ受け付け、GET／HEAD は 405 です。管理 HTML、エラーページ、token 応答は `no-store` で、クロスオリジン読み取りを許可しません。未初期化の自用モードは一時署名秘密を使うため、再起動で CSRF cookie が失効します。初期化後の署名秘密は通常の再起動で維持されます。ログイン/ログアウトで CSRF トークン を更新し、ホストのパスワード復元で全管理セッション を失効させます。失効後は管理画面を再読み込みするか、新しい CSRF トークン を取得してください。公開時計に CSRF cookie は不要です。`/api/v1/device/*` の独立した `DEVICE_API_TOKEN` と CSRF 不要の契約は self モードのみで、managed はこれらの旧端末呼び出しを拒否します。CSRF 対策自体は利用者の認証ではありません。
 
 `/api/calendar` の各参照元は `id`、`name`、`provider`、`url`、`display_enabled` を持ち、`local_display_enabled` がローカルリマインダーを制御します。アラームが参照するため、更新時は ID を維持してください。POST は参照元全体を保存し、PATCH は ID・表示フラグ・上記の項目表示規則を受け付けます。URL は専用管理応答にだけ現れ、時計、予定、端末、バックアップ、オフラインキャッシュには出力しません。
 
@@ -221,7 +235,7 @@ managed の `GET /api/v1/devices` は現在の owner の認可済み端末を、
 
 ## ブラウザーアラーム
 
-self モードの `GET /api/v1/browser-alarms` の主な項目を以下に示します。managed では管理者 session があっても 401 `device_authorization_required` です。
+self モードの `GET /api/v1/browser-alarms` の主な項目を以下に示します。managed では管理者のセッション があっても 401 `device_authorization_required` です。
 
 | 項目 | 内容 |
 | --- | --- |
@@ -243,7 +257,7 @@ API 遅延で直前のアラームを飛ばさないよう、現在の分から�
 
 ## 端末 API
 
-端末 API は `/api/v1/device/*` を使用し、設定応答の **`schema_version` は 2** です。旧ハードウェアの再生項目は公開しません。`browser_sound` と `browser_volume` はブラウザー再生を表し、汎用のハードウェア指令ではありません。ESPHome 試作版では、無音以外の音色を同じビープ音に変換し、端末の上限値で音量を調整します。[ハードウェア側の対応](../guides/esp-home.md#顯示聲音與按鍵)を参照してください。旧 schema 2 ファームウェアとの互換性のため、`/api/v1/device/schedules` は 旧版ファームウェアが対応していない内蔵音を `beep` として返します。schema 1 の試作 client は更新が必要です。
+端末 API は `/api/v1/device/*` を使用し、設定応答の **`schema_version` は 2** です。旧ハードウェアの再生項目は公開しません。`browser_sound` と `browser_volume` はブラウザー再生を表し、汎用のハードウェア指令ではありません。ESPHome 試作版では、無音以外の音色を同じビープ音に変換し、端末の上限値で音量を調整します。[ハードウェア側の対応](../guides/esp-home.md#顯示聲音與按鍵)をご覧ください。旧 schema 2 ファームウェアとの互換性のため、`/api/v1/device/schedules` は旧版ファームウェアが対応していない内蔵音を `beep` として返します。schema 1 の試作クライアント は更新が必要です。
 
 | パス | メソッドと用途 |
 | --- | --- |
@@ -257,7 +271,7 @@ API 遅延で直前のアラームを飛ばさないよう、現在の分から�
 
 ### 通信、取得範囲、入力制限
 
-POST は `Content-Type: application/json` と JSON オブジェクトを使用します。未定義の項目は拒否し、要求本文の上限は 1 MiB です。GET の `Cache-Control` は `private, no-cache`、登録・状態報告は `no-store` です。Origin を送る場合は Server の origin と一致させ、HTTPS では端末側で証明書を検証してください。
+POST では `Content-Type: application/json` を指定し、本文には JSON オブジェクトをお送りください。本文の上限は 1 MiB です。定義されていない項目は受け付けません。GET の `Cache-Control` は `private, no-cache`、登録と状態報告では `no-store` です。`Origin` を送る場合はサーバーのオリジンに合わせ、HTTPS では端末側で証明書を検証してください。
 
 GET は事前登録を必要とせず、端末 ID、日付範囲、ページで絞り込みません。予定には無効な項目と alarm 以外の種類も含み、端末がルールを評価します。カレンダー連動予定は丸ごと除外されます。休日応答は購読行程ではなく政府勤務日表の全体で、現在 1826 日、JSON は形式によって約 122 KB 以上です。`days` は日付をキーとするオブジェクトで、各値は `type`、`name`、`makeup_workday` を持ちます。範囲外の日付は存在せず、未知として扱います。config に Server 時刻はなく、別の時刻源が必要です。
 
@@ -270,21 +284,21 @@ GET は事前登録を必要とせず、端末 ID、日付範囲、ページで�
 | `capabilities` | 空でないオブジェクト。キーは `display`、`audio`、`notifications`、`background`、`calendar` のみ、値は JSON の真偽値。空オブジェクト、null、不明なキー、`0`／`1` は拒否 |
 | ACK 配列 | 最大 100 個。各 ID は端末 ID と同じ形式 |
 
-`capabilities` を指定すると以前の能力オブジェクト全体を置き換え、Server が `capabilities_reported_at` を更新します。省略時はデータと時刻を維持します。未報告の能力は不明で、`false` ではありません。未報告の `device_type`、`capabilities`、`capabilities_reported_at` は `null` です。端末の自報情報であり、実機検証結果やアクセス権限を表しません。
+`capabilities` を指定すると、以前の対応機能の情報がすべて置き換わり、サーバーが `capabilities_reported_at` を更新します。省略すると、以前の値と時刻が保持されます。未報告の機能は不明として扱います。非対応を表す `false` とは区別してください。未報告の `device_type`、`capabilities`、`capabilities_reported_at` は `null` です。これらは端末から届いた情報です。実際の動作やアクセス権限は別途ご確認ください。
 
-管理 PATCH `/api/v1/devices/<id>` は `{"name":"リビングの時計"}` のみを受け付け、管理 CSRF token が必要です。入力は 100 文字以下の空白のみでない文字列で、保存時に前後の空白を除去します。空文字、空白のみ、null、追加項目は 400 です。成功時は `{"device":{...}}` を返します。表示用 `name` は `admin_name` を優先し、未設定時は `reported_name` を使います。初期の `admin_name` は `null` です。再登録では自報名だけを更新し、管理名を上書きしません。`name` のみを持つ旧記録も読み取れます。名前と能力情報は `devices.json` に保存され、再起動後も残ります。管理名の消去 API は未対応です。
+管理 PATCH `/api/v1/devices/<id>` は `{"name":"リビングの時計"}` のみを受け付け、管理 CSRF トークン が必要です。入力は 100 文字以下の空白のみでない文字列で、保存時に前後の空白を除去します。空文字、空白のみ、null、追加項目は 400 です。成功時は `{"device":{...}}` を返します。表示用 `name` は `admin_name` を優先し、未設定時は `reported_name` を使います。初期の `admin_name` は `null` です。再登録では端末が通知した名前だけを更新し、管理名を上書きしません。`name` のみを持つ旧記録も読み取れます。名前と能力情報は `devices.json` に保存され、再起動後も残ります。管理名の消去 API は未対応です。
 
-再登録も 201 を返し、自報名を更新して以前の状態と指令を維持します。登録だけでは heartbeat を更新せず、新規端末は `online: false`、`sync_status: {"state":"idle"}` で `last_seen` がありません。status は 200 と `device`、`commands` を返し、同じ待機指令が `device.commands` にも入ります。登録・状態報告・指令時刻は Server 生成の UTC ISO 文字列で、Unix ミリ秒とは異なります。RTC、Wi-Fi、電池、エラー、発音記録の項目は未対応です。revision は自報文字列として保存するだけで、端末の保存や実行を証明しません。
+再登録も 201 を返し、端末が通知した名前を更新して以前の状態と指令を維持します。登録だけでは heartbeat を更新せず、新規端末は `online: false`、`sync_status: {"state":"idle"}` で `last_seen` がありません。status は 200 と `device`、`commands` を返し、同じ待機指令が `device.commands` にも入ります。登録・状態報告・指令時刻は Server 生成の UTC ISO 文字列で、Unix ミリ秒とは異なります。RTC、Wi-Fi、電池、エラー、発音記録の項目は未対応です。revision は自報文字列として保存するだけで、端末の保存や実行を証明しません。
 
-入力検証は 400、token 不一致は 401、Origin 不一致は 403、未登録端末は 404、未対応メソッドは 405、本文超過は 413、JSON Content-Type 不足は 415、保存 I/O 失敗は 500 です。アプリの API ルートエラーは JSON ですが、代理サーバーのエラーページは HTML の場合があるため、解析前に HTTP 状態と Content-Type を確認してください。一時的な失敗は間隔を延ばして再試行し、同期失敗を ACK したり、認証失敗後に空 token へ切り替えたりしないでください。完全な応答例と管理 API の入力制限は[繁体字中国語の詳細](server-api.md#裝置-api)を参照してください。
+入力検証は 400、token 不一致は 401、Origin 不一致は 403、未登録端末は 404、未対応メソッドは 405、本文超過は 413、JSON Content-Type 不足は 415、保存 I/O 失敗は 500 です。アプリの API ルートエラーは JSON ですが、代理サーバーのエラーページは HTML の場合があるため、解析前に HTTP 状態と Content-Type を確認してください。一時的な失敗は間隔を延ばして再試行し、同期失敗を ACK したり、認証失敗後に空 token へ切り替えたりしないでください。完全な応答例と管理 API の入力制限は[繁体字中国語の詳細](server-api.md#裝置-api)をご覧ください。
 
 ### 同期フロー
 
-1. 固定した端末 `id` で登録します。
-2. `config` を取得し、`schema_version=2` を確認します。
-3. revision を比較し、変更した予定または休日だけを取得します。初回は全データを取得します。
-4. 取得した各 revision が最初の config と一致することを確認し、再度 `config` を取得します。途中で版が変わった場合は再試行します。検証と永続保存の成功後だけ、設定・予定・休日・各 revision を一括で切り替えます。
-5. 保存済み revision を `status` で報告します。Server はダウンロードをハードウェア実行成功とは見なしません。
+1. 端末ごとに固定の `id` を決めて登録します。
+2. `config` を取得し、`schema_version=2` であることを確認します。
+3. 初回はすべてのデータを取得します。2 回目以降はリビジョンを比較し、変更のあった予定や休日だけを取得してください。
+4. 各リビジョンが最初の `config` と一致することを確認し、もう一度 `config` を取得します。途中で変更があった場合は、取得からやり直してください。検証と永続保存がどちらも成功したら、設定、予定、休日、各リビジョンをまとめて切り替えます。
+5. 保存したリビジョンを `status` で報告します。ダウンロードできた段階では、サーバーは端末での実行を成功扱いにしません。
 
 revision は SHA-256 文字列です。3 つの GET リソースは `If-None-Match` または `?revision=...` に対応し、同じ場合は 304 を返します。`config` では `config_revision` ではなく応答 ETag を使用してください。ETag は予定と休日の revision も含みます。休日スナップショットの `schema_version=1` はその形式だけを表し、端末設定 schema 2 とは別契約です。
 
@@ -318,9 +332,11 @@ revision は不透明な識別値として扱い、HTTP 本文全体のハッシ
 | `timed_out` | 要求から 300 秒以上経過しても ACK がない。項目は `pending` と同じ |
 | `confirmed` | 最新の一致する ACK を保存済み。`command_id`、`requested_at`、`acknowledged_at` |
 
-時刻は Server 生成の UTC ISO 文字列です。タイムアウトで指令を取り消すことはなく、再要求でも元の ID と要求時刻を維持し、遅れて到着した一致する ACK でも確認できます。不明な ID、他端末の指令 ID、重複 ACK は別の指令を確認せず、保存済み確認時刻も変更しません。未確認指令と最新 ACK は Server 再起動後も残ります。新たな同期要求があれば、その `pending` が優先されます。報告 revision の一致は ACK を生成しません。`confirmed` は端末の確認であり、実際の音声・画面出力の成功を証明しません。
+時刻はサーバーが生成した UTC の ISO 形式の文字列です。タイムアウト後も指令は残り、再度要求しても元の ID と要求時刻が保持されます。後から対応する ACK が届けば確認済みになります。不明な ID、ほかの端末の指令 ID、重複した ACK を送っても、別の指令が確認済みになったり、保存済みの確認時刻が変わったりすることはありません。
 
-要求 → ポーリング → ACK の再現手順（ID は例）：
+サーバーを再起動しても、未確認の指令と最新の ACK は残ります。新しい同期要求がある場合は、その `pending` が優先されます。報告されたリビジョンが一致しても、ACK は自動で生成されません。`confirmed` は端末から確認が届いたことを示します。音声や画面の出力は実機でご確認ください。
+
+次の手順で、同期要求からポーリング、確認応答までの流れをお試しいただけます。ID は例ですので、お使いの端末に合わせて置き換えてください。
 
 1. `POST /api/v1/device/register` に `{"id":"bedroom","name":"Bedroom"}` を送ります。
 2. 管理側から `POST /api/v1/devices/bedroom/commands` に `{"action":"sync"}` を送ります。返った `command.id` を `C` とします。202 は受付で、完了ではありません。
@@ -328,11 +344,11 @@ revision は不透明な識別値として扱い、HTTP 本文全体のハッシ
 4. 上記の同期手順で取得・検証・永続保存した後、3 種類の保存済み revision と `"acknowledged_commands":["C"]` を `status` に送ります。
 5. 応答から `C` が消え、管理一覧の再読込後も未確認指令が消えます。成功応答を受け取れなければ ACK を再送できます。同期失敗時は旧キャッシュを維持し、ACK は送りません。対象端末の一致する指令だけが削除されます。
 
-「同期を要求済み」、`online`、revision の一致、未確認指令の消去はいずれもハードウェアの発音成功を示しません。
+「同期を要求済み」の表示、`online`、リビジョンの一致、未確認の指令が消えたことだけでは、実際に音が鳴ったかどうかは分かりません。最後に端末でもお確かめください。
 
 ### 今後の拡張
 
-有効期限付きの今後 7 日分などの発生一覧は提案段階で、対応 endpoint や schema はありません。`/api/v1/browser-alarms` はそのオフライン一覧ではありません。新契約では、参照元変更、設定が同じ場合の期間補充、削除、容量、権限範囲を扱い、既存 schema 2 の意味を変えない必要があります。B2–B4 はブラウザー参加、端末別の認証情報、グループ表示、個別の認可ライフサイクル操作を提供します。ホストで `--enable-managed` を指定して明示的に切り替えられ、旧 `--enable-managed-test` は互換エイリアスです。ESP の新契約への対応は今後の対象です。開発段階と実機検収は [ESPHome ガイド](../guides/esp-home.md)（繁体字中国語）を参照してください。
+有効期限付きの今後 7 日分などの発生一覧は提案段階で、対応 endpoint や schema はありません。`/api/v1/browser-alarms` はそのオフライン一覧ではありません。新契約では、参照元変更、設定が同じ場合の期間補充、削除、容量、権限範囲を扱い、既存 schema 2 の意味を変えない必要があります。B2–B4 はブラウザー参加、端末別の認証情報、グループ表示、個別の認可ライフサイクル操作を提供します。ホストで `--enable-managed` を指定して明示的に切り替えられ、旧 `--enable-managed-test` は互換エイリアスです。ESP の新契約への対応は今後の対象です。開発段階と実機での確認は [ESPHome ガイド](../guides/esp-home.md)（繁体字中国語）をご覧ください。
 
 ## 旧データと保存
 
@@ -341,9 +357,9 @@ revision は不透明な識別値として扱い、HTTP 本文全体のハッシ
 - `webclock_state/sounds/` や `webclock_state/fake-device/` の既存ユーザーデータは削除しませんが、Server は読みません。
 - 旧ルートの `manual_notes.json` は状態ディレクトリへ一度だけコピーします。`NOTES_FILE` と `WEBCLOCK_STATE_DIR` の上書きは引き続き利用できます。
 
-状態ディレクトリ全体、リマインダー、`.env` をバックアップしてください。`/admin` の JSON 出力は表示設定と手動リマインダーだけで、予定や端末は含みません。更新と移行は[日本語ガイド](../guides/guide_jp.md#バックアップデータ更新)を参照してください。
+バックアップするときは、状態ディレクトリ全体、リマインダー、`.env` を一緒に保存してください。`/admin` の JSON 出力に含まれるのは表示設定と手動リマインダーだけです。予定や端末は含まれません。更新や移行の手順は[日本語ガイド](../guides/guide_jp.md#バックアップデータ更新)をご覧ください。
 
-JSON を書き込む Server process は 1 つで、上限は予定 1000 件、端末 100 台です。複数 worker を追加する前に、プロセス間 transaction に対応する保存方式へ移行してください。
+JSON に書き込むサーバープロセスは 1 つにしてください。登録できる上限は予定 1,000 件、端末 100 台です。複数のワーカーを動かす場合は、先にプロセス間のトランザクションに対応した保存方式へ移行してください。
 
 ## 検証
 
@@ -365,4 +381,4 @@ python3 update_clock.py --help
 
 テストは管理 CRUD、勤務日、振替出勤日、スキップ、revision、アクセス検査、端末報告・確認、旧データ保持を対象にします。更新統合テストは実際の旧／新 Server process と Git・データの復元を検査しますが、systemd、pip、Linux サービス照会は模擬です。対象ホストへの導入や実機ハードウェアの検収を証明するものではありません。
 
-本機検証、iPad mini 1／iOS 9 の未実施検収と 2027 年以降の勤務日データ更新は[第 1 段階の検収記録](../acceptance/phase1-acceptance.md)を参照してください（繁体字中国語）。
+手元の環境で確認した内容、初代 iPad mini／iOS 9 で未確認の項目、2027 年以降の勤務日データの更新については、[第 1 段階の検証記録](../acceptance/phase1-acceptance.md)をご覧ください（繁体字中国語）。

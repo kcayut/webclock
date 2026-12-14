@@ -50,6 +50,7 @@ Linux and Docker default to self mode without sign-in; use only on a trusted LAN
 - [Installation guide](doc/installation.md): prerequisites, first run, and troubleshooting.
 - [Display setup](doc/guides/display-devices.md): home-screen shortcuts, fullscreen, and keeping the screen awake, including iPad mini 1 / iOS 9.
 - [English guide](doc/guides/guide_en.md): calendars, alarms, groups, and backups.
+- [RLCD voice commands](doc/guides/guide_en.md#rlcd-voice) — open a page or start a timer.
 - [Updates and recovery](doc/operations/update-operations.md) · [HTTPS and accounts](doc/operations/accounts-and-https.md).
 - [Device API](doc/api/server-api_en.md) · [EE04 e-paper desk clock firmware](firmware/ee04-clock/README.md) · [RLCD reflective LCD clock firmware](firmware/rlcd-clock/README.md) · [Release and hardware validation](doc/ha-release.md).
 

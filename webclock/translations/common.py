@@ -1103,7 +1103,7 @@ UI_TRANSLATIONS = {
         'management_theme': '表示テーマ',
         'management_theme_light': 'ライト',
         'management_theme_dark': 'ダーク',
-        'management_theme_hint': 'このブラウザーの管理画面にのみ適用',
+        'management_theme_hint': 'このブラウザーの管理画面だけに反映されます。',
         'time_format': '時刻表示',
         'time_format_24': '24時間表示（13:00）',
         'time_format_12': '12時間表示（午後 01:00）',

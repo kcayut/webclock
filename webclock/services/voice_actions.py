@@ -63,8 +63,8 @@ PAGES = {
     'timer': (*TOOL_PAGES_ZH['timer'], '倒數計時畫面', '倒数计时画面', 'timer', 'timer screen', 'countdown screen', 'タイマー', 'タイマー画面'),
     'pomodoro': (*TOOL_PAGES_ZH['pomodoro'], '番茄中', 'pomodoro', 'ポモドーロ'),
     'stopwatch': (*TOOL_PAGES_ZH['stopwatch'], '馬表', '马表', 'stopwatch', 'ストップウォッチ'),
-    'voice': ('語音測試', 'voice test', '音声テスト'),
-    'settings': ('裝置設定', 'device settings', '端末設定'),
+    'voice': ('語音設定', '语音设置', '语音设定', 'voice settings', '音声設定', '語音測試', 'voice test', '音声テスト'),
+    'settings': ('裝置設定', '装置设置', '装置设定', 'device settings', '端末設定'),
 }
 LOCAL_ACTIONS = {
     'display.next': {'description': 'Go to the next page on this clock.', 'parameters': {}},
@@ -100,7 +100,7 @@ TOOL_JA = {'timer': 'タイマー', 'pomodoro': 'ポモドーロ', 'stopwatch': 
 VERB_JA = {'start': '開始して', 'pause': '一時停止して', 'resume': '再開して', 'reset': 'リセットして', 'status': '状況を教えて'}
 PAGE_PHRASES = ('轉到{}', '转到{}', '切到{}', '切換到{}', '切换到{}', '回到{}', '開啟{}', '开启{}',
                 '顯示{}', '显示{}', '打開{}', '打开{}', 'go to {}', 'go to the {}', 'open {}', 'open the {}',
-                '{}を開いて', '{}へ切り替えて')
+                '{}を開いて', '{}を開いてください', '{}へ切り替えて')
 FIXED_COMMANDS = {
     **{phrase: (action, {}) for action, phrases in SHORTCUTS.items() for phrase in phrases},
     **{name: ('display.show_page', {'page': page}) for page, names in TOOL_PAGES_ZH.items() for name in names},
@@ -114,6 +114,10 @@ FIXED_COMMANDS = {
                       f'{TOOL_JA[tool]}を{VERB_JA[operation]}')},
 }
 STOP_COMMANDS = {phrase: source for source, phrases in STOP_PHRASES.items() for phrase in phrases}
+# RLCD pre-roll can include the built-in wake word. Whisper sometimes hears "Hey Jebus".
+# Strip it once for exact commands only, leaving transcripts and model input intact.
+_WAKE_PREFIX = re.compile(
+    r'^\s*hey[\s,，]*(?:jarvis|jebus)(?:[\s,，、。.!！:：]+|(?=[\u3040-\u30ff\u3400-\u9fff]))', re.IGNORECASE)
 ACTION_ID = re.compile(r'[a-z][a-z0-9_]{0,23}\.[a-z][a-z0-9_]{0,23}@[1-9][0-9]?')
 VOICE_ID = re.compile(r'[a-f0-9]{32}')
 
@@ -238,6 +242,7 @@ def model_catalogue(text, actions, other_names):
 
 
 def stop_phrase(text, sources):
+    text = _WAKE_PREFIX.sub('', text)
     source = None if has_question_mark(text) else STOP_COMMANDS.get(normalized_phrase(text))
     if source is None:
         return False, None
@@ -248,6 +253,7 @@ def stop_phrase(text, sources):
 
 
 def basic_decision(text, actions):
+    text = _WAKE_PREFIX.sub('', text)
     text = re.sub(r'^\s*(?:在|用)[這这][台臺](?:桌[鐘钟中]|[時时][鐘钟]|[裝装]置)\s*', '', text)
     phrase = normalized_phrase(text)
     action, arguments = FIXED_COMMANDS.get(phrase, (None, None))

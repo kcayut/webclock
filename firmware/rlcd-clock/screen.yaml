@@ -158,6 +158,7 @@
               ? language("Remove pairing", "確認解除", "登録解除") :
           guide_action ? guide_action :
           portal_action ? portal_action :
+          tools.screen == Tools::VoiceGuide ? language("Next page", "下一頁", "次へ") :
           tools.screen == Tools::About ? language("Back", "返回", "戻る") :
           (tools.screen == Tools::VoiceWake || (tools.screen == Tools::VoicePhrase && rlcd_voice::words.selectable() &&
               rlcd_voice::words.action == rlcd_voice::PersonalWords::Replay)) ? (rlcd_voice::speech.replaying()
@@ -368,7 +369,8 @@
       int x, state_y, width, state_height;
       it.get_text_bounds(0, 0, state, id(compact_title), TextAlign::TOP_LEFT, &x, &state_y, &width, &state_height);
       title_width -= width + 12;
-      it.print(372, y + height / 2, id(compact_title), color, TextAlign::CENTER_RIGHT, state);
+      const int center = y + height / 2 - (height < state_height ? 2 : 0);
+      it.print(372, center, id(compact_title), color, TextAlign::CENTER_RIGHT, state);
     }
     if (!fit_height && !device_settings) {
       ui_text(28, y + height / 2, s, title_width, TextAlign::CENTER_LEFT, color);
@@ -525,21 +527,21 @@
       }
     };
     if (ble_setup && guide_page == 1) {
-      steps({language("1. Turn on Bluetooth", "1. 開啟手機藍牙", "1. Bluetooth をオン"),
-             language("2. Open the WebClock app", "2. 開啟 WebClock App", "2. WebClock アプリを開く"),
-             language("3. Allow camera and Bluetooth", "3. 允許相機和藍牙", "3. カメラと Bluetooth を許可"),
-             language("4. Tap Devices", "4. 點「裝置」", "4. 「端末」を選択"),
-             language("Scan in 5 min. Keep QR private", "請在 5 分鐘內掃碼，勿分享", "QR は他の人に見せない。5 分以内")});
+      steps({language("1. Turn on Bluetooth", "1. 開啟手機藍牙", "1. Bluetooth をオンにします"),
+             language("2. Open the WebClock app", "2. 開啟 WebClock App", "2. WebClock アプリを開きます"),
+             language("3. Allow camera and Bluetooth", "3. 允許相機和藍牙", "3. カメラと Bluetooth を許可します"),
+             language("4. Tap Devices", "4. 點「裝置」", "4. 「端末」を選びます"),
+             language("Scan in 5 min. Keep QR private", "請在 5 分鐘內掃碼，勿分享", "QRは5分有効。人に見せないでください")});
     } else if (ble_setup && guide_page == 2) {
-      steps({language("1. Tap Set up a nearby clock", "1. 點「附近桌鐘設定」", "1. 「近くの時計を設定」を選択"),
-             language("2. Choose a setting", "2. 選要改的設定", "2. 設定項目を選択"),
-             language("3. Scan the QR in the app", "3. 用 App 掃桌鐘的 QR Code", "3. アプリで時計の QR を読む"),
-             language("4. Press right to save", "4. 桌鐘按右鍵儲存", "4. 時計の右ボタンで保存")});
+      steps({language("1. Tap Set up a nearby clock", "1. 點「附近桌鐘設定」", "1. 「近くの時計を設定」を選びます"),
+             language("2. Choose a setting", "2. 選要改的設定", "2. 設定する項目を選びます"),
+             language("3. Scan the QR in the app", "3. 用 App 掃桌鐘的 QR Code", "3. アプリで時計の QR を読みます"),
+             language("4. Press right to save", "4. 桌鐘按右鍵儲存", "4. 時計の右ボタンで保存します")});
     } else if (ble_setup) {
-      steps({language("1. Link the app to your server", "1. 先用 App 連結伺服器", "1. アプリをサーバーに接続"),
-             language("2. Devices > Add device", "2. 裝置 → 新增裝置", "2. 端末 → 端末を追加"),
-             language("3. Set Wi-Fi if offline, scan QR", "3. 未連網先設定 Wi-Fi，再掃碼", "3. 未接続なら Wi-Fi 設定後に QR"),
-             language("4. Check URL, press right", "4. 核對網址，按右鍵確認", "4. URL を確認し右で登録")});
+      steps({language("1. Link the app to your server", "1. 先用 App 連結伺服器", "1. アプリをサーバーに接続します"),
+             language("2. Devices > Add device", "2. 裝置 → 新增裝置", "2. 端末 →「端末を追加」を選びます"),
+             language("3. Set Wi-Fi if offline, scan QR", "3. 未連網先設定 Wi-Fi，再掃碼", "3. Wi-Fi に接続し、QR を読みます"),
+             language("4. Check URL, press right", "4. 核對網址，按右鍵確認", "4. URL を確認し、右で登録します")});
     } else if (usb_pairing && guide_page == 1) {
       it.image(12, 44 + header_y, id(server_download_qr), paper, ink);
       pairing_text(186, header_y + 62, language("1. Scan to download", "1. 掃碼下載", "1. QRでダウンロード"));
@@ -547,17 +549,17 @@
       pairing_text(186, header_y + 124, language("USB pairing tool", "USB 配對工具", "USB 設定ツール"));
       pairing_text(186, header_y + 154, "webclock-pairing.zip");
     } else if (usb_pairing && guide_page == 2) {
-      steps({language("2. Unzip the download", "2. 解壓縮", "2. ファイルを解凍"),
-             language("3. Run WebClock-Pairing.pyw", "3. 開啟 WebClock-Pairing.pyw", "3. WebClock-Pairing.pyw を開く"),
-             language("Needs Python 3.10+, Tk and PySerial", "需 Python 3.10+、Tk 和 PySerial", "Python 3.10以上、Tk、PySerialが必要"),
-             language("4. Download the server pairing file", "4. 下載伺服器配對檔", "4. サーバーのペアリングファイルを取得"),
+      steps({language("2. Unzip the download", "2. 解壓縮", "2. ファイルを解凍します"),
+             language("3. Run WebClock-Pairing.pyw", "3. 開啟 WebClock-Pairing.pyw", "3. WebClock-Pairing.pyw を開きます"),
+             language("Needs Python 3.10+, Tk and PySerial", "需 Python 3.10+、Tk 和 PySerial", "Python 3.10以上、Tk、PySerialが必要です"),
+             language("4. Download the server pairing file", "4. 下載伺服器配對檔", "4. ペアリングファイルを取得します"),
              "tls/pairing/pairing.json"});
     } else if (usb_pairing) {
-      steps({language("5. Connect the clock to home Wi-Fi", "5. 桌鐘連上家用 Wi-Fi", "5. 時計を自宅のWi-Fiに接続"),
-             language("6. Connect the USB-C data cable", "6. 用 USB-C 資料線接電腦", "6. USB-CデータケーブルでPCに接続"),
-             language("7. Pick the file and USB port", "7. 選配對檔和序列埠", "7. ファイルとポートを選ぶ"),
-             language("8. Enter code and start", "8. 輸入配對碼，開始配對", "8. コードを入力して開始"),
-             language("9. Check the URL. Tap right to confirm", "9. 核對網址，按右鍵確認", "9. URLを確認し、右ボタンで確定")});
+      steps({language("5. Connect the clock to home Wi-Fi", "5. 桌鐘連上家用 Wi-Fi", "5. 時計を自宅の Wi-Fi に接続します"),
+             language("6. Connect the USB-C data cable", "6. 用 USB-C 資料線接電腦", "6. USB-CデータケーブルでPCに接続します"),
+             language("7. Pick the file and USB port", "7. 選配對檔和序列埠", "7. ファイルとポートを選びます"),
+             language("8. Enter code and start", "8. 輸入配對碼，開始配對", "8. コードを入力して開始します"),
+             language("9. Check the URL. Tap right to confirm", "9. 核對網址，按右鍵確認", "9. URL を確認し、右で確定します")});
     } else if (manual_pairing) {
       const auto url = std::string("http://") + portal.address();
       rlcd_wifi::draw_qr(it, ink, paper, url, 94, header_y + 44, 136);
@@ -566,11 +568,11 @@
           language("5. Paste and send", "5. 貼上資料並送出", "5. 貼り付けて送信"),
           language("6. Confirm on clock", "6. 桌鐘按右鍵確認", "6. 時計の右で確定")});
     } else {
-      steps({language("1. Connect the clock to home Wi-Fi", "1. 桌鐘連上家用 Wi-Fi", "1. 時計を自宅のWi-Fiに接続"),
-             language("2. Link the app to your server", "2. 用 App 連結伺服器", "2. アプリをサーバーに接続"),
-             language("3. App: Devices > Add device", "3. App 裝置 → 新增裝置", "3. アプリの端末 → 端末を追加"),
-             language("4. Scan the clock QR code in the app", "4. 用 App 掃桌鐘 QR Code", "4. アプリで時計のQRを読む"),
-             language("5. Check server URL. Tap right", "5. 核對伺服器網址，按右鍵確認", "5. サーバーのURLを確認して右で確定")});
+      steps({language("1. Connect the clock to home Wi-Fi", "1. 桌鐘連上家用 Wi-Fi", "1. 時計を自宅の Wi-Fi に接続します"),
+             language("2. Link the app to your server", "2. 用 App 連結伺服器", "2. アプリをサーバーに接続します"),
+             language("3. App: Devices > Add device", "3. App 裝置 → 新增裝置", "3. 端末 →「端末を追加」を選びます"),
+             language("4. Scan the clock QR code in the app", "4. 用 App 掃桌鐘 QR Code", "4. アプリで時計の QR を読みます"),
+             language("5. Check server URL. Tap right", "5. 核對伺服器網址，按右鍵確認", "5. URL を確認し、右で確定します")});
     }
     pairing_guide_hint();
     return;
@@ -938,6 +940,38 @@
     const char *wake_title = language("Wake phrase", "喚醒詞", "起動ワード");
     const char *stop_title = language("Stop phrase", "停鈴詞", "停止ワード");
     const char *mode_title = language("Voice control", "語音功能", "音声操作");
+    const char *guide_title = language("Voice commands", "指令說明", "声のかけ方");
+    auto line = [&](int y, const std::string &text) {
+      const auto value = rlcd_home::fit_message<20>(text, 376);
+      rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), value,
+          200 - rlcd_home::message_width<20>(value) / 2, body_y(y) - 10, ink);
+    };
+    if (tools.screen == Tools::VoiceGuide) {
+      const auto page = std::to_string(tools.row + 1) + "/" + std::to_string(Tools::voice_guide_pages);
+      header(guide_title, Menu::Settings, true, page.c_str());
+      if (tools.row == 0) {
+        line(66, language("Pair with WebClock via HTTPS", "先用 HTTPS 配對 WebClock", "HTTPS でペアリングします"));
+        line(103, language("Enable server transcription", "在伺服器啟用語音轉錄", "サーバーの音声認識を有効にします"));
+        line(140, language("Choose Send when paired", "語音功能選「配對後傳送」", "「ペアリング時に送信」を選びます"));
+        line(177, words.profiles[0].present() ?
+            language("Say your own wake phrase", "說出你錄好的喚醒詞", "登録した言葉で呼びかけます") :
+            language("Say Hey Jarvis", "說「Hey Jarvis」", "「Hey Jarvis」と呼びかけます"));
+        line(214, language("Wait for Listening, then speak", "看到「聆聽中」再說指令", "「聴取中」に指示をどうぞ"));
+      } else if (tools.row == 1) {
+        line(71, language("Open calendar", "切換到月曆", "カレンダーを開いて"));
+        line(116, language("Open world clock", "切換到世界時鐘", "世界時計を開いて"));
+        line(161, language("Open alarm", "開啟鬧鐘", "アラームを開いて"));
+        line(206, language("Open device settings", "開啟裝置設定", "端末設定を開いて"));
+      } else {
+        line(71, language("Open timer", "「倒數計時」只開啟頁面", "「タイマーを開いて」で表示"));
+        line(116, language("Start a timer for 30 seconds", "「倒數三十秒」開始計時", "30秒のタイマーをセットして"));
+        line(161, language("Start pomodoro", "開始番茄鐘", "ポモドーロを開始して"));
+        line(206, language("Start stopwatch", "開始碼表", "ストップウォッチを開始して"));
+      }
+      if (!show_button_hints)
+        line(263, language("Hold left to go back    Right for next", "長按左鍵返回    右鍵翻頁", "左の長押しで戻ります    右で次へ"));
+      return;
+    }
     const char *title = tools.screen == Tools::VoiceMode ? mode_title :
         tools.screen == Tools::VoiceSettings ? voice_settings_title() :
         tools.screen == Tools::VoicePhrase ? (words.stop ? stop_title : wake_title) :
@@ -950,13 +984,14 @@
       it.print(200, body_y(y), font, ink, TextAlign::CENTER, value.c_str());
     };
     if (tools.screen == Tools::VoiceSettings) {
-      const char *labels[]{mode_title, wake_title, stop_title, server_title, history_title, rlcd_settings::web_title(lang)};
+      const char *labels[]{mode_title, wake_title, stop_title, guide_title, server_title, history_title, rlcd_settings::web_title(lang)};
       static_assert(std::size(labels) == Tools::VoiceRowCount);
       const char *values[Tools::VoiceRowCount]{rlcd_settings::wake_label(lang, id(wake_mode)), wake_name,
           rlcd_settings::phrase_name(lang, true, words.profiles[1].present())};
-      const int step = (294 - settings_top) / Tools::VoiceRowCount;
+      const int step = (298 - settings_top) / Tools::VoiceRowCount;
+      auto *row_font = hint_height ? id(compact_title) : id(compact_label);
       for (int i = 0; i < Tools::VoiceRowCount; ++i)
-        draw_option(settings_top + i * step, step - 2, labels[i], tools.row == i, values[i], true);
+        draw_option(settings_top + i * step, step - 2, labels[i], tools.row == i, values[i], true, row_font);
       return;
     }
     if (tools.screen == Tools::VoiceMode) {
@@ -964,47 +999,42 @@
         option(52 + i * 54, rlcd_settings::wake_label(lang, i), tools.field == i,
                id(wake_mode) == i ? language("Current", "目前", "現在") : nullptr, 49, true);
       voice_info(tools.field == rlcd_settings::Off ?
-          language("Stop listening. Keep phrases.", "關閉語音，保留自訂詞", "音声を停止し、ワードを保持") :
+          language("Stop listening. Keep phrases.", "關閉語音，保留自訂詞", "ワードを保持して停止します") :
           tools.field == rlcd_settings::Local ?
-          language("No audio uploads", "只在本機辨識，不上傳錄音", "端末のみ。録音は送信しません") :
-          language("Send commands after wake", "喚醒後傳送語音指令", "起動後に音声を送信"), 248);
+          language("No audio uploads", "只在本機辨識，不上傳錄音", "録音は送信しません") :
+          language("Send commands after wake", "喚醒後傳送語音指令", "起動後に音声を送信します"), 248);
       return;
     }
     if (tools.screen == Tools::VoicePhrase) {
-      auto line = [&](int y, const std::string &text) {
-        const auto value = rlcd_home::fit_message<20>(text, 376);
-        rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), value,
-            200 - rlcd_home::message_width<20>(value) / 2, body_y(y) - 10, ink);
-      };
       const bool train = words.action == Words::ServerRecord;
       if (words.step != Words::Options && words.step != Words::Erase)
-        line(68, words.trained ? language("Server training complete", "伺服器訓練完成", "サーバーで学習完了") :
-            words.incoming() ? language("From your server", "來自伺服器的用詞", "サーバーから受信") :
-            train ? language("Train on paired server", "用配對的伺服器訓練", "接続先のサーバーで学習") :
-            words.stop ? language("Only stops a ringing alert", "只停止當次響鈴，保留排程", "鳴っている音だけを停止") :
-            language("Recording stays on this clock", "錄音只留在這台桌鐘", "録音はこの時計にのみ保存"));
+        line(68, words.trained ? language("Server training complete", "伺服器訓練完成", "サーバーで学習が完了しました") :
+            words.incoming() ? language("From your server", "來自伺服器的用詞", "サーバーから届きました") :
+            train ? language("Train on paired server", "用配對的伺服器訓練", "ペアリング先で学習します") :
+            words.stop ? language("Only stops a ringing alert", "只停止當次響鈴，保留排程", "今鳴っている音だけを止めます") :
+            language("Recording stays on this clock", "錄音只留在這台桌鐘", "録音はこの時計だけに保存します"));
       const char *message = nullptr;
       switch (words.notice) {
-        case Words::Retry: message = language("No match. Try again", "未辨識成功，請再試一次", "一致しません。再試行"); break;
-        case Words::NoAudio: message = language("No audio. Record again", "沒錄到聲音，請再錄一次", "音声なし。再録音してください"); break;
-        case Words::TooLong: message = language("Over 2 s. Record again", "超過 2 秒，請再錄一次", "2 秒超過。再録音してください"); break;
-        case Words::TrainingShort: message = language("Received. Too short. Speak slower", "伺服器已收到，錄音太短請放慢", "受信済み。短すぎます。ゆっくり"); break;
-        case Words::TrainingRejected: message = language("Received. Repeat the same phrase", "伺服器已收到，請用相同語速重錄", "受信済み。同じ速さで再録音"); break;
-        case Words::TrainingError: message = language("Transfer failed. Check server", "傳輸失敗，請檢查伺服器", "通信失敗。サーバーを確認"); break;
-        case Words::TooSimilar: message = language("Too similar. Use another phrase", "兩個用詞太像，請換一句", "似すぎています。別の言葉で"); break;
+        case Words::Retry: message = language("No match. Try again", "未辨識成功，請再試一次", "一致しません。もう一度どうぞ"); break;
+        case Words::NoAudio: message = language("No audio. Record again", "沒錄到聲音，請再錄一次", "聞き取れません。もう一度どうぞ"); break;
+        case Words::TooLong: message = language("Over 2 s. Record again", "超過 2 秒，請再錄一次", "2 秒以内で録り直してください"); break;
+        case Words::TrainingShort: message = language("Received. Too short. Speak slower", "伺服器已收到，錄音太短請放慢", "受信済みです。少しゆっくりどうぞ"); break;
+        case Words::TrainingRejected: message = language("Received. Repeat the same phrase", "伺服器已收到，請用相同語速重錄", "受信済みです。同じ速さで再録音を"); break;
+        case Words::TrainingError: message = language("Transfer failed. Check server", "傳輸失敗，請檢查伺服器", "通信失敗。サーバーをご確認ください"); break;
+        case Words::TooSimilar: message = language("Too similar. Use another phrase", "兩個用詞太像，請換一句", "よく似ています。別の言葉をどうぞ"); break;
         case Words::Matched: message = language("Matched", "試說成功", "一致しました"); break;
-        case Words::Interrupted: message = language("Alert interrupted input. Retry", "響鈴中斷收音，請重試", "鳴動で中断しました。再試行"); break;
+        case Words::Interrupted: message = language("Alert interrupted input. Retry", "響鈴中斷收音，請重試", "アラームで中断しました。再度どうぞ"); break;
         case Words::Saved: message = language("Saved on this clock", "已儲存在桌鐘", "時計に保存しました"); break;
         case Words::Removed:
           message = words.stop ? language("Default restored: Stop", "已恢復預設停鈴詞 Stop", "Stop に戻しました") :
                                  language("Default restored: Hey Jarvis", "已恢復預設喚醒詞 Hey Jarvis", "Hey Jarvis に戻しました");
           break;
-        case Words::StorageError: message = language("Save failed. Try again", "儲存失敗，請重試", "保存失敗。再試行"); break;
-        case Words::Disabled: message = language("Enable voice control first", "請先開啟語音功能", "音声操作を有効に"); break;
+        case Words::StorageError: message = language("Save failed. Try again", "儲存失敗，請重試", "保存できません。もう一度どうぞ"); break;
+        case Words::Disabled: message = language("Enable voice control first", "請先開啟語音功能", "音声操作をオンにしてください"); break;
         case Words::MicUnavailable: message = language("Microphone unavailable", "麥克風暫時無法使用", "マイクを使用できません"); break;
-        case Words::NeedServer: message = language("Check Wi-Fi and HTTPS pairing", "請確認 Wi-Fi 與 HTTPS 配對", "Wi-Fi と HTTPS 接続を確認"); break;
+        case Words::NeedServer: message = language("Check Wi-Fi and HTTPS pairing", "請確認 Wi-Fi 與 HTTPS 配對", "Wi-Fi と HTTPS をご確認ください"); break;
         case Words::NoDownload: message = language("Send again from Voice settings", "請從伺服器語音設定重新傳送", "音声設定から再送してください"); break;
-        case Words::DownloadError: message = language("Download failed. Try again", "接收失敗，請重新傳送", "受信失敗。再送してください"); break;
+        case Words::DownloadError: message = language("Download failed. Try again", "接收失敗，請重新傳送", "受信できません。再送してください"); break;
         case Words::PlaybackError: message = language("Cannot play recording", "無法重播錄音", "録音を再生できません"); break;
         default: break;
       }
@@ -1018,10 +1048,10 @@
         if (message) line(150, message);
       } else if (words.step == Words::Submit) {
         line(120, message ? message : language("Send all four takes?", "將四段錄音傳到伺服器？", "4 回分の録音を送信しますか？"));
-        line(161, language("Audio is discarded after training", "訓練完成後伺服器不保留錄音", "学習後に録音は破棄されます"));
+        line(161, language("Audio is discarded after training", "訓練完成後伺服器不保留錄音", "学習後にサーバーで録音を消去します"));
         option(208, language("Send recordings", "傳送錄音", "録音を送信"), true);
       } else if (words.step == Words::Download) {
-        line(150, train ? language("Uploading for training…", "正在上傳並等候訓練結果", "送信して学習結果を待機中") :
+        line(150, train ? language("Uploading for training…", "正在上傳並等候訓練結果", "送信し、学習結果を待っています") :
                           language("Receiving phrase…", "正在接收用詞…", "受信中…"));
       } else if (words.review()) {
         line(116, message ? message : words.has_word() ?
@@ -1033,25 +1063,25 @@
         if (message) line(66, message);
         else if (words.action == Words::Replay)
           line(66, rlcd_voice::speech.replaying() ?
-              language("Tap right to stop playback", "短按右鍵停止重播", "右ボタンで再生停止") :
+              language("Tap right to stop playback", "短按右鍵停止重播", "右ボタンで再生を止められます") :
               language("Forgot it? Play it back", "忘記用詞？可重播錄音", "忘れたら録音を再生できます"));
         else if (words.action == Words::Remove)
           line(66, std::string(language("Delete to restore ", "刪除後恢復 ", "削除後は ")) +
               rlcd_settings::phrase_name(lang, words.stop, false));
         else if (id(wake_mode) == rlcd_settings::Off)
-          line(66, language("Enable voice control first", "請先開啟語音功能", "音声操作を有効に"));
+          line(66, language("Enable voice control first", "請先開啟語音功能", "音声操作をオンにしてください"));
         else if (train)
           line(66, words.server_training ?
-              language("Record 4 times, confirm to send", "錄四次，確認後一起上傳", "4 回録音し確認して送信") :
-              language("Check Wi-Fi and HTTPS pairing", "請確認 Wi-Fi 與 HTTPS 配對", "Wi-Fi と HTTPS 接続を確認"));
+              language("Record 4 times, confirm to send", "錄四次，確認後一起上傳", "4 回録音し、確認後に送信します") :
+              language("Check Wi-Fi and HTTPS pairing", "請確認 Wi-Fi 與 HTTPS 配對", "Wi-Fi と HTTPS をご確認ください"));
         else if (words.action == Words::Test)
           line(66, !words.stop ? language("Try saying your wake phrase", "試說喚醒詞，確認能否辨識", "起動ワードを試してください") :
-              words.has_pair() ? language("Say alone or after the wake phrase", "可直接說停鈴詞，也可先說喚醒詞", "単独でも起動ワードの後でも可") :
+              words.has_pair() ? language("Say alone or after the wake phrase", "可直接說停鈴詞，也可先說喚醒詞", "単独でも起動ワードの後でも使えます") :
               language("Try saying your stop phrase", "試說停鈴詞，確認能否辨識", "停止ワードを試してください"));
         else
           line(66, words.has_word() && !words.saved[words.stop] ?
               language("Record again to enable playback", "舊詞沒有錄音，重錄後可重播", "再録音すると再生できます") :
-              language("3 takes under 2 s, then a test", "每次 2 秒內，錄三次再試說", "2 秒以内で 3 回録音後テスト"));
+              language("3 takes under 2 s, then a test", "每次 2 秒內，錄三次再試說", "各 2 秒以内で 3 回録音し、試します"));
         const char *choices[]{play, language("Record and train locally", "本機錄音後訓練", "録音後に端末で学習"),
             language("Upload for training", "錄音後上傳伺服器訓練", "録音後にサーバーで学習"), test, remove};
         static_assert(std::size(choices) == Words::ActionCount);
@@ -1086,19 +1116,19 @@
             line(224, language("Say the stop phrase within 4 s", "請在 4 秒內說停鈴詞", "4 秒以内に停止ワードをどうぞ"));
           } else if (words.stop && words.action == Words::Test && words.has_pair()) {
             line(177, language("Say the stop phrase alone", "請說停鈴詞", "停止ワードだけでも"));
-            line(224, language("or say wake + stop together", "或連著說喚醒詞和停鈴詞", "起動ワードに続けても可"));
+            line(224, language("or say wake + stop together", "或連著說喚醒詞和停鈴詞", "起動ワードの後でも使えます"));
           } else {
             line(177, language("Speak now (under 2 s)", "請在 2 秒內說出用詞", "2 秒以内に話してください"));
-            line(224, words.recording() ? language("Pause or tap right to finish", "停頓或短按右鍵結束錄音", "無音または右ボタンで終了") :
-                                         language("Pause after the phrase", "說完請停頓一下", "話した後は少し間を空けます"));
+            line(224, words.recording() ? language("Pause or tap right to finish", "停頓或短按右鍵結束錄音", "無音か右ボタンで録音を終えます") :
+                                         language("Pause after the phrase", "說完請停頓一下", "話し終えたら少しお待ちください"));
           }
         } else {
-          line(164, message ? message : language("Repeat the same phrase", "請再說一次相同用詞", "同じワードを繰り返します"));
+          line(164, message ? message : language("Repeat the same phrase", "請再說一次相同用詞", "同じワードをもう一度どうぞ"));
           option(209, words.testing() ? test : record, true);
         }
       }
       if (!show_button_hints && (words.step == Words::Erase || words.step == Words::Save || words.step == Words::Submit))
-        line(279, language("Hold left to cancel", "長按左鍵取消", "左長押しでキャンセル"));
+        line(279, language("Hold left to cancel", "長按左鍵取消", "左を長押しすると取り消せます"));
       return;
     }
     if (tools.screen == Tools::VoiceServer) {
