@@ -4,9 +4,17 @@
 
 ## 目前狀態
 
-- **[v1.9.2 已公開發布](https://github.com/kcayut/webclock/releases/tag/v1.9.2)**。前一個公開正式版為 1.8.15。[本版發行紀錄](releases/v1.9.2.md)
+- **[v1.9.4 已公開發布](https://github.com/kcayut/webclock/releases/tag/v1.9.4)**。前一個公開正式版為 1.9.2。[本版發行紀錄](releases/v1.9.4.md)
 - Server、Docker、HA App、HACS 整合與卡片統一版號；HA App 仍標示 `experimental`。
 - HA OS 商店／HACS 實際更新、完整備份搬家、主機斷電／重開機、實體 ARM、舊 iPad、音訊及長時間運行仍需實機驗收；詳見[更新驗證紀錄](acceptance/docker-ha-update-acceptance.md)。
+
+<a id="release-1-9-4"></a>
+## 1.9.4 發行驗證（2026-12-15）
+
+- GitHub 和 Gitea 的 `v1.9.4` 均指向 `26e0accd13639dc1bf398489cf183690f0991606`。[發版 CI](https://github.com/kcayut/webclock/actions/runs/49348617323) 通過 Server、Home Assistant 整合與卡片、Linux 新裝及雙架構容器測試。
+- [公開發行包](https://github.com/kcayut/webclock/releases/tag/v1.9.4) 的六個檔案均可匿名下載，與本機從同一提交建置的檔案逐位元組相符。五筆 SHA-256 校驗通過。Server、離線時鐘與配對工具的壓縮檔分別包含 267、18、3 個檔案，逐檔核對內容相符。
+- Server 和 Home Assistant App 的 `linux/amd64` 與 `linux/arm64` 映像資訊均可匿名讀取，四個映像的版號與提交標記皆正確。Server 映像索引摘要為 `sha256:71ff78ac1373a991097d3481da4b53a79ff7c10f387de6f11ed0bae96fe32615`，App 為 `sha256:148ec976e1fa222bfcc717342558dfdc3d9e146d478d0429f577fd1fbda8603a`。
+- [公開安裝與升級測試](https://github.com/kcayut/webclock/actions/runs/49350443098) 通過 systemd 全新安裝與 Docker 從 1.9.2 升級至 1.9.4，並確認重啟後的版號、自用模式與設定。[Linux 升級、備份與復原演練](https://github.com/kcayut/webclock/actions/runs/49348617494) 也已通過。
 
 <a id="release-1-9-2"></a>
 ## 1.9.2 發行驗證（2026-12-14）
@@ -149,7 +157,8 @@
 | Docker 升級／worker 維護入口 | `portable_docker_update.sh`，固定同一版號並驗證 Server 壓縮檔；操作與限制見 [更新維護](operations/update-operations.md) |
 | Server 原始碼與 Docker 部署檔 | Release 的 `webclock-X.Y.Z.tar.gz`，從已提交的公開檔案打包 |
 | 電腦離線時鐘 | Release 的 `webclock-clock-X.Y.Z.zip`，解壓後開啟最外層 `index.html` |
-| 下載完整性 | Release 的 `SHA256SUMS`，包含安裝器、獨立 Docker 更新入口與兩個壓縮檔 |
+| 裝置配對工具 | Release 的 `webclock-pairing.zip`，內含 `pairing-tool.txt` 操作說明 |
+| 下載完整性 | Release 的 `SHA256SUMS`，包含安裝器、獨立 Docker 更新入口與三個壓縮檔 |
 | 一般 Docker 映像 | 根目錄 `Dockerfile`，發布 `ghcr.io/kcayut/webclock:X.Y.Z` |
 | App 商店來源 | 根目錄 `repository.yaml` 與 `homeassistant/addon/config.yaml` |
 | App 映像 | 從專案根目錄建置 `homeassistant/addon/Dockerfile`，發布 `ghcr.io/kcayut/webclock-addon:版本` |
@@ -172,7 +181,7 @@ HACS 使用自訂儲存庫，無須等待加入預設清單；已有 HACS 的使
 2. 在同一個已驗證提交建立並推送 `vX.Y.Z` tag，觸發 **Installation tests and release**；不要先建立公開 Release。一般分支 push／PR 只驗證，正式 tag 才能進入發布。
 3. CI 先執行 Linux 新安裝、Server 回歸、真實 HA 2026.9.4／Python 3.14 整合與卡片測試；再驗證普通 Docker 與 HA App 的 `linux/amd64`、`linux/arm64` 映像，包含啟動、健康檢查及適用的入口隔離／資料保存。
 4. 通過後發布 `webclock` 與 `webclock-addon` 固定版號映像，再以**未登入 GHCR** 的環境檢查兩個映像的 manifest 與架構。第一次建立 package 時，如預設為 Private，維護者須在 GitHub Packages 將兩者設成 **Public**，再重跑失敗工作；匿名檢查不通過時不得公開 Release。
-5. 最後才建立公開 GitHub Release，附上同一提交產生的安裝器、獨立 Docker 更新入口、Server 壓縮檔、離線 ZIP 與 `SHA256SUMS`，並設為最新正式版。回讀 Release 版號、資產與匿名下載結果，執行 `release-smoke` 並指定舊 `from_version` 驗證 Docker 跨版本更新，再更新本頁的公開驗證狀態。
+5. 最後才建立公開 GitHub Release，附上同一提交產生的安裝器、獨立 Docker 更新入口、Server 壓縮檔、離線時鐘 ZIP、配對工具 ZIP 與 `SHA256SUMS`，並設為最新正式版。回讀 Release 版號、資產與匿名下載結果，執行 `release-smoke` 並指定舊 `from_version` 驗證 Docker 跨版本更新，再更新本頁的公開驗證狀態。
 6. 在 HA OS 加入來源並安裝；在 HACS 加入來源、下載、重啟 HA，再用 App 日誌的整合網址＋六碼加入並新增三張卡片。核對網址的主機名稱與 App「資訊」相同、可由 HA 內部 DNS 解析；不要以普通 Docker 的容器名代替 Supervisor 主機名稱驗收。記錄 HA／Supervisor 版本、架構、映像 digest 與結果。
 
 workflow 使用標準公開 GitHub runner；沒有使用付費大型 runner 或保留 build cache／artifact。映像發布僅限原始 `kcayut/webclock` repository，PR 與 fork 不取得發布權限。
