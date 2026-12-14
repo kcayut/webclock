@@ -287,9 +287,12 @@ _MINUTES = rf'(?P<minutes>{_NUMBER})分(?:鐘|钟)?'
 _SECONDS = rf'(?P<seconds>{_NUMBER})秒(?:鐘|钟)?'
 _DURATION = (rf'(?:(?P<hour_prefix>[一1][個个]?小[時时])?{_MINUTES}(?:(?P<half>半)|{_SECONDS})?|(?P<only_seconds>{_NUMBER})秒(?:鐘|钟)?|'
              r'(?P<half_minute>半分[鐘钟]?)|(?P<hours>(?:[一1][個个]?半?|半[個个]?)小[時时]))')
+_TIMER_VERB = r'(?:開始|开始|設定|设定|設置|设置|設|设)'
+_COUNTDOWN = r'(?:倒[數数]|(?:倒[數数]?|到[數数])[計计][時时])'
 _TIMER_PHRASES = tuple(re.compile(pattern) for pattern in (
-    rf'{_PREFACE}(?:開始|开始|設定|设定|設置|设置|設|设)?(?:一[個个])?(?:倒[數数](?:計時|计时)?|計時|计时){_DURATION}',
-    rf'{_PREFACE}(?:開始|开始|設定|设定|設置|设置|設|设){_DURATION}的?(?:倒[數数](?:計時|计时)?|計時器|计时器)',
+    rf'{_PREFACE}{_TIMER_VERB}?(?:一[個个])?(?:{_COUNTDOWN}|倒熟|計時|计时){_DURATION}',
+    # Keep 一個半小時 intact when parsing the duration.
+    rf'{_PREFACE}{_TIMER_VERB}(?:一[個个](?!半))?{_DURATION}的?(?:{_COUNTDOWN}|計時器|计时器)',
     rf'{_DURATION}のタイマーを(?:セット|開始)(?:して(?:ください)?)?',
     r'(?:please )?(?:start|set) (?:a )?(?:timer|countdown) for '
     r'(?:(?P<hour_prefix>(?:one|1) hour (?:and )?)?(?P<minutes>[0-9]{1,2}) minutes?(?: (?:and )?(?P<seconds>[0-9]{1,2}) seconds?)?|(?P<only_seconds>[0-9]{1,4}) seconds?)',
@@ -306,6 +309,10 @@ def _compact(text):
 
 def literal_timer(text):
     text = _compact(text)
+    # Whisper can merge 時三 into 十三. Never infer a duration from the incomplete 計時 prefix.
+    if (re.search(rf'倒[數数]?[計计](?={_DURATION}|$)', text)
+            or re.match(rf'{_PREFACE}{_TIMER_VERB}一[個个]半分', text)):
+        raise VoiceTimeError('Ambiguous countdown duration')
     if '倒數' in text or '倒数' in text:
         text = re.sub(r'分[板班]$', '分半', text)
     for phrase in _TIMER_PHRASES:

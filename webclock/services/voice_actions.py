@@ -51,10 +51,10 @@ ITEM_ACTIONS = {
     },
 }
 PAGES = {
-    'clock': ('時鐘', '時鐘畫面', 'clock', 'clock screen', '時計', '時計画面'),
+    'clock': ('時鐘', '时钟', '時鐘畫面', '时钟画面', 'clock', 'clock screen', '時計', '時計画面'),
     'world': ('世界時鐘', 'world clock', '世界時計'),
     'alarm': ('鬧鐘', '鬧鐘畫面', '闹钟', '闹钟画面', 'alarm', 'alarm screen', 'alarm page', 'アラーム', 'アラーム画面'),
-    'calendar': ('行事曆', '月曆', 'calendar', 'カレンダー'),
+    'calendar': ('行事曆', '行事历', '月曆', '月历', '日曆', '日历', 'calendar', 'カレンダー'),
     'timer': ('倒數計時', '倒數計時畫面', '倒计时', 'timer', 'timer screen', 'countdown screen', 'タイマー', 'タイマー画面'),
     'pomodoro': ('番茄鐘', 'pomodoro', 'ポモドーロ'),
     'stopwatch': ('碼表', '码表', 'stopwatch', 'ストップウォッチ'),
@@ -70,9 +70,11 @@ LOCAL_ACTIONS = {
 }
 SHORTCUTS = {
     'display.next': ('下一頁', '下一页', '翻下一頁', '翻下一页', '切到下一頁', '切到下一页',
-                     '請切換到下一頁', '请切换到下一页', 'next page', 'go to the next page', '次のページ', '次のページへ'),
+                     '切換到下一頁', '切换到下一页', '請切換到下一頁', '请切换到下一页',
+                     'next page', 'go to the next page', '次のページ', '次のページへ'),
     'display.confirm': ('確定', '確認', '确定', 'confirm', 'ok', '決定', '確認する'),
-    'clock.speak_time': ('現在幾點', '現在幾點了', '现在几点', '现在几点了', '報時', '幾點了', 'what time is it',
+    'clock.speak_time': ('現在幾點', '現在幾點了', '现在几点', '现在几点了', '現在是幾點', '现在是几点',
+                         '現在時間', '现在时间', '報時', '报时', '幾點了', 'what time is it',
                          'tell me the time', 'current time', '今何時', '今何時ですか', '時刻を教えて'),
 }
 STOP_PHRASES = {
@@ -91,7 +93,9 @@ VERB_ZH = {'start': ('開始', '开始'), 'pause': ('暫停', '暂停'), 'resume
            'reset': ('重設', '重设'), 'status': ('查詢', '查询')}
 TOOL_JA = {'timer': 'タイマー', 'pomodoro': 'ポモドーロ', 'stopwatch': 'ストップウォッチ'}
 VERB_JA = {'start': '開始して', 'pause': '一時停止して', 'resume': '再開して', 'reset': 'リセットして', 'status': '状況を教えて'}
-PAGE_PHRASES = ('轉到{}', '切到{}', '開啟{}', 'go to {}', 'go to the {}', 'open {}', 'open the {}', '{}を開いて', '{}へ切り替えて')
+PAGE_PHRASES = ('轉到{}', '转到{}', '切到{}', '切換到{}', '切换到{}', '回到{}', '開啟{}', '开启{}',
+                '顯示{}', '显示{}', '打開{}', '打开{}', 'go to {}', 'go to the {}', 'open {}', 'open the {}',
+                '{}を開いて', '{}へ切り替えて')
 FIXED_COMMANDS = {
     **{phrase: (action, {}) for action, phrases in SHORTCUTS.items() for phrase in phrases},
     **{pattern.format(name): ('display.show_page', {'page': page})
@@ -142,6 +146,10 @@ def normalized_phrase(text):
     return ' '.join(normalized.strip(' .,!?:;。！？，、：；').split())
 
 
+def has_question_mark(text):
+    return '?' in unicodedata.normalize('NFKC', text)
+
+
 _UNSAFE_REQUEST = re.compile(
     r"不|別|别|[沒没]有|取消|重[設设置]|歸零|归零|修改|更改|改[成到為为]|延[後后到]|刪除|删除|移除|關掉|关掉|關閉|关闭|忽略|然[後后]|[並并]且|接著|同時|同时|"
     r"桌[鐘钟]|[裝装]置|[時时][鐘钟]|[這这那另]一?[台臺]|所有|全[部體体]|"
@@ -182,7 +190,8 @@ def model_catalogue(text, actions, other_names):
     if re.search(_ROOM, destination) or any(
             (name := normalized_phrase(label)) and name in destination for label in other_names):
         return {}
-    if _UNSAFE_REQUEST.search(phrase) or re.search(r'[?？]|嗎$|吗$|ですか$', text.strip(' 。.!！')):
+    if (_UNSAFE_REQUEST.search(phrase) or has_question_mark(text)
+            or text.rstrip(' 。.!！').endswith(('嗎', '吗', 'ですか'))):
         return {}
     if re.search(r'(?:鬧鐘|闹钟|叫醒|叫我).*(?:鬧鐘|闹钟|叫醒|叫我)|倒[數数].*倒[數数]|タイマー.*タイマー', phrase):
         return {}
@@ -222,7 +231,7 @@ def model_catalogue(text, actions, other_names):
 
 
 def stop_phrase(text, sources):
-    source = None if re.search(r'[?？]', text) else STOP_COMMANDS.get(normalized_phrase(text))
+    source = None if has_question_mark(text) else STOP_COMMANDS.get(normalized_phrase(text))
     if source is None:
         return False, None
     active = sources - {'alarm'} if source == 'prompt' else sources
@@ -235,7 +244,14 @@ def basic_decision(text, actions):
     text = re.sub(r'^\s*(?:在|用)[這这][台臺](?:桌[鐘钟中]|[時时][鐘钟]|[裝装]置)\s*', '', text)
     phrase = normalized_phrase(text)
     action, arguments = FIXED_COMMANDS.get(phrase, (None, None))
-    if re.search(r'[?？]', text) and action != 'clock.speak_time':
+    # Restrict Whisper homophones to complete page requests. Do not rewrite a reminder or model prompt.
+    if not action and re.fullmatch(r'[請请]?(?:切[換换]到|[顯显]示|[開开][啟启])(?:月[裡里禮礼]|閱歷|阅历)', phrase):
+        action, arguments = 'display.show_page', {'page': 'calendar'}
+    if not action and phrase.startswith(('請', '请')):
+        page, args = FIXED_COMMANDS.get(phrase[1:], (None, None))
+        if page == 'display.show_page':
+            action, arguments = page, args
+    if has_question_mark(text) and action != 'clock.speak_time':
         return {'kind': 'unsupported'}
     if not action:
         try:

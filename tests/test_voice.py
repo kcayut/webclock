@@ -1108,12 +1108,12 @@ class VoiceSettingsTest(unittest.TestCase):
             result = self.device_voice(token, 'sound.stop@1', turn, **{'X-WebClock-Sound': 'timer'}).json
             self.assertEqual((result['command']['action'], result['command']['arguments']),
                              ('sound.stop', {'source': 'all'}))
-        for turn, text in enumerate(('不要停止', '關掉電視'), 6):
+        for turn, text in enumerate(('不要停止', '關掉電視', '停止﹖'), 6):
             backend.return_value = text
             result = self.device_voice(token, 'sound.stop@1', turn, **{'X-WebClock-Sound': 'alarm'}).json
             self.assertNotIn('command', result)
         backend.return_value = '關掉'
-        self.assertEqual(self.device_voice(token, 'sound.stop@1', 8).json['intent'], 'no_sound')
+        self.assertEqual(self.device_voice(token, 'sound.stop@1', 9).json['intent'], 'no_sound')
         model.assert_not_called()
 
     @patch.object(voice_providers.requests, 'post')
@@ -1167,6 +1167,45 @@ class VoiceSettingsTest(unittest.TestCase):
                                                         content_type='audio/wav', headers=headers)
                 self.assertEqual((response.status_code, response.json['code']), (401, 'device_authentication_required'))
         self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+
+    @patch.object(voice_actions, 'model_decision', side_effect=AssertionError('unexpected LLM'))
+    @patch.object(voice, 'wyoming')
+    def test_whisper_page_names_and_countdown_boundaries(self, stt, model):
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        _, token = self.pair(clock.auth_service().owner_id())
+        manifest = 'display.show_page@1,timer.start@1'
+        cases = [
+            ('請切換到月曆', 'calendar'), ('切换到月历', 'calendar'), ('切換到月裡', 'calendar'),
+            ('请显示月礼', 'calendar'), ('打開日曆', 'calendar'), ('開啟閱歷', 'calendar'),
+            ('显示时钟', 'clock'), ('回到時鐘', 'clock'), ('倒熟5分钟', 300),
+            ('设定3分钟到数计时', 180), ('倒計時五分鐘', 300), ('設一個五分鐘的計時器', 300),
+            ('倒数计时13分钟', 780), ('设定一个半小时的计时器', 5400),
+            ('設定半小時的計時器', 1800), ('設一個半分鐘的計時器', 'clarify'),
+            ('倒数计13分钟', 'clarify'), ('倒计15分钟', 'clarify'),
+            ('请帮我设定一个倒数计13分钟', 'clarify'), ('设定13分钟倒数计', 'clarify'),
+            ('不要切換到月裡', 'unsupported'), ('切換到月曆？', 'unsupported'), ('切換到月曆﹖', 'unsupported'),
+            ('請顯示客廳時鐘', 'unsupported'), ('不要倒熟五分鐘', 'unsupported'),
+            ('倒熟5分钟然后翻页', 'unsupported'), ('月裡', 'unsupported'), ('倒熟', 'unsupported'),
+        ]
+        for turn, (text, expected) in enumerate(cases, 500):
+            with self.subTest(text=text):
+                stt.return_value = text
+                response = self.device_voice(token, manifest, turn).json
+                self.assertEqual(response['text'], text)
+                if expected in ('unsupported', 'clarify'):
+                    self.assertEqual(response['intent'], expected)
+                    self.assertNotIn('command', response)
+                else:
+                    cmd = response['command']
+                    timer = isinstance(expected, int)
+                    self.assertEqual(cmd['action'], 'timer.start' if timer else 'display.show_page')
+                    self.assertEqual(cmd['arguments'], {'duration_seconds': expected} if timer else {'page': expected})
+        stt.return_value = '切換到月曆'
+        self.assertEqual(self.device_voice(token, 'timer.start@1', 550).json['intent'], 'unsupported')
+        self.assertNotIn('command', self.device_voice(token, manifest, 551, **{'X-WebClock-Sound': 'alarm'}).json)
+        stt.return_value = '切换到下一页'
+        self.assertEqual(self.device_voice(token, 'display.next@1', 552).json['command']['action'], 'display.next')
+        model.assert_not_called()
 
     @patch.object(voice_providers, 'read_response', side_effect=AssertionError('unexpected model request'))
     @patch.object(voice, 'wyoming')
