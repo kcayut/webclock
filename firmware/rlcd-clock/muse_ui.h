@@ -37,8 +37,8 @@ class LinkPrompt {
 
 class IdleReturn {
  public:
+  static constexpr std::array<uint8_t, 6> choices{1, 5, 15, 30, 60, 0};
   static uint8_t next_minutes(uint8_t minutes) {
-    constexpr std::array<uint8_t, 6> choices{1, 5, 15, 30, 60, 0};
     const auto current = std::find(choices.begin(), choices.end(), minutes);
     return current == choices.end() ? 30 : choices[(current - choices.begin() + 1) % choices.size()];
   }

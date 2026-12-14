@@ -56,6 +56,7 @@ micro_wake_word:
   stop_after_detection: false
   on_wake_word_detected:
     - lambda: |-
+        if (id(wake_mode) == rlcd_settings::Off || deskusb::active() || deskphone::portal.active()) return;
         const uint64_t now = esp_timer_get_time() / 1000;
         if (wake_word == "Stop") {
           rlcd_voice::capture.local_stop(now);
@@ -65,7 +66,7 @@ micro_wake_word:
           if (rlcd_voice::speech.active())
             rlcd_voice::speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
           const auto timestamp = id(wall).now();
-          rlcd_voice::capture.wake(id(wifi_enabled) && id(desk_wifi).is_connected(), now,
+          rlcd_voice::capture.wake(id(wake_mode) == rlcd_settings::Paired && id(wifi_enabled) && id(desk_wifi).is_connected(), now,
                                   timestamp.is_valid() ? timestamp.timestamp : 0);
           id(rlcd_alarm_speaker).set_paused(rlcd_voice::capture.view(now).pause_alarm);
         }
@@ -123,15 +124,18 @@ interval:
           const bool blocked = deskusb::active() || deskphone::portal.active() || id(rlcd_alarm_i2s).is_failed();
           const bool sounding = id(ringing) || id(service_clock).is_ringing() ||
               rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview;
-          rlcd_voice::capture.suspend(blocked);
-          if (blocked && id(rlcd_wake_word).is_running()) id(rlcd_wake_word).stop();
-          if (!blocked && !id(rlcd_wake_word).is_running() && !id(rlcd_wake_word).is_failed())
+          const bool disabled = id(wake_mode) == rlcd_settings::Off;
+          rlcd_voice::capture.suspend(blocked || disabled);
+          // Muse shares the microphone stream with the wake-word engine.
+          const bool pause = blocked || (disabled && deskclock::menu.page != deskclock::Menu::Muse);
+          if (pause && id(rlcd_wake_word).is_running()) id(rlcd_wake_word).stop();
+          if (!pause && !id(rlcd_wake_word).is_running() && !id(rlcd_wake_word).is_failed())
             id(rlcd_wake_word).start();
-          const bool stop_enabled = !blocked && sounding;
+          const bool stop_enabled = !blocked && !disabled && sounding;
           if (stop_enabled && !id(rlcd_stop_word).is_enabled()) id(rlcd_stop_word).enable();
           if (!stop_enabled && id(rlcd_stop_word).is_enabled()) id(rlcd_stop_word).disable();
           const uint64_t now = esp_timer_get_time() / 1000;
-          rlcd_voice::capture.send(id(wifi_enabled) && id(desk_wifi).is_connected(), now,
+          rlcd_voice::capture.send(id(wake_mode) == rlcd_settings::Paired && id(wifi_enabled) && id(desk_wifi).is_connected(), now,
                                  rlcd_tools::localized(id(ui_language), "en", "zh", "ja"));
           static rlcd_voice::Capture::View previous;
           static bool previous_mic_running = false;

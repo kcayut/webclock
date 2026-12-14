@@ -199,8 +199,14 @@ class Muse {
   bool call_active() const { return is_call_active(call()); }
   const char *caption(int line) const { return captions_[line]; }
   Row mode() const { return mode_; }
-  bool text_mode() const { return mode_ == TextVoice; }
-  bool live_mode() const { return mode_ == LiveVoice; }
+  // A stored preference must not start a live call.
+  void set_preference(uint8_t saved) {
+    mode_ = saved == 1 ? TextVoice : saved == 2 ? LiveVoice : BluetoothVoice;
+  }
+  uint8_t preference() const { return mode_ == TextVoice ? 1 : mode_ == LiveVoice ? 2 : 0; }
+  // Until the SDK loads the pairing record the Bluetooth setup controls must stay available.
+  bool text_mode() const { return mode_ == TextVoice && muse_paired(); }
+  bool live_mode() const { return mode_ == LiveVoice && muse_paired(); }
   bool live_pending() const { return live_request_ != 0; }
   LinkPrompt::State link_prompt() const { return link_prompt_.state(); }
   const ReplyView &reply_view() const { return reply_view_; }

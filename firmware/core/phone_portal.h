@@ -37,6 +37,14 @@ inline const char *unpair_title(deskclock::Language lang) {
   return deskclock::translate(lang, deskclock::Text::UnpairServer);
 }
 
+// HTTP renders a snapshot and stages one submission. Only the clock's confirm key applies it.
+struct DeviceForm {
+  std::string (*html)();
+  bool (*read)(std::string_view);
+  bool (*apply)();
+  void (*clear)();
+};
+
 class Portal {
  public:
   enum Stage { Closed, Waiting, Closing, Review, UnpairConfirm, UnpairLocalConfirm, Connecting, Result,
@@ -50,6 +58,7 @@ class Portal {
 
   bool active() const { return stage != Closed; }
   bool setting_wifi() const { return wifi_ && !bluetooth_; }
+  bool setting_device() const { return form_.html != nullptr; }
   bool ble_review() const { return bluetooth_ && stage == Review && pairing_.url.empty(); }
   bool manual_pairing() const { return pairing_mode_ == PairingMode::Manual; }
   const char *heading(deskclock::Language lang, const char *phone_title = nullptr) const {
@@ -63,6 +72,7 @@ class Portal {
     return stage == Result && unpair_ && (result == PhonePairState::Network || result == PhonePairState::Server);
   }
   const char *network_name() const {
+    if (setting_device()) return "WebClock-RLCD";
     if (setting_wifi()) return "WebClock-Setup";
     return manual_pairing() ? "WebClock-Manual" : ssid;
   }
@@ -120,16 +130,26 @@ class Portal {
     start_network_(language, now);
   }
 
-  void open_wifi(esphome::wifi::WiFiComponent &wifi, bool &enabled, deskclock::Language language, uint32_t now) {
+  void open_wifi(esphome::wifi::WiFiComponent &wifi, bool &enabled, deskclock::Language language, uint32_t now,
+                 DeviceForm form = {}) {
     if (active()) return;
     if (wifi_) clear_wifi_();
     usb_ = unpair_ = false;
+    form_ = form;
     wifi_ = &wifi;
     wifi_enabled_ = &enabled;
     wifi_required_ = false;
-    enable_saved_wifi(wifi);
     result = PhonePairState::Network;
     stage = WifiResult;
+    if (setting_device() && !enabled) {
+      // On a cold boot initialize ESPHome's driver, then stop it before its connection loop runs.
+      if (!esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")) wifi.enable();
+      wifi.disable();
+      // ESPHome may leave a stopped radio reporting STA. Use AP only while Wi-Fi is paused.
+      if (esp_wifi_set_mode(WIFI_MODE_NULL) != ESP_OK) return;
+    } else {
+      enable_saved_wifi(wifi);
+    }
     start_network_(language, now);
   }
 
@@ -203,7 +223,7 @@ class Portal {
     const auto dhcp = esp_netif_dhcps_start(ap_);
     if (dhcp != ESP_OK && dhcp != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) { stop_network_(error); return; }
     httpd_config_t settings = HTTPD_DEFAULT_CONFIG();
-    if (!setting_wifi()) settings.stack_size = 8192;
+    if (!setting_wifi() || setting_device()) settings.stack_size = 8192;
     settings.max_open_sockets = redirect_browser ? 3 : 2;
     settings.recv_wait_timeout = 1;
     settings.send_wait_timeout = 1;
@@ -219,7 +239,7 @@ class Portal {
     get.handler = &Portal::show_;
     get.user_ctx = this;
     httpd_uri_t post = get;
-    post.uri = setting_wifi() ? "/wifi" : "/webclock-pair";
+    post.uri = setting_device() ? "/device" : setting_wifi() ? "/wifi" : "/webclock-pair";
     post.method = HTTP_POST;
     post.handler = &Portal::receive_;
     httpd_uri_t native = post;
@@ -345,7 +365,11 @@ class Portal {
   }
 
   bool confirm(WebClock &clock) {
-    if (stage == Review) {
+    if (stage == Review && setting_device()) {
+      result = int32_t(millis() - deadline_) < 0 && form_.apply() ? PhonePairState::Saved : PhonePairState::Storage;
+      form_.clear();
+      stage = WifiResult;
+    } else if (stage == Review) {
       if (review_has_more()) { review_offset_ += 104; return true; }
       clock.start_phone_pairing(std::move(pairing_));
       pairing_ = {};
@@ -446,6 +470,11 @@ class Portal {
         dns_.process_next_request();
       }
       if (submission != Submission::Ready) return false;
+      if (setting_device()) {
+        deadline_ = now + 120000;
+        stop_network_(Review);
+        return true;
+      }
       Message message{};
       if (xQueueReceive(inbox_, &message, 0) != pdTRUE) return false;
       if (setting_wifi()) {
@@ -466,6 +495,7 @@ class Portal {
         stage = after_close_;
       } else {
         pairing_ = {};
+        if (setting_device()) form_.clear();
         result = PhonePairState::Network;
         stage = setting_wifi() ? WifiResult : Result;
         retry_stop_at_ = now + 2000;
@@ -541,6 +571,12 @@ class Portal {
   }
 
   const char *status(deskclock::Language lang) const {
+    if (setting_device()) {
+      if (stage == Closing) return text(lang, "Closing Wi-Fi", "正在關閉 Wi-Fi", "Wi-Fi を終了中");
+      if (stage == Review) return text(lang, "Save on this clock?", "儲存到本機？", "端末に保存？");
+      return result == PhonePairState::Saved ? text(lang, "Saved", "已儲存", "保存しました") :
+          text(lang, "Could not save. Try again.", "無法儲存 請重試", "保存できません。再試行してください");
+    }
     if (stage == BleWaiting) return text(lang, "Scan in WebClock App", "用 WebClock App 掃碼", "アプリで読み取る");
     if (stage == BleResult) {
       if (result == PhonePairState::Saved) return text(lang, "Saved", "已儲存", "保存しました");
@@ -632,6 +668,7 @@ class Portal {
   bool ap_started_ = false;
   bool ap_address_changed_ = false;
   bool captive_ = false;
+  DeviceForm form_{};
   PairingMode pairing_mode_ = PairingMode::Either;
   bool wifi_required_ = false;
   wifi_mode_t original_mode_ = WIFI_MODE_NULL;
@@ -666,6 +703,10 @@ class Portal {
   }
 
   void clear_wifi_() {
+    if (setting_device()) {
+      form_.clear();
+      form_ = {};
+    }
     if (!*wifi_enabled_) wifi_->disable();
     wifi_ = nullptr;
     wifi_enabled_ = nullptr;
@@ -764,7 +805,9 @@ class Portal {
                        "<title>WebClock</title><style>body{font:1rem system-ui;margin:2rem auto;padding:0 1rem;max-width:26rem}"
                        "input,textarea{display:block;width:100%;box-sizing:border-box;margin:1rem 0;font:inherit}"
                        "button{font:inherit;padding:.7rem 1rem}</style><h1>";
-    if (portal.setting_wifi()) {
+    if (portal.setting_device()) {
+      html = portal.form_.html();
+    } else if (portal.setting_wifi()) {
       html += text(lang, "Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定");
       html += "</h1><form method=post action=/wifi enctype=text/plain autocomplete=off><label>";
       html += text(lang, "Home Wi-Fi name (2.4 GHz)", "家用 Wi-Fi 名稱（2.4 GHz）", "自宅の Wi-Fi 名（2.4 GHz）");
@@ -820,7 +863,8 @@ class Portal {
                                                   "請在桌鐘查看 Wi-Fi 連線結果。", "時計で Wi-Fi の接続結果を確認してください。"));
   }
 
-  static esp_err_t acknowledge_(httpd_req_t *req, Portal &portal, const Message &message, const char *status) {
+  static esp_err_t acknowledge_(httpd_req_t *req, Portal &portal, const Message &message, const char *status,
+                                std::string_view fields = {}) {
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_type(req, "text/plain; charset=UTF-8");
     auto open = Submission::Open;
@@ -828,7 +872,14 @@ class Portal {
       httpd_resp_set_status(req, "409 Conflict");
       return httpd_resp_sendstr(req, "Setup is closed or a request is already being applied.");
     }
-    if (xQueueSend(portal.inbox_, &message, 0) != pdTRUE) {
+    if (portal.setting_device()) {
+      if (!portal.form_.read(fields)) {
+        portal.submission_ = Submission::Open;
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, text(portal.language_, "Invalid settings. Reopen the page and try again.",
+            "設定無效，請重新開啟網頁再試。", "設定が無効です。ページを開き直してください。"));
+      }
+    } else if (xQueueSend(portal.inbox_, &message, 0) != pdTRUE) {
       portal.submission_ = Submission::Open;
       httpd_resp_set_status(req, "503 Service Unavailable");
       return httpd_resp_sendstr(req, "Could not queue setup request.");
@@ -837,6 +888,7 @@ class Portal {
     const auto sent = httpd_resp_sendstr(req, status);
     if (sent == ESP_OK) portal.submission_ = Submission::Ready;
     else {
+      if (portal.setting_device()) portal.form_.clear();
       xQueueReset(portal.inbox_);
       portal.submission_ = Submission::Open;
     }
@@ -892,6 +944,14 @@ class Portal {
     char data[640];
     if (!req->content_len || req->content_len >= sizeof(data))
       return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing details");
+    if (portal.setting_device()) {
+      const auto result = !read_body_(req, data) ? ESP_FAIL :
+          acknowledge_(req, portal, {}, text(portal.language_, "Confirm on the clock with the right button.",
+              "請在桌鐘按右鍵確認。", "時計の右ボタンで確認してください。"), {data, req->content_len});
+      volatile char *p = data;
+      for (size_t i = 0; i < sizeof(data); ++i) p[i] = 0;
+      return result;
+    }
     if (!read_body_(req, data)) return ESP_FAIL;
     const std::string_view body(data, req->content_len);
     if (portal.setting_wifi()) return submit_wifi_(req, portal, body);

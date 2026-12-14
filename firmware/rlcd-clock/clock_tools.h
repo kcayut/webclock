@@ -242,10 +242,11 @@ struct Tools {
   };
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, RemoteAlarmEntry, MuteAlarms, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
-  enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, ConnectionRowCount };
+  enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, WebEntry, ConnectionRowCount };
+  enum VoiceRow { ServerEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
   enum PairingRow { UsbEntry, PhoneEntry, ManualPairingEntry, UnpairEntry, PairingRowCount };
-  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, SetupBle, PairUsb, PairPhone, PairManually, Unpair };
+  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, SetupBle, SetupDevice, PairUsb, PairPhone, PairManually, Unpair };
   Screen screen = Closed;
   Menu::Page page = Menu::World;
   Menu::Page visibility_page = Menu::Clock;
@@ -264,6 +265,11 @@ struct Tools {
   Stopwatch stopwatch;
   Countdown timer;
   Pomodoro pomodoro;
+
+  bool has_timer_progress() const {
+    return stopwatch.begun || timer.phase == Countdown::Running || timer.phase == Countdown::Paused ||
+        pomodoro.countdown.phase != Countdown::Ready || pomodoro.round != 1 || pomodoro.stage != Pomodoro::Focus;
+  }
 
   esphome::webclock::VoiceResult voice_action(const esphome::webclock::VoiceCommand &command, uint64_t now,
                                              const Prefs &prefs) {
@@ -334,9 +340,9 @@ struct Tools {
     switch (screen) {
       case VoiceSettings:
         if (key == Menu::Back) screen = Closed;
-        else if (key == Menu::Select) row ^= 1;
-        else {
-          screen = row ? VoiceHistory : VoiceServer;
+        else if (key == Menu::Select) row = (row + 1) % VoiceRowCount;
+        else if (row != VoiceWebEntry) {
+          screen = row == HistoryEntry ? VoiceHistory : VoiceServer;
           row = 0;
         }
         break;
@@ -383,6 +389,7 @@ struct Tools {
         row = (row + 1) % rows;
       } else if (screen == Connection) {
         if (row == BleEntry) return LinkAction::SetupBle;
+        if (row == WebEntry) return LinkAction::SetupDevice;
         static constexpr Screen entries[] = {Connection, Wifi, Pairing, GetServer};
         screen = entries[row];
         row = 0;

@@ -56,7 +56,7 @@
         language("Next page", "下一頁", "次へ");
   const char *portal_action = nullptr;
   if (portal.stage == deskphone::Portal::Review)
-    portal_action = portal.ble_review() ? language("Save", "儲存", "保存") :
+    portal_action = (portal.ble_review() || portal.setting_device()) ? language("Save", "儲存", "保存") :
         portal.review_has_more() ? language("Next page", "下一頁", "次へ") :
         language("Confirm pairing", "確認配對", "ペアリング");
   else if (portal.stage == deskphone::Portal::UnpairConfirm)
@@ -66,12 +66,18 @@
   else if (portal.offers_local_unpair())
     portal_action = language("Clear pairing", "刪除本機配對", "端末だけ解除");
   const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
-  const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation;
   const int back_tenths = rlcd_buttons::key_press.back_tenths(millis(), controls);
+  // Reuse the status strip in settings so a key press never shrinks the six rows.
+  constexpr int status_height = 29;
+  const bool settings_bar = menu.page == Menu::Settings && !portal.active() && !usb_pairing &&
+      controls != Context::Ringing && controls != Context::StopPrompt;
+  const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation &&
+      !(settings_bar && back_tenths >= 0);
   const bool show_button_hints = back_tenths >= 0 || controls == Context::PairingReview ||
-      (rlcd_buttons::hints_visible && controls != Context::Unavailable);
-  constexpr int button_hint_top = 8, button_hint_step = 14;
-  const int button_hint_height = show_button_hints ? 24 + (tap_left && hold_left ? button_hint_step : 0) : 0;
+      (rlcd_buttons::hints_visible && controls != Context::Unavailable && !(settings_bar && voice_response));
+  const int button_hint_top = settings_bar ? 4 : 8, button_hint_step = settings_bar ? 12 : 14;
+  const int button_hint_height = !show_button_hints ? 0 : settings_bar ? status_height :
+      24 + (tap_left && hold_left ? button_hint_step : 0);
   const int hint_height = voice_response ? button_hint_height + 28 : std::max(button_hint_height, voice.listening ? 28 : 0);
   const bool home_clock = rlcd_buttons::in_page(controls) && menu.page == Menu::Clock;
   const bool memo_list = tools.screen == Tools::CalendarMemos;
@@ -80,10 +86,10 @@
   const uint32_t frame_time = millis();
   auto &memo_scroll = rlcd_calendar::memo_scroll;
   memo_scroll.begin(calendar_face && !memo_list, service.reminder_revision(), frame_time);
-  constexpr int status_height = 29;
   constexpr int battery_x = 337, wifi_x = 370;
+  const bool draw_status = !settings_bar || !hint_height;
   const int status_y = hint_height + 15;
-  const int header_y = hint_height + status_height;
+  const int header_y = settings_bar ? status_height : hint_height + status_height;
   const int body_inset = home_clock ? hint_height : header_y;
   auto status_bar_title = [&] { return language("Status bar", "狀態列設定", "状態表示設定"); };
   auto connection_title = [&] { return language("Connection", "連線", "接続"); };
@@ -114,9 +120,10 @@
       rlcd_home::draw_clipped<size>(it, *id(ticker_atlas), line, x, y, paper);
     };
     // The two guides meet the buttons above x=156 and x=244.
+    const int guide_y = settings_bar ? 2 : 4;
     if (tap_left || hold_left) {
-      it.line(156, 0, 156, 4, paper);
-      it.line(left_x, 4, 156, 4, paper);
+      it.line(156, 0, 156, guide_y, paper);
+      it.line(left_x, guide_y, 156, guide_y, paper);
     }
     if (tap_left) {
       const char *label = calendar_face ? (memo_list ? language("Next page", "下一頁", "次へ") :
@@ -137,7 +144,7 @@
           language("Back", "返回", "戻る");
       const int y = button_hint_top + (tap_left ? button_hint_step : 0);
       std::string line = std::string(language("Hold", "長按", "長押し")) + "  " + label;
-      if (back_tenths > 0) line += " (0." + std::to_string(back_tenths) + language("s)", "秒)", "秒)");
+      if (back_tenths > 0) line += " (0." + std::to_string(back_tenths) + language("s)", " 秒)", " 秒)");
       if (back_tenths == 0)
         line = language(controls == Context::Settings ? "Release to exit" :
                         unpair_confirmation ? "Release to cancel" : "Release to go back",
@@ -158,8 +165,8 @@
           tools.screen == Tools::VoiceWake ? (rlcd_voice::speech.replaying()
               ? language("Stop playback", "停止重播", "再生停止") : language("Replay", "重播錄音", "録音を再生")) :
           tr(Text::Confirm);
-      it.line(244, 0, 244, 4, paper);
-      it.line(244, 4, right_x, 4, paper);
+      it.line(244, 0, 244, guide_y, paper);
+      it.line(244, guide_y, right_x, guide_y, paper);
       hint(right_x, button_hint_top, std::string(tap) + "  " + label);
     }
   }
@@ -270,7 +277,7 @@
     const bool horizontal = std::abs(x2 - x1) >= std::abs(y2 - y1);
     it.line(x1 + !horizontal, y1 + horizontal, x2 + !horizontal, y2 + horizontal, ink);
   };
-  if (battery >= 0) {
+  if (draw_status && battery >= 0) {
     it.rectangle(battery_x, status_y - 7, 22, 15, ink);
     it.rectangle(battery_x + 1, status_y - 6, 20, 13, ink);
     it.filled_rectangle(battery_x + 22, status_y - 3, 3, 7, ink);
@@ -279,7 +286,7 @@
   }
   const uint32_t uptime = esp_timer_get_time() / 1000000;
   const auto &link = service.link();
-  if (rlcd_tools::wifi_icon.shown && id(show_wifi)) {
+  if (draw_status && rlcd_tools::wifi_icon.shown && id(show_wifi)) {
     stroke(wifi_x + 1, status_y - 3, wifi_x + 5, status_y - 6);
     it.filled_rectangle(wifi_x + 5, status_y - 7, 10, 2, ink);
     stroke(wifi_x + 14, status_y - 6, wifi_x + 18, status_y - 3);
@@ -290,9 +297,9 @@
       it.circle(wifi_x + 9, status_y + 4, 2, ink);
     else it.filled_circle(wifi_x + 9, status_y + 4, 2, ink);
   }
-  if (armed) page_icon(Menu::NextAlarms, 22, status_y);
+  if (draw_status && armed) page_icon(Menu::NextAlarms, 22, status_y);
   const int status_text_x = armed ? 44 : 12;
-  if (!home_clock && !calendar_face) {
+  if (draw_status && !home_clock && !calendar_face) {
     char time[6] = "--:--";
     if (now.is_valid()) snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(now.hour), now.minute);
     it.print(status_text_x, status_y, id(status_reading), ink, TextAlign::CENTER_LEFT, time);
@@ -303,7 +310,7 @@
     return width;
   };
   int status_start = battery_x - 7;
-  if (id(show_environment)) {
+  if (draw_status && id(show_environment)) {
     char temperature[16] = "--°C", humidity[16] = "--%";
     if (std::isfinite(id(air_temperature).state))
       snprintf(temperature, sizeof(temperature), "%.1f°C", id(air_temperature).state);
@@ -336,7 +343,8 @@
       it.get_text_bounds(0, 0, title, face, TextAlign::TOP_LEFT, &tx, &ty, &width, &height);
       const auto &title_font = width <= title_right - x ? face : id(compact_title);
       it.start_clipping(x, header_y, title_right, 41 + header_y);
-      it.print(x, 21 + header_y, title_font, ink, TextAlign::CENTER_LEFT, title);
+      const int center = settings_bar && lang == deskclock::Language::English ? 19 : 21;
+      it.print(x, center + header_y, title_font, ink, TextAlign::CENTER_LEFT, title);
       if (side) {
         const int side_x = x + status_width(title, title_font) + 17;
         it.print(side_x, 21 + header_y, id(compact_title), ink, TextAlign::CENTER_LEFT, side);
@@ -350,8 +358,8 @@
       ui_text(200, 279, tr(Text::AlarmNotSaved), 376, TextAlign::CENTER, ink);
   };
   constexpr int settings_rows = std::size(Menu::rlcd_items);
-  const int settings_top = header_y + 45;
-  const int settings_step = (279 - settings_top) / settings_rows;
+  const int settings_top = header_y + 44;
+  const int settings_step = (283 - settings_top) / settings_rows;
   auto draw_option = [&](int y, int height, const char *s, bool selected, const char *state,
                          bool fit_height, esphome::font::Font *preferred_font = nullptr) {
     if (selected) it.filled_rectangle(12, y, 376, height, ink);
@@ -369,7 +377,6 @@
       ui_text(28, y + height / 2, s, title_width, TextAlign::CENTER_LEFT, color);
       return;
     }
-    const int available = device_settings ? std::min(height, settings_step - 3) : height;
     const std::string label(s);
     for (auto *font : {preferred_font ? preferred_font : fit(s, title_width), id(compact_label), id(compact_title)}) {
       int ink_top = font->get_height(), ink_bottom = 0;
@@ -380,7 +387,7 @@
         ink_bottom = std::max(ink_bottom, glyph->offset_y + glyph->height);
       }
       const int ink_height = std::max(0, ink_bottom - ink_top);
-      if (ink_height > available - 2 && font != id(compact_title)) continue;
+      if (ink_height > height - 2 && font != id(compact_title)) continue;
       const int centered_y = y + (height - ink_height) / 2 - ink_top;
       it.print(28, centered_y, font, color, TextAlign::TOP_LEFT, s);
       break;
@@ -543,7 +550,8 @@
     return;
   }
   if (portal.active()) {
-    header(portal.setting_wifi() ? language("Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定") :
+    header(portal.setting_device() ? rlcd_settings::web_title(lang) :
+        portal.setting_wifi() ? language("Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定") :
         portal.heading(lang, phone_app_pairing_title), Menu::PageCount,
         !portal.setting_wifi() && portal.stage == deskphone::Portal::Waiting);
     if (portal.stage == deskphone::Portal::BleWaiting) {
@@ -580,6 +588,30 @@
               language("4. Confirm on clock", "4. 桌鐘按右鍵確認", "4. 時計の右で確定")});
         }
         pairing_guide_hint();
+      }
+    } else if (portal.stage == deskphone::Portal::Review && portal.setting_device()) {
+      using Setup = rlcd_settings::Setup;
+      const auto &request = rlcd_settings::setup;
+      body_text(12, 59, portal.status(lang));
+      auto line = [&](int y, const std::string &s) {
+        rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), rlcd_home::fit_message<20>(s, 376), 12, body_y(y) - 10, ink);
+      };
+      if (request.kind == Setup::Token) {
+        line(116, language("Replace Muse SDK token", "更換 Muse SDK token", "Muse SDK トークンを変更"));
+        line(171, language("Clock will restart", "儲存後桌鐘將重新啟動", "保存後に時計を再起動"));
+      } else if (request.kind == Setup::Alarm) {
+        char alarm[16];
+        snprintf(alarm, sizeof(alarm), "%02d:%02d", request.next_alarm / 60 % 24, request.next_alarm % 60);
+        line(116, std::string(tr(Text::DailyAlarm)) + "  " + alarm + "  " +
+            tr(request.next_alarm >= 1440 ? Text::Enabled : Text::Disabled));
+        line(171, std::string(tr(Text::AlarmDuration)) + "  " + std::to_string(request.next_minutes) + tr(Text::MinutesUnit));
+      } else {
+        const auto &p = request.draft;
+        line(109, std::string("Hey Jarvis   ") + rlcd_settings::wake_label(lang, p.wake));
+        line(151, std::string("Muse   ") + rlcd_settings::mode_label(lang, p.mode));
+        line(193, std::string(deskclock::language_name(p.language)) + "   " +
+            std::to_string(std::popcount(p.pages)) + language(" pages", " 頁", " ページ"));
+        line(235, std::string(rlcd_tools::title(Menu::Timer, lang)) + "  " + std::to_string(p.tools.duration()) + " s");
       }
     } else if (portal.stage == deskphone::Portal::Review) {
       body_text(12, 59, portal.status(lang));
@@ -808,9 +840,11 @@
   }
   if (tools.screen == Tools::Connection) {
     header(connection_title(), Menu::Settings);
-    const char *rows[]{tr(Text::BleSetup), "Wi-Fi", server_settings_title(), rlcd_tools::server_download_title(lang)};
-    const int first = header_y + 41;
-    const int step = (235 - first) / Tools::ConnectionRowCount;
+    const char *rows[]{tr(Text::BleSetup), "Wi-Fi", server_settings_title(), rlcd_tools::server_download_title(lang),
+                       rlcd_settings::web_title(lang)};
+    static_assert(std::size(rows) == Tools::ConnectionRowCount);
+    const int first = settings_top;
+    const int step = (248 - first) / Tools::ConnectionRowCount;
     for (int i = 0; i < Tools::ConnectionRowCount; ++i)
       draw_option(first + i * step, step - 2, rows[i], tools.row == i, nullptr, true);
     const auto status = !service.has_desk_time_source() ? language("Not paired", "尚未配對", "未ペアリング") :
@@ -818,7 +852,7 @@
         !wifi_on ? language("Wi-Fi paused", "Wi-Fi 已暫停", "Wi-Fi 停止中") :
         wifi_connected && link.recent(uptime) ? language("Server connected", "伺服器已連線", "サーバーに接続済み") :
         language("Auto reconnect", "自動重新連線", "自動で再接続");
-    it.print(200, 250, id(compact_label), ink, TextAlign::CENTER, status);
+    it.print(200, 259, id(compact_title), ink, TextAlign::CENTER, status);
     const auto age = link.age(uptime);
     if (age < 60)
       it.print(200, 282, id(compact_title), ink, TextAlign::CENTER,
@@ -879,8 +913,10 @@
       it.print(200, body_y(y), font, ink, TextAlign::CENTER, value.c_str());
     };
     if (tools.screen == Tools::VoiceSettings) {
-      option(56, server_title, tools.row == 0);
-      option(114, history_title, tools.row == 1);
+      option(56, server_title, tools.row == Tools::ServerEntry);
+      option(114, history_title, tools.row == Tools::HistoryEntry);
+      option(172, rlcd_settings::web_title(lang), tools.row == Tools::VoiceWebEntry);
+      voice_info(std::string("Hey Jarvis  /  ") + rlcd_settings::wake_label(lang, id(wake_mode)), 254);
       return;
     }
     if (tools.screen == Tools::VoiceServer) {
@@ -958,7 +994,9 @@
         default: break;
       }
     }
-    if (id(rlcd_voice_mic).is_failed() || id(rlcd_wake_word).is_failed())
+    if (id(wake_mode) != rlcd_settings::Paired)
+      status = rlcd_settings::wake_label(lang, id(wake_mode));
+    else if (id(rlcd_voice_mic).is_failed() || id(rlcd_wake_word).is_failed())
       status = language("Microphone unavailable", "麥克風無法使用", "マイク使用不可");
     voice_info(status, 66);
     const auto count = std::string("Hey Jarvis  /  ") + std::to_string(voice.wakes);
@@ -1006,7 +1044,7 @@
     tool_header(menu.page);
     for (int i = 0; i < settings_rows; ++i) {
       const auto item = Menu::rlcd_items[i];
-      draw_option(settings_top + i * settings_step, settings_step - 3, settings_label(item),
+      draw_option(settings_top + i * settings_step, settings_step - 2, settings_label(item),
                   menu.active() && menu.item == item, nullptr, true);
     }
     page_dots();
@@ -1157,13 +1195,13 @@
           ? language("Set up calls in the app.", "請在 Muse App 完成語音設定。", "Muse アプリで通話を設定。")
           : language("Open Muse and try again.", "請開啟 Muse App 再試一次。", "Muse アプリを開いて再試行。");
     } else if (muse.live_mode() && !live) {
-      title = language("Live voice ended", "即時語音已結束", "音声通話は終了しました");
-      detail = language("Start again from Mode.", "請從模式選單重新開啟。", "モードから再開できます。");
+      title = call == MUSE_CALL_IDLE ? mode : language("Live voice ended", "即時語音已結束", "音声通話は終了しました");
+      detail = language("Start from Mode.", "請從模式選單開啟。", "モードから開始できます。");
     } else {
       switch (status) {
         case MUSE_NO_TOKEN:
           title = language("SDK token required", "請先設定 SDK token", "SDK token が必要です");
-          detail = language("Open settings to set it over USB.", "進入設定，透過 USB 寫入。", "設定を開き USB で設定。");
+          detail = language("Use Local web setup or USB.", "請用本機網頁設定或 USB 寫入。", "端末の Web 設定または USB で設定。");
           break;
         case MUSE_UNPAIRED:
           title = language("Phone not paired", "尚未配對手機", "スマホ未登録");

@@ -479,19 +479,8 @@ static bool speaker_write(const int16_t *pcm, size_t frames) {
 
 static const char *model(void) { return "WebClock RLCD"; }
 
-static bool valid_token(const char *value) {
-  const size_t size = strlen(value);
-  if (size != 48 || strncmp(value, "mgst_", 5) != 0) return false;
-  for (size_t i = 5; i < size; ++i) {
-    const char c = value[i];
-    if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
-        !(c >= '0' && c <= '9') && c != '-' && c != '_') return false;
-  }
-  return strchr("AEIMQUYcgkosw048", value[47]) != NULL;
-}
-
 bool muse_save_token(const char *value) {
-  if (!valid_token(value)) return false;
+  if (!muse_valid_token(value)) return false;
   nvs_handle_t handle;
   if (store_open(&handle, NVS_READWRITE) != ESP_OK) return false;
   esp_err_t rc = nvs_set_str(handle, "sdk_token", value);
@@ -504,7 +493,7 @@ void muse_init(muse_speaker_t speaker) {
   nvs_handle_t handle;
   if (store_open(&handle, NVS_READONLY) == ESP_OK) {
     size_t size = sizeof(sdk_token);
-    if (nvs_get_str(handle, "sdk_token", sdk_token, &size) != ESP_OK || !valid_token(sdk_token))
+    if (nvs_get_str(handle, "sdk_token", sdk_token, &size) != ESP_OK || !muse_valid_token(sdk_token))
       wipe(sdk_token, sizeof(sdk_token));
     nvs_close(handle);
   }

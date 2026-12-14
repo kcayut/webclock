@@ -3,12 +3,70 @@
 #include "clock_tools.h"
 #include "desk_sync.h"
 #include "home.h"
+#include "local_settings.h"
 #include "muse_ui.h"
 #include "voice_ui.h"
 #include <cassert>
 #include <limits>
 
+static void test_local_settings() {
+  using namespace rlcd_settings;
+  Setup web;
+  web.session = UINT64_MAX;
+  web.current.language = Language::TraditionalChinese;
+  web.alarm = 420;
+  web.minutes = 5;
+  const std::string session = "session=" + std::to_string(web.session) + "\r\n";
+  const auto settings = session + "group=settings\r\nwake=1\r\nmode=2\r\nidle=15\r\nlang=2\r\n"
+      "time=1\r\ndate=4\r\nwifi=1\r\nmemos=1\r\np7=1\r\ncity0=2\r\ncity1=0\r\ncity2=5\r\nseconds=5999\r\n";
+  assert(web.decode(settings) && web.kind == Setup::Settings);
+  const auto &p = web.draft;
+  assert(p.wake == Local && p.mode == 2 && p.idle == 15 && p.language == Language::Japanese);
+  assert(p.display.time_style == DisplayPrefs::H12 && p.display.date_style == DisplayPrefs::YearDate);
+  assert(!p.display.battery && !p.environment && p.wifi_icon && p.display.reminders && !p.display.alarms);
+  assert(p.pages == ((1u << Menu::Settings) | (1u << Menu::Muse)));
+  assert(p.tools.city_index(0) == 2 && p.tools.duration() == 5999);
+  assert(web.current.wake == Paired && web.current.pages == Menu::all_pages && web.alarm == 420);
+  for (const auto &[before, after] : std::array<std::pair<std::string, std::string>, 11>{{
+      {session, "session=12\r\n"}, {"idle=15", "idle=16"}, {"mode=2", "mode=99"}, {"wake=1", "wake=3"},
+      {"lang=2", "lang=-1"}, {"wifi=1", "wifi=1\r\nwifi=1"}, {"city1=0", "city1=99999"},
+      {"seconds=5999", "seconds=6000"}, {"p7=1", "p8=1"}, {"memos=1", "unpair=1"}, {"city2=5", "city2=2"}}}) {
+    auto bad = settings;
+    bad.replace(bad.find(before), before.size(), after);
+    assert(!web.decode(bad) && web.kind == Setup::None);
+  }
+  assert(!web.decode(settings + "group=alarm\r\n") && !web.decode(settings + '\0'));
+  const auto alarm = session + "group=alarm\r\nenabled=1\r\nhour=7\r\nminute=30\r\nring=";
+  assert(web.html().find("value=alarm>") != std::string::npos);
+  assert(web.decode(alarm + "60\r\n") && web.kind == Setup::Alarm);
+  assert(web.next_alarm == 1440 + 450 && web.next_minutes == 60 && web.alarm == 420);
+  assert(!web.decode(alarm + "0\r\n") && !web.decode(alarm + "61\r\n"));
+  web.paired = true;
+  assert(!web.decode(alarm + "5\r\n") && web.html().find("value=alarm>") == std::string::npos);
+  const auto token = "mgst_" + std::string(43, 'A');
+  const auto submit = session + "group=token\r\ntoken=";
+  assert(web.decode(submit + token + "\r\n") && web.kind == Setup::Token);
+  assert(web.token == token && web.html().find(token) == std::string::npos);
+  web.clear();
+  assert(web.kind == Setup::None && std::all_of(std::begin(web.token), std::end(web.token), [](char c) { return !c; }));
+  assert(!web.decode(submit + token.substr(0, 47) + "B\r\n") && !web.token[0]);
+  assert(!web.decode(submit + token + "\r\nmode=1\r\n") && !web.token[0]);
+  rlcd_tools::Tools tools;
+  assert(!tools.has_timer_progress());
+  tools.stopwatch.toggle(10);
+  tools.stopwatch.toggle(20);
+  assert(tools.has_timer_progress());
+  tools.stopwatch = {};
+  tools.timer.toggle(0, 1);
+  assert(tools.has_timer_progress() && tools.timer.finish(1000) && !tools.has_timer_progress());
+  tools.pomodoro.stage = rlcd_tools::Pomodoro::ShortBreak;
+  web.can_restart = !tools.has_timer_progress();
+  assert(!web.can_restart && !web.decode(submit + token + "\r\n") && !web.token[0]);
+  assert(web.html().find("type=password") == std::string::npos && web.decode(settings));
+}
+
 int main() {
+  test_local_settings();
   using namespace rlcd_tools;
   using namespace std::chrono;
   using esphome::webclock::DeskTicker;
@@ -264,6 +322,10 @@ int main() {
   assert(voice_clock.row == 0);
   voice_clock.voice_key(Menu::Back, 0, false);
   assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == 1);
+  voice_clock.voice_key(Menu::Select, 0, false);
+  assert(voice_clock.row == Tools::VoiceWebEntry && !rlcd_voice::confirm_display(voice_menu, voice_clock));
+  voice_clock.voice_key(Menu::Select, 0, false);
+  assert(voice_clock.row == Tools::ServerEntry);
   voice_clock.voice_key(Menu::Back, 0, false);
   assert(voice_clock.screen == Tools::Closed);
   assert(rlcd_voice::server_origin("https://[::1]:8443/application?token=secret") == "https://[::1]:8443");
@@ -590,6 +652,10 @@ int main() {
   assert(tools.link_key(Menu::Select) == LinkAction::None && tools.screen == Tools::GetServer);
   tools.link_key(Menu::Back);
   assert(tools.screen == Tools::Connection && tools.row == Tools::DownloadEntry);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::SetupDevice && tools.screen == Tools::Connection);
+  tools.link_key(Menu::Select);
+  assert(tools.row == Tools::BleEntry);
   tools.link_key(Menu::Back);
   assert(tools.screen == Tools::Closed && !tools.link_screen());
 

@@ -57,6 +57,7 @@ esphome:
     - voice_ui.h
     - muse.h
     - muse_ui.h
+    - local_settings.h
     - <clock_tools.h>
     - <esp_sntp.h>
     - <esp_timer.h>
@@ -180,8 +181,10 @@ esphome:
                       case Muse::TextVoice:
                       case Muse::BluetoothVoice:
                       case Muse::LiveVoice:
-                        if (item == Muse::BluetoothVoice || muse_paired()) muse.choose_mode(item, millis());
-                        else muse.open_menu(Muse::Pairing, muse_status() == MUSE_NO_TOKEN ? 2 : 1);
+                        if (item == Muse::BluetoothVoice || muse_paired()) {
+                          muse.choose_mode(item, millis());
+                          id(muse_mode) = muse.preference();
+                        } else muse.open_menu(Muse::Pairing, muse_status() == MUSE_NO_TOKEN ? 2 : 1);
                         break;
                       case Muse::PairStatus: muse.open_menu(Muse::PairState); break;
                       case Muse::SetToken:
@@ -198,6 +201,7 @@ esphome:
                       case Muse::ForgetPhone:
                         if (muse.text_mode()) {
                           muse.choose_mode(Muse::BluetoothVoice, millis());
+                          id(muse_mode) = muse.preference();
                           muse_page(true);
                         }
                         muse.open_menu(Muse::Forget);
@@ -232,6 +236,10 @@ esphome:
                 return true;
               }
               if (tools.voice_screen()) {
+                if (tools.screen == Tools::VoiceSettings && tools.row == Tools::VoiceWebEntry && key == Menu::Confirm) {
+                  id(begin_local_settings).execute();
+                  return true;
+                }
                 using namespace rlcd_voice;
                 const bool was_replaying = speech.replaying();
                 if (was_replaying && (key == Menu::Back || key == Menu::Confirm)) {
@@ -324,6 +332,7 @@ esphome:
                     }
                     break;
                   case Tools::LinkAction::SetupWifi: id(begin_wifi_settings).execute(); break;
+                  case Tools::LinkAction::SetupDevice: id(begin_local_settings).execute(); break;
                   case Tools::LinkAction::SetupBle: deskphone::portal.open_ble(millis()); break;
                   case Tools::LinkAction::PairUsb:
                     tools.pairing_guide_page = 0;
@@ -402,16 +411,23 @@ esphome:
         - lambda: if (id(wifi_enabled)) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
     - priority: -100
       then:
-        - lambda: rlcd_muse::muse.setup();
+        - lambda: |-
+            rlcd_muse::muse.setup();
+            rlcd_muse::muse.set_preference(id(muse_mode));
   on_loop:
     then:
       - lambda: |-
           using deskclock::Menu;
-          if (rlcd_buttons::key_press.down) {
-            static int last_tenths = -1;
-            const int tenths = rlcd_buttons::key_press.back_tenths(millis(), rlcd_buttons::context());
-            if (tenths != last_tenths) id(dirty) = true;
+          static int last_tenths = -1;
+          const int tenths = rlcd_buttons::key_press.down ?
+              rlcd_buttons::key_press.back_tenths(millis(), rlcd_buttons::context()) : -1;
+          if (tenths != last_tenths) {
             last_tenths = tenths;
+            // The normal 250 ms refresh misses most of a 650 ms hold.
+            if (tenths >= 0) {
+              id(dirty) = false;
+              id(panel).update();
+            } else id(dirty) = true;
           }
           auto &tools = rlcd_tools::tools;
           const uint64_t now = esp_timer_get_time() / 1000;
@@ -549,8 +565,9 @@ esphome:
             id(dirty) = true;
             return result;
           };
-          rlcd_voice::capture.process(now, connected, sound, execute);
-          rlcd_voice::capture.process_remote(now, connected && id(service_clock).private_sync_allowed(), execute);
+          const bool voice_online = id(wake_mode) == rlcd_settings::Paired && connected && !blocked;
+          rlcd_voice::capture.process(now, voice_online, sound, execute);
+          rlcd_voice::capture.process_remote(now, voice_online && id(service_clock).private_sync_allowed(), execute);
           if (!sound.active() && !blocked && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active() &&
               !muse.talking() && !muse.waiting() && !muse.playing()) {
             auto pcm = rlcd_voice::capture.take_feedback_audio(now);
@@ -588,6 +605,8 @@ globals:
   - {id: visible_pages, type: uint8_t, restore_value: yes, initial_value: '0xff'}
   - {id: show_muse_page, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: muse_idle_minutes, type: uint8_t, restore_value: yes, initial_value: '30'}
+  - {id: muse_mode, type: uint8_t, restore_value: yes, initial_value: '0'}
+  - {id: wake_mode, type: uint8_t, restore_value: yes, initial_value: 'rlcd_settings::Paired'}
 
 font:
   - {file: "../views/fonts/Barlow-Bold.ttf", id: world_digits, size: 50, glyphs: '0123456789:-'}
@@ -749,6 +768,62 @@ script:
     then:
       - lambda: |-
           deskphone::portal.open_wifi(*id(desk_wifi), id(wifi_enabled), id(ui_language), millis());
+          id(dirty) = true;
+  - id: begin_local_settings
+    then:
+      - lambda: |-
+          if (deskphone::portal.active() || deskusb::active()) return;
+          auto &web = rlcd_settings::setup;
+          web.clear();
+          web.current = {id(ui_language), id(display_options), id(show_wifi), id(show_environment),
+                         deskclock::menu.visible_pages(), id(tool_prefs), id(wake_mode),
+                         id(muse_mode), id(muse_idle_minutes)};
+          web.paired = id(service_clock).has_desk_time_source();
+          web.token_set = muse_status() != MUSE_NO_TOKEN;
+          web.muse_linked = muse_paired();
+          web.can_restart = !rlcd_tools::tools.has_timer_progress();
+          web.alarm = rlcd_tools::daily_alarm_value(id(daily_alarm).value, id(alarm_value));
+          web.minutes = std::clamp<int>(id(daily_ring_minutes), 1, 60);
+          web.session = (uint64_t(esp_random()) << 32) | esp_random();
+          deskphone::portal.open_wifi(*id(desk_wifi), id(wifi_enabled), id(ui_language), millis(), {
+            []() { return rlcd_settings::setup.html(); },
+            [](std::string_view fields) { return rlcd_settings::setup.decode(fields); },
+            []() {
+              using Setup = rlcd_settings::Setup;
+              const auto &request = rlcd_settings::setup;
+              if (request.kind == Setup::Token) {
+                if (rlcd_tools::tools.has_timer_progress() || !muse_save_token(request.token)) return false;
+                id(restart_after_muse_token).execute();
+                return true;
+              }
+              if (request.kind == Setup::Alarm) {
+                auto &alarm = id(daily_alarm);
+                if (id(service_clock).has_desk_time_source() ||
+                    request.alarm != rlcd_tools::daily_alarm_value(alarm.value, id(alarm_value)) ||
+                    request.minutes != std::clamp<int>(id(daily_ring_minutes), 1, 60)) return false;
+                if (request.next_alarm != request.alarm &&
+                    !id(service_clock).save_desk_alarm(alarm, request.next_alarm, 0, webclock::DeskEdit::Set)) return false;
+                id(daily_ring_minutes) = request.next_minutes;
+                return true;
+              }
+              if (request.kind != Setup::Settings) return false;
+              const auto &p = request.draft;
+              id(ui_language) = p.language;
+              id(display_options) = p.display;
+              id(show_wifi) = p.wifi_icon;
+              id(show_environment) = p.environment;
+              deskclock::menu.restore_visible_pages(p.pages);
+              id(visible_pages) = static_cast<uint8_t>(deskclock::menu.visible_pages());
+              id(show_muse_page) = deskclock::menu.page_visible(deskclock::Menu::Muse);
+              id(tool_prefs) = p.tools;
+              id(wake_mode) = p.wake;
+              id(muse_mode) = p.mode;
+              rlcd_muse::muse.set_preference(p.mode);
+              id(muse_idle_minutes) = p.idle;
+              return true;
+            },
+            []() { rlcd_settings::setup.clear(); }
+          });
           id(dirty) = true;
   - id: onboard_button
     parameters:

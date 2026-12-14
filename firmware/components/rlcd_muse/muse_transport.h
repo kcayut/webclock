@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,17 @@ typedef enum {
 } muse_call_t;
 enum { MUSE_CAPTION_LINES = 2, MUSE_CAPTION_BYTES = 160, MUSE_CAPTION_WIDTH = 253, MUSE_CAPTION_FONT = 23 };
 typedef int (*muse_caption_width_t)(void *ctx, const char *text, int len);
+
+static inline bool muse_valid_token(const char *value) {
+  const size_t size = strlen(value);
+  if (size != 48 || strncmp(value, "mgst_", 5) != 0) return false;
+  for (size_t i = 5; i < size; ++i) {
+    const char c = value[i];
+    if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
+        !(c >= '0' && c <= '9') && c != '-' && c != '_') return false;
+  }
+  return strchr("AEIMQUYcgkosw048", value[47]) != NULL;
+}
 
 void muse_init(muse_speaker_t speaker);
 bool muse_save_token(const char *value);
