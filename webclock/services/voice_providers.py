@@ -143,6 +143,32 @@ def load(path):
     return {role: validate_backend(role, value) for role, value in config.items()}
 
 
+def web_models(selection):
+    """A browser can choose native services or keyless LAN models, never an environment key or a cloud URL."""
+    if not isinstance(selection, dict) or set(selection) - set(PATHS):
+        raise ValueError('Invalid model selection')
+    models = {}
+    for role, config in selection.items():
+        if not isinstance(config, dict) or 'api_key_env' in config:
+            raise ValueError('Invalid model selection')
+        backend = validate_backend(role, config)
+        if role == 'stt' and backend.provider == 'off':
+            raise ValueError('Disable transcription through the source setting')
+        if len(backend.model) > 128 or any(len(v) > 64 for v in (backend.voices or {}).values()):
+            raise ValueError('Model or voice name too long')
+        if 'base_url' in config:
+            endpoint = urlsplit(config['base_url'])
+            if (len(config['base_url']) > 160 or '%' in config['base_url']
+                    or endpoint.path.rstrip('/') not in ('', '/v1')):
+                raise ValueError('Expected a local model endpoint')
+            if endpoint.hostname != 'localhost':
+                address = ipaddress.ip_address(endpoint.hostname)
+                if not any(address in network for network in LOCAL_NETWORKS):
+                    raise ValueError('Expected a local model endpoint')
+        models[role] = backend
+    return models
+
+
 def read_response(url, *, limit, timeout=(2, 5), **options):
     body = bytearray()
     with requests.post(url, stream=True, timeout=timeout, allow_redirects=False, **options) as response:

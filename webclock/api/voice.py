@@ -65,11 +65,14 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
 
     def settings():
         value = load_json(settings_path(), {'provider': 'off'})
-        if value in ({'provider': 'off'}, {'provider': 'local'}, {'provider': 'configured'}):
-            return value
-        if isinstance(value, dict) and set(value) == {'provider', 'url'} and value['provider'] == 'external':
-            voice.external_address(value['url'])
-            return value
+        if isinstance(value, dict):
+            base = value.copy()
+            voice_providers.web_models(base.pop('selection', {}))
+            if base in ({'provider': 'off'}, {'provider': 'local'}, {'provider': 'configured'}):
+                return value
+            if set(base) == {'provider', 'url'} and base['provider'] == 'external':
+                voice.external_address(base['url'])
+                return value
         raise ValueError('invalid_voice_settings')
 
     def file_stamp(path):
@@ -85,11 +88,13 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
     def settings_revision(config, stamp):
         return revision(config) if stamp is None else revision([config, stamp])
 
-    def model_settings():
+    def model_settings(config):
         try:
-            return voice_providers.load(providers_path()), False
+            models = voice_providers.load(providers_path())
         except (OSError, ValueError, RecursionError):
             return dict.fromkeys(voice_providers.PATHS, voice_providers.OFF), True
+        models.update(voice_providers.web_models(config.get('selection', {})))
+        return models, False
 
     def error(code, status):
         return jsonify(code=code), status
@@ -196,7 +201,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
     def snapshot():
         stamp = settings_stamp()
         config = settings()
-        models, invalid = model_settings()
+        models, invalid = model_settings(config)
         if settings_stamp() != stamp:
             raise VoiceSettingsChanged
         provider = config['provider']
@@ -247,6 +252,29 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
     def status():
         return jsonify(snapshot())
 
+    @api.post('/api/voice/models')
+    def select_models():
+        if request.content_length is None or request.content_length > 8192:
+            return error('invalid_models', 400)
+        try:
+            selection = request.get_json(silent=True)
+            voice_providers.web_models(selection)
+        except (ValueError, RecursionError):
+            return error('invalid_models', 400)
+        if preparations.get(cache_path()) == 'preparing' or test_lock.locked():
+            return error('busy', 409)
+        stamp = settings_stamp()
+        config = settings()
+        if (request.headers.get('X-Voice-Revision') != settings_revision(config, stamp[1])
+                or settings_stamp() != stamp):
+            return error('settings_changed', 409)
+        if selection:
+            config['selection'] = selection
+        else:
+            config.pop('selection', None)
+        save_json(settings_path(), config)
+        return jsonify(snapshot())
+
     @api.get('/api/voice/recordings')
     def history():
         return jsonify(recordings=[metadata for _, metadata, _, _, _ in recent_recordings()])
@@ -267,6 +295,11 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         cache = cache_path()
         if preparations.get(cache) == 'preparing' or (config != {'provider': 'off'} and test_lock.locked()):
             return error('busy', 409)
+
+        def save_source():
+            selection = settings().get('selection')
+            save_json(settings_path(), dict(config, selection=selection) if selection else config)
+
         if config.get('provider') == 'external' and set(config) == {'provider', 'url'}:
             previous = settings()
             try:
@@ -282,7 +315,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 authorize()
                 if settings() != previous:
                     return error('settings_changed', 409)
-                save_json(settings_path(), config)
+                save_source()
         elif config in ({'provider': 'off'}, {'provider': 'local'}, {'provider': 'configured'}):
             if config['provider'] == 'configured':
                 stamp = settings_stamp()
@@ -291,7 +324,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                     return error('settings_changed', 409)
                 if state['models']['stt']['status'] != 'configured':
                     return error('configured_unavailable', 400)
-            save_json(settings_path(), config)
+            save_source()
             if config['provider'] == 'off':
                 for clip in recent_recordings():
                     recordings.remove(clip)
@@ -308,7 +341,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         initial_settings_stamp = settings_stamp()
         config = settings()
         provider = config['provider']
-        models, _ = model_settings()
+        models, _ = model_settings(config)
         if settings_stamp() != initial_settings_stamp:
             raise VoiceSettingsChanged
         stt = models.get('stt') if provider == 'configured' else None
@@ -516,7 +549,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             return (g.device_identity == device and settings_stamp() == receipt.stamp
                     and time.monotonic() < receipt.expires and record in recordings)
 
-        models, _ = model_settings()
+        models, _ = model_settings(settings())
         if not current():
             return error('not_found', 404)
         command, item = metadata.get('command'), metadata.get('item')

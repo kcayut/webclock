@@ -85,6 +85,8 @@ class VoiceSettingsTest(unittest.TestCase):
         page = self.admin.get('/admin/voice', base_url=self.base)
         self.assertEqual(page.status_code, 200)
         self.assertIn('data-voice-text="guide_ollama"', page.text)
+        for role in ('stt', 'llm', 'tts'):
+            self.assertIn(f'id="voice-service-{role}"', page.text)
         self.assertEqual(self.member.get('/admin/voice', base_url=self.base).status_code, 403)
         model = voice_providers.EXAMPLES['local']['llm']['model']
         for labels in VOICE_TEXT.values():
@@ -92,6 +94,78 @@ class VoiceSettingsTest(unittest.TestCase):
             self.assertIn('device', labels['guide_wyoming'])
             for key in ('provider_ollama', 'parser_ollama', 'parser_llm', 'parser_fixed'):
                 self.assertTrue(labels[key])
+
+    @patch.object(voice_providers, 'read_response')
+    @patch.object(voice, 'wyoming', return_value='請幫我開始一輪專注')
+    def test_model_selection_saved_separately_from_server_file_and_activation(self, wyoming, model):
+        path = self.root / voice_providers.FILENAME
+        default = {'llm': {'provider': 'openai-compatible', 'base_url': 'https://private.invalid/v1',
+                           'model': 'operator', 'api_key_env': 'PRIVATE_KEY'}}
+        save_json(path, default)
+        original = path.read_bytes()
+        url = '/api/voice/models'
+        status = self.admin.get('/api/voice', base_url=self.base).json
+        old = {'X-Voice-Revision': status['revision']}
+        selection = voice_providers.EXAMPLES['local']
+        saved = self.post(self.admin, url, json=selection, headers=old)
+        self.assertEqual(saved.json['selection'], selection)
+        self.assertEqual(saved.json['provider'], 'off')
+        self.assertNotIn('PRIVATE_KEY', saved.text)
+        self.assertNotIn('private.invalid', saved.text)
+        self.assertEqual(self.post(self.admin, url, json={}, headers=old).status_code, 409)
+        wyoming.assert_not_called()
+        model.assert_not_called()
+        active = self.post(self.admin, '/api/voice', json={'provider': 'configured'},
+                           headers={'X-Voice-Revision': saved.json['revision']})
+        self.assertEqual(active.json['status'], 'configured_ready')
+        _, token = self.pair(clock.auth_service().owner_id())
+        model.return_value = b'{"message":{"content":"{\\"action\\":\\"pomodoro.start\\"}"},"done":true}'
+        data = self.device_voice(token, 'pomodoro.start@1', 252).json
+        self.assertEqual(data['command']['action'], 'pomodoro.start')
+        self.assertEqual(wyoming.call_args.args[0], selection['stt']['url'])
+        self.assertEqual(model.call_args.kwargs['json']['model'], selection['llm']['model'])
+        disabled = self.post(self.admin, '/api/voice', json={'provider': 'off'})
+        self.assertEqual(disabled.json['selection'], selection)
+        reset = self.post(self.admin, url, json={}, headers={'X-Voice-Revision': disabled.json['revision']})
+        self.assertEqual(reset.json['models']['llm']['model'], 'operator')
+        self.assertEqual(path.read_bytes(), original)
+
+    @patch.object(voice_providers.requests, 'post')
+    def test_web_models_require_owner_revision_and_never_accept_secret_bindings(self, upstream):
+        url = '/api/voice/models'
+        get = lambda: self.admin.get('/api/voice', base_url=self.base).json
+        initial = get()
+        headers = {'X-Voice-Revision': initial['revision']}
+        for client, code in ((self.anonymous, 401), (self.member, 403)):
+            self.assertEqual(self.post(client, url, json={}, headers=headers).status_code, code)
+        self.assertEqual(self.admin.post(url, json={}, headers=headers, base_url=self.base).status_code, 403)
+        self.assertEqual(self.post(self.admin, url, json={}, headers={**headers, 'Origin': 'https://other.invalid'}).status_code, 403)
+        self.assertEqual(self.post(self.admin, url, json={}).status_code, 409)
+        for body in ([], {'bad': {}}, {'stt': {'provider': 'ollama'}},
+                     {'llm': {'provider': 'openai', 'model': 'test', 'api_key_env': 'SECRET'}},
+                     {'llm': {'provider': 'openai', 'model': 'test', 'api_key': 'SECRET'}},
+                     {'stt': {'provider': 'wyoming', 'url': 'tcp://8.8.8.8:10300'}},
+                     {'tts': {'provider': 'deepseek', 'voices': {'zh': 'other'}}},
+                     {'llm': {'provider': 'openai', 'model': 'x' * 129}}):
+            with self.subTest(body=body):
+                self.assertEqual(self.post(self.admin, url, json=body, headers=headers).status_code, 400)
+        for base in ('https://other.invalid/v1', 'https://1.1.1.1/v1', 'http://127.0.0.1/admin',
+                     'http://127.0.0.1@8.8.8.8', 'https://[::1%25eth0]/v1'):
+            body = {'llm': {'provider': 'openai-compatible', 'base_url': base, 'model': 'local'}}
+            self.assertEqual(self.post(self.admin, url, json=body, headers=headers).status_code, 400)
+        self.assertEqual(get(), initial)
+        selection = {'llm': {'provider': 'deepseek', 'model': 'deepseek-flash'},
+                     'stt': {'provider': 'deepseek'}, 'tts': {'provider': 'deepseek', 'voices': {'zh': 'tide'}}}
+        with patch.dict('os.environ', DEEPSEEK_API_KEY=''):
+            saved = self.post(self.admin, url, json=selection, headers=headers)
+            self.assertEqual(saved.json['models']['stt']['status'], 'missing_key')
+        with patch.dict('os.environ', DEEPSEEK_API_KEY='sensitive-key'):
+            current = get()
+            self.assertNotIn('sensitive-key', json.dumps(current))
+            self.assertEqual(current['selection'], selection)
+            for role in selection:
+                self.assertEqual(current['models'][role]['status'], 'configured')
+        upstream.assert_not_called()
 
     @patch.object(voice_providers.requests, 'post')
     def test_json_models_handle_paired_clock_and_browser_requests(self, upstream):

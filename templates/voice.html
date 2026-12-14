@@ -28,44 +28,72 @@
         </div>
         <div id="voice-panel-models" class="management-tab-panel is-current" role="tabpanel"
              aria-labelledby="voice-tab-models" data-tab-group="voice" data-management-tab-panel="models">
-        <section class="panel" aria-labelledby="voice-models-title">
-            <h2 id="voice-models-title" data-voice-text="model_flow">{{ voice_text.model_flow }}</h2>
-            <dl class="voice-model-list">
-                {% for role in ('stt', 'llm', 'tts') %}
-                <div>
-                    <dt data-voice-text="{{ role }}">{{ voice_text[role] }}</dt>
-                    <dd data-voice-text="{{ role ~ '_hint' }}">{{ voice_text[role ~ '_hint'] }}</dd>
-                    <dd id="voice-model-{{ role }}" class="voice-model-status">{{ voice_text.loading }}</dd>
-                </div>
-                {% endfor %}
-            </dl>
-        </section>
-        <section class="panel" aria-labelledby="voice-file-title">
-            <h2 id="voice-file-title" data-voice-text="json_title">{{ voice_text.json_title }}</h2>
-            <p class="error" id="voice-file-error" role="alert" hidden data-voice-text="json_invalid">{{ voice_text.json_invalid }}</p>
-            <ol class="voice-steps">
-                <li data-voice-text="json_step_download">{{ voice_text.json_step_download }}</li>
-                <li data-voice-text="json_step_save">{{ voice_text.json_step_save }}</li>
-                <li data-voice-text="json_step_key">{{ voice_text.json_step_key }}</li>
-            </ol>
-            <div class="actions">
-                <a class="button" href="{{ url_for('voice.config_example', example='cloud') }}" download
-                   data-voice-text="example_cloud">{{ voice_text.example_cloud }}</a>
-                <a class="button" href="{{ url_for('voice.config_example', example='local') }}" download
-                   data-voice-text="example_local">{{ voice_text.example_local }}</a>
+        <form class="panel" id="voice-models" action="{{ url_for('voice.select_models') }}" method="post"
+              aria-labelledby="voice-models-title">
+            <div class="voice-model-heading">
+                <h2 id="voice-models-title" data-voice-text="model_flow">{{ voice_text.model_flow }}</h2>
+                <label for="voice-preset" class="visually-hidden" data-voice-text="preset">{{ voice_text.preset }}</label>
+                <select id="voice-preset" disabled>
+                    <option value="" data-voice-text="preset">{{ voice_text.preset }}</option>
+                    <option value="local">Wyoming + Ollama</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="inherit" data-voice-text="inherit">{{ voice_text.inherit }}</option>
+                </select>
             </div>
-            <details class="voice-provider-details">
-                <summary data-voice-text="providers_title">{{ voice_text.providers_title }}</summary>
-                <dl class="voice-model-list">
-                    {% for provider in ('openai', 'deepseek', 'compatible', 'ollama', 'wyoming') %}
-                    <div>
-                        <dt><code>{{ 'openai-compatible' if provider == 'compatible' else provider }}</code></dt>
-                        <dd data-voice-text="guide_{{ provider }}">{{ voice_text['guide_' ~ provider] }}</dd>
+            <p class="help" data-voice-text="selection_hint">{{ voice_text.selection_hint }}</p>
+            <p class="error" id="voice-file-error" role="alert" hidden data-voice-text="json_invalid">{{ voice_text.json_invalid }}</p>
+            {% for role in ('stt', 'llm', 'tts') %}
+            <fieldset data-voice-role="{{ role }}" disabled>
+                <legend data-voice-text="{{ role }}">{{ voice_text[role] }}</legend>
+                <p class="help" data-voice-text="{{ role ~ '_hint' }}">{{ voice_text[role ~ '_hint'] }}</p>
+                <div class="fields">
+                    <div class="field">
+                        <label for="voice-service-{{ role }}" data-voice-text="service">{{ voice_text.service }}</label>
+                        <select id="voice-service-{{ role }}" name="provider">
+                            <option value="inherit" data-voice-text="inherit">{{ voice_text.inherit }}</option>
+                            {% for service in (['wyoming'] if role == 'stt' else ['off', 'ollama'] if role == 'llm' else ['off']) + ['openai','deepseek','openai-compatible'] %}
+                            <option value="{{ service }}" data-voice-text="provider_{{ service }}">{{ voice_text['provider_' ~ service] }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field" hidden>
+                        <label for="voice-id-{{ role }}" data-voice-text="model_id">{{ voice_text.model_id }}</label>
+                        <input id="voice-id-{{ role }}" name="model" list="voice-ids-{{ role }}" type="text" maxlength="128" required autocomplete="off" spellcheck="false">
+                        <datalist id="voice-ids-{{ role }}"></datalist>
+                    </div>
+                    <div class="field" hidden>
+                        <label for="voice-url-{{ role }}" data-voice-text="endpoint">{{ voice_text.endpoint }}</label>
+                        <input id="voice-url-{{ role }}" name="endpoint" type="text" inputmode="url" maxlength="160" required autocomplete="off" spellcheck="false">
+                    </div>
+                    {% if role == 'stt' %}
+                    <div class="field" hidden>
+                        <label for="voice-source-language" data-voice-text="test_language">{{ voice_text.test_language }}</label>
+                        <select id="voice-source-language" name="language">
+                            <option value="device" data-voice-text="follow_device">{{ voice_text.follow_device }}</option>
+                            <option value="zh">中文</option><option value="en">English</option><option value="ja">日本語</option>
+                        </select>
+                    </div>
+                    {% elif role == 'tts' %}
+                    {% for code, name in [('zh', '中文'), ('en', 'English'), ('ja', '日本語')] %}
+                    <div class="field" hidden>
+                        <label for="voice-tone-{{ code }}"><span data-voice-text="tone">{{ voice_text.tone }}</span> · {{ name }}</label>
+                        <input id="voice-tone-{{ code }}" name="{{ code }}" type="text" list="voice-tones" maxlength="64" autocomplete="off" spellcheck="false">
                     </div>
                     {% endfor %}
-                </dl>
-            </details>
-        </section>
+                    <datalist id="voice-tones"></datalist>
+                    {% endif %}
+                </div>
+                <p class="help" data-voice-details></p>
+                <p class="voice-model-status"><span data-voice-text="current">{{ voice_text.current }}</span> · <span id="voice-model-{{ role }}">{{ voice_text.loading }}</span></p>
+            </fieldset>
+            {% endfor %}
+            <div class="actions">
+                <button class="primary" type="submit" id="voice-model-save" data-voice-text="save_models" disabled>{{ voice_text.save_models }}</button>
+                <span role="status" id="voice-model-result"></span>
+            </div>
+            <p class="error" role="alert" id="voice-model-error"></p>
+        </form>
         <form id="voice-config" class="panel" action="{{ url_for('voice.configure') }}" method="post">
             <h2 data-voice-text="stt_activation">{{ voice_text.stt_activation }}</h2>
             <div class="field">
@@ -90,6 +118,31 @@
                 <button id="voice-disable" type="button" hidden data-voice-text="disable">{{ voice_text.disable }}</button>
             </div>
         </form>
+        <details class="panel voice-provider-details">
+            <summary id="voice-file-title" data-voice-text="json_title">{{ voice_text.json_title }}</summary>
+            <ol class="voice-steps">
+                <li data-voice-text="json_step_download">{{ voice_text.json_step_download }}</li>
+                <li data-voice-text="json_step_save">{{ voice_text.json_step_save }}</li>
+                <li data-voice-text="json_step_key">{{ voice_text.json_step_key }}</li>
+            </ol>
+            <div class="actions">
+                <a class="button" href="{{ url_for('voice.config_example', example='cloud') }}" download
+                   data-voice-text="example_cloud">{{ voice_text.example_cloud }}</a>
+                <a class="button" href="{{ url_for('voice.config_example', example='local') }}" download
+                   data-voice-text="example_local">{{ voice_text.example_local }}</a>
+            </div>
+            <details class="voice-provider-details">
+                <summary data-voice-text="providers_title">{{ voice_text.providers_title }}</summary>
+                <dl class="voice-model-list">
+                    {% for provider in ('openai', 'deepseek', 'compatible', 'ollama', 'wyoming') %}
+                    <div>
+                        <dt><code>{{ 'openai-compatible' if provider == 'compatible' else provider }}</code></dt>
+                        <dd data-voice-text="guide_{{ provider }}">{{ voice_text['guide_' ~ provider] }}</dd>
+                    </div>
+                    {% endfor %}
+                </dl>
+            </details>
+        </details>
         </div>
         <div id="voice-panel-test" class="management-tab-panel" role="tabpanel" aria-labelledby="voice-tab-test"
              data-tab-group="voice" data-management-tab-panel="test" hidden>

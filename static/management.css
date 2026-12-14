@@ -143,7 +143,14 @@ p { margin: 8px 0; }
 .voice-model-list > div:last-child { padding-bottom: 0; }
 .voice-model-list dt, .voice-provider-details summary { font-weight: 600; }
 .voice-model-list dd { margin: 4px 0 0; color: var(--muted); }
-.voice-model-list .voice-model-status { color: var(--ink); }
+.voice-model-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.voice-model-heading h2 { margin: 0; }
+.voice-model-heading select { width: auto; max-width: 100%; }
+#voice-models fieldset { margin-top: 24px; }
+#voice-models legend { width: 100%; padding-top: 16px; margin: 0; border-top: 1px solid var(--line); font-size: 17px; }
+#voice-models .fields { margin: 12px 0; }
+.voice-model-status { font-size: 14px; color: var(--tint-ink); overflow-wrap: anywhere; }
+#voice-models [data-voice-details]:empty { display: none; }
 .voice-steps { padding-inline-start: 1.4rem; }
 .voice-steps li + li { margin-top: 6px; }
 .voice-provider-details { margin-top: 16px; }
