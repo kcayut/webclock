@@ -1177,6 +1177,12 @@ class VoiceSettingsTest(unittest.TestCase):
         cases = [
             ('請切換到月曆', 'calendar'), ('切换到月历', 'calendar'), ('切換到月裡', 'calendar'),
             ('请显示月礼', 'calendar'), ('打開日曆', 'calendar'), ('開啟閱歷', 'calendar'),
+            ('倒數計時', 'timer'), ('倒数计时。', 'timer'), ('開啟倒計時', 'timer'),
+            ('請顯示倒數計時', 'timer'), ('請開啟蕃茄鐘', 'pomodoro'), ('番茄鐘', 'pomodoro'),
+            ('开启番茄钟', 'pomodoro'), ('打开番茄中', 'pomodoro'), ('碼表', 'stopwatch'),
+            ('切換到世界时钟', 'world'), ('開啟秒錶', 'stopwatch'),
+            ('到数计时', 'timer'), ('到數計時。', 'timer'), ('切換到世界史中', 'world'), ('开启马表', 'stopwatch'),
+            ('世界史中', 'unsupported'), ('馬表', 'unsupported'), ('像一頁', 'unsupported'),
             ('显示时钟', 'clock'), ('回到時鐘', 'clock'), ('倒熟5分钟', 300),
             ('设定3分钟到数计时', 180), ('倒計時五分鐘', 300), ('設一個五分鐘的計時器', 300),
             ('倒数计时13分钟', 780), ('设定一个半小时的计时器', 5400),
@@ -1185,6 +1191,8 @@ class VoiceSettingsTest(unittest.TestCase):
             ('请帮我设定一个倒数计13分钟', 'clarify'), ('设定13分钟倒数计', 'clarify'),
             ('不要切換到月裡', 'unsupported'), ('切換到月曆？', 'unsupported'), ('切換到月曆﹖', 'unsupported'),
             ('請顯示客廳時鐘', 'unsupported'), ('不要倒熟五分鐘', 'unsupported'),
+            ('倒數計時？', 'unsupported'), ('不要開啟蕃茄鐘', 'unsupported'),
+            ('切到客廳的倒數計時', 'unsupported'), ('開啟蕃茄鐘和碼表', 'unsupported'),
             ('倒熟5分钟然后翻页', 'unsupported'), ('月裡', 'unsupported'), ('倒熟', 'unsupported'),
         ]
         for turn, (text, expected) in enumerate(cases, 500):
@@ -1203,6 +1211,14 @@ class VoiceSettingsTest(unittest.TestCase):
         stt.return_value = '切換到月曆'
         self.assertEqual(self.device_voice(token, 'timer.start@1', 550).json['intent'], 'unsupported')
         self.assertNotIn('command', self.device_voice(token, manifest, 551, **{'X-WebClock-Sound': 'alarm'}).json)
+        for turn, (text, action) in enumerate((('開始倒數計時', 'timer.start'), ('开始番茄钟', 'pomodoro.start'),
+                                               ('開始蕃茄鐘', 'pomodoro.start'), ('暫停倒數計時', 'timer.pause')), 560):
+            stt.return_value = text
+            cmd = self.device_voice(token, 'display.show_page@1,' + action + '@1', turn).json['command']
+            self.assertEqual((cmd['action'], cmd['arguments']), (action, {}))
+        stt.return_value = '倒數計時'
+        self.assertEqual(self.device_voice(token, 'timer.start@1', 570).json['intent'], 'unsupported')
+        self.assertNotIn('command', self.device_voice(token, manifest, 571, **{'X-WebClock-Sound': 'timer'}).json)
         stt.return_value = '切换到下一页'
         self.assertEqual(self.device_voice(token, 'display.next@1', 552).json['command']['action'], 'display.next')
         model.assert_not_called()

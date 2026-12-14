@@ -50,21 +50,26 @@ ITEM_ACTIONS = {
             'title': {'type': 'string', 'maxLength': 1000}},
     },
 }
+TOOL_PAGES_ZH = {
+    'timer': ('倒數計時', '倒数计时', '倒計時', '倒计时'),
+    'pomodoro': ('番茄鐘', '番茄钟', '蕃茄鐘', '蕃茄钟'),
+    'stopwatch': ('碼表', '码表', '秒錶', '秒表'),
+}
 PAGES = {
     'clock': ('時鐘', '时钟', '時鐘畫面', '时钟画面', 'clock', 'clock screen', '時計', '時計画面'),
-    'world': ('世界時鐘', 'world clock', '世界時計'),
+    'world': ('世界時鐘', '世界时钟', '世界史中', 'world clock', '世界時計'),
     'alarm': ('鬧鐘', '鬧鐘畫面', '闹钟', '闹钟画面', 'alarm', 'alarm screen', 'alarm page', 'アラーム', 'アラーム画面'),
     'calendar': ('行事曆', '行事历', '月曆', '月历', '日曆', '日历', 'calendar', 'カレンダー'),
-    'timer': ('倒數計時', '倒數計時畫面', '倒计时', 'timer', 'timer screen', 'countdown screen', 'タイマー', 'タイマー画面'),
-    'pomodoro': ('番茄鐘', 'pomodoro', 'ポモドーロ'),
-    'stopwatch': ('碼表', '码表', 'stopwatch', 'ストップウォッチ'),
+    'timer': (*TOOL_PAGES_ZH['timer'], '倒數計時畫面', '倒数计时画面', 'timer', 'timer screen', 'countdown screen', 'タイマー', 'タイマー画面'),
+    'pomodoro': (*TOOL_PAGES_ZH['pomodoro'], '番茄中', 'pomodoro', 'ポモドーロ'),
+    'stopwatch': (*TOOL_PAGES_ZH['stopwatch'], '馬表', '马表', 'stopwatch', 'ストップウォッチ'),
     'voice': ('語音測試', 'voice test', '音声テスト'),
     'settings': ('裝置設定', 'device settings', '端末設定'),
 }
 LOCAL_ACTIONS = {
     'display.next': {'description': 'Go to the next page on this clock.', 'parameters': {}},
     'display.confirm': {'description': 'Press the current normal on-screen confirm button. Never authorize a pairing.', 'parameters': {}},
-    'display.show_page': {'description': 'Open an existing visible page on this clock.', 'required': ['page'],
+    'display.show_page': {'description': 'Open a page on this clock without starting a tool or changing its visibility setting.', 'required': ['page'],
                           'parameters': {'page': {'enum': list(PAGES)}}},
     'clock.speak_time': {'description': 'Say the current local time aloud using the device language.', 'parameters': {}},
 }
@@ -87,8 +92,8 @@ STOP_PHRASES = {
     'all': ('停止', '關掉', '关掉', '停鈴', '停铃', '停止聲音', '停止声音', 'stop', 'stop ringing', '音を止めて'),
 }
 # Whisper homophones are accepted only in complete, explicit commands.
-TOOL_ZH = {'timer': ('倒數', '倒数'), 'pomodoro': ('番茄鐘', '番茄钟', '番茄中'),
-           'stopwatch': ('碼表', '码表', '馬表', '马表', '秒錶', '秒表')}
+TOOL_ZH = {'timer': (*TOOL_PAGES_ZH['timer'], '倒數', '倒数'), 'pomodoro': (*TOOL_PAGES_ZH['pomodoro'], '番茄中'),
+           'stopwatch': (*TOOL_PAGES_ZH['stopwatch'], '馬表', '马表')}
 VERB_ZH = {'start': ('開始', '开始'), 'pause': ('暫停', '暂停'), 'resume': ('繼續', '继续'),
            'reset': ('重設', '重设'), 'status': ('查詢', '查询')}
 TOOL_JA = {'timer': 'タイマー', 'pomodoro': 'ポモドーロ', 'stopwatch': 'ストップウォッチ'}
@@ -98,6 +103,8 @@ PAGE_PHRASES = ('轉到{}', '转到{}', '切到{}', '切換到{}', '切换到{}'
                 '{}を開いて', '{}へ切り替えて')
 FIXED_COMMANDS = {
     **{phrase: (action, {}) for action, phrases in SHORTCUTS.items() for phrase in phrases},
+    **{name: ('display.show_page', {'page': page}) for page, names in TOOL_PAGES_ZH.items() for name in names},
+    **{name: ('display.show_page', {'page': 'timer'}) for name in ('到數計時', '到数计时')},
     **{pattern.format(name): ('display.show_page', {'page': page})
        for page, names in PAGES.items() for name in names for pattern in PAGE_PHRASES},
     **{verb + name: (f'{tool}.{operation}', {}) for tool, names in TOOL_ZH.items()

@@ -98,6 +98,10 @@ int main() {
     assert(words.action == Words::Record);
   }
   enroll(false);
+  words.open(false);
+  assert(!words.editing() && hear(true, false) == Words::WakeClock);
+  now += 3000;
+  assert(key(Menu::Back));
   // A quieter repeat after a quiet room should wake without lowering the stop gate.
   words.tick(now, false, true, true, {});
   for (int i = 0; i < 6; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes);

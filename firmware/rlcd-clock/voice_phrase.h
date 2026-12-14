@@ -420,6 +420,7 @@ class PersonalWords {
 
   bool has_word() const { return profiles[stop].present(); }
   bool has_pair() const { return profiles[0].present() && profiles[1].present(); }
+  bool editing() const { return step != Options; }
   bool testing() const { return action == Test || (action == Record && count == repeats); }
   bool recording() const { return step == Listening && action != Test; }
   bool review() const { return step == Save && expires_ != 0; }
@@ -556,7 +557,7 @@ class PersonalWords {
       if (sound.active()) {
         if (trial_active(now)) mode = D::Drain;
         else if (profiles[1].present()) mode = D::Stop;
-      } else if (editor) {
+      } else if (editor && editing()) {
         if (step == Listening && !trial_active(now)) {
           step = Next;
           notice = action == ServerRecord ? NoAudio : Retry;

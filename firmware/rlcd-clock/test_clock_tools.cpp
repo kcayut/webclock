@@ -66,8 +66,72 @@ static void test_local_settings() {
   assert(web.html().find("type=password") == std::string::npos && web.decode(settings));
 }
 
+static void test_voice_navigation() {
+  using namespace rlcd_tools;
+  using namespace esphome::webclock;
+  Menu menu;
+  menu.pages_enabled = true;
+  menu.restore_visible_pages(0xa7);  // Clock, alarms, calendar, countdown and settings.
+  Tools tools;
+  Prefs prefs;
+  const VoiceCommand calendar{.tool = VoiceTool::Display, .verb = VoiceVerb::ShowPage, .page = VoicePage::Calendar};
+  const VoiceCommand next{.tool = VoiceTool::Display, .verb = VoiceVerb::Next};
+  const VoiceCommand start{.tool = VoiceTool::Timer, .verb = VoiceVerb::Start, .seconds = 30};
+  const auto apply = [&](VoiceCommand command) {
+    return rlcd_voice::page_action(menu, tools, command, 1000, prefs).status == VoiceStatus::Applied;
+  };
+  for (auto screen : {Tools::Closed, Tools::VoiceSettings, Tools::VoiceHistory, Tools::VoiceServer, Tools::VoiceWake,
+                      Tools::VoicePhrase, Tools::About, Tools::Connection, Tools::PageList, Tools::CalendarMemos,
+                      Tools::AlarmActions, Tools::Actions, Tools::RemoteAlarms, Tools::StatusBar}) {
+    menu.page = Menu::Settings;
+    menu.open();
+    tools.screen = screen;
+    assert(apply(calendar) && menu.page == Menu::Week && !menu.active() && tools.screen == Tools::Closed);
+  }
+  menu.open();
+  tools.screen = Tools::CalendarMemos;
+  assert(apply(next) && menu.page == Menu::Timer && !menu.active() && tools.screen == Tools::Closed);
+  menu.open();
+  for (auto edit : {Tools::PickCity, Tools::EditDuration, Tools::PageVisibility, Tools::LanguageSettings,
+                    Tools::VoiceMode, Tools::AlarmPreview}) {
+    tools.screen = edit;
+    assert(!rlcd_voice::confirm_display(menu, tools));
+    assert(!apply(calendar) && !apply(next) && !apply(start));
+    assert(menu.page == Menu::Timer && menu.active() && tools.screen == edit && !tools.has_timer_progress());
+  }
+  tools.screen = Tools::Closed;
+  deskclock::editor.field = deskclock::Editor::Enabled;
+  assert(!apply(next) && !apply(calendar) && !rlcd_voice::confirm_display(menu, tools));
+  deskclock::editor.cancel();
+  deskclock::manual.field = deskclock::ManualClock::Hour;
+  assert(!apply(calendar));
+  deskclock::manual.field = deskclock::ManualClock::Idle;
+  deskclock::ring_duration_editor.field = deskclock::RingDurationEditor::Units;
+  assert(!apply(start));
+  deskclock::ring_duration_editor.field = deskclock::RingDurationEditor::Closed;
+  menu.page = Menu::Settings;
+  tools.screen = Tools::VoiceHistory;
+  assert(apply(start) && menu.page == Menu::Timer && !menu.active() && tools.screen == Tools::Closed);
+  assert(tools.timer.seconds(2000, prefs.duration()) == 29);
+  assert(apply(calendar) && !apply(start) && menu.page == Menu::Week);
+  for (auto page : {VoicePage::Pomodoro, VoicePage::World, VoicePage::Stopwatch}) {
+    assert(apply({.tool = VoiceTool::Display, .verb = VoiceVerb::ShowPage, .page = page}));
+    assert(!menu.page_visible(menu.page) && menu.visible_pages() == 0xa7);
+    assert(apply(next) && menu.page_visible(menu.page));
+  }
+  assert(tools.pomodoro.countdown.phase == Countdown::Ready && !tools.stopwatch.begun);
+  assert(apply({.tool = VoiceTool::Pomodoro, .verb = VoiceVerb::Start}) && menu.page == Menu::Pomodoro);
+  assert(apply({.tool = VoiceTool::Stopwatch, .verb = VoiceVerb::Start}) && menu.page == Menu::Stopwatch);
+  assert(menu.visible_pages() == 0xa7 && apply(next) && menu.page == Menu::Timer);
+  menu.restore_visible_pages(0);
+  menu.open();
+  assert(!apply(next) && menu.active());
+  assert(apply(calendar) && apply(next) && menu.page == Menu::Settings && !menu.page_visible(Menu::Week));
+}
+
 int main() {
   test_local_settings();
+  test_voice_navigation();
   using namespace rlcd_tools;
   using namespace std::chrono;
   using esphome::webclock::DeskTicker;
@@ -300,10 +364,14 @@ int main() {
   assert(voice_activity_bytes(signal.data(), signal.size()) == signal.size());
   assert(signal.size() < voice_min_active_bytes);
   Menu voice_menu;
-  assert(rlcd_voice::show_page(voice_menu, voice_clock, VoicePage::Calendar) && voice_menu.page == Menu::Week);
-  assert(rlcd_voice::show_page(voice_menu, voice_clock, VoicePage::Alarm) && voice_menu.page == Menu::NextAlarms);
+  const auto show_page = [&](VoicePage page) {
+    const VoiceCommand show{.tool = VoiceTool::Display, .verb = VoiceVerb::ShowPage, .page = page};
+    return rlcd_voice::page_action(voice_menu, voice_clock, show, 0, voice_prefs).status == VoiceStatus::Applied;
+  };
+  assert(show_page(VoicePage::Calendar) && voice_menu.page == Menu::Week);
+  assert(show_page(VoicePage::Alarm) && voice_menu.page == Menu::NextAlarms);
   assert(rlcd_voice::confirm_display(voice_menu, voice_clock));
-  assert(rlcd_voice::show_page(voice_menu, voice_clock, VoicePage::Voice));
+  assert(show_page(VoicePage::Voice));
   using Tools = rlcd_tools::Tools;
   assert(voice_menu.page == Menu::Settings && voice_menu.item == Menu::VoiceSettings);
   assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == 0);

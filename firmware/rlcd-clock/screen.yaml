@@ -20,7 +20,6 @@
   using Tools = rlcd_tools::Tools;
   using deskclock::Text;
   const auto tr = [&](Text key) { return deskclock::translate(lang, key); };
-  const auto &ticker = service.ticker(prefs.reminders, prefs.calendar);
   const auto language = [&](const char *en, const char *zh, const char *ja) {
     return rlcd_tools::localized(lang, en, zh, ja);
   };
@@ -342,7 +341,7 @@
       it.get_text_bounds(0, 0, title, face, TextAlign::TOP_LEFT, &tx, &ty, &width, &height);
       const auto &title_font = width <= title_right - x ? face : id(compact_title);
       it.start_clipping(x, header_y, title_right, 41 + header_y);
-      const int center = device_settings && lang == deskclock::Language::English ? 19 : 21;
+      const int center = lang == deskclock::Language::English ? 19 : 21;
       it.print(x, center + header_y, title_font, ink, TextAlign::CENTER_LEFT, title);
       if (side) {
         const int side_x = x + status_width(title, title_font) + 17;
@@ -405,8 +404,9 @@
     else it.printf(200, center_y, face, ink, TextAlign::CENTER, "%02d:%02d", hour, minute);
   };
   auto timer_face = [&](int minutes, int seconds) {
-    constexpr int baseline = 203;
-    auto *face = id(digits);
+    // A voice reply and button hints can occupy two rows over the timer.
+    const int baseline = hint_height > 28 ? 206 : 203;
+    auto *face = hint_height > 28 ? id(tool_digits) : id(digits);
     int digit_width = 0;
     for (char digit = '0'; digit <= '9'; ++digit)
       digit_width = std::max(digit_width, int(face->find_glyph(digit)->advance));
@@ -426,8 +426,12 @@
       x += cell_width;
     }
   };
-  auto ticker_row = [&](int y = 273) {
-    rlcd_home::draw_clipped(it, *id(ticker_atlas), ticker, 12, y, ink, deskclock::ticker.start);
+  auto alarm_name = [&](std::string_view name, int center_y) {
+    if (name.empty()) return;
+    constexpr int size = 22;
+    const auto label = rlcd_home::fit_message<size>(std::string(name), 376);
+    const int x = (400 - rlcd_home::message_width<size>(label)) / 2;
+    rlcd_home::draw_clipped<size>(it, *id(ticker_atlas), label, x, center_y - size / 2, ink);
   };
   auto body_text = [&](int x, int y, const std::string &s, int max_width = 376, bool centered = false) {
     ui_text(x, body_y(y), s.c_str(), max_width, centered ? TextAlign::CENTER : TextAlign::CENTER_LEFT, ink);
@@ -477,9 +481,10 @@
   };
   auto page_dots = [&] {
     int dot = 0;
+    const int count = menu.visible_page_count() + !menu.page_visible(menu.page);
     for (const auto page : Menu::page_order) {
-      if (!menu.page_visible(page)) continue;
-      const int x = 200 + 6 * (2 * dot++ + 1 - menu.visible_page_count());
+      if (page != menu.page && !menu.page_visible(page)) continue;
+      const int x = 200 + 6 * (2 * dot++ + 1 - count);
       it.filled_circle(x, 285, page == menu.page ? 2 : 1, ink);
     }
   };
@@ -496,7 +501,8 @@
       if (timer_alarm) timer_face(0, 0);
       else time_face(now.is_valid() ? now.hour : -1, now.minute);
       option(timer_alarm ? 201 : 193, language("Stop alarm", "停止響鈴", "アラーム停止"), true);
-      if (!ticker.empty()) { it.line(12, 258, 387, 258, ink); ticker_row(); }
+      if (!timer_alarm)
+        alarm_name(local_alarm_sounding ? std::string_view(tr(Text::DailyAlarm)) : service.ringing_alarm_name(), 277);
     }
     return;
   }
@@ -1024,13 +1030,28 @@
         option(151, play, words.action == Words::Replay);
         option(207, save_label, words.action == Words::Record);
       } else if (words.step == Words::Options) {
-        line(66, message ? message :
-            train ? language("Record 4 times, confirm to send", "錄四次，確認後一起上傳", "4 回録音し確認して送信") :
-            words.stop && words.action == Words::Test && words.has_pair() ?
-                language("Say alone or after the wake phrase", "可直接說停鈴詞，也可先說喚醒詞", "単独でも起動ワードの後でも可") :
-            words.saved[words.stop] ? language("Forgot it? Play it back", "忘記用詞？可重播錄音", "忘れたら録音を再生できます") :
-            words.has_word() ? language("Record again to enable playback", "舊詞沒有錄音，重錄後可重播", "再録音すると再生できます") :
-            language("3 takes under 2 s, then a test", "每次 2 秒內，錄三次再試說", "2 秒以内で 3 回録音後テスト"));
+        if (message) line(66, message);
+        else if (words.action == Words::Replay)
+          line(66, rlcd_voice::speech.replaying() ?
+              language("Tap right to stop playback", "短按右鍵停止重播", "右ボタンで再生停止") :
+              language("Forgot it? Play it back", "忘記用詞？可重播錄音", "忘れたら録音を再生できます"));
+        else if (words.action == Words::Remove)
+          line(66, std::string(language("Delete to restore ", "刪除後恢復 ", "削除後は ")) +
+              rlcd_settings::phrase_name(lang, words.stop, false));
+        else if (id(wake_mode) == rlcd_settings::Off)
+          line(66, language("Enable voice control first", "請先開啟語音功能", "音声操作を有効に"));
+        else if (train)
+          line(66, words.server_training ?
+              language("Record 4 times, confirm to send", "錄四次，確認後一起上傳", "4 回録音し確認して送信") :
+              language("Check Wi-Fi and HTTPS pairing", "請確認 Wi-Fi 與 HTTPS 配對", "Wi-Fi と HTTPS 接続を確認"));
+        else if (words.action == Words::Test)
+          line(66, !words.stop ? language("Try saying your wake phrase", "試說喚醒詞，確認能否辨識", "起動ワードを試してください") :
+              words.has_pair() ? language("Say alone or after the wake phrase", "可直接說停鈴詞，也可先說喚醒詞", "単独でも起動ワードの後でも可") :
+              language("Try saying your stop phrase", "試說停鈴詞，確認能否辨識", "停止ワードを試してください"));
+        else
+          line(66, words.has_word() && !words.saved[words.stop] ?
+              language("Record again to enable playback", "舊詞沒有錄音，重錄後可重播", "再録音すると再生できます") :
+              language("3 takes under 2 s, then a test", "每次 2 秒內，錄三次再試說", "2 秒以内で 3 回録音後テスト"));
         const char *choices[]{play, language("Record and train locally", "本機錄音後訓練", "録音後に端末で学習"),
             language("Upload for training", "錄音後上傳伺服器訓練", "録音後にサーバーで学習"), test, remove};
         static_assert(std::size(choices) == Words::ActionCount);
@@ -1686,12 +1707,7 @@
       std::string label = std::string(language("Next", "下一次", "次回")) + "  " + next.strftime("%m/%d");
       if (prefs.time_style == deskclock::DisplayPrefs::H12) label += std::string("  ") + tr(next.hour < 12 ? Text::Am : Text::Pm);
       it.print(200, body_y(193), id(compact_label), ink, TextAlign::CENTER, label.c_str());
-      if (!first.name.empty()) {
-        constexpr int size = 22;
-        const auto name = rlcd_home::fit_message<size>(std::string(first.name), 376);
-        const int x = (400 - rlcd_home::message_width<size>(name)) / 2;
-        rlcd_home::draw_clipped<size>(it, *id(ticker_atlas), name, x, body_y(224) - size / 2, ink);
-      }
+      alarm_name(first.name, body_y(224));
       const auto second = upcoming(first.stamp + 1);
       if (second.stamp) {
         auto after = ESPTime::from_epoch_local(second.stamp);
@@ -1708,6 +1724,7 @@
     return;
   }
 
+  if (!home_clock) return;
   const auto &content = service.desk_content();
   auto &carousel = rlcd_home::carousel;
   carousel.update(content, service.reminder_revision(), prefs, lang, millis());

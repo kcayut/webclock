@@ -13,7 +13,7 @@
 | 時鐘與世界時間 | 本機時間、日期、星期、RTC、手動校時、網路或 Server 校時。世界時鐘從九個城市選三個。 | `clock.speak_time` 用桌鐘目前介面語言播報台北時間。城市選擇與校時維持既有操作。 |
 | 行事曆與提醒 | 本機月曆與繁中農曆、節氣。配對後同步行事曆、備忘與提醒輪播。 | `calendar.create` 新增本機 WebClock 行程，`reminder.create` 新增桌鐘提醒。 |
 | 溫濕度、電量與連線 | 有溫度、濕度、電池電壓估算和 Wi-Fi 狀態。 | 後續可加 `environment.status`，回傳量測時間與尚無讀值的狀態。 |
-| 螢幕、設定與語音 | 400 × 300 單色畫面，有頁面與狀態列設定、三種介面語言、Wi-Fi 設定、配對、Hey Jarvis 與語音測試頁。 | `display.next`、`display.confirm`、`display.show_page` 可操作可見頁面。配網、配對和敏感選項須按實體鍵。 |
+| 螢幕、設定與語音 | 400 × 300 單色畫面，有頁面與狀態列設定、三種介面語言、Wi-Fi 設定、配對、Hey Jarvis 與語音測試頁。 | `display.next` 跳過隱藏頁。`display.show_page` 可暫時開啟指定頁，不寫入顯示偏好。`display.confirm` 限一般操作，配對與編輯草稿須按實體鍵確認。 |
 
 計時狀態與按鍵共用，語音不依賴目前所在頁面。同步而來的鬧鐘只在已取得的有效租約內運作，本機每日鬧鐘及計時工具可獨立運作。[RLCD 使用手冊](../../firmware/rlcd-clock/使用手冊.md)、[計時工具](../../firmware/rlcd-clock/clock_tools.h)、[裝置鬧鐘同步](../api/mobile-api.md#裝置同步)
 
@@ -125,6 +125,8 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 | 切頁 | 下一頁 | Next page | 次のページ |
 | 確認 | 確定 | Confirm | 決定 |
 | 開啟鬧鐘頁 | 轉到鬧鐘畫面 | Open the alarm screen | アラーム画面を開いて |
+| 查看倒數 | 倒數計時 | Open the timer | タイマーを開いて |
+| 查看番茄鐘 | 開啟番茄鐘 | Open Pomodoro | ポモドーロを開いて |
 | 報時 | 現在幾點？ | What time is it? | 今何時ですか？ |
 
 | 動作範例 | 提供給模型的資訊及桌鐘的執行規則 |

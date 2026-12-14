@@ -64,7 +64,7 @@ micro_wake_word:
   on_wake_word_detected:
     - lambda: |-
         if (id(wake_mode) == rlcd_settings::Off || deskusb::active() || deskphone::portal.active()) return;
-        if (rlcd_tools::tools.screen == rlcd_tools::Tools::VoicePhrase && !id(ringing) && !id(service_clock).is_ringing()) {
+        if (rlcd_voice::words.editing() && !id(ringing) && !id(service_clock).is_ringing()) {
           if (wake_word == "Hey Jarvis") {
             rlcd_voice::words.builtin_wake(esp_timer_get_time() / 1000);
             id(dirty) = true;
@@ -141,7 +141,7 @@ interval:
               rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview;
           const bool disabled = id(wake_mode) == rlcd_settings::Off;
           const uint64_t now = esp_timer_get_time() / 1000;
-          const bool learning = (rlcd_tools::tools.screen == rlcd_tools::Tools::VoicePhrase && !sounding) ||
+          const bool learning = (rlcd_voice::words.editing() && !sounding) ||
               rlcd_voice::words.trial_active(now);
           rlcd_voice::capture.suspend(blocked || disabled || learning);
           // Muse shares the microphone stream with the wake-word engine.

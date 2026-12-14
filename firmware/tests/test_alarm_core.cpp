@@ -165,22 +165,37 @@ int main() {
 
   Schedule short_ring, long_ring;
   short_ring.id = "short";
+  short_ring.name = "Morning";
   short_ring.ring_minutes = 1;
   long_ring.id = "long";
+  long_ring.name = "Breakfast";
   long_ring.volume = 25;
   snapshot.schedules = {short_ring, long_ring};
   ActiveAlarms active;
   const uint32_t start = UINT32_MAX - 3000;
   active.start(snapshot, monday, start, true);
+  assert(active.name(snapshot.schedules) == "Morning" && active.name({}).empty());
+  assert(active.name({dated}).empty());
   assert(active.expire(start + 59999) == 100 && active.ringing());
   assert(active.expire(start + 60000) == 25 && active.ringing());
+  assert(active.name(snapshot.schedules) == "Breakfast");
   assert(active.expire(start + 599999) == 25 && active.ringing());
   assert(active.expire(start + 600000) == 0 && !active.ringing());
+  assert(active.name(snapshot.schedules).empty());
   active.start(snapshot, monday, 0, true);
   snapshot.schedules[0].enabled = false;
   active.reconcile(&snapshot, true);
   assert(active.expire(1) == 25);
+  assert(active.name(snapshot.schedules) == "Breakfast");
   active.reconcile(nullptr, true);
   assert(!active.ringing());
+  // Legacy snapshots may include an active but silent schedule at the same minute.
+  snapshot.schedules[0].enabled = true;
+  snapshot.schedules[0].silent = true;
+  active.start(snapshot, monday, 0, false);
+  assert(active.expire(1) == 25 && active.name(snapshot.schedules) == "Breakfast");
+  snapshot.schedules[1].volume = 0;
+  active.reconcile(&snapshot, false);
+  assert(active.name(snapshot.schedules).empty());
   std::cout << "alarm_core checks passed\n";
 }

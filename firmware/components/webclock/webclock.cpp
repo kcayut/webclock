@@ -304,6 +304,7 @@ void WebClock::loop() {
   const auto now = clock_->utcnow();
   bool applied = true;
 #ifdef USE_WEBCLOCK_DESK
+  const auto previous_ring_count = active_rings_.size();
   receive_ticker_(now.is_valid() ? int64_t(now.timestamp) * 1000 : 0);
 #endif
   if (updated) {
@@ -413,6 +414,10 @@ void WebClock::loop() {
     }
   }
   ring_level_ = volume_limit_ * active_rings_.expire(tick) / 100.0f;
+#ifdef USE_WEBCLOCK_DESK
+  // Overlapping alarms can change the displayed name without stopping the sound.
+  if (rlcd_display_ && previous_ring_count != active_rings_.size()) alarm_page_dirty_ = true;
+#endif
   ringing_ = active_rings_.ringing();
   const float level = ringing_ && (tick - ring_started_) % 1000 < 350 ? ring_level_ : 0;
   if (level != output_level_) { buzzer_->set_level(level); output_level_ = level; }

@@ -131,7 +131,8 @@ esphome:
               }
               switch (rlcd_tools::tools.screen) {
                 case Tools::Closed:
-                  if (!menu.active()) return menu.visible_page_count() == 1 ? Context::SinglePage : Context::Page;
+                  if (!menu.active()) return menu.visible_page_count() == 1 && menu.page_visible(menu.page) ?
+                      Context::SinglePage : Context::Page;
                   return menu.screen == Menu::Preferences ? Context::Menu : Context::Settings;
                 case Tools::GetServer:
                 case Tools::ServerTime:
@@ -274,7 +275,9 @@ esphome:
                   replay = key == Menu::Confirm && words.selectable() && words.action == PersonalWords::Replay;
                   if (words.key(key, now, id(wake_mode) != rlcd_settings::Off, save_word)) {
                     tools.screen = Tools::VoiceSettings;
-                  } else if (key == Menu::Confirm && words.step == PersonalWords::Download) {
+                  }
+                  if (words.editing()) capture.suspend(true);
+                  if (key == Menu::Confirm && words.step == PersonalWords::Download) {
                     const bool offline = !id(wifi_enabled) || !id(desk_wifi).is_connected();
                     if (words.action == PersonalWords::ServerRecord && id(wake_mode) != rlcd_settings::Paired)
                       words.cancel_download();
@@ -286,7 +289,6 @@ esphome:
                   replay = tools.voice_key(key, capture.wake_entry(tools.row).id, capture.wake_entry(tools.row + 1).id != 0);
                   if (tools.screen == Tools::VoiceMode) tools.field = id(wake_mode);
                   if (tools.screen == Tools::VoicePhrase) {
-                    capture.suspend(true);
                     words.open(tools.row == Tools::StopPhraseEntry,
                         id(wake_mode) == rlcd_settings::Paired && id(wifi_enabled) && id(desk_wifi).is_connected() &&
                         id(service_clock).voice_paired() && id(service_clock).private_sync_allowed());
@@ -569,7 +571,6 @@ esphome:
             if (blocked || !id(service_clock).private_sync_allowed()) return {VoiceStatus::Expired};
             if (command.tool == VoiceTool::Sound) return stop_sound(command.sound, heard);
             if (sound.active() || heard.active()) return {VoiceStatus::InvalidState};
-            auto &menu = deskclock::menu;
             if (command.tool == VoiceTool::Clock) {
               if (id(rlcd_alarm_i2s).is_failed() || !pcm.data) return {VoiceStatus::InvalidState};
               const auto started = millis();
@@ -580,32 +581,25 @@ esphome:
               id(mix_audio).execute();
               return {VoiceStatus::Playing};
             }
-            if (command.tool == VoiceTool::Display) {
-              const auto context = rlcd_buttons::context();
-              if (command.verb == VoiceVerb::Confirm) {
-                if (!rlcd_voice::confirm_display(menu, tools) ||
-                    deskclock::manual.field != deskclock::ManualClock::Idle ||
-                    deskclock::editor.field != deskclock::Editor::Clock ||
-                    deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed)
-                  return {VoiceStatus::InvalidState};
-                id(desk_confirm).execute();
-              } else if (!rlcd_buttons::in_page(context)) {
-                return {VoiceStatus::InvalidState};
-              } else if (command.verb == VoiceVerb::Next) {
-                if (context == rlcd_buttons::Context::SinglePage) return {VoiceStatus::InvalidState};
-                id(desk_select).execute();
-              } else if (!rlcd_voice::show_page(menu, tools, command.page)) {
-                return {VoiceStatus::InvalidState};
-              }
+            if (command.tool == VoiceTool::Display && command.verb == VoiceVerb::Confirm) {
+              if (!rlcd_voice::confirm_display(menu, tools)) return {VoiceStatus::InvalidState};
+              id(desk_confirm).execute();
               id(dirty) = true;
               return {VoiceStatus::Applied};
             }
-            auto result = tools.voice_action(command, now, id(tool_prefs));
-            const Menu::Page target = command.tool == VoiceTool::Timer ? Menu::Timer :
-                                      command.tool == VoiceTool::Pomodoro ? Menu::Pomodoro : Menu::Stopwatch;
-            if (result.status == VoiceStatus::Applied && menu.page_visible(target) &&
-                rlcd_buttons::in_page(rlcd_buttons::context())) menu.page = target;
-            id(dirty) = true;
+            if (rlcd_voice::words.editing() || rlcd_voice::capture.view(now).listening ||
+                (menu.page == Menu::Muse && (muse.busy_for_idle_return() || muse.screen == Muse::Forget)))
+              return {VoiceStatus::InvalidState};
+            const auto result = rlcd_voice::page_action(menu, tools, command, now, id(tool_prefs));
+            if (result.status == VoiceStatus::Applied) {
+              if (rlcd_voice::speech.replaying())
+                rlcd_voice::speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
+              // A key held on the old screen must not activate an item on the new one.
+              rlcd_buttons::key_press = {};
+              rlcd_buttons::boot_press = {};
+              rlcd_buttons::hints_visible = false;
+              id(dirty) = true;
+            }
             return result;
           };
           const bool voice_online = id(wake_mode) == rlcd_settings::Paired && connected && !blocked;

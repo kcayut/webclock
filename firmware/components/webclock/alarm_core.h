@@ -202,6 +202,14 @@ class ActiveAlarms {
 
  public:
   bool ringing() const { return !entries_.empty(); }
+  size_t size() const { return entries_.size(); }
+  std::string_view name(const std::vector<Schedule> &rows) const {
+    for (const auto &row : rows) {
+      if (!row.name.empty() && std::any_of(entries_.begin(), entries_.end(),
+          [&](const Entry &entry) { return entry.volume && entry.id == row.id; })) return row.name;
+    }
+    return {};
+  }
   void clear() { entries_.clear(); }
 
   void start(const Snapshot &snapshot, int64_t occurrence, uint32_t tick, bool audible_only) {

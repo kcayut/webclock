@@ -111,6 +111,9 @@ class WebClock : public Component {
   bool alarms_muted() const { return alarms_muted_; }
   bool set_alarms_muted(bool muted);
   const std::vector<Schedule> &remote_alarms() const;
+  std::string_view ringing_alarm_name() const {
+    return remote_alarms_ready_ ? active_rings_.name(remote_alarms()) : std::string_view{};
+  }
   bool remote_alarms_ready() const { return remote_alarms_ready_; }
   bool toggle_remote_alarm(const std::string &id);
   bool server_ring_late() const { return server_ring_late_; }

@@ -1,24 +1,58 @@
 #pragma once
 
 #include "clock_tools.h"
+#include "rtc.h"
 
 namespace rlcd_voice {
 
-inline bool show_page(deskclock::Menu &menu, rlcd_tools::Tools &tools, esphome::webclock::VoicePage page) {
+inline bool editing(const rlcd_tools::Tools &tools) {
+  using rlcd_tools::Tools;
+  return deskclock::manual.field != deskclock::ManualClock::Idle ||
+         deskclock::editor.field != deskclock::Editor::Clock ||
+         deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed ||
+         tools.screen == Tools::EditDuration || tools.screen == Tools::PickCity ||
+         tools.screen == Tools::VoiceMode || tools.screen == Tools::PageVisibility ||
+         tools.screen == Tools::LanguageSettings;
+}
+
+inline esphome::webclock::VoiceResult page_action(deskclock::Menu &menu, rlcd_tools::Tools &tools,
+    const esphome::webclock::VoiceCommand &command, uint64_t now, const rlcd_tools::Prefs &prefs) {
   using deskclock::Menu;
-  constexpr std::array pages{Menu::Clock, Menu::World, Menu::NextAlarms, Menu::Week, Menu::Timer,
-                             Menu::Pomodoro, Menu::Stopwatch, Menu::Settings, Menu::Settings};
-  static_assert(pages.size() == esphome::webclock::voice_pages.size());
-  const auto target = pages[static_cast<size_t>(page)];
-  if (!menu.page_visible(target)) return false;
-  menu.page = target;
-  if (page == esphome::webclock::VoicePage::Voice) {
+  using rlcd_tools::Tools;
+  using namespace esphome::webclock;
+  if (editing(tools) || tools.screen == Tools::AlarmPreview) return {VoiceStatus::InvalidState};
+
+  VoiceResult result{VoiceStatus::Applied};
+  if (command.tool == VoiceTool::Display) {
+    if (command.verb == VoiceVerb::Next) {
+      // A physical Select in a submenu would move the cursor instead of turning the page.
+      if (!menu.page_by(1)) return {VoiceStatus::InvalidState};
+    } else {
+      constexpr std::array pages{Menu::Clock, Menu::World, Menu::NextAlarms, Menu::Week, Menu::Timer,
+                                 Menu::Pomodoro, Menu::Stopwatch, Menu::Settings, Menu::Settings};
+      static_assert(pages.size() == voice_pages.size());
+      const auto index = static_cast<size_t>(command.page);
+      if (command.verb != VoiceVerb::ShowPage || index >= pages.size()) return {VoiceStatus::InvalidState};
+      menu.page = pages[index];
+    }
+  } else {
+    if (command.tool > VoiceTool::Stopwatch || !voice_supported(command.tool, command.verb))
+      return {VoiceStatus::InvalidState};
+    result = tools.voice_action(command, now, prefs);
+    if (result.status != VoiceStatus::Applied) return result;
+    menu.page = command.tool == VoiceTool::Timer ? Menu::Timer :
+                command.tool == VoiceTool::Pomodoro ? Menu::Pomodoro : Menu::Stopwatch;
+  }
+  // An explicitly requested hidden page lasts only until the next navigation.
+  menu.close();
+  tools.screen = Tools::Closed;
+  if (command.verb == VoiceVerb::ShowPage && command.page == VoicePage::Voice) {
     menu.open();
     menu.item = Menu::VoiceSettings;
     tools.row = 0;
     tools.screen = rlcd_tools::Tools::VoiceSettings;
   }
-  return true;
+  return result;
 }
 
 inline std::string_view server_origin(std::string_view url) {
@@ -33,6 +67,7 @@ inline std::string_view server_origin(std::string_view url) {
 inline bool confirm_display(const deskclock::Menu &menu, const rlcd_tools::Tools &tools) {
   using deskclock::Menu;
   using Tools = rlcd_tools::Tools;
+  if (editing(tools)) return false;
   switch (tools.screen) {
     case Tools::Closed:
       if (menu.page == Menu::Muse) return false;
@@ -42,12 +77,8 @@ inline bool confirm_display(const deskclock::Menu &menu, const rlcd_tools::Tools
              menu.item != Menu::VoiceSettings;
     case Tools::Actions: return tools.page == Menu::World || tools.row != 1;  // Reset requires a physical key.
     case Tools::AlarmActions: return tools.row == Tools::TestAlarm;
-    case Tools::PickCity:
-    case Tools::EditDuration:
     case Tools::StatusBar:
-    case Tools::LanguageSettings:
     case Tools::PageList:
-    case Tools::PageVisibility:
     case Tools::CalendarMemos: return true;
     default: return false;
   }
