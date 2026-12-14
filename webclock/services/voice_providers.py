@@ -171,7 +171,9 @@ def web_models(selection):
 
 def read_response(url, *, limit, timeout=(2, 5), **options):
     body = bytearray()
-    with requests.post(url, stream=True, timeout=timeout, allow_redirects=False, **options) as response:
+    # Explicit auth prevents Requests from silently using the service account's .netrc.
+    with requests.post(url, stream=True, timeout=timeout, allow_redirects=False,
+                       auth=lambda request: request, **options) as response:
         if response.status_code != 200:
             raise ValueError('Voice backend request failed')
         for chunk in response.iter_content(chunk_size=4096):

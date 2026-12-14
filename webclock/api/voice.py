@@ -89,12 +89,15 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         return revision(config) if stamp is None else revision([config, stamp])
 
     def model_settings(config):
+        invalid = False
         try:
             models = voice_providers.load(providers_path())
         except (OSError, ValueError, RecursionError):
-            return dict.fromkeys(voice_providers.PATHS, voice_providers.OFF), True
+            # Never fall through to legacy credentials when the operator file is broken.
+            models = dict.fromkeys(voice_providers.PATHS, voice_providers.OFF)
+            invalid = True
         models.update(voice_providers.web_models(config.get('selection', {})))
-        return models, False
+        return models, invalid
 
     def error(code, status):
         return jsonify(code=code), status
@@ -212,7 +215,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         details = {}
         for role in voice_providers.PATHS:
             backend = models.get(role)
-            if invalid:
+            if invalid and role not in config.get('selection', {}):
                 details[role] = {'status': 'invalid'}
             elif backend:
                 details[role] = {'provider': backend.provider, 'model': backend.model, 'status': backend.status()}

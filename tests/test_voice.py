@@ -130,6 +130,29 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(reset.json['models']['llm']['model'], 'operator')
         self.assertEqual(path.read_bytes(), original)
 
+    def test_malformed_server_file_blocks_only_inherited_stages(self):
+        path = self.root / voice_providers.FILENAME
+        path.write_bytes(b'{')
+        initial = self.admin.get('/api/voice', base_url=self.base).json
+        selected = self.post(self.admin, '/api/voice/models', json={'stt': {'provider': 'wyoming', 'url': self.url}},
+                             headers={'X-Voice-Revision': initial['revision']})
+        self.assertTrue(selected.json['model_config_invalid'])
+        self.assertEqual(selected.json['models']['stt']['status'], 'configured')
+        self.assertEqual(selected.json['models']['llm']['status'], 'invalid')
+        active = self.post(self.admin, '/api/voice', json={'provider': 'configured'},
+                           headers={'X-Voice-Revision': selected.json['revision']})
+        self.assertEqual(active.json['status'], 'configured_ready')
+        self.assertEqual(path.read_bytes(), b'{')
+
+    @patch('requests.sessions.get_netrc_auth', return_value=('unused', 'unrelated'))
+    @patch('requests.sessions.Session.send')
+    def test_voice_requests_use_only_explicit_credentials(self, send, netrc):
+        send.return_value.__enter__.return_value.status_code = 200
+        for headers in ({}, {'Authorization': 'Bearer explicit-key'}):
+            voice_providers.read_response('https://127.0.0.1/v1/chat/completions', limit=16, headers=headers)
+            self.assertEqual(send.call_args.args[0].headers.get('Authorization'), headers.get('Authorization'))
+        netrc.assert_not_called()
+
     @patch.object(voice_providers.requests, 'post')
     def test_web_models_require_owner_revision_and_never_accept_secret_bindings(self, upstream):
         url = '/api/voice/models'

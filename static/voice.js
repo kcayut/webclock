@@ -116,7 +116,7 @@
         provider.disabled = configuring;
         activate.textContent = labels[configured ? 'enable_configured' : external ? 'enable_external' : 'enable_local'];
         activate.disabled = configuring || !saved || modelsDirty || (configured && saved.models.stt.status !== 'configured');
-        preset.disabled = configuring || !saved || saved.model_config_invalid;
+        preset.disabled = configuring || !saved;
         byId('voice-model-save').disabled = preset.disabled || !modelsDirty;
         byId('voice-model-result').textContent = modelsDirty ? labels.models_pending : modelsSaved ? labels.models_saved : '';
         for (const stage of stages) {
@@ -256,7 +256,7 @@
             if (editingModels) {
                 modelsDirty = false;
                 modelsSaved = true;
-                if (saved.selection?.stt || saved.models.stt.status === 'configured') provider.value = 'configured';
+                if (saved.provider === 'off' && saved.selection?.stt) provider.value = 'configured';
             }
             if (saved.provider === 'off') refreshHistory();
         } catch (error) {
