@@ -184,9 +184,12 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
            "この時計だけに適用します。送信後に時計で確認してください。送信時または5分後に接続が終了します。"));
     form("settings");
     section(t("Voice", "語音設定", "音声設定"), true);
-    select("wake", "Hey Jarvis");
+    select("wake", t("Wake and send", "喚醒與傳送", "起動と送信"));
     for (int i = Off; i <= Paired; ++i) choice(i, current.wake, wake_label(lang, i));
     h += "</select></label>";
+    note(t("Close setup and record the wake and stop phrases separately in Voice settings on the clock. During a ring, say the stop phrase alone or after the wake phrase. Samples stay on this clock.",
+           "關閉設定後，到桌鐘「語音設定」分別錄製喚醒詞和停鈴詞。響鈴時可直接說停鈴詞，或先說喚醒詞再說停鈴詞。範本只留在這台桌鐘。",
+           "設定を閉じ、時計の音声設定で起動ワードと停止ワードを別々に録音します。鳴動中は停止ワードだけでも、起動ワードに続けても使えます。サンプルは時計内に留まります。"));
     note(t("Local mode keeps wake recordings in RAM and supports Stop during alarms. Sending requires WebClock HTTPS pairing. Muse uses its own push-to-talk.",
            "本機模式只在記憶體保留喚醒錄音，響鈴時可喚醒後說 Stop。傳送錄音須先配對 WebClock HTTPS。Muse 長按說話獨立運作。",
            "端末のみでは起動時の録音をメモリに保持し、アラーム時は起動後に Stop と言えます。送信には WebClock HTTPS ペアリングが必要です。Muse の長押し操作は独立しています。"));

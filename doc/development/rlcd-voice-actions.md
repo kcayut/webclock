@@ -60,9 +60,15 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 
 `GET /api/voice` 回傳實際模型狀態、可選的 `selection` 和 `revision`。同源管理頁用 CSRF token 與 `X-Voice-Revision` 呼叫 `POST /api/voice/models`，傳入要覆寫的階段物件，未列的階段沿用伺服器設定。`{}` 會清除全部網頁覆寫。舊版設定回傳 409。此操作不會自動啟用錄音或改寫伺服器的模型檔。
 
+#### 網頁上傳與編輯 JSON
+
+在「模型設定」按「編輯 JSON」。編輯器會帶入表單選擇，可直接修改，或按「匯入 JSON 檔」讀取 UTF-8 檔案（上限 8 KB）。選檔後仍可修改，按「上傳並儲存 JSON」才會取代這個帳號的模型選擇。兩種下載範例都可直接匯入。請勿貼上金鑰。網頁只接受內建服務的預設金鑰變數名，儲存時會省略此欄位。若其他頁面先儲存，按「讀取最新設定」可保留草稿和試聽，核對新設定後再手動送出。
+
+「測試與錄音」可用麥克風錄音或選擇瀏覽器可解碼的音檔，最多 30 秒、8 MB。麥克風需要 HTTPS 或 localhost。可先在瀏覽器試聽，按「開始辨識」時才會以 16 kHz、16-bit、單聲道 PCM WAV 送到 `POST /api/voice/test`。轉錄使用目前啟用的服務，雲端服務也會收到音檔。測試不派送指令，也不加入桌鐘的錄音歷史。
+
 #### 進階伺服器設定
 
-若要使用外部相容端點或自訂金鑰變數，展開「用 JSON 設定語音模型」，下載雲端或地端 JSON 範例。將檔案存為 `voice-providers.json`，放在伺服器的資料目錄，也就是 `settings.json` 所在目錄（預設 `webclock_state/`，可由 `WEBCLOCK_STATE_DIR` 指定）。三個階段可以混用不同服務，例如用 DeepSeek 解讀自然語句並讀出回覆，搭配區網 Wyoming 轉錄。
+若要使用外部相容端點或自訂金鑰變數，按「編輯 JSON」，下載雲端或地端 JSON 範例。將檔案存為 `voice-providers.json`，放在伺服器的資料目錄，也就是 `settings.json` 所在目錄（預設 `webclock_state/`，可由 `WEBCLOCK_STATE_DIR` 指定）。三個階段可以混用不同服務，例如用 DeepSeek 解讀自然語句並讀出回覆，搭配區網 Wyoming 轉錄。
 
 ```json
 {
@@ -95,7 +101,7 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 
 金鑰放在服務環境變數或伺服器的 `.env`。若要自訂變數名稱，在該段加入 `"api_key_env": "MY_VOICE_API_KEY"`。有金鑰的端點必須使用 HTTPS。沿用伺服器設定的階段會在下一次語音請求套用 JSON 改動，修改環境變數後需重啟 WebClock。省略 `llm` 或 `tts` 時，WebClock 繼續讀取既有的 `WEBCLOCK_VOICE_LLM_*` 或 `WEBCLOCK_VOICE_TTS_*`。可攜式備份獨立處理使用者資料，遷移語音模型時請一併搬移伺服器的 JSON 和所需環境變數。[環境變數範例](../../.env.example)
 
-在頁面選「沿用伺服器設定」並儲存，啟用上方的轉錄模型，再到「測試與錄音」上傳 WAV 驗證。也可繼續選擇本機 Whisper 或手動設定 Wyoming。STT 會收到完整錄音，LLM 會收到轉錄文字及允許的操作，TTS 會收到要播放的回覆文字。報時語言由桌鐘介面語言決定。 [OpenAI 轉錄](https://developers.openai.com/api/docs/guides/speech-to-text) · [OpenAI 語音合成](https://developers.openai.com/api/docs/guides/text-to-speech) · [DeepSeek 轉錄](https://api-docs.deepseek.com/guides/asr/) · [DeepSeek 語音合成](https://api-docs.deepseek.com/guides/tts/)
+在頁面選「沿用伺服器設定」並儲存，啟用上方的轉錄模型，再到「測試與錄音」錄音或選擇音檔驗證。也可繼續選擇本機 Whisper 或手動設定 Wyoming。STT 會收到完整錄音，LLM 會收到轉錄文字及允許的操作，TTS 會收到要播放的回覆文字。報時語言由桌鐘介面語言決定。 [OpenAI 轉錄](https://developers.openai.com/api/docs/guides/speech-to-text) · [OpenAI 語音合成](https://developers.openai.com/api/docs/guides/text-to-speech) · [DeepSeek 轉錄](https://api-docs.deepseek.com/guides/asr/) · [DeepSeek 語音合成](https://api-docs.deepseek.com/guides/tts/)
 
 ### 收件提示與執行回覆
 
@@ -183,6 +189,12 @@ Server 依目標面板縮放並轉成可顯示的點陣圖。RLCD 可用 400 × 
 舊韌體在聲響期間暫停麥克風。新的 RLCD 韌體由同一組 I²S 通道同時收音與播放，使用實際送往 DAC 的播放訊號做 ESP-SR 回音消除。桌鐘在 USB 或手機設定期間仍暫停語音。[RLCD 雙工驅動](../../firmware/components/rlcd_audio/rlcd_audio.cpp)、[現有音訊配置](../../firmware/rlcd-clock/audio.yaml)、[ESP32-S3 I²S 全雙工](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/i2s.html#full-duplex)
 
 桌鐘在本機辨識到 **Hey Jarvis** 後，暫停取用這次聲響的待播音訊約 4 秒。日常說話不會觸發暫停。每日鬧鐘、Server 派送鬧鐘、倒數、番茄鐘及試響沿用各自原定的截止時間。若到期時仍在暫停，待播音訊直接清除。實機驗收需測暫停期間到期，以及自訂鈴聲是否會誤觸喚醒詞。
+
+個人停鈴詞可在[裝置設定 → 語音設定](../../firmware/rlcd-clock/使用手冊.md#語音設定)錄製。桌鐘只在本機或伺服器鬧鐘、倒數或番茄鐘響鈴時接受停鈴，跳過試響。可直接說停鈴詞。兩個詞都已設定時，也可連續說「喚醒詞＋停鈴詞」，或先說喚醒詞，等提示音暫停再說停鈴詞。單獨命中喚醒詞只暫停當次播放約 4 秒，原定截止時間不變。這段時間不開啟一般指令錄音，也不啟用英文 Stop 的授權。
+
+連續說時以兩組已存範本分別從句首與句尾比對，檢查順序及中間有無多餘語音。設定頁的「測試用詞」使用同一組比對條件，結果只更新畫面。實際停鈴會再檢查聲源與當次開始時間，不依賴配對，不送出模型指令，也不播放完成音。聲音比對無法可靠理解否定句，實機驗收要涵蓋同音詞與在兩詞間插入「不」、「不要」等反例。
+
+若真實鬧鐘打斷試說，等原收音期限結束且連續收到 6 幀靜音後，才恢復正式停鈴比對。未響鈴時，普通喚醒後若認出個人停鈴詞，會取消這次指令錄音。錄音達到 8 秒上限但本機仍在比對時，會暫緩上傳。從開始錄音算起達 9 秒仍無結果就放棄這段錄音。
 
 1. 本機使用 `Stop` 關鍵詞。只有發聲且經 Hey Jarvis 喚醒後的短時間內可執行。喚醒當下保存聲響來源和開始時間，避免晚到的辨識停掉下一次鬧鐘。這個視窗獨立於背景的錄音上傳，即使舊請求尚在等待，仍能用英文 `Stop` 停聲。[OHF-Voice Stop 模型](https://github.com/OHF-Voice/micro-wake-word/releases/tag/stop)
 2. 已配對並啟用語音上傳時，WebClock Server 在短錄音轉成文字後查固定用語表，命中即在同一個 HTTP 回應送回 `sound.stop`。裝置只處理喚醒當時那次聲響。RLCD 能連到 WebClock 且語音轉錄服務可用時，這條路徑即可運作。WebClock 和轉錄服務都在區網時，外網中斷仍可使用。

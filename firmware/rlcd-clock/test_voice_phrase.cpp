@@ -1,0 +1,202 @@
+#include "voice_phrase.h"
+#include <cassert>
+
+using namespace rlcd_voice;
+using Words = PersonalWords;
+using deskclock::Menu;
+
+// Four changing tone pairs exercise the real 16 kHz microphone path without a speech fixture.
+static auto frame(int syllable) {
+  std::array<uint8_t, Spectrum::bytes> pcm{};
+  for (size_t i = 0; i < pcm.size() / 2; ++i) {
+    const double t = i * 6.283185307 / 128;
+    const int16_t v = 4000 * std::sin((3 + syllable * 2) * t) + 2500 * std::sin((10 + syllable * 4) * t);
+    pcm[2 * i] = uint8_t(v);
+    pcm[2 * i + 1] = uint8_t(uint16_t(v) >> 8);
+  }
+  return pcm;
+}
+
+int main() {
+  Words words;
+  const auto sounds = std::array{frame(0), frame(1), frame(2), frame(3), decltype(frame(0)){}};
+  Words::Sound ring;
+  ring.server = true;
+  ring.server_start = 12;
+  uint64_t now = 0;
+  bool writing = true;
+  int commits = 0;
+  auto key = [&](Menu::Key action, bool enabled = true) {
+    return words.key(action, now, enabled, [&](bool stop, const PhraseProfile *profile) {
+      assert(stop == words.stop);
+      if (profile) assert(profile->valid());
+      if (writing) ++commits;
+      return writing;
+    });
+  };
+  auto speak = [&](bool reverse, int speed, int gap) {
+    for (int i = 0; i < 4 * speed + gap; ++i) {
+      const auto &pcm = sounds[i >= 4 * speed ? 4 : reverse ? 3 - i / speed : i / speed];
+      words.detector.mic(pcm.data(), pcm.size());
+      now += 32;
+    }
+  };
+  auto hear = [&](bool editor, bool reverse, Words::Sound sound = {}, int speed = 6) {
+    now += 400;
+    words.tick(now, editor, true, true, sound);
+    speak(reverse, speed, 6);
+    return words.tick(now, editor, true, true, sound);
+  };
+  auto together = [&](bool editor, Words::Sound sound, int gap, int speed = 6) {
+    now += 400;
+    words.tick(now, editor, true, true, sound);
+    speak(false, speed, gap);
+    speak(true, speed + 1, 6);
+    return words.tick(now, editor, true, true, sound);
+  };
+  auto enroll = [&](bool stop) {
+    words.open(stop);
+    for (int i = 0; i < 4; ++i) {
+      key(Menu::Confirm);
+      assert(words.step == Words::Listening);
+      assert(hear(true, stop) == Words::Redraw);
+      assert(words.step == (i < 3 ? Words::Next : Words::Save));
+      assert(!words.has_word());
+    }
+    key(Menu::Confirm);
+    assert(words.has_word() && words.notice == Words::Saved);
+  };
+
+  assert(hear(false, false) == Words::Nothing);
+  words.open(false);
+  key(Menu::Confirm, false);
+  assert(words.step == Words::Options && words.notice == Words::Disabled);
+  key(Menu::Confirm);
+  assert(words.tick(now, true, false, false, {}) == Words::Redraw && words.notice == Words::MicUnavailable);
+  key(Menu::Confirm);
+  now += 5500;
+  assert(words.tick(now, true, true, false, {}) == Words::Redraw && words.notice == Words::Retry);
+  key(Menu::Back);
+  assert(commits == 0 && !words.has_word());
+  enroll(false);
+  assert(hear(false, false, ring) == Words::Nothing);  // No stop phrase yet.
+  words.open(true);
+  key(Menu::Confirm);
+  words.builtin_wake();
+  assert(words.step == Words::Options && words.notice == Words::TooSimilar && commits == 1);
+  key(Menu::Confirm);
+  assert(hear(true, false) == Words::Redraw && words.notice == Words::TooSimilar);
+  assert(!words.count && words.step == Words::Options && commits == 1);
+  key(Menu::Back);
+  enroll(true);
+  assert(hear(false, true) == Words::Nothing);
+  assert(hear(false, false, {}, 7) == Words::WakeClock);
+  assert(hear(false, false, ring) == Words::ListenForStop);
+  assert(hear(false, true, ring, 5) == Words::StopRing);
+  for (int gap = 0; gap < PhraseInput::gap; ++gap)
+    assert(together(false, ring, gap) == Words::StopRing);
+  assert(together(false, ring, 1, 8) == Words::StopRing);  // Longer than a single stored phrase.
+  assert(together(false, {}, 0) == Words::Nothing);
+  // A pause between words outside a ring must not turn the stop phrase into a server command.
+  assert(hear(false, false) == Words::WakeClock);
+  speak(true, 6, 0);
+  assert(words.tick(now, false, true, true, {}, true) == Words::Nothing && words.detector.checking_stop());
+  for (int i = 0; i < PhraseInput::gap; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes);
+  assert(words.detector.checking_stop());
+  assert(words.tick(now, false, true, true, {}, true) == Words::DiscardStop && !words.detector.checking_stop());
+  speak(true, 6, 6);
+  assert(words.tick(now, false, true, true, {}, true) == Words::DiscardStop);
+  speak(false, 6, 6);
+  assert(words.tick(now, false, true, true, {}, true) == Words::Nothing);
+  for (bool reverse : {true, false}) {
+    words.tick(now, false, true, true, ring);
+    speak(reverse, 6, 0);
+    speak(false, 6, 6);
+    assert(words.tick(now, false, true, true, ring) == Words::Nothing);
+  }
+  words.tick(now, false, true, true, ring);
+  speak(false, 6, 0);
+  const auto extra = frame(4);
+  for (int i = 0; i < 5; ++i) words.detector.mic(extra.data(), extra.size());
+  speak(true, 6, 6);
+  assert(words.tick(now, false, true, true, ring) == Words::Nothing);
+  Words::Sound preview;
+  preview.preview = true;
+  assert(hear(false, true, preview) == Words::Nothing);
+  assert(together(false, preview, 0) == Words::Nothing);
+  for (auto local : {esphome::webclock::VoiceSound::Alarm, esphome::webclock::VoiceSound::Timer,
+                     esphome::webclock::VoiceSound::Pomodoro}) {
+    Words::Sound alert;
+    alert.local = local;
+    alert.local_start = 500;
+    assert(hear(false, true, alert) == Words::StopRing);
+    assert(together(false, alert, 3) == Words::StopRing);
+  }
+
+  // A pending match cannot follow a ring into another occurrence, or survive disabling voice.
+  for (bool enabled : {true, false}) {
+    words.tick(now, false, true, true, ring);
+    speak(false, 6, 0);
+    speak(true, 6, 6);
+    if (enabled) ++ring.server_start;
+    assert(words.tick(now, false, enabled, true, ring) == Words::Nothing);
+  }
+
+  words.open(true);
+  key(Menu::Select);
+  key(Menu::Confirm);
+  assert(together(true, {}, 2) == Words::Redraw && words.notice == Words::Matched);
+  key(Menu::Select);
+  key(Menu::Confirm);
+  assert(hear(true, false) == Words::Redraw && words.notice == Words::SayStop);
+  assert(hear(true, true) == Words::Redraw && words.notice == Words::Matched && commits == 2);
+  // A real alarm between the two parts of a dry run cannot claim the second word.
+  key(Menu::Select);
+  key(Menu::Confirm);
+  assert(hear(true, false) == Words::Redraw && words.notice == Words::SayStop);
+  assert(words.tick(now, true, true, true, ring) == Words::Redraw && words.notice == Words::Interrupted);
+  const auto trial_end = now + 4000;
+  assert(hear(true, true, ring) == Words::Nothing);
+  now = trial_end - 64;
+  for (int i = 0; i < 24 + PhraseInput::gap; ++i) {
+    const auto &pcm = sounds[i < 24 ? 3 - i / 6 : 4];
+    words.detector.mic(pcm.data(), pcm.size());
+    now += 32;
+    assert(words.tick(now, true, true, true, ring) == Words::Nothing);
+    assert(words.trial_active(now) == (i < 24 + PhraseInput::gap - 1));
+  }
+  assert(hear(true, true, ring) == Words::StopRing);
+  key(Menu::Select);
+  key(Menu::Confirm);
+  assert(hear(true, false) == Words::Redraw && words.notice == Words::SayStop);
+  now += 4000;
+  assert(words.tick(now, true, true, true, {}) == Words::Redraw && words.notice == Words::Retry);
+  key(Menu::Back);
+  key(Menu::Select);
+  key(Menu::Confirm);
+  assert(hear(true, true) == Words::Redraw && words.notice == Words::Matched);
+  key(Menu::Select);
+  key(Menu::Select);
+  key(Menu::Confirm);
+  assert(words.step == Words::Erase && commits == 2);
+  writing = false;
+  key(Menu::Confirm);
+  assert(words.notice == Words::StorageError && words.has_word());
+  writing = true;
+  key(Menu::Confirm);
+  assert(!words.has_word() && words.profiles[0].present() && commits == 3);
+  assert(hear(false, true, ring) == Words::Nothing);
+  assert(together(false, ring, 0) == Words::Nothing);
+
+  PhraseInput input;
+  const auto tone = Spectrum::extract(sounds[0].data());
+  for (int i = 0; i < 40; ++i) assert(!input.append(tone));
+  for (int i = 0; i < 10; ++i) assert(!input.append({}));
+  for (int i = 0; i < 80; ++i) assert(!input.append(Spectrum::extract(sounds[i % 4].data())));
+  for (int i = 0; i < 10; ++i) assert(!input.append({}));
+  for (int i = 0; i <= PhraseInput::capacity; ++i)
+    assert(!input.append(Spectrum::extract(sounds[i % 4].data()), true));
+  for (int i = 0; i < PhraseInput::gap; ++i) assert(!input.append({}, true));
+  words.profiles[0].samples.back().length = 255;
+  assert(!words.profiles[0].valid());
+}

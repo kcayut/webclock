@@ -63,8 +63,8 @@ class Capture {
     View current = view_;
     current.history_revision = wake_log_.revision();
     current.pause_alarm = !suspended_ && sound_.pause_after_wake(local_sound_, now, local_stop_until_);
-    current.listening = !suspended_ &&
-        (current.state == Recording || (local_wake_only_ && wake_log_.recent(0).collecting));
+    current.listening = !suspended_ && (current.state == Recording || (personal_pause_ && current.pause_alarm) ||
+        (local_wake_only_ && wake_log_.recent(0).collecting));
     if (now >= feedback_until_) {
       current.confirmation = NoConfirmation;
       current.feedback = {};
@@ -96,9 +96,10 @@ class Capture {
     if (playing) wake_log_.finish();
   }
 
-  void wake(bool connected, uint64_t now, time_t timestamp) {
+  void wake(bool connected, uint64_t now, time_t timestamp, bool personal = false) {
     std::lock_guard guard(lock_);
-    if (suspended_ || replay_input_) return;
+    if (suspended_ || replay_input_ ||
+        (personal_pause_ && sound_.pause_after_wake(local_sound_, now, local_stop_until_))) return;
     ++view_.wakes;
     local_wake_only_ = false;
     wake_log_.begin(timestamp, buffer_ ? allocate_audio_ : nullptr);
@@ -107,6 +108,7 @@ class Capture {
     if (!buffer_ || !result_ || local_stop_pending_) return;
     const bool busy = view_.state == Recording || view_.state == Queued || view_.state == Sending;
     if (sound_.active()) {
+      personal_pause_ = false;
       local_sound_ = sound_;
       local_stop_until_ = now + 4000;
     } else if (busy) {
@@ -125,7 +127,8 @@ class Capture {
     }
     // Inference may finish after the first syllable of the command reaches the mic.
     clip_size_ = 0;
-    read_preroll_(std::min(preroll_size_, upload_preroll), [this](const uint8_t *pcm, size_t size) {
+    // The personal phrase ends in silence. Never prefix the upload with its microphone history.
+    read_preroll_(personal ? 0 : std::min(preroll_size_, upload_preroll), [this](const uint8_t *pcm, size_t size) {
       std::memcpy(buffer_ + header_size + clip_size_, pcm, size);
       clip_size_ += size;
     });
@@ -134,12 +137,41 @@ class Capture {
     view_.state = Recording;
   }
 
-  void local_stop(uint64_t now) {
+  // A personal wake during a ring only makes room to hear the stop phrase.
+  // Do not open a recording, send a request or arm the built-in English "Stop".
+  void listen_for_stop(uint64_t now, const VoiceSoundState &ring) {
     std::lock_guard guard(lock_);
-    if (suspended_ || !sound_.active() || now >= local_stop_until_) return;
+    if (suspended_ || replay_input_ || local_stop_pending_ || !ring.active() || ring.preview || ring != sound_) return;
+    const bool paused = ring.pause_after_wake(local_sound_, now, local_stop_until_);
+    if (paused && personal_pause_) return;
+    clear_feedback_();
+    interrupt_recording_();
+    personal_pause_ = true;
+    local_sound_ = ring;
+    if (!paused) local_stop_until_ = now + 4000;
+  }
+
+  // A stop phrase heard after an ordinary wake is reserved even when no alarm is playing.
+  void discard_stop_phrase() {
+    std::lock_guard guard(lock_);
+    if (sound_.active()) return;
+    interrupt_recording_();
+    wake_log_.finish();
+    preroll_size_ = 0;
+  }
+
+  void local_stop(uint64_t now, const VoiceSoundState *matched_ring = nullptr) {
+    std::lock_guard guard(lock_);
+    if (suspended_ || !sound_.active()) return;
+    if (matched_ring) {
+      if (sound_.preview || *matched_ring != sound_) return;
+      local_sound_ = *matched_ring;
+      clear_feedback_();
+    } else if (personal_pause_ || now >= local_stop_until_) return;
+    silent_stop_ = matched_ring != nullptr;
     local_stop_until_ = 0;
     local_stop_pending_ = true;
-    if (view_.state == Recording || view_.state == Queued) view_.state = Interrupted;
+    interrupt_recording_();
   }
 
   void data(const std::vector<uint8_t> &bytes) {
@@ -182,11 +214,11 @@ class Capture {
     if (!suspended) return;
     wake_log_.finish();
     local_stop_until_ = 0;
-    if (view_.state == Recording || view_.state == Queued) view_.state = Interrupted;
+    interrupt_recording_();
     preroll_size_ = 0;
   }
 
-  void send(bool connected, uint64_t now, const char *language) {
+  void send(bool connected, uint64_t now, const char *language, bool checking_stop) {
     std::lock_guard guard(lock_);
     if (now >= wake_recording_until_) wake_log_.finish();
     const bool poll = connected && !suspended_ && clock_ && clock_->voice_paired();
@@ -195,8 +227,9 @@ class Capture {
       remote_started_ = xTaskCreate(poll_, "voice_poll", 8192, this, 1, nullptr) == pdPASS;
       remote_retry_ = now + 30'000;
     }
-    if (view_.state == Recording && now - started_ >= 9000) view_.state = Interrupted;
-    if (view_.state != Queued) return;
+    // A full eight-second clip can be queued before the local matcher hears the final pause.
+    if (now - started_ >= 9000 && (view_.state == Recording || checking_stop)) interrupt_recording_();
+    if (view_.state != Queued || checking_stop) return;
     if (!connected) {
       view_.state = Offline;
       return;
@@ -216,8 +249,8 @@ class Capture {
     if (xTaskCreate(upload_, "voice_upload", 8192, this, 2, nullptr) != pdPASS) view_.state = Failed;
   }
 
-  template<typename Execute>
-  void process(uint64_t now, bool connected, const VoiceSoundState &sound, Execute execute) {
+  template<typename Execute, typename Stop>
+  void process(uint64_t now, bool connected, const VoiceSoundState &sound, Execute execute, Stop stop) {
     VoiceCommand command;
     VoicePcm pcm;
     VoiceSoundState captured;
@@ -230,23 +263,22 @@ class Capture {
       if (local) {
         local_stop_pending_ = false;
         captured = local_sound_;
-        command.tool = VoiceTool::Sound;
-        command.verb = VoiceVerb::Stop;
-        command.sound = VoiceSound::All;
       } else {
         captured = captured_sound_;
         command = pending_;
         pending_ = {};
         pcm = std::move(pending_pcm_);
       }
-      expired = suspended_ || (!local && (!connected || now - sent_ >= (captured.active() ? 8000 : 12000)));
+      expired = suspended_ || (!local && (!connected || upload_turn_ != feedback_turn_ ||
+                                         now - sent_ >= (captured.active() ? 8000 : 12000)));
     }
-    const auto result = expired ? VoiceResult{VoiceStatus::Expired} : execute(command, captured, std::move(pcm));
+    const auto result = expired ? VoiceResult{VoiceStatus::Expired} :
+        local ? stop(VoiceSound::All, captured) : execute(command, captured, std::move(pcm));
     if (local) {
       std::lock_guard guard(lock_);
       if (view_.state != Sending) view_.state = result.status == VoiceStatus::Applied ? Applied : Rejected;
       if (result.status == VoiceStatus::Applied) {
-        cue_until_ = now + 1500;
+        if (!silent_stop_) cue_until_ = now + 1500;
         confirm_(CommandApplied, now);
       }
     } else if (result.status != VoiceStatus::Playing) {
@@ -307,6 +339,7 @@ class Capture {
   size_t clip_size_ = 0, recorded_ = 0, last_voice_ = 0, active_bytes_ = 0, preroll_head_ = 0, preroll_size_ = 0;
   uint64_t started_ = 0, sent_ = 0, local_stop_until_ = 0;
   bool suspended_ = false, replay_input_ = false, local_stop_pending_ = false, local_wake_only_ = false;
+  bool silent_stop_ = false, personal_pause_ = false;
   VoiceSoundState sound_, captured_sound_, local_sound_;
   VoiceCommand pending_;
   VoicePcm pending_pcm_;
@@ -341,6 +374,10 @@ class Capture {
     const size_t tail = std::min(size, preroll_capacity - start);
     read(preroll + start, tail);
     if (tail < size) read(preroll, size - tail);
+  }
+
+  void interrupt_recording_() {
+    if (view_.state == Recording || view_.state == Queued) view_.state = Interrupted;
   }
 
   void clear_feedback_() {

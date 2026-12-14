@@ -7,6 +7,7 @@
     {% include 'brand_head.html' %}
     <link rel="stylesheet" href="{{ url_for('static', filename='management.css') }}">
     <script id="voice-i18n" type="application/json">{{ voice_languages|tojson }}</script>
+    <script defer src="{{ url_for('static', filename='mono-wave.js') }}"></script>
     <script defer src="{{ url_for('static', filename='voice.js') }}"></script>
     <script defer src="{{ url_for('static', filename='management.js') }}"></script>
 </head>
@@ -40,9 +41,42 @@
                     <option value="deepseek">DeepSeek</option>
                     <option value="inherit" data-voice-text="inherit">{{ voice_text.inherit }}</option>
                 </select>
+                <button type="button" id="voice-json-toggle" aria-controls="voice-json-panel" aria-expanded="false" disabled>{{ voice_text.json_edit }}</button>
             </div>
             <p class="help" data-voice-text="selection_hint">{{ voice_text.selection_hint }}</p>
             <p class="error" id="voice-file-error" role="alert" hidden data-voice-text="json_invalid">{{ voice_text.json_invalid }}</p>
+            <div id="voice-latest" hidden>
+                <strong data-voice-text="latest">{{ voice_text.latest }}</strong>
+                <pre></pre>
+            </div>
+            <div id="voice-json-panel" hidden>
+                <div class="voice-model-heading">
+                    <label for="voice-json" data-voice-text="json_title">{{ voice_text.json_title }}</label>
+                    <input id="voice-json-file" type="file" accept=".json,application/json" hidden>
+                    <button id="voice-json-open" type="button" data-voice-text="json_open">{{ voice_text.json_open }}</button>
+                </div>
+                <textarea id="voice-json" rows="14" autocapitalize="off" autocomplete="off" spellcheck="false"
+                          aria-describedby="voice-json-hint voice-model-error" disabled></textarea>
+                <p class="help" id="voice-json-hint" data-voice-text="json_hint">{{ voice_text.json_hint }}</p>
+                <p class="help" data-voice-text="json_key">{{ voice_text.json_key }}</p>
+                <div class="actions">
+                    <a class="button" href="{{ url_for('voice.config_example', example='cloud') }}" download
+                       data-voice-text="example_cloud">{{ voice_text.example_cloud }}</a>
+                    <a class="button" href="{{ url_for('voice.config_example', example='local') }}" download
+                       data-voice-text="example_local">{{ voice_text.example_local }}</a>
+                </div>
+                <details class="voice-provider-details">
+                    <summary data-voice-text="providers_title">{{ voice_text.providers_title }}</summary>
+                    <dl class="voice-model-list">
+                        {% for provider in ('openai', 'deepseek', 'compatible', 'ollama', 'wyoming') %}
+                        <div>
+                            <dt><code>{{ 'openai-compatible' if provider == 'compatible' else provider }}</code></dt>
+                            <dd data-voice-text="guide_{{ provider }}">{{ voice_text['guide_' ~ provider] }}</dd>
+                        </div>
+                        {% endfor %}
+                    </dl>
+                </details>
+            </div>
             {% for role in ('stt', 'llm', 'tts') %}
             <fieldset data-voice-role="{{ role }}" disabled>
                 <legend data-voice-text="{{ role }}">{{ voice_text[role] }}</legend>
@@ -71,6 +105,7 @@
                         <label for="voice-source-language" data-voice-text="test_language">{{ voice_text.test_language }}</label>
                         <select id="voice-source-language" name="language">
                             <option value="device" data-voice-text="follow_device">{{ voice_text.follow_device }}</option>
+                            <option value="" data-voice-text="service_default">{{ voice_text.service_default }}</option>
                             <option value="zh">中文</option><option value="en">English</option><option value="ja">日本語</option>
                         </select>
                     </div>
@@ -89,7 +124,7 @@
             </fieldset>
             {% endfor %}
             <div class="actions">
-                <button class="primary" type="submit" id="voice-model-save" data-voice-text="save_models" disabled>{{ voice_text.save_models }}</button>
+                <button class="primary" type="submit" id="voice-model-save" disabled>{{ voice_text.save_models }}</button>
                 <span role="status" id="voice-model-result"></span>
             </div>
             <p class="error" role="alert" id="voice-model-error"></p>
@@ -118,37 +153,22 @@
                 <button id="voice-disable" type="button" hidden data-voice-text="disable">{{ voice_text.disable }}</button>
             </div>
         </form>
-        <details class="panel voice-provider-details">
-            <summary id="voice-file-title" data-voice-text="json_title">{{ voice_text.json_title }}</summary>
-            <ol class="voice-steps">
-                <li data-voice-text="json_step_download">{{ voice_text.json_step_download }}</li>
-                <li data-voice-text="json_step_save">{{ voice_text.json_step_save }}</li>
-                <li data-voice-text="json_step_key">{{ voice_text.json_step_key }}</li>
-            </ol>
-            <div class="actions">
-                <a class="button" href="{{ url_for('voice.config_example', example='cloud') }}" download
-                   data-voice-text="example_cloud">{{ voice_text.example_cloud }}</a>
-                <a class="button" href="{{ url_for('voice.config_example', example='local') }}" download
-                   data-voice-text="example_local">{{ voice_text.example_local }}</a>
-            </div>
-            <details class="voice-provider-details">
-                <summary data-voice-text="providers_title">{{ voice_text.providers_title }}</summary>
-                <dl class="voice-model-list">
-                    {% for provider in ('openai', 'deepseek', 'compatible', 'ollama', 'wyoming') %}
-                    <div>
-                        <dt><code>{{ 'openai-compatible' if provider == 'compatible' else provider }}</code></dt>
-                        <dd data-voice-text="guide_{{ provider }}">{{ voice_text['guide_' ~ provider] }}</dd>
-                    </div>
-                    {% endfor %}
-                </dl>
-            </details>
-        </details>
         </div>
         <div id="voice-panel-test" class="management-tab-panel" role="tabpanel" aria-labelledby="voice-tab-test"
              data-tab-group="voice" data-management-tab-panel="test" hidden>
-        <p id="voice-test-unavailable" class="panel" data-voice-text="test_unavailable">{{ voice_text.test_unavailable }}</p>
-        <form id="voice-test" class="panel" action="{{ url_for('voice.transcribe') }}" method="post" hidden>
+        <form id="voice-test" class="panel" action="{{ url_for('voice.transcribe') }}" method="post">
             <h2 data-voice-text="test_title">{{ voice_text.test_title }}</h2>
+            <p class="help" data-voice-text="file_hint">{{ voice_text.file_hint }}</p>
+            <div class="actions">
+                <button id="voice-record" type="button" disabled>{{ voice_text.record }}</button>
+                <button id="voice-open" type="button" data-voice-text="file">{{ voice_text.file }}</button>
+                <input id="voice-audio" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm" hidden>
+                <button id="voice-clear" type="button" hidden>{{ voice_text.clear }}</button>
+                <span id="voice-record-time" role="timer"></span>
+            </div>
+            <p id="voice-mic-hint" class="help" data-voice-text="mic_hint" hidden>{{ voice_text.mic_hint }}</p>
+            <p id="voice-audio-status" class="help" role="status"></p>
+            <audio id="voice-preview" aria-labelledby="voice-audio-status" controls hidden></audio>
             <div class="field">
                 <label for="voice-language" data-voice-text="test_language">{{ voice_text.test_language }}</label>
                 <select id="voice-language" name="language">
@@ -157,12 +177,8 @@
                     <option value="en"{% if language == 'en' %} selected{% endif %}>English</option>
                 </select>
             </div>
-            <div class="field">
-                <label for="voice-audio" data-voice-text="file">{{ voice_text.file }}</label>
-                <input id="voice-audio" type="file" name="audio" accept=".wav,audio/wav" aria-describedby="voice-file-hint" required>
-                <p id="voice-file-hint" class="help" data-voice-text="file_hint">{{ voice_text.file_hint }}</p>
-            </div>
-            <button id="voice-transcribe" type="submit" class="primary" data-voice-text="test">{{ voice_text.test }}</button>
+            <p id="voice-test-unavailable" class="help" data-voice-text="test_unavailable">{{ voice_text.test_unavailable }}</p>
+            <button id="voice-transcribe" type="submit" class="primary" data-voice-text="test" disabled>{{ voice_text.test }}</button>
             <p id="voice-test-status" role="status" aria-live="polite"></p>
             <p id="voice-test-error" class="error" role="alert"></p>
             <div id="voice-result" hidden>

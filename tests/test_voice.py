@@ -85,6 +85,9 @@ class VoiceSettingsTest(unittest.TestCase):
         page = self.admin.get('/admin/voice', base_url=self.base)
         self.assertEqual(page.status_code, 200)
         self.assertIn('data-voice-text="guide_ollama"', page.text)
+        for element in ('json-toggle', 'json-file', 'json', 'record', 'audio', 'preview', 'transcribe'):
+            self.assertIn(f'id="voice-{element}"', page.text)
+        self.assertLess(page.text.index('mono-wave.js'), page.text.index('voice.js'))
         for role in ('stt', 'llm', 'tts'):
             self.assertIn(f'id="voice-service-{role}"', page.text)
         self.assertEqual(self.member.get('/admin/voice', base_url=self.base).status_code, 403)
@@ -92,7 +95,8 @@ class VoiceSettingsTest(unittest.TestCase):
         for labels in VOICE_TEXT.values():
             self.assertIn(model, labels['guide_ollama'])
             self.assertIn('device', labels['guide_wyoming'])
-            for key in ('provider_ollama', 'parser_ollama', 'parser_llm', 'parser_fixed'):
+            for key in ('provider_ollama', 'parser_ollama', 'parser_llm', 'parser_fixed',
+                        'json_edit', 'json_open', 'json_save', 'json_hint', 'record', 'mic_hint', 'mic_failed', 'reload'):
                 self.assertTrue(labels[key])
 
     @patch.object(voice_providers, 'read_response')
@@ -189,6 +193,37 @@ class VoiceSettingsTest(unittest.TestCase):
             for role in selection:
                 self.assertEqual(current['models'][role]['status'], 'configured')
         upstream.assert_not_called()
+
+    def test_browser_json_roundtrip_rejects_ambiguous_or_privileged_edits(self):
+        url = '/api/voice/models'
+        path = self.root / voice_providers.FILENAME
+        save_json(path, voice_providers.EXAMPLES['local'])
+        original = path.read_bytes()
+        current = self.admin.get('/api/voice', base_url=self.base).json
+
+        def upload(data, mime='application/json'):
+            return self.post(self.admin, url, data=data, content_type=mime,
+                             headers={'X-Voice-Revision': current['revision']})
+
+        for name in ('local', 'cloud'):
+            example = self.admin.get('/api/voice/config-example/' + name, base_url=self.base)
+            response = upload(b'\xef\xbb\xbf' + example.data)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(upload(b'{}').status_code, 409)
+            current = response.json
+            self.assertEqual(current['provider'], 'off')
+            for role, values in example.json.items():
+                values.pop('api_key_env', None)
+                self.assertEqual(current['selection'][role], values)
+        for data in (b'{"tts":{},"tts":{"provider":"off"}}', b'{"llm":{"provider":"openai","provider":"off"}}',
+                     b'{"stt":{"provider":"deepseek","api_key_env":"OPENAI_API_KEY"}}',
+                     b'{"tts":{"provider":"openai-compatible","api_key_env":"OPENAI_API_KEY",'
+                     b'"base_url":"http://127.0.0.1/v1","model":"x"}}', b'{', b'\xff', b'{}' + b' ' * 8191):
+            self.assertEqual(upload(data).status_code, 400)
+        self.assertEqual(upload(b'{}', 'text/plain').status_code, 400)
+        self.assertEqual(self.admin.get('/api/voice', base_url=self.base).json, current)
+        self.assertNotIn('selection', upload(b'{}').json)
+        self.assertEqual(path.read_bytes(), original)
 
     @patch.object(voice_providers.requests, 'post')
     def test_json_models_handle_paired_clock_and_browser_requests(self, upstream):

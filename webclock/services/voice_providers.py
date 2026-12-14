@@ -143,6 +143,26 @@ def load(path):
     return {role: validate_backend(role, value) for role, value in config.items()}
 
 
+def unique_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError('Duplicate model field')
+    return value
+
+
+def parse_selection(data):
+    selection = json.loads(data.decode('utf-8-sig'), object_pairs_hook=unique_fields)
+    # Older downloadable examples spell out the native default. Never persist a key binding.
+    if isinstance(selection, dict):
+        for config in selection.values():
+            if isinstance(config, dict) and 'api_key_env' in config:
+                provider = config.get('provider')
+                if isinstance(provider, str) and provider in NATIVE and config['api_key_env'] == NATIVE[provider][1]:
+                    del config['api_key_env']
+    web_models(selection)
+    return selection
+
+
 def web_models(selection):
     """A browser can choose native services or keyless LAN models, never an environment key or a cloud URL."""
     if not isinstance(selection, dict) or set(selection) - set(PATHS):

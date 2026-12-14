@@ -257,11 +257,10 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
 
     @api.post('/api/voice/models')
     def select_models():
-        if request.content_length is None or request.content_length > 8192:
+        if not request.is_json or request.content_length is None or request.content_length > 8192:
             return error('invalid_models', 400)
         try:
-            selection = request.get_json(silent=True)
-            voice_providers.web_models(selection)
+            selection = voice_providers.parse_selection(request.get_data())
         except (ValueError, RecursionError):
             return error('invalid_models', 400)
         if preparations.get(cache_path()) == 'preparing' or test_lock.locked():

@@ -135,6 +135,12 @@ esphome:
                 case Tools::GetServer:
                 case Tools::ServerTime:
                 case Tools::VoiceServer: return Context::BackOnly;
+                case Tools::VoicePhrase: {
+                  const auto &words = rlcd_voice::words;
+                  if (words.step == rlcd_voice::PersonalWords::Listening) return Context::BackOnly;
+                  return words.step == rlcd_voice::PersonalWords::Options && words.has_word() ?
+                      Context::Menu : Context::ConfirmBack;
+                }
                 case Tools::VoiceWake: {
                   const auto entry = rlcd_voice::capture.find_wake(rlcd_tools::tools.selected_wake);
                   return (entry.bytes && !entry.collecting) || rlcd_voice::speech.replaying() ?
@@ -241,6 +247,11 @@ esphome:
                   return true;
                 }
                 using namespace rlcd_voice;
+                if (tools.screen == Tools::VoicePhrase) {
+                  if (words.key(key, esp_timer_get_time() / 1000, id(wake_mode) != rlcd_settings::Off, save_word))
+                    tools.screen = Tools::VoiceSettings;
+                  return true;
+                }
                 const bool was_replaying = speech.replaying();
                 if (was_replaying && (key == Menu::Back || key == Menu::Confirm)) {
                   speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
@@ -248,6 +259,10 @@ esphome:
                 }
                 const bool replay = tools.voice_key(key, capture.wake_entry(tools.row).id,
                                                     capture.wake_entry(tools.row + 1).id != 0);
+                if (tools.screen == Tools::VoicePhrase) {
+                  capture.suspend(true);
+                  words.open(tools.row == Tools::StopPhraseEntry);
+                }
                 if (replay && !was_replaying && !speech.active() && !id(rlcd_alarm_i2s).is_failed()) {
                   const auto current = capture.view(esp_timer_get_time() / 1000);
                   if (current.listening || current.state == Capture::Queued) return true;
@@ -505,27 +520,28 @@ esphome:
             previous_wifi = connected;
             previous_sync = synced;
           }
+          auto stop_sound = [&](VoiceSound target, const VoiceSoundState &heard) -> VoiceResult {
+            if (blocked) return {VoiceStatus::Expired};
+            const bool local = VoiceSoundState::match(target, sound.local) &&
+                sound.local == heard.local && sound.local_start == heard.local_start;
+            const bool server = VoiceSoundState::match(target, VoiceSound::Alarm) &&
+                sound.server && heard.server && sound.server_start == heard.server_start;
+            const bool preview = VoiceSoundState::match(target, VoiceSound::Preview) &&
+                sound.preview && heard.preview && sound.preview_start == heard.preview_start;
+            if (!local && !server && !preview) return {VoiceStatus::InvalidState};
+            if (local) id(ringing) = false;
+            if (server) id(service_clock).stop();
+            if (preview) tools.screen = rlcd_tools::Tools::AlarmActions;
+            deskclock::ring_cancel.reset();
+            id(remote_level) = id(service_clock).ring_volume();
+            id(mix_audio).execute();
+            id(dirty) = true;
+            return {VoiceStatus::Applied};
+          };
           auto execute = [&](const VoiceCommand &command, const VoiceSoundState &heard, VoicePcm pcm) -> VoiceResult {
             if (blocked || !id(service_clock).private_sync_allowed()) return {VoiceStatus::Expired};
-            if (command.tool == VoiceTool::Sound) {
-              const bool local = VoiceSoundState::match(command.sound, sound.local) &&
-                  sound.local == heard.local && sound.local_start == heard.local_start;
-              const bool server = VoiceSoundState::match(command.sound, VoiceSound::Alarm) &&
-                  sound.server && heard.server && sound.server_start == heard.server_start;
-              const bool preview = VoiceSoundState::match(command.sound, VoiceSound::Preview) &&
-                  sound.preview && heard.preview && sound.preview_start == heard.preview_start;
-              if (!local && !server && !preview) return {VoiceStatus::InvalidState};
-              if (local) id(ringing) = false;
-              if (server) id(service_clock).stop();
-              if (preview) tools.screen = rlcd_tools::Tools::AlarmActions;
-              deskclock::ring_cancel.reset();
-              id(remote_level) = id(service_clock).ring_volume();
-              id(mix_audio).execute();
-              id(dirty) = true;
-              return {VoiceStatus::Applied};
-            }
-            if (id(ringing) || id(service_clock).is_ringing() ||
-                tools.screen == rlcd_tools::Tools::AlarmPreview || heard.active()) return {VoiceStatus::InvalidState};
+            if (command.tool == VoiceTool::Sound) return stop_sound(command.sound, heard);
+            if (sound.active() || heard.active()) return {VoiceStatus::InvalidState};
             auto &menu = deskclock::menu;
             if (command.tool == VoiceTool::Clock) {
               if (id(rlcd_alarm_i2s).is_failed() || !pcm.data) return {VoiceStatus::InvalidState};
@@ -566,7 +582,25 @@ esphome:
             return result;
           };
           const bool voice_online = id(wake_mode) == rlcd_settings::Paired && connected && !blocked;
-          rlcd_voice::capture.process(now, voice_online, sound, execute);
+          using Words = rlcd_voice::PersonalWords;
+          const bool word_enabled = !blocked && id(wake_mode) != rlcd_settings::Off &&
+              id(rlcd_voice_mic).is_running() && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active();
+          const auto voice = rlcd_voice::capture.view(now);
+          const auto word = rlcd_voice::words.tick(now, tools.screen == rlcd_tools::Tools::VoicePhrase,
+                                                  word_enabled, menu.page != Menu::Muse, sound,
+                                                  voice.listening || voice.state == rlcd_voice::Capture::Queued);
+          if (word == Words::WakeClock) {
+            const auto timestamp = id(wall).now();
+            rlcd_voice::capture.wake(voice_online, now, timestamp.is_valid() ? timestamp.timestamp : 0, true);
+          } else if (word == Words::ListenForStop) {
+            rlcd_voice::capture.listen_for_stop(now, sound);
+          } else if (word == Words::StopRing) {
+            rlcd_voice::capture.local_stop(now, &sound);
+          } else if (word == Words::DiscardStop) {
+            rlcd_voice::capture.discard_stop_phrase();
+          }
+          if (word != Words::Nothing) id(dirty) = true;
+          rlcd_voice::capture.process(now, voice_online, sound, execute, stop_sound);
           rlcd_voice::capture.process_remote(now, voice_online && id(service_clock).private_sync_allowed(), execute);
           if (!sound.active() && !blocked && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active() &&
               !muse.talking() && !muse.waiting() && !muse.playing()) {

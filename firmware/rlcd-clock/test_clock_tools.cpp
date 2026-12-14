@@ -38,6 +38,7 @@ static void test_local_settings() {
   assert(!web.decode(settings + "group=alarm\r\n") && !web.decode(settings + '\0'));
   const auto alarm = session + "group=alarm\r\nenabled=1\r\nhour=7\r\nminute=30\r\nring=";
   assert(web.html().find("value=alarm>") != std::string::npos);
+  assert(web.html().find("停鈴詞") != std::string::npos);
   assert(web.decode(alarm + "60\r\n") && web.kind == Setup::Alarm);
   assert(web.next_alarm == 1440 + 450 && web.next_minutes == 60 && web.alarm == 420);
   assert(!web.decode(alarm + "0\r\n") && !web.decode(alarm + "61\r\n"));
@@ -324,6 +325,14 @@ int main() {
   assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == 1);
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::VoiceWebEntry && !rlcd_voice::confirm_display(voice_menu, voice_clock));
+  for (auto row : {Tools::WakePhraseEntry, Tools::StopPhraseEntry}) {
+    voice_clock.voice_key(Menu::Select, 0, false);
+    assert(voice_clock.row == size_t(row) && !rlcd_voice::confirm_display(voice_menu, voice_clock));
+    voice_clock.voice_key(Menu::Confirm, 0, false);
+    assert(voice_clock.screen == Tools::VoicePhrase && voice_clock.voice_screen());
+    assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+    voice_clock.screen = Tools::VoiceSettings;
+  }
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::ServerEntry);
   voice_clock.voice_key(Menu::Back, 0, false);

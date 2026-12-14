@@ -307,13 +307,6 @@ def matches_request(text, decision):
     return True
 
 
-def _unique_fields(pairs):
-    value = dict(pairs)
-    if len(value) != len(pairs):
-        raise ValueError('Duplicate model field')
-    return value
-
-
 _OLLAMA_LOCK = Lock()
 
 
@@ -347,8 +340,8 @@ def _local_decision(text, actions, backend):
     finally:
         _OLLAMA_LOCK.release()
     try:
-        reply = json.loads(body, object_pairs_hook=_unique_fields)
-        value = json.loads(reply['message']['content'], object_pairs_hook=_unique_fields)
+        reply = json.loads(body, object_pairs_hook=voice_providers.unique_fields)
+        value = json.loads(reply['message']['content'], object_pairs_hook=voice_providers.unique_fields)
     except (KeyError, TypeError) as exc:
         raise ValueError('Invalid Ollama response') from exc
     if (reply.get('done') is not True or not isinstance(value, dict) or set(value) != {'action'}
@@ -382,7 +375,7 @@ def model_json(prompt, data, *, backend=None):
         payload['max_tokens'] = 512
     body = voice_providers.read_response(url, json=payload, headers=headers, limit=32768)
     try:
-        value = json.loads(json.loads(body)['choices'][0]['message']['content'], object_pairs_hook=_unique_fields)
+        value = json.loads(json.loads(body)['choices'][0]['message']['content'], object_pairs_hook=voice_providers.unique_fields)
     except (KeyError, IndexError, TypeError) as exc:
         raise ValueError('Invalid voice model response') from exc
     if not isinstance(value, dict):

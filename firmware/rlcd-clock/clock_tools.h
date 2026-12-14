@@ -238,12 +238,12 @@ struct Tools {
   enum Screen {
     Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview, RemoteAlarms,
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
-    VoiceSettings, VoiceServer, VoiceHistory, VoiceWake, About
+    VoiceSettings, VoiceServer, VoiceHistory, VoiceWake, VoicePhrase, About
   };
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, RemoteAlarmEntry, MuteAlarms, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
   enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, WebEntry, ConnectionRowCount };
-  enum VoiceRow { ServerEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
+  enum VoiceRow { ServerEntry, HistoryEntry, VoiceWebEntry, WakePhraseEntry, StopPhraseEntry, VoiceRowCount };
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
   enum PairingRow { UsbEntry, PhoneEntry, ManualPairingEntry, UnpairEntry, PairingRowCount };
   enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, SetupBle, SetupDevice, PairUsb, PairPhone, PairManually, Unpair };
@@ -334,13 +334,16 @@ struct Tools {
     else screen = Closed;
   }
 
-  bool voice_screen() const { return screen == VoiceSettings || screen == VoiceServer || voice_diagnostics(); }
+  bool voice_screen() const {
+    return screen == VoiceSettings || screen == VoiceServer || screen == VoicePhrase || voice_diagnostics();
+  }
 
   bool voice_key(Menu::Key key, uint32_t wake, bool has_next) {
     switch (screen) {
       case VoiceSettings:
         if (key == Menu::Back) screen = Closed;
         else if (key == Menu::Select) row = (row + 1) % VoiceRowCount;
+        else if (row == WakePhraseEntry || row == StopPhraseEntry) screen = VoicePhrase;
         else if (row != VoiceWebEntry) {
           screen = row == HistoryEntry ? VoiceHistory : VoiceServer;
           row = 0;

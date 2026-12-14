@@ -151,8 +151,13 @@ p { margin: 8px 0; }
 #voice-models .fields { margin: 12px 0; }
 .voice-model-status { font-size: 14px; color: var(--tint-ink); overflow-wrap: anywhere; }
 #voice-models [data-voice-details]:empty { display: none; }
-.voice-steps { padding-inline-start: 1.4rem; }
-.voice-steps li + li { margin-top: 6px; }
+#voice-json { margin-top: 10px; font-family: ui-monospace, monospace; line-height: 1.55; resize: vertical; }
+#voice-json-panel label { font-weight: 600; }
+#voice-latest pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#voice-record-time { font-variant-numeric: tabular-nums; }
+#voice-record[aria-pressed="true"] { color: var(--danger); border-color: currentColor; }
+#voice-preview { display: block; width: 100%; margin-bottom: 16px; }
+#voice-test .field { margin-top: 16px; }
 .voice-provider-details { margin-top: 16px; }
 .fields, .window-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; }
 .display-window-fields { grid-template-columns: minmax(0, 1fr); }
