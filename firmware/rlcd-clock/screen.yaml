@@ -66,20 +66,14 @@
   else if (portal.offers_local_unpair())
     portal_action = language("Clear pairing", "刪除本機配對", "端末だけ解除");
   const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
-  const int back_tenths = rlcd_buttons::key_press.back_tenths(millis(), controls);
-  // Reuse the status strip in settings so a key press never shrinks the six rows.
   constexpr int status_height = 29;
-  const bool settings_bar = menu.page == Menu::Settings && !portal.active() && !usb_pairing &&
+  const bool device_settings = menu.page == Menu::Settings && !portal.active() && !usb_pairing &&
       controls != Context::Ringing && controls != Context::StopPrompt;
-  const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation &&
-      !(settings_bar && back_tenths >= 0);
-  const bool show_button_hints = back_tenths >= 0 || controls == Context::PairingReview ||
-      (rlcd_buttons::hints_visible && controls != Context::Unavailable && !(settings_bar && voice_response));
-  const bool voice_hints = settings_bar && tools.voice_screen() && tap_left && hold_left;
-  const int button_hint_top = voice_hints ? 2 : settings_bar ? 4 : 8;
-  const int button_hint_step = voice_hints ? 13 : settings_bar ? 12 : 14;
-  const int button_hint_height = !show_button_hints ? 0 : settings_bar ? status_height :
-      24 + (tap_left && hold_left ? button_hint_step : 0);
+  const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation;
+  const bool show_button_hints = controls == Context::PairingReview ||
+      (rlcd_buttons::hints_visible && controls != Context::Unavailable && !(device_settings && voice_response));
+  constexpr int button_hint_top = 8, button_hint_step = 14;
+  const int button_hint_height = show_button_hints ? 24 + (tap_left && hold_left ? button_hint_step : 0) : 0;
   const int hint_height = voice_response ? button_hint_height + 28 : std::max(button_hint_height, voice.listening ? 28 : 0);
   const bool home_clock = rlcd_buttons::in_page(controls) && menu.page == Menu::Clock;
   const bool memo_list = tools.screen == Tools::CalendarMemos;
@@ -89,9 +83,8 @@
   auto &memo_scroll = rlcd_calendar::memo_scroll;
   memo_scroll.begin(calendar_face && !memo_list, service.reminder_revision(), frame_time);
   constexpr int battery_x = 337, wifi_x = 370;
-  const bool draw_status = !settings_bar || !hint_height;
   const int status_y = hint_height + 15;
-  const int header_y = settings_bar ? status_height : hint_height + status_height;
+  const int header_y = hint_height + status_height;
   const int body_inset = home_clock ? hint_height : header_y;
   auto status_bar_title = [&] { return language("Status bar", "狀態列設定", "状態表示設定"); };
   auto connection_title = [&] { return language("Connection", "連線", "接続"); };
@@ -122,7 +115,7 @@
       rlcd_home::draw_clipped<size>(it, *id(ticker_atlas), line, x, y, paper);
     };
     // The two guides meet the buttons above x=156 and x=244.
-    const int guide_y = voice_hints ? 1 : settings_bar ? 2 : 4;
+    constexpr int guide_y = 4;
     if (tap_left || hold_left) {
       it.line(156, 0, 156, guide_y, paper);
       it.line(left_x, guide_y, 156, guide_y, paper);
@@ -145,14 +138,7 @@
           unpair_confirmation ? language("Cancel", "取消", "キャンセル") :
           language("Back", "返回", "戻る");
       const int y = button_hint_top + (tap_left ? button_hint_step : 0);
-      std::string line = std::string(language("Hold", "長按", "長押し")) + "  " + label;
-      if (back_tenths > 0) line += " (0." + std::to_string(back_tenths) + language("s)", " 秒)", " 秒)");
-      if (back_tenths == 0)
-        line = language(controls == Context::Settings ? "Release to exit" :
-                        unpair_confirmation ? "Release to cancel" : "Release to go back",
-                        "放開", "離して");
-      if (back_tenths == 0 && lang != deskclock::Language::English) line += label;
-      hint(left_x, y, line);
+      hint(left_x, y, std::string(language("Hold", "長按", "長押し")) + "  " + label);
     }
     if (tap_right) {
       const char *label = calendar_face && memo_list ? language("Setup", "設定", "設定") :
@@ -279,7 +265,7 @@
     const bool horizontal = std::abs(x2 - x1) >= std::abs(y2 - y1);
     it.line(x1 + !horizontal, y1 + horizontal, x2 + !horizontal, y2 + horizontal, ink);
   };
-  if (draw_status && battery >= 0) {
+  if (battery >= 0) {
     it.rectangle(battery_x, status_y - 7, 22, 15, ink);
     it.rectangle(battery_x + 1, status_y - 6, 20, 13, ink);
     it.filled_rectangle(battery_x + 22, status_y - 3, 3, 7, ink);
@@ -288,7 +274,7 @@
   }
   const uint32_t uptime = esp_timer_get_time() / 1000000;
   const auto &link = service.link();
-  if (draw_status && rlcd_tools::wifi_icon.shown && id(show_wifi)) {
+  if (rlcd_tools::wifi_icon.shown && id(show_wifi)) {
     stroke(wifi_x + 1, status_y - 3, wifi_x + 5, status_y - 6);
     it.filled_rectangle(wifi_x + 5, status_y - 7, 10, 2, ink);
     stroke(wifi_x + 14, status_y - 6, wifi_x + 18, status_y - 3);
@@ -299,9 +285,9 @@
       it.circle(wifi_x + 9, status_y + 4, 2, ink);
     else it.filled_circle(wifi_x + 9, status_y + 4, 2, ink);
   }
-  if (draw_status && armed) page_icon(Menu::NextAlarms, 22, status_y);
+  if (armed) page_icon(Menu::NextAlarms, 22, status_y);
   const int status_text_x = armed ? 44 : 12;
-  if (draw_status && !home_clock && !calendar_face) {
+  if (!home_clock && !calendar_face) {
     char time[6] = "--:--";
     if (now.is_valid()) snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(now.hour), now.minute);
     it.print(status_text_x, status_y, id(status_reading), ink, TextAlign::CENTER_LEFT, time);
@@ -312,7 +298,7 @@
     return width;
   };
   int status_start = battery_x - 7;
-  if (draw_status && id(show_environment)) {
+  if (id(show_environment)) {
     char temperature[16] = "--°C", humidity[16] = "--%";
     if (std::isfinite(id(air_temperature).state))
       snprintf(temperature, sizeof(temperature), "%.1f°C", id(air_temperature).state);
@@ -345,7 +331,7 @@
       it.get_text_bounds(0, 0, title, face, TextAlign::TOP_LEFT, &tx, &ty, &width, &height);
       const auto &title_font = width <= title_right - x ? face : id(compact_title);
       it.start_clipping(x, header_y, title_right, 41 + header_y);
-      const int center = settings_bar && lang == deskclock::Language::English ? 19 : 21;
+      const int center = device_settings && lang == deskclock::Language::English ? 19 : 21;
       it.print(x, center + header_y, title_font, ink, TextAlign::CENTER_LEFT, title);
       if (side) {
         const int side_x = x + status_width(title, title_font) + 17;
@@ -374,11 +360,12 @@
       title_width -= width + 12;
       it.print(372, y + height / 2, id(compact_title), color, TextAlign::CENTER_RIGHT, state);
     }
-    const bool device_settings = menu.page == Menu::Settings;
     if (!fit_height && !device_settings) {
       ui_text(28, y + height / 2, s, title_width, TextAlign::CENTER_LEFT, color);
       return;
     }
+    if (device_settings && hint_height && !preferred_font)
+      preferred_font = height < 27 ? id(compact_title) : id(compact_label);
     const std::string label(s);
     for (auto *font : {preferred_font ? preferred_font : fit(s, title_width), id(compact_label), id(compact_title)}) {
       int ink_top = font->get_height(), ink_bottom = 0;
@@ -1117,7 +1104,7 @@
     tool_header(menu.page);
     for (int i = 0; i < settings_rows; ++i) {
       const auto item = Menu::rlcd_items[i];
-      draw_option(settings_top + i * settings_step, settings_step - 2, settings_label(item),
+      draw_option(settings_top + i * settings_step, settings_step - (hint_height ? 1 : 2), settings_label(item),
                   menu.active() && menu.item == item, nullptr, true);
     }
     page_dots();

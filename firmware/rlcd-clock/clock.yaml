@@ -433,17 +433,6 @@ esphome:
     then:
       - lambda: |-
           using deskclock::Menu;
-          static int last_tenths = -1;
-          const int tenths = rlcd_buttons::key_press.down ?
-              rlcd_buttons::key_press.back_tenths(millis(), rlcd_buttons::context()) : -1;
-          if (tenths != last_tenths) {
-            last_tenths = tenths;
-            // The normal 250 ms refresh misses most of a 650 ms hold.
-            if (tenths >= 0) {
-              id(dirty) = false;
-              id(panel).update();
-            } else id(dirty) = true;
-          }
           auto &tools = rlcd_tools::tools;
           const uint64_t now = esp_timer_get_time() / 1000;
           if (tools.alert_page != Menu::Clock && (!id(ringing) || id(ring_start) != tools.alert_started))
@@ -869,7 +858,10 @@ script:
             case Action::Select: id(desk_select).execute(); break;
             case Action::Confirm: id(desk_confirm).execute(); break;
             case Action::Back: id(desk_back).execute(); break;
-            case Action::NextPairingPage: rlcd_tools::tools.next_pairing_guide(deskusb::active()); break;
+            case Action::NextPairingPage:
+              rlcd_tools::tools.next_pairing_guide(deskusb::active());
+              id(dirty) = true;
+              break;
             case Action::None: break;
           }
       - script.execute: refresh_button_hints
@@ -877,8 +869,8 @@ script:
     mode: restart
     then:
       - lambda: |-
+          if (!rlcd_buttons::hints_visible) id(dirty) = true;
           rlcd_buttons::hints_visible = true;
-          id(dirty) = true;
       - delay: 3s
       - lambda: |-
           rlcd_buttons::hints_visible = false;

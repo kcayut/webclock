@@ -110,24 +110,26 @@ int main() {
   for (const auto context : {Context::Menu, Context::Settings, Context::BackOnly, Context::Adjust, Context::MuseMenu,
                              Context::PairingGuide, Context::PairingReview, Context::ConfirmBack}) {
     hidden_key.begin(false, 0, context);
-    assert(hidden_key.back_tenths(0, context) == 7);
-    assert(hidden_key.back_tenths(250, context) == 4);
-    assert(hidden_key.back_tenths(649, context) == 1);
-    assert(hidden_key.back_tenths(650, context) == 0);
     assert(hidden_key.release(650, false, context) == Gesture::KeyHold);
-    assert(hidden_key.back_tenths(651, context) == -1);
+    assert(hidden_key.release(651, false, context) == Gesture::None);
     hidden_key.begin(false, 0, context);
-    assert(action(context, hidden_key.release(100, false, context)) == Action::None);
+    assert(action(context, hidden_key.release(649, false, context)) == Action::None);
   }
   for (const auto context : {Context::Page, Context::SinglePage, Context::MusePage, Context::Unavailable,
                              Context::Ringing, Context::StopPrompt}) {
     hidden_key.begin(false, 0, context);
-    assert(hidden_key.back_tenths(350, context) == -1);
     assert(hidden_key.release(800, false, context) == Gesture::None);
   }
+  for (uint32_t start : {0u, 125u, 250u, UINT32_MAX - 400}) {
+    hidden_key.begin(true, start, Context::Settings);
+    assert(action(Context::Settings, hidden_key.release(start + 75, false, Context::Settings)) == Action::Select);
+    assert(hidden_key.release(start + 76, false, Context::Settings) == Gesture::None);
+  }
   hidden_key.begin(true, UINT32_MAX - 400, Context::Menu);
-  assert(hidden_key.back_tenths(150, Context::Menu) == 1);
-  assert(hidden_key.back_tenths(249, Context::Menu) == 0);
+  assert(hidden_key.release(248, false, Context::Menu) == Gesture::KeyTap);
+  hidden_key.begin(true, UINT32_MAX - 400, Context::Menu);
+  assert(hidden_key.release(249, false, Context::Menu) == Gesture::KeyHold);
+  hidden_key.begin(true, UINT32_MAX - 400, Context::Menu);
   assert(hidden_key.release(250, false, Context::Ringing) == Gesture::None);
   hidden_key.begin(false, 0, Context::Menu);
   assert(hidden_key.release(700, true, Context::Menu) == Gesture::None);
