@@ -81,6 +81,8 @@ int main() {
       {"text": "unknown"}
     ],
     "calendar_month": {"date": "2026-09-01", "mask": 2},
+    "agenda": {"view": 3, "offset": 0, "total": 1,
+               "rows": [{"date": "2027-01-30", "time": "", "text": "future private memo"}]},
     "calendar_week": [
       {"date": "2026-09-08", "text": "today", "count": 1},
       {"date": "2026-09-09", "text": "tomorrow", "count": 2},
@@ -92,7 +94,9 @@ int main() {
     ]
   })"));
   DeskTicker display;
+  assert(private_retention_display(response)["agenda"].isUnbound());
   assert(ticker_lines(private_retention_display(response), false, display, true));
+  assert(!display.agenda.view);
   assert(display.messages.size() == 2 && display.message_seconds == 9);
   assert(display.all.find("broadcast") == std::string::npos);
   assert(display.all.find("unclassified") == std::string::npos);

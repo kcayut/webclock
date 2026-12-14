@@ -98,7 +98,7 @@
   auto page_visibility_title = [&] { return language("Page visibility", "頁面顯示", "ページ表示"); };
   const char *ble_title = language("Bluetooth setup by phone", "用手機藍牙設定", "スマホで Bluetooth 設定");
   const char *server_pairing = language("Server pairing", "伺服器配對", "サーバーペアリング");
-  const char *wake_name = rlcd_settings::wake_name(lang, rlcd_voice::words.profiles[0].present());
+  const char *wake_name = rlcd_settings::phrase_name(lang, false, rlcd_voice::words.profiles[0].present());
   const char *phone_app_pairing_title = language("Phone app pairing", "手機 App 配對", "スマホアプリでペアリング");
   auto voice_settings_title = [&] { return language("Voice settings", "語音設定", "音声設定"); };
   auto settings_label = [&](Menu::Item item) -> const char * {
@@ -501,7 +501,11 @@
     return;
   }
   if (guide_action && guide_page) {
-    const char *page_title = ble_setup ? ble_title : usb_pairing ? tr(Text::UsbPair) :
+    const char *page_title = ble_setup ?
+        (guide_page == 1 ? language("Get your phone ready", "手機準備", "スマホの準備") :
+         guide_page == 2 ? language("Wi-Fi, time or alarm", "連網、校時或設鬧鐘", "Wi-Fi・時刻・アラーム") :
+                           language("Pair with server", "配對伺服器", "サーバー登録")) :
+        usb_pairing ? tr(Text::UsbPair) :
         manual_pairing ? language("Manual pairing page", "手動配對網頁", "手動ペアリングページ") : phone_app_pairing_title;
     auto title = std::string(page_title);
     if (usb_pairing || ble_setup) title += "  " + std::to_string(guide_page) + "/" + std::to_string(guide_steps);
@@ -515,23 +519,21 @@
       }
     };
     if (ble_setup && guide_page == 1) {
-      steps({language("Set up with the WebClock app", "用 WebClock App 傳送設定", "WebClock アプリで設定"),
-             language("Turn on Bluetooth and allow", "開啟手機藍牙，允許 App", "Bluetooth をオンにして"),
-             language("camera and Bluetooth access.", "使用相機和藍牙。", "カメラと Bluetooth を許可。"),
-             language("Scan in the app within 5 minutes.", "五分鐘內在 App 掃碼。", "5 分以内にアプリで QR を読む。"),
-             language("Keep the code private.", "請勿分享 QR Code。", "QR は他の人に見せない。")});
+      steps({language("1. Turn on Bluetooth", "1. 開啟手機藍牙", "1. Bluetooth をオン"),
+             language("2. Open the WebClock app", "2. 開啟 WebClock App", "2. WebClock アプリを開く"),
+             language("3. Allow camera and Bluetooth", "3. 允許相機和藍牙", "3. カメラと Bluetooth を許可"),
+             language("4. Tap Devices", "4. 點「裝置」", "4. 「端末」を選択"),
+             language("Scan in 5 min. Keep QR private", "請在 5 分鐘內掃碼，勿分享", "QR は他の人に見せない。5 分以内")});
     } else if (ble_setup && guide_page == 2) {
-      steps({language("Without a server", "只設定本機，不用伺服器", "サーバーなしで設定"),
-             language("Devices > Set up a nearby clock", "裝置 → 附近桌鐘設定", "端末 → 近くの時計を設定"),
-             language("Choose Wi-Fi, set the time", "選擇 Wi-Fi、校正時間", "Wi-Fi、時刻合わせ、"),
-             language("or edit the daily alarm.", "或每日鬧鐘，再掃碼。", "毎日のアラームから選び QR を読む。"),
-             language("Check here and tap right to save.", "核對內容，按右鍵儲存。", "内容を確認して右で保存。")});
+      steps({language("1. Tap Set up a nearby clock", "1. 點「附近桌鐘設定」", "1. 「近くの時計を設定」を選択"),
+             language("2. Choose a setting", "2. 選要改的設定", "2. 設定項目を選択"),
+             language("3. Scan the QR in the app", "3. 用 App 掃桌鐘的 QR Code", "3. アプリで時計の QR を読む"),
+             language("4. Press right to save", "4. 桌鐘按右鍵儲存", "4. 時計の右ボタンで保存")});
     } else if (ble_setup) {
-      steps({language("Pair with a WebClock server", "連接 WebClock 伺服器", "サーバーとペアリング"),
-             language("Link the app to the server first.", "先讓 App 連結伺服器。", "アプリをサーバーに接続。"),
-             language("Devices > Add device", "裝置 → 新增裝置", "端末 → 端末を追加"),
-             language("Set Wi-Fi if needed, then scan.", "可一起設定 Wi-Fi，再掃碼。", "必要なら Wi-Fi を設定し QR を読む。"),
-             language("Check the URL and tap right.", "核對網址，按右鍵確認。", "URL を確認して右で確定。")});
+      steps({language("1. Link the app to your server", "1. 先用 App 連結伺服器", "1. アプリをサーバーに接続"),
+             language("2. Devices > Add device", "2. 裝置 → 新增裝置", "2. 端末 → 端末を追加"),
+             language("3. Set Wi-Fi if offline, scan QR", "3. 未連網先設定 Wi-Fi，再掃碼", "3. 未接続なら Wi-Fi 設定後に QR"),
+             language("4. Check URL, press right", "4. 核對網址，按右鍵確認", "4. URL を確認し右で登録")});
     } else if (usb_pairing && guide_page == 1) {
       it.image(12, 44 + header_y, id(server_download_qr), paper, ink);
       pairing_text(186, header_y + 62, language("1. Scan to download", "1. 掃碼下載", "1. QRでダウンロード"));
@@ -945,7 +947,7 @@
       const char *labels[]{mode_title, wake_title, stop_title, server_title, history_title, rlcd_settings::web_title(lang)};
       static_assert(std::size(labels) == Tools::VoiceRowCount);
       const char *values[Tools::VoiceRowCount]{rlcd_settings::wake_label(lang, id(wake_mode)), wake_name,
-          words.profiles[1].present() ? language("Set", "已設定", "設定済み") : language("Not set", "未設定", "未設定")};
+          rlcd_settings::phrase_name(lang, true, words.profiles[1].present())};
       const int step = (294 - settings_top) / Tools::VoiceRowCount;
       for (int i = 0; i < Tools::VoiceRowCount; ++i)
         draw_option(settings_top + i * step, step - 2, labels[i], tools.row == i, values[i], true);
@@ -970,20 +972,26 @@
       };
       const bool train = words.action == Words::ServerRecord;
       if (words.step != Words::Options && words.step != Words::Erase)
-        line(68, words.incoming() ? language("From your server", "來自伺服器的用詞", "サーバーから受信") :
+        line(68, words.trained ? language("Server training complete", "伺服器訓練完成", "サーバーで学習完了") :
+            words.incoming() ? language("From your server", "來自伺服器的用詞", "サーバーから受信") :
             train ? language("Train on paired server", "用配對的伺服器訓練", "接続先のサーバーで学習") :
             words.stop ? language("Only stops a ringing alert", "只停止當次響鈴，保留排程", "鳴っている音だけを停止") :
             language("Recording stays on this clock", "錄音只留在這台桌鐘", "録音はこの時計にのみ保存"));
       const char *message = nullptr;
       switch (words.notice) {
         case Words::Retry: message = language("No match. Try again", "未辨識成功，請再試一次", "一致しません。再試行"); break;
+        case Words::NoAudio: message = language("No audio. Record again", "沒錄到聲音，請再錄一次", "音声なし。再録音してください"); break;
+        case Words::TooLong: message = language("Over 2 s. Record again", "超過 2 秒，請再錄一次", "2 秒超過。再録音してください"); break;
+        case Words::TrainingShort: message = language("Received. Too short. Speak slower", "伺服器已收到，錄音太短請放慢", "受信済み。短すぎます。ゆっくり"); break;
+        case Words::TrainingRejected: message = language("Received. Repeat the same phrase", "伺服器已收到，請用相同語速重錄", "受信済み。同じ速さで再録音"); break;
+        case Words::TrainingError: message = language("Transfer failed. Check server", "傳輸失敗，請檢查伺服器", "通信失敗。サーバーを確認"); break;
         case Words::TooSimilar: message = language("Too similar. Use another phrase", "兩個用詞太像，請換一句", "似すぎています。別の言葉で"); break;
         case Words::Matched: message = language("Matched", "試說成功", "一致しました"); break;
         case Words::Interrupted: message = language("Alert interrupted input. Retry", "響鈴中斷收音，請重試", "鳴動で中断しました。再試行"); break;
         case Words::Saved: message = language("Saved on this clock", "已儲存在桌鐘", "時計に保存しました"); break;
         case Words::Removed:
-          message = words.stop ? language("Deleted", "已刪除", "削除しました") :
-              language("Default restored: Hey Jarvis", "已恢復預設喚醒詞 Hey Jarvis", "Hey Jarvis に戻しました");
+          message = words.stop ? language("Default restored: Stop", "已恢復預設停鈴詞 Stop", "Stop に戻しました") :
+                                 language("Default restored: Hey Jarvis", "已恢復預設喚醒詞 Hey Jarvis", "Hey Jarvis に戻しました");
           break;
         case Words::StorageError: message = language("Save failed. Try again", "儲存失敗，請重試", "保存失敗。再試行"); break;
         case Words::Disabled: message = language("Enable voice control first", "請先開啟語音功能", "音声操作を有効に"); break;
@@ -1007,7 +1015,7 @@
         line(161, language("Audio is discarded after training", "訓練完成後伺服器不保留錄音", "学習後に録音は破棄されます"));
         option(208, language("Send recordings", "傳送錄音", "録音を送信"), true);
       } else if (words.step == Words::Download) {
-        line(150, train ? language("Training…", "伺服器訓練中…", "学習中…") :
+        line(150, train ? language("Uploading for training…", "正在上傳並等候訓練結果", "送信して学習結果を待機中") :
                           language("Receiving phrase…", "正在接收用詞…", "受信中…"));
       } else if (words.review()) {
         line(116, message ? message : words.has_word() ?
@@ -1017,8 +1025,8 @@
         option(207, save_label, words.action == Words::Record);
       } else if (words.step == Words::Options) {
         line(66, message ? message :
-            train ? language("Confirm before sending audio", "伺服器訓練，確認後才會上傳錄音", "録音は確認後にサーバーに送信") :
-            words.stop && words.has_pair() && words.saved[1] ?
+            train ? language("Record 4 times, confirm to send", "錄四次，確認後一起上傳", "4 回録音し確認して送信") :
+            words.stop && words.action == Words::Test && words.has_pair() ?
                 language("Say alone or after the wake phrase", "可直接說停鈴詞，也可先說喚醒詞", "単独でも起動ワードの後でも可") :
             words.saved[words.stop] ? language("Forgot it? Play it back", "忘記用詞？可重播錄音", "忘れたら録音を再生できます") :
             words.has_word() ? language("Record again to enable playback", "舊詞沒有錄音，重錄後可重播", "再録音すると再生できます") :
@@ -1039,15 +1047,16 @@
         }
       } else if (words.step == Words::Save || words.step == Words::Erase) {
         const bool save = words.step == Words::Save;
-        if (!save && !words.stop)
-          line(87, language("Default after deletion: Hey Jarvis", "刪除後使用 Hey Jarvis", "削除後は Hey Jarvis"));
+        if (!save)
+          line(87, std::string(language("Default after deletion: ", "刪除後使用 ", "削除後は ")) +
+              rlcd_settings::phrase_name(lang, words.stop, false));
         line(139, message ? message : save ? language("Save phrase and recording?", "試說成功，儲存用詞和錄音？", "ワードと録音を保存しますか？") :
              words.saved[words.stop] ? language("Delete phrase and recording?", "刪除用詞和錄音？", "ワードと録音を削除しますか？") :
              language("Delete this phrase?", "確定刪除這個用詞？", "削除しますか？"));
         option(202, save ? save_label : remove, true);
       } else {
         if (train)
-          voice_info(std::to_string(words.count + 1) + " / 4" + (words.testing() ? std::string("  ") + test : ""), 116);
+          voice_info(std::to_string(words.count + 1) + " / 4", 116);
         else
           voice_info(words.testing() ? std::string(test) : std::to_string(words.count + 1) + " / 3", 116);
         if (words.step == Words::Listening) {
@@ -1097,7 +1106,7 @@
         voice_info(language("Wake record expired", "喚醒紀錄已覆蓋", "起動記録が失効しました"), 100);
         return;
       }
-      voice_info(rlcd_settings::wake_name(lang, entry.personal), 64);
+      voice_info(rlcd_settings::phrase_name(lang, false, entry.personal), 64);
       voice_info(wake_time(entry, "%Y/%m/%d %H:%M:%S"), 104);
       if (entry.collecting) {
         voice_info(language("Recording", "正在錄音", "録音中"), 142);
@@ -1164,7 +1173,7 @@
       if (!entry.id) break;
       const auto stamp = wake_time(entry, "%m/%d %H:%M");
       option(131 + (i - first) * 49, stamp.c_str(), tools.row == i,
-             rlcd_settings::wake_name(lang, entry.personal), 46, true);
+             rlcd_settings::phrase_name(lang, false, entry.personal), 46, true);
     }
     return;
   }
@@ -1496,33 +1505,48 @@
 
     const char *empty = !prefs.reminders && !prefs.calendar ? tr(Text::Hidden) :
         language("No memos", "無備忘", "メモなし");
-    auto memo_text = [&](const webclock::DeskMessage &message) {
+    auto memo_text = [&](const auto &message) {
       const auto time = rlcd_home::reminder_time(message.time, prefs, lang);
       return time.empty() ? message.text : time + " " + message.text;
     };
 
     if (memo_list) {
       auto draw_memo = [&](int x, int y, int right, const std::string &value) {
-        const bool shortened = rlcd_home::message_width(value) > right - x;
-        const int cutoff = shortened ? right - 14 : right;
-        it.start_clipping(x, y - 12, cutoff, y + 12);
-        rlcd_home::draw_clipped(it, *id(ticker_atlas), value, x, y - 12, ink, 0, cutoff);
-        it.end_clipping();
-        if (shortened)
-          it.print(right, y, id(calendar_label), ink, TextAlign::CENTER_RIGHT, "…");
+        const auto text = rlcd_home::fit_message<24>(value, right - x);
+        rlcd_home::draw_clipped(it, *id(ticker_atlas), text, x, y - 12, ink, 0, right);
       };
+      const auto &agenda = content.agenda;
+      const auto view = webclock::DeskAgenda::filter(prefs.reminders, prefs.calendar);
+      if (agenda.view && view && (agenda.view != view || agenda.first(view, tools.memo_page) != agenda.offset)) {
+        body_text(200, 143, language("Syncing…", "正在同步…", "同期中…"), 376, true);
+        return;
+      }
+      // Older servers and retained displays only provide today's rows and a week of summaries.
       std::vector<const webclock::CalendarDay *> upcoming;
-      if (prefs.calendar)
+      if (!agenda.view && prefs.calendar)
         for (const auto &entry : week)
           if (entry.day > today && entry.count) upcoming.push_back(&entry);
-      constexpr size_t rows = 7;
-      const size_t total = memos.size() + upcoming.size();
+      constexpr size_t rows = webclock::DeskAgenda::page_size;
+      const size_t total = !view ? 0 : agenda.view ? agenda.total : memos.size() + upcoming.size();
       const size_t pages = std::max(size_t{1}, (total + rows - 1) / rows);
       const size_t page = tools.memo_page % pages;
       if (!total) it.print(200, 149, id(calendar_label), ink, TextAlign::CENTER, empty);
+      const int step = std::min(32, (272 - top) / int(rows));
       for (size_t i = page * rows; i < std::min(total, (page + 1) * rows); ++i) {
-        const int y = top + 17 + (i % rows) * 29;
-        if (i < memos.size()) {
+        const int y = top + step / 2 + int(i % rows) * step;
+        if (agenda.view) {
+          const auto &item = agenda.rows[i - agenda.offset];
+          int x = 20;
+          if (item.date.empty()) it.filled_circle(11, y, 2, ink);
+          else {
+            std::string date = item.date;
+            if (date.compare(0, 4, std::to_string(now.year)) == 0) date.erase(0, 5);
+            std::replace(date.begin(), date.end(), '-', '/');
+            it.print(10, y, id(calendar_label), ink, TextAlign::CENTER_LEFT, date.c_str());
+            x = 16 + status_width(date.c_str(), id(calendar_label));
+          }
+          draw_memo(x, y, 389, memo_text(item));
+        } else if (i < memos.size()) {
           it.filled_circle(11, y, 2, ink);
           draw_memo(20, y, 389, memo_text(*memos[i]));
         } else {

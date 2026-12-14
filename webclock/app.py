@@ -1515,19 +1515,86 @@ def desk_calendar_week(now, settings, content=None, *, device_id=None):
     return days
 
 
-def desk_calendar_month(now, settings, content=None, *, device_id=None):
+def desk_calendar_month(now, settings, content=None, *, device_id=None, entries=None):
     start = now.astimezone(TAIPEI).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     end = (start + timedelta(days=31)).replace(day=1)
     assignments = () if content is None else (content['calendar_source_ids'],
         content.get('calendar_targets', []), content.get('calendar_exclusions', []))
     events = calendar_display_events(start, settings, *assignments, range_days=(end - start).days,
                                      preview=True, device_id=device_id)
+    if entries is not None:
+        entries.extend(event for event in events if calendar_event_overlaps(event, start, end))
     mask = 0
     for offset in range((end - start).days):
         day = start + timedelta(days=offset)
         if any(calendar_event_overlaps(event, day, day + timedelta(days=1)) for event in events):
             mask |= 1 << offset
     return {'date': start.date().isoformat(), 'mask': mask}
+
+
+def agenda_note(note, now):
+    """One row per assigned reminder. A display window takes precedence over the due date."""
+    note = validate_note(note)
+    if not note['enabled']:
+        return None
+    start, end = note['display_start'], note['display_end']
+    due = note['due_date']
+    if note['display_mode'] == 'daily':
+        if note_visible(note, now):
+            if not start:
+                return (now.date().isoformat() if note['weekdays'] else '', '')
+            local = now.astimezone(note_display_zone(note, now.tzinfo))
+            begins = datetime.combine(local.date(), datetime.strptime(start, '%H:%M').time(), local.tzinfo)
+            if begins > local:  # Overnight window that started yesterday.
+                begins -= timedelta(days=1)
+            return begins.astimezone(now.tzinfo).strftime('%Y-%m-%d %H:%M').split()
+        upcoming = next_note_time(note, now)
+        if upcoming:
+            return upcoming.astimezone(now.tzinfo).strftime('%Y-%m-%d %H:%M').split()
+        # A weekday-only reminder has no start time.
+        for offset in range(1, 8):
+            day = now + timedelta(days=offset)
+            if day.weekday() in note['weekdays']:
+                return day.date().isoformat(), ''
+        return None
+    if start:
+        zone = note_display_zone(note, now.tzinfo)
+        if now >= datetime.fromisoformat(end).replace(tzinfo=zone):
+            return None
+        begins = datetime.fromisoformat(due if len(due) > 10 else start).replace(tzinfo=zone).astimezone(now.tzinfo)
+        return begins.date().isoformat(), begins.strftime('%H:%M')
+    elif due and due < now.strftime('%Y-%m-%d %H:%M' if len(due) > 10 else '%Y-%m-%d'):
+        return None
+    return due[:10], due[11:]
+
+
+def desk_agenda(now, notes, public, events, view, offset):
+    """Only the paired calendar list may preview future reminders. Never feed these rows to the ticker."""
+    rows = []
+    assigned = set()
+    if view & 1:
+        rows.extend(('', item['time'], item['text']) for item in public)
+        for note in notes:
+            try:
+                when = agenda_note(note, now)
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if when is not None:
+                rows.append((*when, note['text']))
+                assigned.add((str(note['id']), *when))
+    if view & 2:
+        for event in events:
+            date = datetime.fromtimestamp(event['starts_at'] / 1000, TAIPEI)
+            when = date.date().isoformat(), '' if event['all_day'] else date.strftime('%H:%M')
+            if event['source_id'] != 'local' or (event['uid'], *when) not in assigned:
+                rows.append((*when, event['text']))
+    rows.sort(key=lambda row: row[:2])
+    # Eight seven-row pages per request. Keep the normal display response bounded.
+    if offset >= len(rows):
+        offset = 0
+    return dict(view=view, offset=offset, total=len(rows), rows=[
+        dict(date=date, time=clock, text=' '.join(re.sub(r'[\x00-\x1f\x7f]', ' ', text).split())[:96] or '…')
+        for date, clock, text in rows[offset:offset + 56]])
 
 
 @app.route('/api/calendar/display-items')
@@ -1948,9 +2015,17 @@ def managed_display(identity):
                                event_kinds=retain or request.headers.get('X-WebClock-Event-Kinds') == '1', retain=retain)
     if request.args.get('week') == '1':
         payload['calendar_week'] = desk_calendar_week(now, calendar_settings, group['content'], device_id=device_id)
+    public = public_memo_events()
     if request.args.get('month') == '1':
-        payload['calendar_month'] = desk_calendar_month(now, calendar_settings, group['content'], device_id=device_id)
-    payload['events'][:0] = public_memo_events()
+        month_events = []
+        payload['calendar_month'] = desk_calendar_month(now, calendar_settings, group['content'],
+                                                        device_id=device_id, entries=month_events)
+        view = request.args.get('agenda', type=int)
+        offset = request.args.get('offset', 0, type=int)
+        if (g.device_bearer_authenticated and request.is_secure and view in (1, 2, 3)
+                and offset >= 0 and offset % 56 == 0):
+            payload['agenda'] = desk_agenda(now, notes, public, month_events, view, offset)
+    payload['events'][:0] = public
     payload['settings'] = settings
     response = managed_response(identity, group, notes, schedules, source_revision, payload)
     response.vary.add('X-WebClock-Event-Kinds')

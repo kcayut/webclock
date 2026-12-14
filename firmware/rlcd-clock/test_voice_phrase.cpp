@@ -98,7 +98,7 @@ int main() {
     assert(words.action == Words::Record);
   }
   enroll(false);
-  // A quieter repeat after a quiet room should wake, without lowering the stop or upload gate.
+  // A quieter repeat after a quiet room should wake without lowering the stop gate.
   words.tick(now, false, true, true, {});
   for (int i = 0; i < 6; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes);
   for (int i = 0; i < 24; ++i) {
@@ -117,7 +117,7 @@ int main() {
   assert(hear(false, false, ring) == Words::Nothing);  // No stop phrase yet.
   words.open(true);
   key(Menu::Confirm);
-  words.builtin_wake();
+  words.builtin_wake(now);
   assert(words.step == Words::Options && words.notice == Words::TooSimilar && commits == 1);
   key(Menu::Confirm);
   assert(hear(true, false) == Words::Redraw && words.notice == Words::TooSimilar);
@@ -224,11 +224,52 @@ int main() {
   assert(hear(false, true, ring) == Words::Nothing);
   assert(together(false, ring, 0) == Words::Nothing);
 
+  // Neither a short "停止" nor a locally conflicting take is a failed recognition
+  // during server recording. Quality is decided by the server after explicit submission.
+  for (bool stop : {false, true}) {
+    words.open(stop, true);
+    choose(Words::ServerRecord);
+    now += 5300;
+    assert(words.tick(now, true, true, false, {}) == Words::Redraw && words.notice == Words::NoAudio);
+    assert(!words.count);
+    key(Menu::Confirm);
+    assert(hear(true, false, {}, 16) == Words::Redraw && words.notice == Words::TooLong && !words.count);
+    for (int i = 0; i < 4; ++i) {
+      key(Menu::Confirm);
+      assert(!words.testing());
+      now += 160;
+      words.tick(now, true, true, false, {});
+      speak(false, i == 0 ? 2 : 6, i % 2 ? 6 : 0);
+      if (!(i % 2)) key(Menu::Confirm);
+      assert(words.tick(now, true, true, false, {}) == Words::Redraw);
+      assert(words.step == (i == 3 ? Words::Submit : Words::Next) && words.notice == Words::None);
+    }
+    key(Menu::Confirm);
+    auto short_takes = words.take_training();
+    assert(short_takes && short_takes->takes.front().length == 8 && short_takes->audio_size() == 80 * 256);
+    assert(std::any_of(short_takes->clips.begin(), short_takes->clips.begin() + 8 * 256, [](int v) { return v; }));
+    assert(short_takes->body().substr(0, 4) == (stop ? "WKST" : "WKWT"));
+    words.received(nullptr, 0, now);
+    assert(words.notice == Words::TrainingShort && !words.count && commits == 3);
+    assert(words.action == Words::ServerRecord);
+    for (auto [bytes, reason] : {std::pair<size_t, Words::Notice>{0, Words::TrainingRejected},
+                                 {SIZE_MAX, Words::TrainingError}}) {
+      words.step = Words::Download;
+      words.received(nullptr, bytes, now);
+      assert(words.notice == reason && words.action == Words::ServerRecord);
+    }
+    assert(words.profiles[0].present() && !words.profiles[1].present());
+  }
+
   // A confirmed upload is distinct from confirming the returned template.
   words.open(true, true);
   choose(Words::ServerRecord);
+  now += 200;
+  words.builtin_wake(now);
+  assert(hear(true, false, {}, 16) == Words::Redraw && words.notice == Words::TooLong);
   for (int i = 0; i < 4; ++i) {
-    if (i) key(Menu::Confirm);
+    key(Menu::Confirm);
+    words.builtin_wake(now);  // Ignore the button guard and the previous discarded take.
     now += 400;
     words.tick(now, true, true, false, {});
     speak(true, 6, 0);
@@ -246,7 +287,7 @@ int main() {
   assert(batch->body().size() == 3976 + 4 * 24 * 256);
   assert(std::equal(batch->clips.begin(), batch->clips.begin() + 24 * 256, stop_sample->clip.begin()));
   words.received(std::make_unique<PhraseSample>(*stop_sample), stop_sample->size(), now);
-  assert(words.review() && words.action == Words::Replay && words.replay().data);
+  assert(words.review() && words.trained && words.action == Words::Replay && words.replay().data);
   assert(words.tick(now, true, false, false, {}) == Words::Nothing && words.review());
   assert(!key(Menu::Back) && !words.has_word() && commits == 3);
 
@@ -265,7 +306,7 @@ int main() {
   assert(words.notice == Words::DownloadError && words.step == Words::Rejected);
   key(Menu::Confirm);
   receive(*stop_sample, stop_sample->size());
-  assert(words.review() && !words.has_word() && words.action == Words::Replay);
+  assert(words.review() && !words.trained && !words.has_word() && words.action == Words::Replay);
   key(Menu::Confirm);
   assert(words.review() && commits == 3);
   now += 120000;

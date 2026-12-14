@@ -500,6 +500,10 @@ esphome:
           using Muse = rlcd_muse::Muse;
           auto &muse = rlcd_muse::muse;
           auto &menu = deskclock::menu;
+          const bool calendar_open = menu.page == Menu::Week && !menu.active() && !blocked;
+          id(service_clock).show_agenda(calendar_open && id(display_options).reminders,
+                                        calendar_open && id(display_options).calendar,
+                                        tools.screen == rlcd_tools::Tools::CalendarMemos ? tools.memo_page : 0);
           const bool muse_available = !menu.active() && tools.screen == rlcd_tools::Tools::Closed &&
               !blocked && !sound.active();
           if (muse.idle_return.elapsed(menu.page == Menu::Muse, millis(), id(muse_idle_minutes)) &&

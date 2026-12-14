@@ -66,7 +66,7 @@ micro_wake_word:
         if (id(wake_mode) == rlcd_settings::Off || deskusb::active() || deskphone::portal.active()) return;
         if (rlcd_tools::tools.screen == rlcd_tools::Tools::VoicePhrase && !id(ringing) && !id(service_clock).is_ringing()) {
           if (wake_word == "Hey Jarvis") {
-            rlcd_voice::words.builtin_wake();
+            rlcd_voice::words.builtin_wake(esp_timer_get_time() / 1000);
             id(dirty) = true;
           }
           return;

@@ -327,7 +327,12 @@ int main() {
     rlcd_settings::voice_mode_key(voice_clock, Menu::Confirm, mode);
     assert(mode == next);
   }
-  assert(std::string(rlcd_settings::wake_name(deskclock::Language::TraditionalChinese, false)) == "Hey Jarvis");
+  const auto zh = deskclock::Language::TraditionalChinese;
+  assert(std::string(rlcd_settings::wake_label(zh, rlcd_settings::Off)) == "停用");
+  assert(std::string(rlcd_settings::phrase_name(zh, false, false)) == "Hey Jarvis");
+  assert(std::string(rlcd_settings::phrase_name(zh, true, false)) == "Stop");
+  assert(std::string(rlcd_settings::phrase_name(zh, false, true)) == "自訂喚醒詞");
+  assert(std::string(rlcd_settings::phrase_name(zh, true, true)) == "自訂停鈴詞");
   for (auto row : {Tools::WakePhraseEntry, Tools::StopPhraseEntry}) {
     voice_clock.voice_key(Menu::Select, 0, false);
     assert(voice_clock.row == size_t(row) && !rlcd_voice::confirm_display(voice_menu, voice_clock));

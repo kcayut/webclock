@@ -1565,9 +1565,19 @@ bool WebClock::sync_desk_() {
   if (!ticker_in_ || !private_sync_allowed()) return false;
   const bool managed = !display_token_.empty();
   const uint32_t started = millis();
-  const auto url = server_url_ + (managed ? "/api/v2/device/display" : "/api/status");
-  auto response = request(url + (rlcd_display_ ? "?week=1&month=1" : ""),
-                          display_token_, server_ca_, "", "", HTTP_METHOD_GET, /*event_kinds=*/true);
+  auto url = server_url_ + (managed ? "/api/v2/device/display" : "/api/status");
+  size_t capacity = MAX_RESPONSE;
+  if (rlcd_display_) {
+    url += "?week=1&month=1";
+    const uint32_t agenda = agenda_request_.load();
+    if (agenda && voice_paired()) {
+      url += "&agenda=" + std::to_string(agenda & 3u) + "&offset=" + std::to_string(agenda & ~3u);
+      // Preserve the ticker budget even for JSON-escaped surrogate pairs in every agenda row.
+      capacity += 128 + DeskAgenda::batch * (96 * 12 + 128);
+    }
+  }
+  auto response = request(url, display_token_, server_ca_, "", "", HTTP_METHOD_GET, /*event_kinds=*/true,
+                          false, "application/json", 5000, nullptr, capacity);
   const uint32_t received_at = millis();
   auto doc = parse(response);
   if (check_access_error_(response.status, doc) || !private_sync_allowed()) return false;

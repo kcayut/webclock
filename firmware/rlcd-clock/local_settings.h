@@ -28,13 +28,15 @@ inline void voice_mode_key(rlcd_tools::Tools &tools, Menu::Key key, uint8_t &mod
 inline const char *wake_label(Language lang, uint8_t wake) {
   if (wake == Paired) return localized(lang, "Send when paired", "配對後傳送", "ペアリング時に送信");
   if (wake == Local) return localized(lang, "Local only", "本機", "端末のみ");
-  return deskclock::translate(lang, Text::Disabled);
+  return localized(lang, "Disable", "停用", "無効");
 }
 inline const char *web_title(Language lang) {
   return localized(lang, "Set up clock in browser", "用瀏覽器設定桌鐘", "Web で時計を設定");
 }
-inline const char *wake_name(Language lang, bool personal) {
-  return personal ? localized(lang, "My wake phrase", "自錄喚醒詞", "自分の起動ワード") : "Hey Jarvis";
+inline const char *phrase_name(Language lang, bool stop, bool personal) {
+  if (!personal) return stop ? "Stop" : "Hey Jarvis";
+  return stop ? localized(lang, "My stop phrase", "自訂停鈴詞", "自分の停止ワード") :
+                localized(lang, "My wake phrase", "自訂喚醒詞", "自分の起動ワード");
 }
 inline const char *mode_label(Language lang, uint8_t mode) {
   if (mode == 1) return localized(lang, "Text over Wi-Fi", "文字回覆（Wi-Fi）", "テキスト（Wi-Fi）");

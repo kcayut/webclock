@@ -47,7 +47,19 @@ int main() {
     const bool scoped = input["scoped"].as<bool>();
     if (input["previous_display"].is<JsonObjectConst>())
       ticker_lines(JsonDocument(input["previous_display"]), scoped, ticker);
-    output["ttl"] = ticker_lines(display, scoped, ticker);
+    output["ttl"] = ticker_lines(display, scoped, ticker, input["rlcd"] == true);
+    if (ticker.agenda.view) {
+      const auto &list = ticker.agenda;
+      output["pages"] = list.pages();
+      output["offset"] = list.first(list.view, input["page"] | 0u);
+      auto rows = output["agenda"].to<JsonArray>();
+      for (const auto &item : list.rows) {
+        auto row = rows.add<JsonObject>();
+        row["date"] = item.date;
+        row["time"] = item.time;
+        row["text"] = item.text;
+      }
+    }
     output["line"] = ticker.line(true, true);
     output["reminders"] = ticker.line(true, false);
     output["calendar"] = ticker.line(false, true);

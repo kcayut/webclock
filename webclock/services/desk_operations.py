@@ -110,7 +110,7 @@ def recover_desk_operations(path, raw, rows):
         if record:
             item_id = 'ctl_' + key[:48]
             device_id = record['client_id'].removeprefix('desk-')
-            expected = validate_schedule(dict(_initial_alarm(device_id), id=item_id))
+            expected = validate_schedule(dict(_initial_alarm(device_id, record), id=item_id))
             if (record['client_id'] != 'desk-' + device_id or record['kind'] != 'schedules'
                     or record['candidate'] != expected or record['response'] is None):
                 raise ValueError('Invalid pending desk creation')
@@ -153,8 +153,11 @@ def recover_desk_operations(path, raw, rows):
     return rows
 
 
-def _initial_alarm(device_id):
-    return {'name': '裝置每日鬧鐘 ' + device_id, 'time': '07:00', 'enabled': False}
+def _initial_alarm(device_id, record=None):
+    # The original label is part of the creation fingerprint, including on a retry after upgrade.
+    legacy = '桌鐘每日鬧鐘 ' + device_id
+    name = legacy if record and record['candidate'].get('name') == legacy else '裝置每日鬧鐘 ' + device_id
+    return {'name': name, 'time': '07:00', 'enabled': False}
 
 
 def device_daily_alarm(controller, device_id, generation, *, create=False, operations=None):
@@ -166,19 +169,20 @@ def device_daily_alarm(controller, device_id, generation, *, create=False, opera
     if (controller.directory / PENDING).exists():
         read_schedules(controller.directory)
 
-    def has_slot(number):
-        return revision([owner, client, f'{device_id}-daily-{number}']) in controller.requests()
+    def reservation(number):
+        return controller.requests().get(revision([owner, client, f'{device_id}-daily-{number}']))
 
-    if has_slot(generation + 1):
+    if reservation(generation + 1):
         raise ControlError('desk_slot_detached', 404)
     if create:
-        if generation and not has_slot(generation):
+        prior = reservation(generation)
+        if generation and not prior:
             previous = _slot(controller, device_id, generation - 1)
             row = next((r for r in read_schedules(controller.directory) if r['id'] == previous), None)
             if not _detached(controller, previous, row):
                 raise ControlError('desk_slot_active', 409)
         return controller.create('schedules', dict(request_id=f'{device_id}-daily-{generation}',
-                                                   schedule=_initial_alarm(device_id)), desk_slot=True)
+                                                   schedule=_initial_alarm(device_id, prior)), desk_slot=True)
     if operations is not None:
         return apply_operations(controller, dict(device_id=device_id, generation=generation, operations=operations)), 200
     return read_desk_alarm(controller, device_id, generation), 200
@@ -194,7 +198,7 @@ def _slot(controller, device_id, generation):
     slot = controller.requests().get(revision([owner, client, f'{device_id}-daily-{generation}']))
     if (not slot or slot['kind'] != 'schedules' or slot['owner_id'] != owner or slot['client_id'] != client
             or slot['response'] is None or slot['candidate'] != validate_schedule(
-                dict(_initial_alarm(device_id), id=slot['item_id']))):
+                dict(_initial_alarm(device_id, slot), id=slot['item_id']))):
         raise ControlError('desk_slot_not_found', 404)
     return slot['item_id']
 

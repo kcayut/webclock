@@ -189,14 +189,22 @@ class DeskServiceTest(unittest.TestCase):
         with patch('webclock.services.desk_operations.save_json', side_effect=interrupt_reservation):
             self.assertEqual(post(token).status_code, 500)
         self.assertEqual(api.admin.get('/api/v1/schedules', base_url=api.base).json['schedules'], [])
-        with patch('webclock.services.desk_operations.store_schedule_rows', side_effect=OSError('power loss')):
+        # Simulate a pending creation saved by firmware/server versions with the original slot name.
+        def legacy(device_id, record=None):
+            return dict(name='桌鐘每日鬧鐘 ' + device_id, time='07:00', enabled=False)
+
+        with patch('webclock.services.desk_operations._initial_alarm', side_effect=legacy), \
+             patch('webclock.services.desk_operations.store_schedule_rows', side_effect=OSError('power loss')):
             self.assertEqual(post(token).status_code, 500)
         retried = post(token)
         self.assertEqual(retried.status_code, 200, retried.json)
+        self.assertTrue(retried.json['schedule']['name'].startswith('桌鐘每日鬧鐘 '))
         self.assertEqual(post(token).json['schedule']['id'], retried.json['schedule']['id'])
         rows = api.admin.get('/api/v1/schedules', base_url=api.base).json['schedules']
         self.assertEqual(len(rows), 1)
-        self.assertEqual(post(other).status_code, 201)
+        fresh = post(other)
+        self.assertEqual(fresh.status_code, 201)
+        self.assertTrue(fresh.json['schedule']['name'].startswith('裝置每日鬧鐘 '))
         with patch('webclock.services.desk_operations.MAX_DEVICE_OPERATIONS', 1):
             self.assertEqual(post(token, 1).status_code, 200)
             self.assertEqual(post(token, 1).status_code, 200)
@@ -515,6 +523,101 @@ class DeskServiceTest(unittest.TestCase):
         response = paired.get("/api/v2/device/display", base_url="https://localhost", headers=headers)
         self.assertIn(response.status_code, (401, 403))
         self.assertEqual(self.firmware({"display": response.json, "previous_display": payload, "scoped": True}), empty)
+
+    def test_agenda_only_merges_identical_local_occurrences(self):
+        now = datetime(2026, 10, 5, 0, 15, tzinfo=clock.TAIPEI)
+        notes = [dict(id=1, text="past", due_date="2026-10-01"),
+                 dict(id=2, text="daily", display_mode="daily", display_start="23:00", display_end="01:00"),
+                 dict(id=3, text="other zone", display_mode="daily", display_start="01:00", display_end="02:00",
+                      display_offset_minutes=540)]
+        events = [clock.calendar_event('local', str(uid), notes[uid-1]['text'], start, start, False, now)
+                  for uid, start in [(1, now.replace(day=1)), (2, now.replace(day=4, hour=23, minute=0)),
+                                     (2, now.replace(hour=23, minute=0)), (3, now.replace(minute=0))]]
+        rows = clock.desk_agenda(now, notes, [], events, 3, 0)["rows"]
+        self.assertEqual([(r['text'], r['date'], r['time']) for r in rows], [
+            ("past", "2026-10-01", "00:15"), ("daily", "2026-10-04", "23:00"),
+            ("other zone", "2026-10-05", "00:00"), ("daily", "2026-10-05", "23:00")])
+
+    def test_all_memos_uses_paired_scope_without_changing_today_or_retention(self):
+        server = self.fixture(managed.ManagedDisplayTest)
+        group = server.group("Agenda", content={"calendar_source_ids": ["a"], "manual_note_ids": [1]})
+        browser, other = server.device(group)
+        client = clock.app.test_client()
+        invite = server.service().create_invite(server.owner, group["id"])
+        native = {"X-WebClock-Client": "native-v1"}
+        attempt = client.post("/api/v2/device/token/prepare", base_url="https://localhost",
+                              json={}, headers=native).json
+        native["Authorization"] = "Bearer " + attempt["token"]
+        joined = client.post("/api/v2/device/token/join", base_url="https://localhost", headers=native,
+                             json={"attempt_id": attempt["attempt_id"], "code": invite["code"]})
+        self.assertEqual(joined.status_code, 201, joined.json)
+        device = joined.json["identity"]["device_id"]
+        target = dict(group_ids=[], device_ids=[device])
+        rows = [
+            dict(id=1, text="legacy", due_date="2027-01-08"),
+            dict(id=2, text="other", targets=dict(target, device_ids=[other["device_id"]])),
+            dict(id=3, text="today", targets=target, due_date="2026-10-05"),
+            dict(id=4, text="past", targets=target, due_date="2026-10-04"),
+            dict(id=5, text="old", targets=target, display_start="2026-10-01T06:00", display_end="2026-10-05T06:00"),
+            dict(id=6, text="off", targets=target, enabled=False),
+            dict(id=7, text="daily", targets=target, display_mode="daily", weekdays=[2]),
+            dict(id=8, text="broadcast", targets=dict(group_ids=[], device_ids=[]), audience="public"),
+            dict(id=9, text="future public", targets=dict(group_ids=[], device_ids=[]), audience="public",
+                 due_date="2026-11-06"),
+            dict(id=10, text="window", targets=dict(group_ids=[group["id"]], device_ids=[]),
+                 display_start="2026-12-01T13:00", display_end="2026-12-01T15:00", display_offset_minutes=540),
+            dict(id=11, text="paired", targets=dict(group_ids=[], device_ids=[]), audience="paired",
+                 due_date="2026-10-13 09:15"),
+        ]
+        clock.save_json(server.root / "manual_notes.json", rows)
+        events = []
+        for label, source, day, hour in [("first", "a", 1, 8), ("last", "a", 31, 8), ("same day", "a", 31, 9),
+                                         ("private", "b", 7, 6)]:
+            begins = server.instant.replace(day=day, hour=hour)
+            events.append(clock.calendar_event(source, label, label, begins, begins + timedelta(days=1),
+                                               False, server.instant))
+
+        def calendar(start, end, source_ids, **kwargs):
+            return [e for e in events if e["source_id"] in source_ids and clock.calendar_event_overlaps(e, start, end)]
+
+        def display(view=3, offset=0):
+            response = server.get(client, f"display?week=1&month=1&agenda={view}&offset={offset}",
+                                  headers={**native, "X-WebClock-Retention": "1"})
+            self.assertEqual(response.status_code, 200, response.json)
+            return response.json
+
+        with patch.object(clock, "get_calendar_events", side_effect=calendar):
+            payload = display()
+            self.assertNotIn("agenda", server.get(browser, "display?month=1&agenda=3").json)
+            self.assertNotIn("agenda", server.get(client, "display?month=1", headers=native).json)
+            self.assertNotIn("agenda", display(4))
+            self.assertNotIn("agenda", display(offset=1))
+            self.assertEqual([e["text"] for e in payload["events"]], ["broadcast", "today"])
+            agenda = payload["agenda"]
+            self.assertEqual([e["text"] for e in agenda["rows"]],
+                             ["broadcast", "first", "today", "daily", "paired", "last", "same day", "window", "legacy"])
+            self.assertEqual(agenda["rows"][3]["date"], "2026-10-07")
+            self.assertEqual(agenda["rows"][7], dict(date="2026-12-01", time="12:00", text="window"))
+            self.assertEqual(display(1)["agenda"]["total"], 6)
+            self.assertEqual(display(2)["agenda"]["total"], 3)
+            data = self.firmware(dict(display=payload, scoped=True, rlcd=True))
+            self.assertEqual(data["pages"], 2)
+            self.assertEqual(data["agenda"], agenda["rows"])
+            self.assertNotIn("agenda", self.firmware(dict(display=payload, scoped=False, rlcd=True)))
+            self.assertNotIn("agenda", self.firmware(dict(display=payload, scoped=True)))
+            for invalid in (dict(agenda, offset=1), dict(agenda, total=8),
+                            dict(agenda, rows=[dict(agenda["rows"][0], date="2026-02-29")] + agenda["rows"][1:])):
+                self.assertNotIn("agenda", self.firmware(dict(display=dict(payload, agenda=invalid), scoped=True, rlcd=True)))
+            expired = dict(payload, lease=dict(payload["lease"], expires_at=payload["server_timestamp"]))
+            self.assertNotIn("agenda", self.firmware(dict(display=expired, scoped=True, rlcd=True)))
+            rows.extend(dict(id=100+i, text=f"memo {i}", targets=target, due_date="2027-04-01") for i in range(60))
+            rows[-1]["text"] = "memo\x00\x1b\x7f59"
+            clock.save_json(server.root / "manual_notes.json", rows)
+            first = self.firmware(dict(display=display(), scoped=True, rlcd=True, page=8))
+            last = self.firmware(dict(display=display(offset=first["offset"]), scoped=True, rlcd=True, page=10))
+            self.assertEqual((first["pages"], first["offset"], last["offset"]), (10, 56, 0))
+            self.assertEqual([e["text"] for e in (first["agenda"] + last["agenda"])[9:]],
+                             [f"memo {i}" for i in range(60)])
 
     def test_week_rows_require_consecutive_dates_and_clear_with_lease(self):
         now = 1796148000000

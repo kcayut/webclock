@@ -300,17 +300,64 @@ struct DeskMessage {
   }
 };
 
+// Only the live, paired calendar view receives future memos. This is never an offline snapshot.
+struct DeskAgenda {
+  static constexpr size_t page_size = 7, batch = 8 * page_size;
+  struct Row {
+    std::string date, time, text;
+    bool operator==(const Row &other) const {
+      return date == other.date && time == other.time && text == other.text;
+    }
+  };
+  uint32_t view{0}, offset{0}, total{0};
+  std::vector<Row> rows;
+
+  bool operator==(const DeskAgenda &other) const {
+    return view == other.view && offset == other.offset && total == other.total && rows == other.rows;
+  }
+  size_t pages() const { return total ? 1 + (total - 1) / page_size : 1; }
+  static uint32_t filter(bool reminders, bool calendar) { return (reminders ? 1u : 0u) | (calendar ? 2u : 0u); }
+  uint32_t first(uint32_t selected, size_t page) const {
+    return selected == view ? ((page % pages()) * page_size / batch) * batch : 0;
+  }
+  static DeskAgenda decode(JsonObjectConst data) {
+    DeskAgenda list;
+    list.view = data["view"] | 0u;
+    list.offset = data["offset"] | UINT32_MAX;
+    list.total = data["total"] | UINT32_MAX;
+    const auto items = data["rows"].as<JsonArrayConst>();
+    if (!list.view || list.view > 3 || list.total == UINT32_MAX || list.offset % batch ||
+        (list.offset && list.offset >= list.total) || items.isNull() ||
+        items.size() != std::min<size_t>(batch, list.total - list.offset)) return {};
+    for (JsonObjectConst item : items) {
+      const auto date = item["date"].as<JsonString>(), time = item["time"].as<JsonString>();
+      const auto text = item["text"].as<JsonString>();
+      int32_t day;
+      int hour, minute;
+      if (date.isNull() || (date.size() && (date.size() != 10 || !parse_date(date.c_str(), day))) ||
+          time.isNull() || (time.size() && (time.size() != 5 || time.c_str()[2] != ':' ||
+            !alarm_detail::digits(time.c_str(), 0, 2, hour) || !alarm_detail::digits(time.c_str(), 3, 2, minute) ||
+            hour > 23 || minute > 59)) || text.isNull() || !text.size() || text.size() > 384 ||
+          std::any_of(text.c_str(), text.c_str() + text.size(), [](unsigned char c) { return c < 32 || c == 127; }))
+        return {};
+      list.rows.push_back({date.c_str(), time.c_str(), text.c_str()});
+    }
+    return list;
+  }
+};
+
 struct DeskTicker {
   std::string all, reminders, calendar;
   std::array<CalendarDay, 7> week{};
   int32_t month_start{0};
   uint32_t month_mask{0};
   std::vector<DeskMessage> messages;
+  DeskAgenda agenda;
   enum Transition { Fade, Left, Up } transition{Fade};
   unsigned message_seconds{5};
   bool holiday{false};
 
-  bool has_content() const { return !all.empty() || week.front().day || month_start || holiday; }
+  bool has_content() const { return !all.empty() || week.front().day || month_start || holiday || agenda.view; }
 
   bool calendar_marked(int32_t first, int offset) const {
     if (first == month_start) return month_mask & (uint32_t{1} << offset);
@@ -334,7 +381,7 @@ struct DeskTicker {
   bool operator==(const DeskTicker &other) const {
     return all == other.all && reminders == other.reminders && calendar == other.calendar &&
            week == other.week && month_start == other.month_start && month_mask == other.month_mask &&
-           holiday == other.holiday && same_messages(other);
+           agenda == other.agenda && holiday == other.holiday && same_messages(other);
   }
 };
 
@@ -417,6 +464,7 @@ inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &t
     if (index == week.size()) ticker.week = std::move(week);
   }
   if (carousel) {
+    if (scoped) ticker.agenda = DeskAgenda::decode(doc["agenda"].as<JsonObjectConst>());
     const auto month = doc["calendar_month"];
     const auto date = month["date"].as<std::string>();
     const auto mask = month["mask"];
