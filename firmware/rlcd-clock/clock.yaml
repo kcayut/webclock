@@ -748,13 +748,16 @@ esphome:
               (!rlcd_voice::speech.active() || voice.state == Capture::Recording);
           const auto word = words.tick(now, tools.screen == rlcd_tools::Tools::VoicePhrase,
                                        word_enabled, menu.page != Menu::Muse, sound,
-                                       voice.listening || voice.state == rlcd_voice::Capture::Queued);
+                                       voice.listening || voice.state == rlcd_voice::Capture::Queued,
+                                       rlcd_audio::alarm.playing_builtin() && !voice.pause_alarm);
           if (word == Words::WakeClock) {
             const auto timestamp = id(wall).now();
             rlcd_voice::capture.wake(voice_online, now, timestamp.is_valid() ? timestamp.timestamp : 0, true);
           } else if (word == Words::ListenForStop) {
+            ESP_LOGI("rlcd_voice", "Ring matched personal wake");
             rlcd_voice::capture.listen_for_stop(now, sound);
           } else if (word == Words::StopRing) {
+            ESP_LOGI("rlcd_voice", "Ring matched personal stop");
             rlcd_voice::capture.local_stop(now, &sound);
           } else if (word == Words::DiscardStop) {
             rlcd_voice::capture.discard_stop_phrase(now);

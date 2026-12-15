@@ -211,6 +211,7 @@ void DuplexAudio::capture_() {
       --tail_frames;
     }
     std::memcpy(pcm.data(), samples, sizeof(mic.samples));
+    this->microphone_->speaker_audible_ = paired && reference.audible;
     this->microphone_->data_callbacks_.call(pcm);
   }
 }

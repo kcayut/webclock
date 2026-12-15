@@ -57,7 +57,7 @@ microphone:
             input = &clean;
           }
           rlcd_voice::capture.data(*input);
-          rlcd_voice::words.detector.mic(input->data(), input->size(), now);
+          rlcd_voice::words.detector.mic(input->data(), input->size(), now, id(rlcd_voice_mic).speaker_audible());
           rlcd_muse::muse.mic(x);
 
 micro_wake_word:

@@ -20,12 +20,15 @@ class DuplexAudio;
 class RlcdMicrophone final : public microphone::Microphone, public Component {
  public:
   explicit RlcdMicrophone(DuplexAudio *duplex);
+  // Only meaningful inside the synchronous data callback on the capture task.
+  bool speaker_audible() const { return speaker_audible_; }
   void start() override;
   void stop() override;
   void loop() override;
 
  private:
   friend class DuplexAudio;
+  bool speaker_audible_{false};
   DuplexAudio *duplex_;
 };
 

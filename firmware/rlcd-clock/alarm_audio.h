@@ -20,6 +20,8 @@ namespace rlcd_audio {
 
 class AlarmAudio {
  public:
+  bool playing_builtin() const { return pcm_ == FALLBACK.data(); }
+
   bool update(float level, uint32_t now, esphome::speaker::Speaker &speaker, esphome::switch_::Switch &amp,
               bool preview, bool immediate = false) {
     if (active_ && preview_ && !preview && level > 0.0f) {

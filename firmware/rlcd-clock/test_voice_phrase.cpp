@@ -1,4 +1,5 @@
 #include "voice_phrase.h"
+#include "alarm_wav.h"
 #include <cassert>
 
 using namespace rlcd_voice;
@@ -272,6 +273,69 @@ int main() {
     alert.local_start = 500;
     assert(hear(false, true, alert) == Words::StopRing);
     assert(together(false, alert, 3) == Words::StopRing);
+  }
+
+  // Mix the actual built-in chime into mic frames, including the gaps between words.
+  // A timer must ignore its own chime and a wake alone must never stop the timer.
+  for (int phase : {0, 1703, 8125}) {
+    Words::Sound timer;
+    timer.local = esphome::webclock::VoiceSound::Timer;
+    timer.local_start = ++now;
+    const bool wake_first = phase != 0;
+    bool playing = true;
+    words.tick(now, false, true, true, timer, false, playing);
+    auto feed = [&](int syllable, int frames) {
+      auto result = Words::Nothing;
+      for (int i = 0; i < frames; ++i) {
+        int16_t mixed[512];
+        std::memcpy(mixed, sounds[syllable].data(), sizeof(mixed));
+        bool audible = false;
+        for (auto &sample : mixed) {
+          audible |= playing && rlcd_audio::FALLBACK[phase] != 0;
+          if (playing) sample += rlcd_audio::FALLBACK[phase] / 6;
+          phase = (phase + 1) % rlcd_audio::SAMPLE_RATE;
+        }
+        now += 32;
+        words.detector.mic(reinterpret_cast<const uint8_t *>(mixed), sizeof(mixed), now, audible);
+        auto event = words.tick(now, false, true, true, timer, false, playing);
+        if (event != Words::Nothing) {
+          assert(result == Words::Nothing);
+          result = event;
+        }
+      }
+      return result;
+    };
+    assert(feed(4, 65) == Words::Nothing);
+    if (wake_first) {
+      for (int i = 0; i < 4; ++i) assert(feed(i, 6) == Words::Nothing);
+      assert(feed(4, 12) == Words::ListenForStop);
+      playing = false;  // The main loop pauses the speaker for the next word.
+      words.tick(now, false, true, true, timer, false, playing);
+    }
+    for (int i = 3; i >= 0; --i) assert(feed(i, 6) == Words::Nothing);
+    assert(feed(4, 12) == Words::StopRing);
+  }
+
+  // A quiet word in the 300 ms gap can have the same dominant frequencies as the chime.
+  // With no corresponding speaker output, all eight voiced frames must survive.
+  {
+    PhraseDetector detector;
+    detector.read(PhraseDetector::Stop, ring, true);
+    // The last audible frame ends with 384 silent samples.
+    int16_t end[512];
+    for (int i = 0; i < 512; ++i) end[i] = rlcd_audio::FALLBACK[3072 + i] / 6;
+    detector.mic(reinterpret_cast<const uint8_t *>(end), sizeof(end), now, true);
+    for (int i = 0; i < 8; ++i) {
+      int16_t word[512];
+      for (int k = 0; k < 512; ++k) {
+        const double t = 6.283185307 * k / (i < 4 ? 80 : 64);
+        word[k] = 700 * std::sin(4 * t) + 140 * std::sin(t);
+      }
+      detector.mic(reinterpret_cast<const uint8_t *>(word), sizeof(word), now, false);
+    }
+    for (int i = 0; i < 10; ++i) detector.mic(sounds[4].data(), Spectrum::bytes, now, false);
+    const auto *input = detector.read(PhraseDetector::Stop, ring, true);
+    assert(input && input->active == 8);
   }
 
   // A pending match cannot follow a ring into another occurrence, or survive disabling voice.

@@ -527,7 +527,7 @@ class PhraseDetector {
     return std::move(take_);
   }
 
-  void mic(const uint8_t *pcm, size_t size, uint64_t now) {
+  void mic(const uint8_t *pcm, size_t size, uint64_t now, bool speaker_audible = false) {
     if (size != Spectrum::bytes) return;
     std::lock_guard guard(lock_);
     if (take_) {
@@ -538,6 +538,11 @@ class PhraseDetector {
     if (mode_ == Drain) {
       input.quiet = esphome::webclock::voice_activity_bytes(pcm, size) ? 0 : std::min(input.quiet + 1, PhraseInput::gap);
     } else if (mode_ != Idle && !pending_) {
+      if (mode_ == Stop && builtin_ring_ && (speaker_audible || tail_)) {
+        // Allow at most 96 ms of a continuing echo after the last audible DAC frame.
+        tail_ = speaker_audible ? 3 : tail_ - 1;
+        pcm = suppress_ring_(pcm);
+      }
       const auto frame = Spectrum::extract(pcm, &wake_floor_, input.active != 0);
       pending_ = input.append(frame, mode_ == Stop || mode_ == TestStop, false, true);
     }
@@ -555,17 +560,21 @@ class PhraseDetector {
   }
 
   // Discard partial or completed samples across mode changes and distinct rings.
-  const PhraseInput *read(Mode mode, const Sound &sound) {
+  const PhraseInput *read(Mode mode, const Sound &sound, bool builtin_ring) {
     std::lock_guard guard(lock_);
+    builtin_ring_ = mode == Stop && builtin_ring;
+    if (!builtin_ring_) tail_ = 0;
     // The next syllable can arrive between recognizing the wake and starting capture.
     if (mode_ == Wake && mode == Command) mode_ = Command;
     if (mode_ != mode || (mode == Stop && sound_ != sound)) {
       mode_ = mode;
       sound_ = sound;
+      tail_ = 0;
       pending_ = false;
       buffers_[writing_].reset();
     }
     if (!pending_) return nullptr;
+    tail_ = 0;
     // The main loop owns the completed buffer until the next read.
     const auto *ready = &buffers_[writing_];
     writing_ = !writing_;
@@ -575,8 +584,67 @@ class PhraseDetector {
   }
 
  private:
+  // The built-in 800/1000 Hz triangles invert every 10/8 samples at 16 kHz.
+  // Estimate the repeating component after AEC, without assuming a speaker delay.
+  const uint8_t *suppress_ring_(const uint8_t *pcm) {
+    constexpr int block = 80;  // 5 ms holds four or five complete cycles.
+    constexpr int count = Spectrum::bytes / sizeof(int16_t);
+    bool tone_at_end = false;
+    for (int start = 0; start < count; start += block) {
+      // Re-read the overlapping tail from the untouched mic frame.
+      const int offset = std::min(start, count - block);
+      auto *samples = filtered_.data() + offset;
+      std::memcpy(samples, pcm + offset * sizeof(int16_t), block * sizeof(int16_t));
+      int64_t energy = 0;
+      for (int i = 0; i < block; ++i) energy += samples[i] * samples[i];
+      if (energy < block * 90 * 90) continue;
+      for (int half : {10, 8}) {
+        int mean[10]{};
+        for (int i = 0; i < block; i += 2 * half)
+          for (int k = 0; k < half; ++k) mean[k] += samples[i + k] - samples[i + k + half];
+        int64_t power = 0, slope = 0;
+        for (int k = 0; k < half; ++k) {
+          mean[k] /= block / half;
+          power += int64_t(mean[k]) * mean[k];
+        }
+        // Require a strong, smooth tone. Higher harmonics alone can also invert.
+        if (power * (block / half) * 4 < energy) continue;
+        int previous = -mean[half - 1];
+        for (int k = 0; k < half; ++k) {
+          const int delta = mean[k] - previous;
+          slope += int64_t(delta) * delta;
+          previous = mean[k];
+        }
+        if (2 * slope > power) continue;
+        tone_at_end = offset + block == count;
+        // Track the fade in two halves when the chime dominates the block.
+        const int step = power * (block / half) * 10 >= energy * 9 ? block / 2 : block;
+        for (int i = 0; i < block; i += step) {
+          for (int k = 0; k < half; ++k) {
+            int gain = mean[k];
+            if (step != block) {
+              int sum = 0;
+              for (int j = 0; j < step; j += half) sum += (j / half % 2 ? -1 : 1) * samples[i + k + j];
+              gain = sum / (step / half);
+            }
+            for (int j = 0; j < step; j += half) {
+              const int tone = j / half % 2 ? -gain : gain;
+              samples[i + k + j] = std::clamp(samples[i + k + j] - tone, -32768, 32767);
+            }
+          }
+        }
+        break;
+      }
+    }
+    if (!tone_at_end) tail_ = 0;
+    return reinterpret_cast<const uint8_t *>(filtered_.data());
+  }
+
+  std::array<int16_t, Spectrum::bytes / sizeof(int16_t)> filtered_{};
   std::mutex lock_;
   Mode mode_ = Idle;
+  bool builtin_ring_ = false;
+  int tail_ = 0;
   int wake_floor_ = 55;
   Sound sound_{};
   PhraseInput buffers_[2];
@@ -767,7 +835,8 @@ class PersonalWords {
     return false;
   }
 
-  Event tick(uint64_t now, bool editor, bool enabled, bool can_wake, const Sound &sound, bool listening = false) {
+  Event tick(uint64_t now, bool editor, bool enabled, bool can_wake, const Sound &sound, bool listening = false,
+             bool builtin_ring = false) {
     using D = PhraseDetector;
     D::Mode mode = D::Idle;
     Event event = Nothing;
@@ -796,7 +865,7 @@ class PersonalWords {
         if (profiles[1].present()) mode = D::Command;
       } else if (can_wake && now >= cooldown_ && profiles[0].present()) mode = D::Wake;
     }
-    const auto *input = detector.read(mode, sound);
+    const auto *input = detector.read(mode, sound, builtin_ring);
     if (!input) return event;
     if (mode == D::Command) return profiles[1].wakes(input->view()) ? DiscardStop : Nothing;
     if (mode == D::Stop || mode == D::TestStop) {
