@@ -1865,11 +1865,13 @@
       };
       const auto &agenda = content.agenda;
       const auto view = webclock::DeskAgenda::filter(prefs.reminders, prefs.calendar);
-      const bool remote = view && agenda.view == view;
-      if (view && !remote && wifi_connected && service.agenda_pending(view)) {
+      // An older request can still return the same filter after reopening the calendar.
+      if (view && wifi_connected && service.agenda_pending(view)) {
+        tools.show_memo_pages(0, false);
         body_text(200, 143, language("Syncing…", "正在同步…", "同期中…"), 376, true);
         return;
       }
+      const bool remote = view && agenda.view == view;
       // Older servers and retained displays only provide today's rows and a week of summaries.
       std::vector<const webclock::CalendarDay *> upcoming;
       if (!remote && prefs.calendar)

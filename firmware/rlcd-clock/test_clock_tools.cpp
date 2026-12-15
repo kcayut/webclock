@@ -930,6 +930,12 @@ int main() {
     assert(calendar.memo_page == i % 8);
   }
   advance();
+  calendar.show_memo_pages(0, false);  // Reconnecting with the previous list still cached.
+  advance();
+  assert(!calendar.memo_page && !calendar.memo_pages && !calendar.memo_remote);
+  calendar.show_memo_pages(8, true);
+  advance();
+  assert(calendar.memo_page == 1);
   calendar.show_memo_pages(1, true);
   assert(!calendar.memo_page);
   assert(calendar.key(calendar_menu, Menu::Back, 0, calendar_prefs, settings) && calendar.screen == Tools::Closed);
