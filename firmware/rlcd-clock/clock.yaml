@@ -304,8 +304,9 @@ esphome:
                 }
                 if (tools.screen == Tools::VoiceTraining) {
                   if (key == Menu::Confirm)
-                    training.begin(*id(service_clock), id(wake_mode) == rlcd_settings::Paired &&
-                        id(wifi_enabled) && id(desk_wifi).is_connected() && !speech.active());
+                    training.begin(*id(service_clock), id(wake_mode) == rlcd_settings::Paired,
+                        id(wifi_enabled) && id(desk_wifi).is_connected(),
+                        id(rlcd_voice_mic).is_running() && !id(rlcd_alarm_i2s).is_failed() && !speech.active());
                   if (key == Menu::Back) training.cancel();
                   tools.voice_key(key, 0, false);
                   return true;
@@ -331,7 +332,7 @@ esphome:
                   const bool accepting = words.review() && !words.trained;
                   if (words.key(key, now, id(wake_mode) != rlcd_settings::Off, save_word)) {
                     if (accepting) id(service_clock).phrase_saved(words.stop, download.receipt());
-                    tools.screen = Tools::VoiceSettings;
+                    tools.screen = Tools::VoiceTrainingMenu;
                   }
                   if (words.editing()) capture.suspend(true);
                   if (key == Menu::Confirm && words.step == PersonalWords::Download) {
@@ -931,10 +932,17 @@ binary_sensor:
       - lambda: |-
           const auto controls = rlcd_buttons::context();
           if (deskclock::menu.page == deskclock::Menu::Muse) rlcd_muse::muse.idle_return.touch(millis());
+          // A display refresh can delay release past the tap threshold. Consume this press only once.
+          if (rlcd_tools::tools.screen == rlcd_tools::Tools::VoiceTraining &&
+              controls == rlcd_buttons::Context::ConfirmBack) {
+            rlcd_buttons::boot_press = {};
+            id(desk_confirm).execute();
+            id(refresh_button_hints).execute();
+            return;
+          }
           rlcd_buttons::boot_press.begin(
               rlcd_buttons::hints_visible || controls == rlcd_buttons::Context::PairingGuide ||
-              ((rlcd_tools::tools.screen == rlcd_tools::Tools::Firmware ||
-                rlcd_tools::tools.screen == rlcd_tools::Tools::VoiceTraining) && controls == rlcd_buttons::Context::ConfirmBack),
+              (rlcd_tools::tools.screen == rlcd_tools::Tools::Firmware && controls == rlcd_buttons::Context::ConfirmBack),
               millis(), controls);
           rlcd_buttons::boot_press.reset_on_hold = deskclock::menu.page == deskclock::Menu::Stopwatch &&
               rlcd_buttons::in_page(controls) && rlcd_tools::tools.stopwatch.paused();

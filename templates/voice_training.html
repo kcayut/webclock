@@ -35,6 +35,12 @@
           <div class="voice-model-heading"><h2>{{ label('train_plan') }}</h2><span id="count"></span></div>
           <p id="capability" class="help"></p>
           <a href="#steps" id="steps-link">{{ label('train_steps') }} ↓</a>
+          <div class="bulk">
+            <label><input type="checkbox" id="select-all">{{ label('train_all') }}</label>
+            <label>{{ label('train_reps') }}<select id="all-reps"></select></label>
+            <button type="button" id="apply-all">{{ label('train_apply_all') }}</button>
+          </div>
+          <p class="help" id="resume" hidden></p>
           <h3>{{ label('train_words') }}</h3>
           <p class="help">{{ label('train_wordhint') }}</p>
           <div id="words"></div>

@@ -185,6 +185,7 @@
                                                        language("Next digit", "下一位", "次へ")) :
           tools.screen == Tools::PickPreset && tools.preset_row < id(time_tools).presets.count(tools.page == Menu::Pomodoro)
               ? language("Start", "開始", "開始") :
+          tools.screen == Tools::VoiceTraining ? language("Record", "錄音", "録音") :
           tools.screen == Tools::VoiceGuide ? language("Next page", "下一頁", "次へ") :
           tools.screen == Tools::Firmware ? update_action :
           tools.screen == Tools::About ? language("Back", "返回", "戻る") :
@@ -1113,6 +1114,18 @@
           200 - rlcd_home::message_width<20>(value) / 2, body_y(y) - 10, ink);
     };
     const char *training_title = language("Voice training", "語音訓練", "音声の学習");
+    if (tools.screen == Tools::VoiceTrainingMenu) {
+      header(training_title, Menu::Settings);
+      option(60, wake_title, tools.row == Tools::WakePhraseEntry, wake_name, 52, true);
+      option(122, stop_title, tools.row == Tools::StopPhraseEntry,
+             rlcd_settings::phrase_name(lang, true, words.profiles[1].present()), 52, true);
+      const bool selected = tools.row == Tools::ServerTrainingEntry;
+      option(184, "", selected, nullptr, 52, true);
+      rlcd_home::draw_clipped<20>(it, *id(ticker_atlas),
+          language("Server language model", "伺服器語言模型訓練", "サーバー言語モデル学習"),
+          28, body_y(210) - 10, selected ? paper : ink);
+      return;
+    }
     if (tools.screen == Tools::VoiceTraining) {
       using T = rlcd_voice::Training;
       const auto state = rlcd_voice::training.state();
@@ -1123,8 +1136,19 @@
                 state == T::Connecting ? language("Connecting", "連線中", "接続中") :
                 state == T::Sending ? language("Sending", "傳送中", "送信中") :
                 state == T::Done ? language("Received. Check web page", "已收到，請看網頁", "受信済み、画面を確認") :
+                state == T::NeedMode ? language("Enable Send when paired", "請啟用「配對後傳送」", "ペアリング時の送信を有効に") :
+                state == T::NeedPair ? language("Check HTTPS pairing", "請檢查 HTTPS 配對與權限", "HTTPS ペアリングを確認") :
+                state == T::Offline ? language("Check Wi-Fi and server", "請檢查 Wi-Fi 與伺服器連線", "通信状態を確認") :
+                state == T::NeedPlan ? language("Start training on the web", "請先在網頁開始訓練", "Web で学習を開始してください") :
+                state == T::NoMemory ? language("Low memory. Try again", "記憶體不足，請稍後重試", "メモリ不足です") :
+                state == T::NoMic ? language("Microphone unavailable", "麥克風尚未就緒，請重試", "マイクを確認してください") :
+                state == T::Quiet ? language("No speech. Try again", "沒聽到聲音，請重錄", "声が聞こえません") :
+                state == T::InvalidWord ? language("Say one short phrase", "請在兩秒內說完一個詞", "２秒以内に一語だけ発話") :
+                state == T::Cancelling ? language("Finishing previous take", "正在結束上次錄音，請稍候", "前の録音を終了しています") :
+                state == T::Interrupted ? language("Interrupted. Try again", "錄音中斷，請重試", "中断しました") :
                 state == T::Failed ? language("Check web before retrying", "重錄前請先看網頁進度", "再録音前に進捗を確認") :
                 language("Ready", "準備錄音", "録音準備"));
+      if (state == T::Listening) rlcd_voice::training.prompt_shown();
       line(218, language("Uploads to paired server", "錄音傳送至配對的伺服器", "ペアリング先に音声を送信"));
       return;
     }
@@ -1166,10 +1190,9 @@
       it.print(200, body_y(y), font, ink, TextAlign::CENTER, value.c_str());
     };
     if (tools.screen == Tools::VoiceSettings) {
-      const char *labels[]{mode_title, wake_title, stop_title, guide_title, server_title, history_title, rlcd_settings::web_title(lang), training_title};
+      const char *labels[]{mode_title, training_title, guide_title, server_title, history_title, rlcd_settings::web_title(lang)};
       static_assert(std::size(labels) == Tools::VoiceRowCount);
-      const char *values[Tools::VoiceRowCount]{rlcd_settings::wake_label(lang, id(wake_mode)), wake_name,
-          rlcd_settings::phrase_name(lang, true, words.profiles[1].present())};
+      const char *values[Tools::VoiceRowCount]{rlcd_settings::wake_label(lang, id(wake_mode))};
       const int step = (298 - settings_top) / Tools::VoiceRowCount;
       auto *row_font = hint_height ? id(compact_title) : id(compact_label);
       for (int i = 0; i < Tools::VoiceRowCount; ++i)

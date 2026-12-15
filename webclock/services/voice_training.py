@@ -132,13 +132,13 @@ def pcm_wave(pcm):
     return out.getvalue()
 
 
-def word_model(key, takes):
+def word_model(key, takes, repeat):
     last = takes[-1]
     voice_phrases.validate_take(last, key)
-    if len(takes) < 4:
+    if len(takes) < repeat:
         return
     data = voice_phrases.TAGS[key] + b'T' + b''.join(t[:993] for t in takes) + b''.join(t[993:] for t in takes)
-    return b64encode(voice_phrases.train(data, key)).decode('ascii')
+    return b64encode(voice_phrases.train(data, key, count=repeat)).decode('ascii')
 
 
 def path(directory, identity):

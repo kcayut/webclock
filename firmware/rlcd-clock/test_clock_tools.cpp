@@ -104,7 +104,7 @@ static void test_voice_navigation() {
                     Tools::PickPreset, Tools::EditPresets, Tools::EditTimerPreset, Tools::EditFocus,
                     Tools::WorldList, Tools::CityActions, Tools::PickRegion, Tools::MoveCity, Tools::ConfirmCity,
                     Tools::PageVisibility, Tools::LanguageSettings, Tools::Firmware,
-                    Tools::VoiceMode, Tools::AlarmPreview}) {
+                    Tools::VoiceTrainingMenu, Tools::VoiceTraining, Tools::VoiceMode, Tools::AlarmPreview}) {
     tools.screen = edit;
     assert(!rlcd_voice::confirm_display(menu, tools));
     assert(!apply(calendar) && !apply(next) && !apply(start));
@@ -792,14 +792,26 @@ int main() {
   assert(std::string(rlcd_settings::phrase_name(zh, true, false)) == "Stop");
   assert(std::string(rlcd_settings::phrase_name(zh, false, true)) == "自訂喚醒詞");
   assert(std::string(rlcd_settings::phrase_name(zh, true, true)) == "自訂停鈴詞");
+  voice_clock.voice_key(Menu::Select, 0, false);
+  assert(voice_clock.row == Tools::TrainingEntry && Tools::TrainingEntry == Tools::VoiceModeEntry + 1);
+  voice_clock.voice_key(Menu::Confirm, 0, false);
+  assert(voice_clock.screen == Tools::VoiceTrainingMenu && voice_clock.voice_screen());
   for (auto row : {Tools::WakePhraseEntry, Tools::StopPhraseEntry}) {
-    voice_clock.voice_key(Menu::Select, 0, false);
     assert(voice_clock.row == size_t(row) && !rlcd_voice::confirm_display(voice_menu, voice_clock));
     voice_clock.voice_key(Menu::Confirm, 0, false);
     assert(voice_clock.screen == Tools::VoicePhrase && voice_clock.voice_screen());
     assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
-    voice_clock.screen = Tools::VoiceSettings;
+    voice_clock.screen = Tools::VoiceTrainingMenu;
+    voice_clock.voice_key(Menu::Select, 0, false);
   }
+  assert(voice_clock.row == Tools::ServerTrainingEntry);
+  voice_clock.voice_key(Menu::Confirm, 0, false);
+  assert(voice_clock.voice_screen() && voice_clock.screen == Tools::VoiceTraining);
+  assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+  voice_clock.voice_key(Menu::Back, 0, false);
+  assert(voice_clock.screen == Tools::VoiceTrainingMenu && voice_clock.row == Tools::ServerTrainingEntry);
+  voice_clock.voice_key(Menu::Back, 0, false);
+  assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == Tools::TrainingEntry);
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::VoiceGuideEntry);
   assert(!voice_clock.voice_key(Menu::Confirm, 0, false));
@@ -832,13 +844,6 @@ int main() {
   assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == Tools::HistoryEntry);
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::VoiceWebEntry && !rlcd_voice::confirm_display(voice_menu, voice_clock));
-  voice_clock.voice_key(Menu::Select, 0, false);
-  assert(voice_clock.row == Tools::TrainingEntry);
-  voice_clock.voice_key(Menu::Confirm, 0, false);
-  assert(voice_clock.voice_screen() && voice_clock.screen == Tools::VoiceTraining);
-  assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
-  voice_clock.voice_key(Menu::Back, 0, false);
-  assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == Tools::TrainingEntry);
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::VoiceModeEntry);
   voice_clock.voice_key(Menu::Back, 0, false);

@@ -464,14 +464,15 @@ struct Tools {
   enum Screen {
     Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview, RemoteAlarms,
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
-    VoiceSettings, VoiceTraining, VoiceGuide, VoiceServer, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About, Firmware,
+    VoiceSettings, VoiceTrainingMenu, VoiceTraining, VoiceGuide, VoiceServer, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About, Firmware,
     TimerList, TimerName, ConfirmTimer, PickPreset, EditPresets, EditTimerPreset, EditFocus,
     WorldList, CityActions, PickRegion, MoveCity, ConfirmCity
   };
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, RemoteAlarmEntry, MuteAlarms, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
   enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, WebEntry, ConnectionRowCount };
-  enum VoiceRow { VoiceModeEntry, WakePhraseEntry, StopPhraseEntry, VoiceGuideEntry, ServerEntry, HistoryEntry, VoiceWebEntry, TrainingEntry, VoiceRowCount };
+  enum VoiceRow { VoiceModeEntry, TrainingEntry, VoiceGuideEntry, ServerEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
+  enum TrainingRow { WakePhraseEntry, StopPhraseEntry, ServerTrainingEntry, TrainingRowCount };
   static constexpr int voice_guide_pages = 3;
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
   enum PairingRow { UsbEntry, PhoneEntry, ManualPairingEntry, UnpairEntry, PairingRowCount };
@@ -603,7 +604,7 @@ struct Tools {
   }
 
   bool voice_screen() const {
-    return screen == VoiceSettings || screen == VoiceTraining || screen == VoiceGuide || screen == VoiceServer ||
+    return screen == VoiceSettings || screen == VoiceTrainingMenu || screen == VoiceTraining || screen == VoiceGuide || screen == VoiceServer ||
            screen == VoicePhrase || screen == VoiceMode || voice_diagnostics();
   }
 
@@ -612,16 +613,20 @@ struct Tools {
       case VoiceSettings:
         if (key == Menu::Back) screen = Closed;
         else if (key == Menu::Select) row = (row + 1) % VoiceRowCount;
-        else if (row == WakePhraseEntry || row == StopPhraseEntry) screen = VoicePhrase;
-        else if (row == TrainingEntry) screen = VoiceTraining;
+        else if (row == TrainingEntry) { row = 0; screen = VoiceTrainingMenu; }
         else if (row == VoiceModeEntry) screen = VoiceMode;
         else if (row != VoiceWebEntry) {
           screen = row == VoiceGuideEntry ? VoiceGuide : row == HistoryEntry ? VoiceHistory : VoiceServer;
           row = 0;
         }
         break;
-      case VoiceTraining:
+      case VoiceTrainingMenu:
         if (key == Menu::Back) { row = TrainingEntry; screen = VoiceSettings; }
+        else if (key == Menu::Select) row = (row + 1) % TrainingRowCount;
+        else screen = row == ServerTrainingEntry ? VoiceTraining : VoicePhrase;
+        break;
+      case VoiceTraining:
+        if (key == Menu::Back) screen = VoiceTrainingMenu;
         break;
       case VoiceGuide:
         if (key == Menu::Confirm) row = (row + 1) % voice_guide_pages;

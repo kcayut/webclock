@@ -5,17 +5,18 @@ from struct import pack
 
 TAGS = {'wake': b'WKW', 'stop': b'WKS'}
 MAX_SAMPLE = 4 + 3 * 993 + 62 * 256
-MAX_TRAINING = 4 + 4 * (993 + 62 * 256)
+TAKE_SIZE = 993 + 62 * 256
+MAX_TRAINING = 4 + 4 * TAKE_SIZE
 
 
 def _cost(a, b):
     return sum((x - y) ** 2 for x, y in zip(a, b)) // 16
 
 
-def _unpack(data, kind, training, *, single=False):
-    count = 1 if single else 4 if training else 3
+def _unpack(data, kind, training, *, count=4):
+    count = count if training else 3
     start = 4 + 993 * count
-    if (kind not in TAGS or not start < len(data) <= (MAX_TRAINING if training else MAX_SAMPLE)
+    if (kind not in TAGS or not start < len(data) <= (4 + count * TAKE_SIZE if training else MAX_SAMPLE)
             or data[:4] != TAGS[kind] + (b'T' if training else b'1')):
         raise ValueError
     takes, clips = [], []
@@ -42,7 +43,7 @@ def _unpack(data, kind, training, *, single=False):
 
 
 def validate_take(data, kind):
-    _unpack(TAGS[kind] + b'T' + data, kind, True, single=True)
+    _unpack(TAGS[kind] + b'T' + data, kind, True, count=1)
 
 
 def similar_words(wake, stop):
@@ -92,16 +93,18 @@ def _weights(clip):
     return [1 + 3 * value // peak for value in levels]
 
 
-def train(data, kind):
-    """Average aligned takes while preserving their timings. Never fit the fourth take."""
-    takes, clips = _unpack(data, kind, True)
-    if len(set(clips)) != 4:
+def train(data, kind, *, count=4):
+    """Keep three timings for the device, fitting all but the last verification take."""
+    if not 4 <= count <= 8:
         raise ValueError
-    weights = [_weights(clip) for clip in clips[:3]]
+    takes, clips = _unpack(data, kind, True, count=count)
+    if len(set(clips)) != count:
+        raise ValueError
+    weights = [_weights(clip) for clip in clips[:-1]]
     models = []
     for i, reference in enumerate(takes[:3]):
         sources = [[(frame, 3 * weight)] for frame, weight in zip(reference, weights[i])]
-        for j, other in enumerate(takes[:3]):
+        for j, other in enumerate(takes[:-1]):
             if i == j:
                 continue
             distance, path = _align(reference, other)
@@ -118,7 +121,7 @@ def train(data, kind):
         if any(_align(other, model)[0] > 16 for other in models):
             raise ValueError
         models.append(model)
-    if sum(_align(m, takes[3])[0] <= 11 for m in models) < 2:
+    if sum(_align(m, takes[-1])[0] <= 11 for m in models) < 2:
         raise ValueError
     payload = TAGS[kind] + b'1' + b''.join(
         b''.join(pack('16b', *f) for f in model).ljust(992, b'\0') + bytes([len(model)])

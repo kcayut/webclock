@@ -12,7 +12,8 @@ inline bool editing(const rlcd_tools::Tools &tools) {
          deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed ||
          tools.choosing_preset() || tools.editing_time() || tools.editing_world() ||
          tools.screen == Tools::TimerName || tools.screen == Tools::ConfirmTimer ||
-         tools.screen == Tools::VoiceTraining || tools.screen == Tools::VoiceMode || tools.screen == Tools::PageVisibility ||
+         tools.screen == Tools::VoiceTrainingMenu || tools.screen == Tools::VoiceTraining ||
+         tools.screen == Tools::VoiceMode || tools.screen == Tools::PageVisibility ||
          tools.screen == Tools::LanguageSettings || tools.screen == Tools::Firmware;
 }
 

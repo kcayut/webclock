@@ -41,16 +41,19 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             with storage_lock:
                 if sessions.get(key) is state:
                     close(key)
-        timer = Timer(ttl, expire)
+        deadline = state.setdefault('until', time.monotonic() + ttl)
+        timer = Timer(max(0, deadline - time.monotonic()), expire)
         timer.daemon = True
-        state.update(until=time.monotonic()+ttl, timer=timer)
+        state['timer'] = timer
         sessions[key] = state
         timer.start()
 
     def get(key):
         if key in sessions and sessions[key]['until'] <= time.monotonic():
             close(key)
-        return sessions.get(key)
+        session = sessions.get(key)
+        if session and not session.get('paused'):
+            return session
 
     def capability(identity):
         recent = next((clip for clip in recent_recordings() if clip.identity_revision == identity['identity_revision']), None)
@@ -73,6 +76,8 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                        if k in actions or k == 'sound.stop' and can_stop)
         engine, stamp = source()
         progress = None
+        paused = sessions.get(key) if not session else None
+        resume = paused['done'] if paused and paused['stamp'] == stamp else 0
         if session:
             progress = {k: session[k] for k in ('id', 'name', 'lessons', 'index', 'count', 'total', 'busy',
                                                 'error', 'last', 'done')}
@@ -80,7 +85,8 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             if stamp != session['stamp']:
                 progress['error'] = 'training_changed'
         return jsonify(revision=revision([g.diagnostic_scope, identity, stamp, data.get('active'),
-                                          [p['id'] for p in data['profiles']], session and session['id']]),
+                                          [p['id'] for p in data['profiles']], data.get('draft'), session and session['id']]),
+                       draft=data.get('draft'), resume=resume,
                        lessons=lessons, reported=reported, engine=engine, remote=bool(os.getenv('WEBCLOCK_VOICE_TRAIN_HOST')),
                        active=data['active'], confirmed=data.get('confirmed', {}), transfers=word_status(identity, data['active']),
                        profiles=[{k: p[k] for k in ('name', 'id', 'created', 'lessons', 'total', 'engine', 'remote')}
@@ -109,7 +115,8 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
         op = value.get('op')
         if op == 'start' and not session:
             name, plan = value.get('name'), value.get('lessons')
-            if len(state['profiles']) >= 12 or len(sessions) >= 8:
+            active = sum(not item.get('paused') for item in sessions.values())
+            if len(state['profiles']) >= 12 or active >= 8 or (key not in sessions and len(sessions) >= 16):
                 return error('capacity')
             if not isinstance(name, str) or not name.strip() or len(name) > 48 or not name.isprintable():
                 return error('invalid_request', 400)
@@ -128,16 +135,33 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                         or not text.strip() or len(text) > 48 or not text.isprintable()):
                     return error('invalid_request', 400)
                 if lesson in training.WORDS:
-                    if count != 4 or any(l['text'] == text.strip() for l in lessons):
+                    if count < 4 or any(l['text'] == text.strip() for l in lessons):
                         return error('invalid_request', 400)
                 elif not state['engine'] or text != training.LESSONS[lesson][0]:
                     return error('training_source')
                 lessons.append(dict(id=lesson, repeat=count, text=text.strip()))
-            open_session(key, dict(file=file, id=uuid4().hex, name=name.strip(), lessons=lessons, index=0, count=0,
-                                   total=sum(l['repeat'] for l in lessons), busy=False, error='', last='', done=0,
-                                   ticket='', takes=[], hashes=set(), words={}, samples={}, stamp=source()[1], engine=state['engine']))
+            data = training.load(file)
+            draft = dict(name=name.strip(), lessons=lessons)
+            if data.get('draft') != draft:
+                data['draft'] = draft
+                save_json(file, data)
+            stamp = source()[1]
+            paused = sessions.get(key)
+            if paused:
+                close(key)
+            if paused and paused['done'] and paused['lessons'] == lessons and paused['stamp'] == stamp:
+                # A fresh identity invalidates uploads still running when the user cancelled.
+                next_session = dict(paused, paused=False, ticket='', busy=False, last='', error='')
+            else:
+                next_session = dict(file=file, index=0, count=0, total=sum(l['repeat'] for l in lessons),
+                                    busy=False, error='', last='', done=0, ticket='', takes=[], hashes=set(),
+                                    words={}, samples={}, stamp=stamp, engine=state['engine'])
+            open_session(key, dict(next_session, **draft, id=uuid4().hex))
         elif op == 'cancel' and session and value.get('id') == session['id']:
-            close(key)
+            if session['done']:
+                session.update(paused=True, ticket='')
+            else:
+                close(key)
         elif op in ('activate', 'delete') and not session:
             data = training.load(file)
             profile = next((p for p in data['profiles'] if p['id'] == value.get('id')), None)
@@ -204,6 +228,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                     and source()[1] == session['stamp'])
 
         session.update(busy=True, error='')
+        finishing = session['count'] + 1 == lesson['repeat']
         try:
             with upload_window():
                 raw = request.stream.read(256001)
@@ -213,12 +238,11 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             if digest in session['hashes']:
                 session['error'] = 'duplicate'
                 return error('duplicate', 422)
-            finishing = session['count'] + 1 == lesson['repeat']
             samples, words = session['samples'].copy(), session['words'].copy()
             if kind in training.WORDS:
                 takes = session['takes'] + [raw]
                 with upload_window():
-                    payload = training.word_model(kind, takes)
+                    payload = training.word_model(kind, takes, lesson['repeat'])
                     if payload:
                         words[kind] = payload
                         if len(words) == 2 and voice_phrases.similar_words(b64decode(words['wake']), b64decode(words['stop'])):
@@ -260,10 +284,13 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                                done=session['done']+1)
                 session['hashes'].add(digest)
             return '', 204
-        except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
-            session['error'] = session['error'] or ('wake_mismatch' if kind in training.WORDS else 'training_source')
-            if session['error'] in ('wake_mismatch', 'too_similar') and session['count'] == 3:
-                session.update(done=session['done']-3, count=0, takes=[])
+        except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
+            if not valid():
+                return error('settings_changed')
+            mismatch = kind in training.WORDS and isinstance(exc, ValueError)
+            session['error'] = session['error'] or ('wake_mismatch' if mismatch else 'training_source')
+            if session['error'] in ('wake_mismatch', 'too_similar') and finishing:
+                session.update(done=session['done']-session['count'], count=0, takes=[])
                 if session['error'] == 'wake_mismatch':
                     session['error'] = 'validation_failed'
             return error(session['error'], 422)

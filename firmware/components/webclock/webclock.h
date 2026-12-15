@@ -97,7 +97,7 @@ class WebClock : public Component {
   }
   bool voice_paired() const { return !display_token_.empty() && server_url_.starts_with("https://"); }
   uint32_t server_ring_start() const { return ring_started_; }
-  std::string training_ticket() const;
+  std::string training_ticket(int &status) const;
   int upload_training(const char *ticket, std::string_view body, const std::atomic<bool> &allowed) const;
   VoiceReply upload_voice(std::string_view wav, const char *sounds, const char *language,
                           const std::atomic<bool> &allowed) const;

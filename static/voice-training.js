@@ -32,12 +32,30 @@
                 checked: row.querySelector('input').checked
             }));
     }
+    function repeats(select, min, value) {
+        select.replaceChildren();
+        for (let i = min; i <= 8; ++i) select.add(new Option(i + ' ' + t.train_unit, i));
+        select.value = Math.max(min, value);
+    }
     function count() {
-        const total = lessons().reduce((n, row) => n + row.repeat, 0);
+        const selected = lessons();
+        const all = $('select-all');
+        all.checked = selected.length === $('plan').querySelectorAll('.take').length;
+        all.indeterminate = !!selected.length && !all.checked;
+        const min = selected.some(row => word(row.id)) || !selected.length ? 4 : 2;
+        if (Number($('all-reps').options[0].value) !== min) repeats($('all-reps'), min, $('all-reps').value);
+        $('apply-all').disabled = !selected.length;
+        const total = selected.reduce((n, row) => n + row.repeat, 0);
         $('count').textContent = total + ' ' + t.train_unit;
         $('start').disabled = !total || pending;
     }
     function showPlan(draft) {
+        repeats($('all-reps'), 4, $('all-reps').value || 4);
+        if (!draft) {
+            $('name').value = plan.draft?.name ?? t.train_default;
+            draft = plan.draft?.lessons;
+        }
+        message('resume', plan.resume && t.train_resume.replace('{count}', plan.resume));
         $('words').replaceChildren();
         $('commands').replaceChildren();
         const examples = $('reference').querySelector('ul');
@@ -54,7 +72,8 @@
             row.className = 'take';
             row.dataset.id = id;
             check.type = 'checkbox';
-            check.checked = prev?.checked ?? (word(id) || ['timer.start', 'clock.speak_time'].includes(id));
+            check.checked = draft ? !!prev && prev.checked !== false :
+                word(id) || ['timer.start', 'clock.speak_time'].includes(id);
             label.append(check, title);
             row.append(label);
             if (word(id)) {
@@ -65,23 +84,22 @@
                 field.maxLength = 48;
                 field.required = true;
                 field.setAttribute('aria-label', name(id));
-                row.append(field, node('span', '4 ' + t.train_unit));
-                row.lastChild.className = 'fixed';
+                row.append(field);
                 $('words').append(row);
             } else {
                 const example = node('small', text);
                 example.lang = 'zh-TW';
                 title.append(example);
-                const reps = node('select');
-                reps.setAttribute('aria-label', name(id) + ' ' + t.train_reps);
-                for (let i = 2; i <= 8; ++i) reps.add(new Option(i + ' ' + t.train_unit, i));
-                reps.value = prev?.repeat || 3;
-                row.append(reps);
                 $('commands').append(row);
             }
-            const input = row.querySelector('select, .word');
-            input.disabled = !check.checked;
-            check.onchange = () => { input.disabled = !check.checked; };
+            const reps = node('select');
+            reps.setAttribute('aria-label', name(id) + ' ' + t.train_reps);
+            repeats(reps, word(id) ? 4 : 2, prev?.repeat || (word(id) ? 4 : 3));
+            row.append(reps);
+            check.onchange = () => {
+                for (const input of row.querySelectorAll('select, .word')) input.disabled = !check.checked;
+            };
+            check.onchange();
         }
         $('reference').hidden = !examples.childElementCount;
         if (!plan.engine) $('reference').open = true;
@@ -249,6 +267,16 @@
         $('workspace').before($('notice'));
         update(null, false, refresh);
     }
+    $('select-all').onchange = () => {
+        for (const check of $('plan').querySelectorAll('.take input[type=checkbox]')) {
+            check.checked = $('select-all').checked;
+            check.onchange();
+        }
+    };
+    $('apply-all').onclick = () => {
+        for (const reps of $('plan').querySelectorAll('.take select:enabled')) reps.value = $('all-reps').value;
+        count();
+    };
     $('plan').onchange = count;
     $('plan').onsubmit = event => {
         event.preventDefault();

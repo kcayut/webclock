@@ -118,10 +118,10 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .page-description { margin: 0; font-size: 15px; line-height: 1.6; color: var(--muted); max-width: 720px; }
 .page-heading > button { margin-top: 2px; flex-shrink: 0; }
 .management-tabs { display: flex; gap: 4px; margin: 0 0 18px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow-x: auto; }
-.management-tabs button { flex: 0 0 auto; min-height: 44px; padding: 8px 16px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 15px; font-weight: 600; white-space: nowrap; }
-.management-tabs button:hover { background: var(--hover); border-color: transparent; color: var(--ink); }
+.management-tabs :is(button, a.btn) { flex: 0 0 auto; min-height: 44px; padding: 8px 16px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 15px; font-weight: 600; white-space: nowrap; }
+.management-tabs :is(button, a.btn):hover { background: var(--hover); border-color: transparent; color: var(--ink); }
 .management-tabs button[aria-selected="true"] { background: var(--tint); color: var(--tint-ink); }
-.management-tabs button:focus-visible { outline-offset: 1px; }
+.management-tabs :is(button, a.btn):focus-visible { outline-offset: 1px; }
 .management-tab-panel { min-width: 0; }
 .management-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin: 0 0 12px; }
 .management-filter { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); }
@@ -378,7 +378,7 @@ details[open] > summary { margin-bottom: 10px; }
     .page-description { font-size: 15px; }
     .page-heading > button { margin-top: 0; }
     .management-tabs { margin-bottom: 14px; padding: 3px; }
-    .management-tabs button { min-height: 42px; padding: 7px 13px; font-size: 14px; }
+    .management-tabs :is(button, a.btn) { min-height: 42px; padding: 7px 13px; font-size: 14px; }
     .management-filter button { min-height: 34px; padding: 5px 12px; font-size: 13px; }
     .management-device-filter { flex: 1 1 100%; margin-left: 0; }
     .management-device-filter select { flex: 1; width: 100%; min-width: 0; }

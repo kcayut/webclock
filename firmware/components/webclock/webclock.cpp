@@ -542,12 +542,13 @@ VoiceReply decode_voice_reply(const Response &response, std::string_view voice_i
 }
 }  // namespace
 
-std::string WebClock::training_ticket() const {
+std::string WebClock::training_ticket(int &status) const {
   if (!voice_paired() || !private_sync_allowed()) return {};
   const auto manifest = voice_manifest();
   const VoiceHeaders headers{manifest.c_str()};
   const auto response = request(server_url_ + "/api/v2/device/voice/training", display_token_, server_ca_,
                                 "", "", HTTP_METHOD_GET, false, false, "application/json", 4000, &headers, 512);
+  status = response.status;
   if (response.status != 200) return {};
   const auto json = parse(response);
   std::string ticket = json["ticket"] | "";

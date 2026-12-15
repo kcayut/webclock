@@ -810,6 +810,78 @@ class VoiceSettingsTest(unittest.TestCase):
             self.assertEqual(job.result().status_code, 409)
         self.assertFalse(self.plan(device)['profiles'])
 
+    def test_training_resume_keeps_settings_and_rejects_stale_tickets(self):
+        device, headers = self.wake_clock()
+        lesson = dict(id='wake', text='早安小幫手', repeat=8)
+        plan = dict(name='清晨', lessons=[lesson])
+        start = self.plan(device, op='start', **plan).json['session']
+        frame = phrase_packet(training=True)[4:997]
+        for i in range(8):
+            if i == 4:
+                stale = self.ticket(headers).json['ticket']
+                self.plan(device, op='cancel', id=start['id'])
+                paused = self.plan(device)
+                self.assertEqual(paused['draft'], plan)
+                self.assertIsNone(paused['session'])
+                self.assertEqual(paused['resume'], 4)
+                self.assertEqual(self.ticket(headers).status_code, 409)
+                resumed = self.plan(device, op='start', **plan).json['session']
+                self.assertNotEqual(resumed['id'], start['id'])
+                self.assertEqual((resumed['done'], resumed['count']), (4, 4))
+                self.assertEqual(self.submit_take(headers, stale, bytes(4000)).status_code, 409)
+            ticket = self.ticket(headers).json['ticket']
+            self.assertEqual(self.submit_take(headers, ticket, frame + bytes([14+i])*2560).status_code, 204)
+        saved = self.plan(device)
+        self.assertIsNone(saved['session'])
+        self.assertEqual(saved['profiles'][0]['total'], 8)
+        self.assertEqual(saved['resume'], 0)
+        self.assertEqual(self.plan(device, op='start', name='Test', lessons=[dict(lesson, repeat=9)]).status_code, 400)
+
+    def test_training_failed_upload_and_cancel_keep_accepted_takes(self):
+        device, headers = self.wake_clock()
+        lesson = dict(id='wake', text='早安', repeat=4)
+        session = self.plan(device, op='start', name='test', lessons=[lesson]).json['session']
+        frame = phrase_packet(training=True)[4:997]
+        for i in range(3):
+            ticket = self.ticket(headers).json['ticket']
+            self.assertEqual(self.submit_take(headers, ticket, frame + bytes([14+i])*2560).status_code, 204)
+
+        ticket = self.ticket(headers).json['ticket']
+        with patch.object(Request, 'stream') as stream:
+            stream.read.side_effect = OSError
+            self.assertEqual(self.submit_take(headers, ticket, bytes(4000)).status_code, 422)
+        self.assertEqual(self.plan(device)['session']['done'], 3)
+        ticket = self.ticket(headers).json['ticket']
+        started, release = Event(), Event()
+
+        def fail(*args):
+            started.set()
+            release.wait(5)
+            raise ValueError
+
+        with patch.object(voice_training, 'word_model', side_effect=fail), ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.submit_take, headers, ticket, bytes(4000))
+            self.assertTrue(started.wait(3))
+            try:
+                self.assertEqual(self.plan(device, op='cancel', id=session['id']).json['resume'], 3)
+            finally:
+                release.set()
+            self.assertEqual(job.result().status_code, 409)
+        self.assertEqual(self.plan(device)['resume'], 3)
+
+    def test_training_paused_plans_do_not_use_recording_slots(self):
+        lesson = dict(id='wake', text='早安', repeat=4)
+        take = phrase_packet(training=True)[4:997] + bytes([14])*2560
+        for _ in range(9):
+            device, headers = self.wake_clock()
+            start = self.plan(device, op='start', name='test', lessons=[lesson])
+            self.assertEqual(start.status_code, 200)
+            self.assertEqual(self.submit_take(headers, self.ticket(headers).json['ticket'], take).status_code, 204)
+            self.assertEqual(self.plan(device, op='cancel', id=start.json['session']['id']).json['resume'], 1)
+        other = dict(lesson, text='晚安')
+        changed = self.plan(device, op='start', name='test', lessons=[other])
+        self.assertEqual(changed.json['session']['done'], 0)
+
     def test_training_scope_and_cancellation(self):
         device, headers = self.wake_clock()
         path = '/api/voice/training/' + device
