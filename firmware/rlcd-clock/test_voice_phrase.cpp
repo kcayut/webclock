@@ -318,12 +318,12 @@ int main() {
 
   // A quiet word in the 300 ms gap can have the same dominant frequencies as the chime.
   // With no corresponding speaker output, all eight voiced frames must survive.
-  {
+  // Across four chime cycles the last audible frame ends with 0 to 384 silent samples.
+  for (int silence : {0, 128, 256, 384}) {
     PhraseDetector detector;
     detector.read(PhraseDetector::Stop, ring, true);
-    // The last audible frame ends with 384 silent samples.
     int16_t end[512];
-    for (int i = 0; i < 512; ++i) end[i] = rlcd_audio::FALLBACK[3072 + i] / 6;
+    for (int i = 0; i < 512; ++i) end[i] = rlcd_audio::FALLBACK[3200 - 512 + silence + i] / 6;
     detector.mic(reinterpret_cast<const uint8_t *>(end), sizeof(end), now, true);
     for (int i = 0; i < 8; ++i) {
       int16_t word[512];

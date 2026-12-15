@@ -541,7 +541,7 @@ class PhraseDetector {
       if (mode_ == Stop && builtin_ring_ && (speaker_audible || tail_)) {
         // Allow at most 96 ms of a continuing echo after the last audible DAC frame.
         tail_ = speaker_audible ? 3 : tail_ - 1;
-        pcm = suppress_ring_(pcm);
+        pcm = suppress_ring_(pcm, speaker_audible);
       }
       const auto frame = Spectrum::extract(pcm, &wake_floor_, input.active != 0);
       pending_ = input.append(frame, mode_ == Stop || mode_ == TestStop, false, true);
@@ -586,10 +586,11 @@ class PhraseDetector {
  private:
   // The built-in 800/1000 Hz triangles invert every 10/8 samples at 16 kHz.
   // Estimate the repeating component after AEC, without assuming a speaker delay.
-  const uint8_t *suppress_ring_(const uint8_t *pcm) {
+  const uint8_t *suppress_ring_(const uint8_t *pcm, bool speaker_audible) {
     constexpr int block = 80;  // 5 ms holds four or five complete cycles.
     constexpr int count = Spectrum::bytes / sizeof(int16_t);
     bool tone_at_end = false;
+    int64_t initial_energy = 0, final_energy = 0;
     for (int start = 0; start < count; start += block) {
       // Re-read the overlapping tail from the untouched mic frame.
       const int offset = std::min(start, count - block);
@@ -597,6 +598,8 @@ class PhraseDetector {
       std::memcpy(samples, pcm + offset * sizeof(int16_t), block * sizeof(int16_t));
       int64_t energy = 0;
       for (int i = 0; i < block; ++i) energy += samples[i] * samples[i];
+      if (offset == 0) initial_energy = energy;
+      final_energy = energy;
       if (energy < block * 90 * 90) continue;
       for (int half : {10, 8}) {
         int mean[10]{};
@@ -634,6 +637,16 @@ class PhraseDetector {
           }
         }
         break;
+      }
+    }
+    // With the speaker silent, preserve a new steady or rising voice. Only
+    // keep filtering such a frame if the tone alone explains over 98% of its end.
+    if (!speaker_audible && final_energy * 10 >= initial_energy * 9) {
+      int64_t residual = 0;
+      for (int i = count - block; i < count; ++i) residual += filtered_[i] * filtered_[i];
+      if (residual * 50 >= final_energy) {
+        tail_ = 0;
+        return pcm;
       }
     }
     if (!tone_at_end) tail_ = 0;
