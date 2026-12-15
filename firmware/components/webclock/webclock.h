@@ -63,13 +63,14 @@ class WebClock : public Component {
   const std::string &ticker() const { return ticker_.all; }
   const std::string &ticker(bool reminders, bool calendar) const { return ticker_.line(reminders, calendar); }
   const DeskTicker &desk_content() const { return ticker_; }
-  void show_agenda(bool reminders, bool calendar, size_t page) {
+  void show_agenda(bool reminders, bool calendar) {
     const auto view = DeskAgenda::filter(reminders, calendar);
-    // Offsets are multiples of 56, so the low two bits can carry the filter to the worker.
-    const uint32_t request = ticker_.agenda.first(view, page) | view;
-    if (agenda_request_ == request) return;
-    agenda_request_ = request;
-    if (request && voice_paired() && private_sync_allowed()) request_sync();
+    if (!agenda_.select(view)) return;
+    if (view && voice_paired() && private_sync_allowed()) request_sync();
+    else ticker_dirty_ = true;
+  }
+  bool agenda_pending(uint32_t view) const {
+    return sync_worker_ && storage_ready_ && voice_paired() && private_sync_allowed() && agenda_.pending(view);
   }
   uint32_t reminder_revision() const { return reminder_revision_; }
   void enable_rlcd_display() { rlcd_display_ = true; }
@@ -139,7 +140,7 @@ class WebClock : public Component {
     DeskTicker *fallback{nullptr};
   };
   void sync_desk_daily_();
-  bool sync_desk_();
+  bool sync_desk_(uint32_t agenda);
   void refresh_retention_(bool &reported, bool &named, std::string &pending);
   void apply_retention_(const DeskRetention &policy, bool notify_clock, uint32_t received_at);
   void queue_ticker_(std::unique_ptr<DeskTicker> content, uint32_t deadline, int64_t server_time,
@@ -178,7 +179,7 @@ class WebClock : public Component {
   bool persist_desk_(const DeskJournal &journal, const char *key = "desk_alarm_v1");
   void restore_desk_(DeskAlarm &state, int legacy_value);
   std::atomic<bool> daily_sync_{false};
-  std::atomic<uint32_t> agenda_request_{0};
+  AgendaSync agenda_;
   std::atomic<PhraseOffer> phrase_offer_{PhraseOffer::None};
   DeskJournal desk_journal_;
   bool desk_loaded_{false}, desk_storage_ready_{false}, desk_save_error_{false}, desk_rule_changed_{false};

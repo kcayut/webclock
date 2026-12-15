@@ -309,26 +309,25 @@ struct DeskAgenda {
       return date == other.date && time == other.time && text == other.text;
     }
   };
-  uint32_t view{0}, offset{0}, total{0};
+  uint32_t view{0};
+  bool more{false};
   std::vector<Row> rows;
 
   bool operator==(const DeskAgenda &other) const {
-    return view == other.view && offset == other.offset && total == other.total && rows == other.rows;
+    return view == other.view && more == other.more && rows == other.rows;
   }
-  size_t pages() const { return total ? 1 + (total - 1) / page_size : 1; }
+  size_t pages() const { return rows.empty() ? 1 : 1 + (rows.size() - 1) / page_size; }
   static uint32_t filter(bool reminders, bool calendar) { return (reminders ? 1u : 0u) | (calendar ? 2u : 0u); }
-  uint32_t first(uint32_t selected, size_t page) const {
-    return selected == view ? ((page % pages()) * page_size / batch) * batch : 0;
-  }
   static DeskAgenda decode(JsonObjectConst data) {
     DeskAgenda list;
     list.view = data["view"] | 0u;
-    list.offset = data["offset"] | UINT32_MAX;
-    list.total = data["total"] | UINT32_MAX;
+    const auto total = data["total"] | UINT32_MAX;
     const auto items = data["rows"].as<JsonArrayConst>();
-    if (!list.view || list.view > 3 || list.total == UINT32_MAX || list.offset % batch ||
-        (list.offset && list.offset >= list.total) || items.isNull() ||
-        items.size() != std::min<size_t>(batch, list.total - list.offset)) return {};
+    if (!list.view || list.view > 3 || total == UINT32_MAX || (data["offset"] | UINT32_MAX) != 0 ||
+        items.isNull() || items.size() != std::min<size_t>(batch, total)) return {};
+    // Older servers report the unbounded total. Page only through the rows actually received.
+    list.more = total > batch || (total == batch && data["more"] == true);
+    list.rows.reserve(items.size());
     for (JsonObjectConst item : items) {
       const auto date = item["date"].as<JsonString>(), time = item["time"].as<JsonString>();
       const auto text = item["text"].as<JsonString>();

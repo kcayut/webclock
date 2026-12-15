@@ -12,6 +12,8 @@ import hashlib
 import re
 from uuid import uuid4
 from functools import lru_cache, partial
+from heapq import nsmallest
+from itertools import chain
 from math import ceil
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, RLock, Thread
@@ -106,7 +108,7 @@ calendar_feed_cache = {}
 MAX_CALENDAR_SOURCES = 20
 MAX_CALENDAR_QUERY_DAYS = 366
 MAX_CALENDAR_EVENTS = 10000
-MAX_CALENDAR_QUERY_CACHE = 3
+MAX_CALENDAR_QUERY_CACHE = 4  # Today, week, month grid and rolling agenda.
 MANAGEMENT_CALENDAR = object()
 DISPLAY_ASSET_FILES = (
     'clock.css',
@@ -535,7 +537,7 @@ def note_visible(note, now):
         return not start or (start <= clock_time < end if start < end else clock_time >= start or clock_time < end)
     if start:
         return start <= now.isoformat(timespec='minutes')[:16] < end
-    return not note.get('due_date') or note['due_date'].startswith(now.strftime('%Y-%m-%d'))
+    return not note.get('due_date') or note['due_date'].startswith(now.date().isoformat())
 
 
 def next_note_time(note, now):
@@ -1515,15 +1517,13 @@ def desk_calendar_week(now, settings, content=None, *, device_id=None):
     return days
 
 
-def desk_calendar_month(now, settings, content=None, *, device_id=None, entries=None):
+def desk_calendar_month(now, settings, content=None, *, device_id=None):
     start = now.astimezone(TAIPEI).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     end = (start + timedelta(days=31)).replace(day=1)
     assignments = () if content is None else (content['calendar_source_ids'],
         content.get('calendar_targets', []), content.get('calendar_exclusions', []))
     events = calendar_display_events(start, settings, *assignments, range_days=(end - start).days,
                                      preview=True, device_id=device_id)
-    if entries is not None:
-        entries.extend(event for event in events if calendar_event_overlaps(event, start, end))
     mask = 0
     for offset in range((end - start).days):
         day = start + timedelta(days=offset)
@@ -1563,38 +1563,66 @@ def agenda_note(note, now):
             return None
         begins = datetime.fromisoformat(due if len(due) > 10 else start).replace(tzinfo=zone).astimezone(now.tzinfo)
         return begins.date().isoformat(), begins.strftime('%H:%M')
-    elif due and due < now.strftime('%Y-%m-%d %H:%M' if len(due) > 10 else '%Y-%m-%d'):
+    elif due and due[:10] < now.date().isoformat():
         return None
     return due[:10], due[11:]
 
 
-def desk_agenda(now, notes, public, events, view, offset):
+DESK_AGENDA_DAYS = 30
+DESK_AGENDA_LIMIT = 56  # Eight seven-row pages, delivered together.
+DESK_TEXT_LIMIT = 96
+
+
+def desk_agenda(now, notes, public, events, view):
     """Only the paired calendar list may preview future reminders. Never feed these rows to the ticker."""
-    rows = []
-    assigned = set()
-    if view & 1:
-        rows.extend(('', item['time'], item['text']) for item in public)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = start + timedelta(days=DESK_AGENDA_DAYS)
+    today, until = start.date().isoformat(), end.date().isoformat()
+    limit = DESK_AGENDA_LIMIT + 1
+
+    def by_time(row):
+        return row[:2]
+
+    def reminders():
+        rows = [('', item['time'], item['text'], None) for item in public]
+        cutoff = None
         for note in notes:
             try:
+                # A plain due date is already the sort key. Never shortcut a display window.
+                if not note.get('display_start') and note.get('display_mode') != 'daily':
+                    due = note.get('due_date', '')
+                    if due and not today <= due < until:
+                        continue
+                    if cutoff and (due[:10], due[11:]) >= cutoff:
+                        continue
                 when = agenda_note(note, now)
             except (ValueError, TypeError, OverflowError):
                 continue
-            if when is not None:
-                rows.append((*when, note['text']))
-                assigned.add((str(note['id']), *when))
-    if view & 2:
+            if when is not None and when[0] < until:
+                rows.append((*when, note['text'], str(note['id'])))
+                if len(rows) >= 2 * limit:
+                    rows.sort(key=by_time)
+                    del rows[limit:]
+                    cutoff = by_time(rows[-1])
+        return nsmallest(limit, rows, key=by_time)
+
+    # Bound the duplicate check too. An occurrence outside this prefix cannot outrank it.
+    assigned = reminders() if view & 1 else []
+    occurrences = {(uid, day, clock) for day, clock, _, uid in assigned if uid is not None}
+
+    def calendar_rows():
         for event in events:
-            date = datetime.fromtimestamp(event['starts_at'] / 1000, TAIPEI)
-            when = date.date().isoformat(), '' if event['all_day'] else date.strftime('%H:%M')
-            if event['source_id'] != 'local' or (event['uid'], *when) not in assigned:
-                rows.append((*when, event['text']))
-    rows.sort(key=lambda row: row[:2])
-    # Eight seven-row pages per request. Keep the normal display response bounded.
-    if offset >= len(rows):
-        offset = 0
-    return dict(view=view, offset=offset, total=len(rows), rows=[
-        dict(date=date, time=clock, text=' '.join(re.sub(r'[\x00-\x1f\x7f]', ' ', text).split())[:96] or '…')
-        for date, clock, text in rows[offset:offset + 56]])
+            if not calendar_event_overlaps(event, start, end):
+                continue
+            begins = datetime.fromtimestamp(event['starts_at'] / 1000, now.tzinfo)
+            when = begins.date().isoformat(), '' if event['all_day'] else begins.strftime('%H:%M')
+            if event['source_id'] != 'local' or (event['uid'], *when) not in occurrences:
+                yield (*when, event['text'], None)
+
+    rows = nsmallest(limit, chain(assigned, calendar_rows()), key=by_time) if view & 2 else assigned
+    return dict(view=view, offset=0, total=min(len(rows), DESK_AGENDA_LIMIT), more=len(rows) > DESK_AGENDA_LIMIT, rows=[
+        dict(date=day, time=clock, text=' '.join(re.sub(r'[\x00-\x1f\x7f]', ' ', text).split())[:DESK_TEXT_LIMIT] or '…')
+        for day, clock, text, _ in rows[:DESK_AGENDA_LIMIT]])
 
 
 @app.route('/api/calendar/display-items')
@@ -1726,8 +1754,14 @@ def memo_visible_until(note, now):
     return int(stop.timestamp() * 1000)
 
 
-def display_snapshot(now, notes, schedules, calendar, calendar_lookup, *, event_kinds=False, retain=False):
-    events, upcoming = [], []
+def display_snapshot(now, notes, schedules, calendar, calendar_lookup, *, event_kinds=False, retain=False, desk=False):
+    events, upcoming = [], None
+
+    def consider(text, stamp):
+        nonlocal upcoming
+        if upcoming is None or stamp < upcoming['starts_at']:
+            upcoming = dict(text=text[:DESK_TEXT_LIMIT] if desk else text, starts_at=stamp)
+
     for note in notes:
         try:
             if note_visible(note, now):
@@ -1736,17 +1770,20 @@ def display_snapshot(now, notes, schedules, calendar, calendar_lookup, *, event_
                                '_sort': (due + ' 99:99' if len(due) == 10 else due) or '9999'})
                 if retain:
                     events[-1].update(audience='paired', visible_until=memo_visible_until(note, now))
+                if desk and len(events) == 2 * DESK_AGENDA_LIMIT:
+                    events.sort(key=lambda event: event['_sort'])
+                    del events[DESK_AGENDA_LIMIT:]
             candidate = next_note_time(note, now)
             if candidate:
-                upcoming.append({'text': note['text'], 'starts_at': int(candidate.timestamp() * 1000)})
+                consider(note['text'], int(candidate.timestamp() * 1000))
         except (ValueError, TypeError):
             continue
     smart = next_event(schedules, holiday_service, now.astimezone(TAIPEI), calendar_lookup)
     if smart:
-        upcoming.append({'text': smart['name'], 'starts_at': int(datetime.fromisoformat(smart['datetime']).timestamp() * 1000)})
+        consider(smart['name'], int(datetime.fromisoformat(smart['datetime']).timestamp() * 1000))
     for event in calendar:
         if not event.get('all_day') and (event.get('starts_at') or 0) > int(now.timestamp() * 1000):
-            upcoming.append({'text': event['text'], 'starts_at': event['starts_at']})
+            consider(event['text'], event['starts_at'])
     events = [{'text': event['text'], 'time': event['time'], 'kind': 'calendar',
                '_sort': datetime.fromtimestamp(event['starts_at'] / 1000, now.tzinfo).strftime(
                    '%Y-%m-%d 99:99' if event.get('all_day') else '%Y-%m-%d %H:%M')}
@@ -1756,19 +1793,19 @@ def display_snapshot(now, notes, schedules, calendar, calendar_lookup, *, event_
         for display, event in zip(events, calendar):
             display['visible_until'] = event.get('visible_until', int(midnight.timestamp() * 1000))
     events.sort(key=lambda event: event['_sort'])
+    if desk:
+        del events[DESK_AGENDA_LIMIT:]
     for event in events:
         del event['_sort']
         if not event_kinds:
             del event['kind']
-    return dict(events=events, next_event=min(upcoming, key=lambda event: event['starts_at'], default=None),
-                is_holiday=holiday_service.is_holiday(now.date()))
+    return dict(events=events, next_event=upcoming, is_holiday=holiday_service.is_holiday(now.date()))
 
 
-def public_memo_events():
+def visible_public_memos():
     """Project only currently visible public text. Never include private IDs, calendars or future items."""
     if getattr(g, 'deployment_mode', None) not in ('self', 'managed'):
-        return []
-    events = []
+        return
     typed = request.headers.get('X-WebClock-Event-Kinds') == '1'
     for owner in public_publishers():
         try:
@@ -1790,16 +1827,34 @@ def public_memo_events():
                     event = dict(text=note['text'], time=note['due_date'][11:])
                     if typed:
                         event['kind'] = 'reminder'
-                    events.append(event)
+                    yield event
             except (ValueError, TypeError, OSError):
                 continue
-    return events
+
+
+def public_memo_events(limit=None):
+    events = visible_public_memos()
+    return list(events) if limit is None else nsmallest(limit, events, key=lambda event: event['time'])
+
+
+def display_messages(payload, public, desk):
+    # The regular ticker shares the response with the agenda, even when the latter is capped.
+    events = payload['events']
+    events[:0] = public
+    if desk:
+        del events[DESK_AGENDA_LIMIT:]
+        if sum(len(event['text']) for event in events) > DESK_AGENDA_LIMIT * DESK_TEXT_LIMIT:
+            for event in events:
+                event['text'] = event['text'][:DESK_TEXT_LIMIT]
 
 
 @app.route('/api/status')
 def status():
+    desk = request.args.get('month') == '1'
     if getattr(g, 'deployment_mode', 'self') != 'self':
-        response = jsonify(server_timestamp=int(time.time() * 1000), events=public_memo_events(), next_event=None)
+        payload = dict(events=[], next_event=None)
+        display_messages(payload, public_memo_events(DESK_AGENDA_LIMIT if desk else None), desk)
+        response = jsonify(server_timestamp=int(time.time() * 1000), **payload)
         response.vary.add('X-WebClock-Event-Kinds')
         return response
     now = get_local_now()
@@ -1813,12 +1868,12 @@ def status():
     payload = display_snapshot(now, notes, read_legacy_schedules(content_directory()),
                                calendar_display_events(now, calendar_settings),
                                display_calendar_lookup,
-                               event_kinds=request.headers.get('X-WebClock-Event-Kinds') == '1')
+                               event_kinds=request.headers.get('X-WebClock-Event-Kinds') == '1', desk=desk)
     if request.args.get('week') == '1':
         payload['calendar_week'] = desk_calendar_week(now, calendar_settings)
-    if request.args.get('month') == '1':
+    if desk:
         payload['calendar_month'] = desk_calendar_month(now, calendar_settings)
-    payload['events'][:0] = public_memo_events()
+    display_messages(payload, public_memo_events(DESK_AGENDA_LIMIT if desk else None), desk)
     settings = dict(active_settings())
     # The 1.6.0 updater compares the whole settings object during health checks.
     for key in ('alarm_flash', 'alarm_vibration'):
@@ -1922,6 +1977,7 @@ def managed_content(identity):
         group = group_service().get_group(identity['owner_id'], identity['group_id'], identity['device_id'])
         content = group['content']
         all_notes = load_notes()
+        manual_ids = set(content['manual_note_ids'])
         notes = []
         for row in all_notes:
             if row.get('targets'):
@@ -1929,7 +1985,7 @@ def managed_content(identity):
                 if (row.get('audience') == 'paired' or identity['group_id'] in targets['group_ids']
                         or identity['device_id'] in targets['device_ids']):
                     notes.append(row)
-            elif row['id'] in content['manual_note_ids']:
+            elif row['id'] in manual_ids:
                 notes.append(row)
         calendar_settings = load_calendar_settings()
         source_rows = get_calendar_sources()
@@ -2011,21 +2067,26 @@ def managed_display(identity):
                                        group['content'].get('calendar_targets', []),
                                        group['content'].get('calendar_exclusions', []), device_id=device_id)
     retain = request.headers.get('X-WebClock-Retention') == '1'
+    desk = request.args.get('month') == '1'
     payload = display_snapshot(now, notes, schedules, calendar, partial(managed_calendar_events, device_id=device_id),
-                               event_kinds=retain or request.headers.get('X-WebClock-Event-Kinds') == '1', retain=retain)
+                               event_kinds=retain or request.headers.get('X-WebClock-Event-Kinds') == '1', retain=retain, desk=desk)
     if request.args.get('week') == '1':
         payload['calendar_week'] = desk_calendar_week(now, calendar_settings, group['content'], device_id=device_id)
-    public = public_memo_events()
-    if request.args.get('month') == '1':
-        month_events = []
-        payload['calendar_month'] = desk_calendar_month(now, calendar_settings, group['content'],
-                                                        device_id=device_id, entries=month_events)
+    public = public_memo_events(DESK_AGENDA_LIMIT + 1 if desk else None)
+    if desk:
+        content = group['content']
+        payload['calendar_month'] = desk_calendar_month(now, calendar_settings, content, device_id=device_id)
         view = request.args.get('agenda', type=int)
         offset = request.args.get('offset', 0, type=int)
         if (g.device_bearer_authenticated and request.is_secure and view in (1, 2, 3)
-                and offset >= 0 and offset % 56 == 0):
-            payload['agenda'] = desk_agenda(now, notes, public, month_events, view, offset)
-    payload['events'][:0] = public
+                and offset >= 0 and offset % DESK_AGENDA_LIMIT == 0):
+            desk_now = now.astimezone(TAIPEI)  # Same day boundary as the RLCD month grid.
+            agenda_events = calendar_display_events(
+                desk_now, calendar_settings, content['calendar_source_ids'], content.get('calendar_targets', []),
+                content.get('calendar_exclusions', []), range_days=DESK_AGENDA_DAYS,
+                preview=True, device_id=device_id) if view & 2 else []
+            payload['agenda'] = desk_agenda(desk_now, notes, public, agenda_events, view)
+    display_messages(payload, public, desk)
     payload['settings'] = settings
     response = managed_response(identity, group, notes, schedules, source_revision, payload)
     response.vary.add('X-WebClock-Event-Kinds')

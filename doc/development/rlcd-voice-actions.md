@@ -6,8 +6,8 @@
 
 | 能力 | 現有韌體行為 | 建議的語音操作 |
 | --- | --- | --- |
-| 倒數 | 最多三組，每組 1–5,999 秒。離線與翻頁時繼續計時。重開機保留兩筆常用時間（預設 04:30、12:30）和第 1 組手動設定的時間（預設 5 分鐘）。 | 提供 `timer.start`、`timer.pause`、`timer.resume`、`timer.reset`、`timer.status`。另回報 `timer.multi@1` 的裝置可用編號或名稱指定一組。 |
-| 番茄鐘 | 可記住三組專注、短休與長休時間，各 1–99 分鐘。前三輪接短休，第四輪接長休。完成時提示並等待開始下一段。重設回第一輪。 | 提供 `pomodoro.start`、`pomodoro.pause`、`pomodoro.resume`、`pomodoro.reset`、`pomodoro.status`。語音沿用裝置選定的時間。 |
+| 倒數 | 最多三組，每組 1–5,999 秒。離線與翻頁時繼續計時。重開機保留最多六筆常用時間（預設 04:30、12:30）和第 1 組手動設定的時間（預設 5 分鐘）。 | 提供 `timer.start`、`timer.pause`、`timer.resume`、`timer.reset`、`timer.status`。另回報 `timer.multi@1` 的裝置可用編號或名稱指定一組。 |
+| 番茄鐘 | 可記住最多六組專注、短休與長休時間，各 1–99 分鐘。前三輪接短休，第四輪接長休。完成時提示並等待開始下一段。重設回第一輪。 | 提供 `pomodoro.start`、`pomodoro.pause`、`pomodoro.resume`、`pomodoro.reset`、`pomodoro.status`。語音沿用裝置選定的時間。 |
 | 碼表 | 左鍵直接開始、暫停或繼續，暫停後可重設。離線與翻頁時繼續，重開機歸零。 | 提供 `stopwatch.start`、`stopwatch.pause`、`stopwatch.resume`、`stopwatch.reset`、`stopwatch.status`。 |
 | 鬧鐘與提示聲 | 本機每日鬧鐘及 Server 派送鬧鐘。另有倒數及番茄鐘到期聲、試響、microSD `alarm.wav` 與內建鈴聲。 | `sound.stop` 停本次，`alarm.create` 新增收音桌鐘的 Server 排程。 |
 | 時鐘與世界時間 | 本機時間、日期、星期、RTC、手動校時、網路或 Server 校時。世界時鐘可選 1–6 個不同時區的城市，調整順序、日期及時差顯示。 | `clock.speak_time` 用裝置目前介面語言播報台北時間。城市選擇與校時維持既有操作。 |

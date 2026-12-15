@@ -396,6 +396,68 @@ static void test_presets() {
   assert(reboot.pomodoro.ready() && presets.seconds[0] == 271);
 }
 
+static void test_preset_upgrade_and_slots() {
+  using namespace rlcd_tools;
+  Prefs prefs;
+  LegacyToolSettings old;
+  old.seconds = {271, 754};
+  old.profiles = {{{25, 5, 15}, {40, 7, 15}, {50, 10, 30}}};
+  old.selected = 1;
+  old.world.slots = {2, 3, 6, 10, 11, 22};
+  old.world.count = 6;
+  old.world.difference = 1;
+  ToolSettings settings;
+  settings.restore(prefs, old);
+  auto &p = settings.presets;
+  assert(p.count(false) == 2 && p.count(true) == 3 && p.seconds[1] == 754);
+  assert(p.selected == 1 && p.profiles[1] == old.profiles[1]);
+  assert(settings.world.slots == old.world.slots && settings.world.difference);
+  for (bool focus : {false, true}) {
+    Tools t;
+    Menu menu;
+    menu.page = focus ? Menu::Pomodoro : Menu::Timer;
+    t.pomodoro.minutes = p.profiles[p.selected];
+    const auto key = [&](Menu::Key k) { assert(t.key(menu, k, 123, prefs, settings)); };
+    const auto pick = [&](int index) {
+      for (int i = 0; t.preset_row != index; ++i) { assert(i < 8); key(Menu::Select); }
+      key(Menu::Confirm);
+    };
+    key(Menu::Confirm);
+    key(Menu::Select);
+    key(Menu::Confirm);
+    for (unsigned count = p.count(focus); count < TimerPresets::capacity; ++count) {
+      pick(t.preset_rows(p) - 1);
+      assert(t.screen == Tools::EditPresets && t.preset_rows(p) == count + 1);
+      pick(count);
+      assert(t.editing_time());
+      key(Menu::Select);
+      key(Menu::Back);
+      assert(p.count(focus) == count);
+      pick(count);
+      for (int i = 0; i < (focus ? 5 : 3); ++i) key(Menu::Confirm);
+      key(Menu::Select);
+      key(Menu::Confirm);
+      assert(t.screen == Tools::PickPreset && t.preset_row == count && p.count(focus) == count + 1);
+      assert(!t.has_timer_progress());
+    }
+    pick(t.preset_rows(p) - 1);
+    assert(t.preset_rows(p) == 6);
+    key(Menu::Back);
+    pick(5);
+    assert(t.screen == Tools::Closed && t.has_timer_progress());
+    if (focus) assert(p.selected == 5 && p.profiles[5][2] == 16);
+    else assert(t.timers.slots[0].preset == 301 && prefs.duration() == 300);
+  }
+  settings.world.move(0, 1);
+  settings.restore(prefs, old);
+  assert(p.count(true) == 6 && p.count(false) == 6 && p.seconds[0] == 271);
+  assert(p.selected == 5 && p.profiles[5][2] == 16 && settings.world.slots[0] == 3);
+  p.seconds[2] = 6000;
+  p.profiles[3][2] = 0;
+  p.validate();
+  assert(p.count(false) == 2 && p.count(true) == 3 && !p.selected);
+}
+
 static void test_parallel_timers() {
   using namespace rlcd_tools;
   using namespace esphome::webclock;
@@ -459,6 +521,7 @@ int main() {
   test_world_clock();
   test_stopwatch_key();
   test_presets();
+  test_preset_upgrade_and_slots();
   test_parallel_timers();
   using namespace rlcd_tools;
   using namespace std::chrono;
@@ -840,7 +903,35 @@ int main() {
   calendar_menu.pages_enabled = true;
   calendar_menu.page = Menu::Week;
   assert(calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs, settings) && calendar.screen == Tools::CalendarMemos);
-  assert(calendar.key(calendar_menu, Menu::Select, 0, calendar_prefs, settings) && calendar.memo_page == 1);
+  auto advance = [&] { assert(calendar.key(calendar_menu, Menu::Select, 0, calendar_prefs, settings)); };
+  advance();
+  assert(!calendar.memo_page && !calendar.memo_pages);
+  esphome::webclock::AgendaSync sync;
+  assert(sync.select(3) && sync.pending(3));
+  const auto earlier = sync.requested.load();
+  assert(!sync.select(3) && sync.select(0) && sync.select(3));
+  sync.finished = earlier;
+  assert(!sync.receive() && sync.pending(3));
+  assert(calendar.key(calendar_menu, Menu::Select, 15000, calendar_prefs, settings));
+  assert(!calendar.memo_page && !calendar.memo_pages);
+  sync.finished = sync.requested.load();
+  assert(sync.receive() && !sync.pending(3) && !sync.receive());
+  calendar.show_memo_pages(1, false);
+  advance();
+  assert(!calendar.memo_page);
+  calendar.show_memo_pages(2, false);
+  advance();
+  assert(calendar.memo_page == 1);
+  calendar.show_memo_pages(8, true);
+  assert(!calendar.memo_page);
+  for (unsigned i = 1; i <= 8; ++i) {
+    advance();
+    calendar.show_memo_pages(8, true);
+    assert(calendar.memo_page == i % 8);
+  }
+  advance();
+  calendar.show_memo_pages(1, true);
+  assert(!calendar.memo_page);
   assert(calendar.key(calendar_menu, Menu::Back, 0, calendar_prefs, settings) && calendar.screen == Tools::Closed);
   assert(calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs, settings) && calendar.memo_page == 0);
   assert(!calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs, settings) && calendar.screen == Tools::Closed);

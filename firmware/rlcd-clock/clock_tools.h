@@ -13,6 +13,7 @@
 #endif
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <optional>
 
 namespace rlcd_tools {
@@ -197,24 +198,52 @@ struct WorldClock {
 // Separate storage keeps the existing city and timer preferences readable.
 struct TimerPresets {
   using Minutes = std::array<uint8_t, 3>;  // Focus, short break, long break.
-  std::array<uint16_t, 2> seconds{270, 750};
-  std::array<Minutes, 3> profiles{{{25, 5, 15}, {15, 3, 10}, {50, 10, 30}}};
+  static constexpr unsigned capacity = 6;
+  std::array<uint16_t, capacity> seconds{270, 750};
+  std::array<Minutes, capacity> profiles{{{25, 5, 15}, {15, 3, 10}, {50, 10, 30}}};
   uint8_t selected = 0;
+
+  unsigned count(bool focus) const {
+    unsigned n = 0;
+    while (n < capacity && (focus ? profiles[n][0] : seconds[n])) ++n;
+    return n;
+  }
 
   void validate() {
     const TimerPresets defaults;
-    for (size_t i = 0; i < seconds.size(); ++i)
-      if (!seconds[i] || seconds[i] > Prefs::MaxDuration) seconds[i] = defaults.seconds[i];
-    for (size_t i = 0; i < profiles.size(); ++i)
-      for (auto m : profiles[i])
-        if (!m || m > 99) { profiles[i] = defaults.profiles[i]; break; }
-    if (selected >= profiles.size()) selected = 0;
+    for (unsigned i = 0; i < capacity; ++i) {
+      if (!seconds[i] || seconds[i] > Prefs::MaxDuration || (i && !seconds[i - 1])) seconds[i] = defaults.seconds[i];
+      if ((i && !profiles[i - 1][0]) ||
+          std::any_of(profiles[i].begin(), profiles[i].end(), [](auto m) { return !m || m > 99; }))
+        profiles[i] = defaults.profiles[i];
+    }
+    if (selected >= count(true)) selected = 0;
   }
 };
+
+// The old ESPHome preference is length-sensitive. Keep its key and layout for migration.
+struct LegacyToolSettings {
+  std::array<uint16_t, 2> seconds{};
+  std::array<TimerPresets::Minutes, 3> profiles{};
+  uint8_t selected{};
+  WorldClock world;
+};
+static_assert(sizeof(LegacyToolSettings) == 24 && offsetof(LegacyToolSettings, world) == 14);
 
 struct ToolSettings {
   TimerPresets presets;
   WorldClock world;
+
+  void restore(const Prefs &prefs, const LegacyToolSettings &old) {
+    if (!world.count) {  // A saved world always has at least one city.
+      world = old.world;
+      std::copy(old.seconds.begin(), old.seconds.end(), presets.seconds.begin());
+      std::copy(old.profiles.begin(), old.profiles.end(), presets.profiles.begin());
+      presets.selected = old.selected;
+    }
+    world.restore(prefs);
+    presets.validate();
+  }
 };
 
 struct Stopwatch {
@@ -454,7 +483,14 @@ struct Tools {
   uint8_t pairing_guide_page = 0;
   uint32_t sync_requested = 0;
   bool sync_feedback(uint32_t now) const { return sync_requested && now - sync_requested < 2500; }
-  size_t memo_page = 0;
+  size_t memo_page = 0, memo_pages = 0;
+  bool memo_remote = false;
+
+  void show_memo_pages(size_t pages, bool remote) {
+    if (remote != memo_remote || memo_page >= pages) memo_page = 0;
+    memo_remote = remote;
+    memo_pages = pages;
+  }
   std::string remote_alarm_id;
   uint32_t selected_wake = 0;
   bool wake_replay_failed = false;
@@ -847,12 +883,20 @@ struct Tools {
   bool editing_time() const { return screen == EditDuration || screen == EditTimerPreset || screen == EditFocus; }
   bool last_digit() const { return field == (screen == EditFocus ? 5 : 3); }
 
+  unsigned preset_rows(const TimerPresets &presets) const {
+    const bool focus = page == Menu::Pomodoro;
+    const unsigned n = presets.count(focus);
+    return screen == EditPresets ? n + (n < TimerPresets::capacity) : n + (focus ? 1 : 2);
+  }
+
   void preset_key(Menu::Key key, uint64_t now, const Prefs &prefs, TimerPresets &presets) {
     const bool focus = page == Menu::Pomodoro;
-    const auto count = focus ? presets.profiles.size() : presets.seconds.size();
+    const auto count = presets.count(focus);
     if (key == Menu::Back) {
-      if (screen == EditPresets) screen = PickPreset;
-      else if (!focus && !timers.slots[draft_slot].used && timers.count() > 1) {
+      if (screen == EditPresets) {
+        screen = PickPreset;
+        preset_row = preset_rows(presets) - 1;
+      } else if (!focus && !timers.slots[draft_slot].used && timers.count() > 1) {
         screen = TimerList;
         row = Timers::capacity;
       } else {
@@ -860,17 +904,17 @@ struct Tools {
         row = 0;
       }
     } else if (key == Menu::Select) {
-      preset_row = (preset_row + 1) % (screen == PickPreset ? 4 : count);
+      preset_row = (preset_row + 1) % preset_rows(presets);
     } else if (screen == EditPresets) {
       field = 0;
       if (focus) {
-        focus_draft = presets.profiles[preset_row];
+        focus_draft = preset_row == count ? pomodoro.minutes : presets.profiles[preset_row];
         screen = EditFocus;
       } else {
-        duration_draft = presets.seconds[preset_row];
+        duration_draft = preset_row == count ? prefs.duration() : presets.seconds[preset_row];
         screen = EditTimerPreset;
       }
-    } else if (preset_row == 3) {
+    } else if (preset_row == preset_rows(presets) - 1) {
       screen = EditPresets;
       preset_row = focus ? presets.selected : 0;
     } else if (focus) {
@@ -989,8 +1033,9 @@ struct Tools {
   bool key(const Menu &menu, Menu::Key key, uint64_t now, Prefs &prefs, ToolSettings &settings,
            bool (*toggle_alarm)() = nullptr) {
     if (screen == CalendarMemos) {
-      if (key == Menu::Select) ++memo_page;
-      else screen = Closed;
+      if (key == Menu::Select) {
+        if (memo_pages > 1) memo_page = (memo_page + 1) % memo_pages;
+      } else screen = Closed;
       return key != Menu::Confirm;  // Confirm opens the existing calendar preferences.
     }
     if (screen == AlarmPreview) {
@@ -1015,7 +1060,7 @@ struct Tools {
       if (key != Menu::Confirm) return false;
       if (!menu.active() && menu.page == Menu::Week) {
         screen = CalendarMemos;
-        memo_page = 0;
+        memo_page = memo_pages = 0;
         return true;
       }
       if (!menu.active() && menu.page == Menu::NextAlarms) {

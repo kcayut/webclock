@@ -1,5 +1,5 @@
 """Run the desk firmware's C++ sync logic against a temporary real WebClock service."""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import shutil
@@ -533,10 +533,26 @@ class DeskServiceTest(unittest.TestCase):
         events = [clock.calendar_event('local', str(uid), notes[uid-1]['text'], start, start, False, now)
                   for uid, start in [(1, now.replace(day=1)), (2, now.replace(day=4, hour=23, minute=0)),
                                      (2, now.replace(hour=23, minute=0)), (3, now.replace(minute=0))]]
-        rows = clock.desk_agenda(now, notes, [], events, 3, 0)["rows"]
+        rows = clock.desk_agenda(now, notes, [], events, 3)["rows"]
         self.assertEqual([(r['text'], r['date'], r['time']) for r in rows], [
-            ("past", "2026-10-01", "00:15"), ("daily", "2026-10-04", "23:00"),
-            ("other zone", "2026-10-05", "00:00"), ("daily", "2026-10-05", "23:00")])
+            ("daily", "2026-10-04", "23:00"), ("other zone", "2026-10-05", "00:00"),
+            ("daily", "2026-10-05", "23:00")])
+
+    def test_agenda_year_boundary_selects_nearest_before_limiting(self):
+        now = datetime(2026, 12, 15, 9, tzinfo=clock.TAIPEI)
+        earlier = [dict(id=1, text="earlier today", due_date="2026-12-15 08:00"),
+                   dict(id=2, text="window closed", display_start="2026-12-15T07:00", display_end="2026-12-15T08:00")]
+        self.assertEqual([r["text"] for r in clock.desk_agenda(now, earlier, [], [], 1)["rows"]], ["earlier today"])
+        notes = [dict(id=i, text=str(i), due_date="2027-01-13 23:59") for i in range(250)]
+        notes += [dict(id=251, text="today", due_date="2026-12-15"),
+                  dict(id=252, text="too late", due_date="2027-01-14")]
+        agenda = clock.desk_agenda(now, iter(notes), [], [], 1)
+        self.assertTrue(agenda["more"])
+        self.assertEqual(agenda["total"], 56)
+        self.assertEqual([r["text"] for r in agenda["rows"]], ["today"] + [str(i) for i in range(55)])
+        exact = clock.desk_agenda(now, notes[:56] + [notes[-1]], [], [], 1)
+        self.assertFalse(exact["more"])
+        self.assertEqual(len(exact["rows"]), 56)
 
     def test_all_memos_uses_paired_scope_without_changing_today_or_retention(self):
         server = self.fixture(managed.ManagedDisplayTest)
@@ -554,7 +570,7 @@ class DeskServiceTest(unittest.TestCase):
         device = joined.json["identity"]["device_id"]
         target = dict(group_ids=[], device_ids=[device])
         rows = [
-            dict(id=1, text="legacy", due_date="2027-01-08"),
+            dict(id=1, text="legacy", due_date="2026-10-08"),
             dict(id=2, text="other", targets=dict(target, device_ids=[other["device_id"]])),
             dict(id=3, text="today", targets=target, due_date="2026-10-05"),
             dict(id=4, text="past", targets=target, due_date="2026-10-04"),
@@ -565,9 +581,10 @@ class DeskServiceTest(unittest.TestCase):
             dict(id=9, text="future public", targets=dict(group_ids=[], device_ids=[]), audience="public",
                  due_date="2026-11-06"),
             dict(id=10, text="window", targets=dict(group_ids=[group["id"]], device_ids=[]),
-                 display_start="2026-12-01T13:00", display_end="2026-12-01T15:00", display_offset_minutes=540),
+                 display_start="2026-11-02T13:00", display_end="2026-11-02T15:00", display_offset_minutes=540),
             dict(id=11, text="paired", targets=dict(group_ids=[], device_ids=[]), audience="paired",
                  due_date="2026-10-13 09:15"),
+            dict(id=12, text="beyond 30 days", targets=target, due_date="2026-11-04"),
         ]
         clock.save_json(server.root / "manual_notes.json", rows)
         events = []
@@ -576,6 +593,9 @@ class DeskServiceTest(unittest.TestCase):
             begins = server.instant.replace(day=day, hour=hour)
             events.append(clock.calendar_event(source, label, label, begins, begins + timedelta(days=1),
                                                False, server.instant))
+        for label, day in [("next month", 3), ("outside", 4)]:
+            begins = server.instant.replace(month=11, day=day)
+            events.append(clock.calendar_event("a", label, label, begins, begins, False, server.instant))
 
         def calendar(start, end, source_ids, **kwargs):
             return [e for e in events if e["source_id"] in source_ids and clock.calendar_event_overlaps(e, start, end)]
@@ -594,12 +614,17 @@ class DeskServiceTest(unittest.TestCase):
             self.assertNotIn("agenda", display(offset=1))
             self.assertEqual([e["text"] for e in payload["events"]], ["broadcast", "today"])
             agenda = payload["agenda"]
+            self.assertEqual(payload["calendar_month"]["mask"], 1 | 2 | (1 << 30))
             self.assertEqual([e["text"] for e in agenda["rows"]],
-                             ["broadcast", "first", "today", "daily", "paired", "last", "same day", "window", "legacy"])
-            self.assertEqual(agenda["rows"][3]["date"], "2026-10-07")
-            self.assertEqual(agenda["rows"][7], dict(date="2026-12-01", time="12:00", text="window"))
+                             ["broadcast", "today", "daily", "legacy", "paired", "last", "same day", "window", "next month"])
+            self.assertEqual(agenda["rows"][2]["date"], "2026-10-07")
+            self.assertEqual(agenda["rows"][7], dict(date="2026-11-02", time="12:00", text="window"))
             self.assertEqual(display(1)["agenda"]["total"], 6)
             self.assertEqual(display(2)["agenda"]["total"], 3)
+            # The paired group can still be on yesterday while the RLCD is on Oct 5.
+            with patch.object(clock, "get_local_now", return_value=server.instant.astimezone(timezone.utc)):
+                self.assertEqual(display(2)["agenda"]["rows"], [
+                    r for r in agenda["rows"] if r["text"] in ("last", "same day", "next month")])
             data = self.firmware(dict(display=payload, scoped=True, rlcd=True))
             self.assertEqual(data["pages"], 2)
             self.assertEqual(data["agenda"], agenda["rows"])
@@ -610,14 +635,33 @@ class DeskServiceTest(unittest.TestCase):
                 self.assertNotIn("agenda", self.firmware(dict(display=dict(payload, agenda=invalid), scoped=True, rlcd=True)))
             expired = dict(payload, lease=dict(payload["lease"], expires_at=payload["server_timestamp"]))
             self.assertNotIn("agenda", self.firmware(dict(display=expired, scoped=True, rlcd=True)))
-            rows.extend(dict(id=100+i, text=f"memo {i}", targets=target, due_date="2027-04-01") for i in range(60))
-            rows[-1]["text"] = "memo\x00\x1b\x7f59"
+            rows.extend(dict(id=100+i, text=f"memo {i}", targets=target, due_date="2026-11-03 09:00") for i in range(60))
+            rows[12]["text"] = "memo\x00\x1b\x7f0"
             clock.save_json(server.root / "manual_notes.json", rows)
-            first = self.firmware(dict(display=display(), scoped=True, rlcd=True, page=8))
-            last = self.firmware(dict(display=display(offset=first["offset"]), scoped=True, rlcd=True, page=10))
-            self.assertEqual((first["pages"], first["offset"], last["offset"]), (10, 56, 0))
-            self.assertEqual([e["text"] for e in (first["agenda"] + last["agenda"])[9:]],
-                             [f"memo {i}" for i in range(60)])
+            capped = display()
+            first = self.firmware(dict(display=capped, scoped=True, rlcd=True))
+            self.assertTrue(first["more"])
+            self.assertEqual(first["pages"], 8)
+            self.assertEqual([e["text"] for e in first["agenda"][9:]], [f"memo {i}" for i in range(47)])
+            self.assertEqual(display(offset=56)["agenda"], capped["agenda"])
+            capped["agenda"]["total"] = 1_000_000
+            del capped["agenda"]["more"]
+            legacy = self.firmware(dict(display=capped, scoped=True, rlcd=True))
+            self.assertEqual(legacy, first)
+            capped["agenda"]["rows"].append(capped["agenda"]["rows"][-1])
+            self.assertNotIn("agenda", self.firmware(dict(display=capped, scoped=True, rlcd=True)))
+            large = [dict(id=200+i, text="🌏" * 1000, targets=target) for i in range(240)]
+            clock.save_json(server.root / "manual_notes.json", large[:1])
+            self.assertEqual(display()["events"][-1]["text"], large[0]["text"])
+            clock.save_json(server.root / "manual_notes.json", large)
+            bounded = display()
+            self.assertEqual(len(bounded["events"]), 56)
+            self.assertLess(len(json.dumps(bounded)), 192 * 1024)
+            public = [dict(rows[7], id=i+500, text=str(i), due_date="2026-10-05 09:00") for i in range(57)]
+            clock.save_json(server.root / "manual_notes.json", public + [rows[7]])
+            ordered = display(1)["agenda"]
+            self.assertTrue(ordered["more"])
+            self.assertEqual(ordered["rows"][0]["text"], "broadcast")
 
     def test_week_rows_require_consecutive_dates_and_clear_with_lease(self):
         now = 1796148000000

@@ -1137,6 +1137,8 @@ void WebClock::queue_ticker_(std::unique_ptr<DeskTicker> content, uint32_t deadl
 }
 
 void WebClock::receive_ticker_(int64_t now_ms) {
+  // The worker publishes completion after queuing the display, including an empty legacy response.
+  if (agenda_.receive()) ticker_dirty_ = true;
   TickerUpdate incoming;
   const auto access = desk_access_.load();
   if (ticker_in_ && xQueueReceive(ticker_in_, &incoming, 0)) {
@@ -1586,7 +1588,7 @@ void WebClock::sync_desk_daily_() {
   }
 }
 
-bool WebClock::sync_desk_() {
+bool WebClock::sync_desk_(uint32_t agenda) {
   sync_desk_daily_();
   if (!ticker_in_ || !private_sync_allowed()) return false;
   const bool managed = !display_token_.empty();
@@ -1595,9 +1597,8 @@ bool WebClock::sync_desk_() {
   size_t capacity = MAX_RESPONSE;
   if (rlcd_display_) {
     url += "?week=1&month=1";
-    const uint32_t agenda = agenda_request_.load();
     if (agenda && voice_paired()) {
-      url += "&agenda=" + std::to_string(agenda & 3u) + "&offset=" + std::to_string(agenda & ~3u);
+      url += "&agenda=" + std::to_string(agenda);
       // Preserve the ticker budget even for JSON-escaped surrogate pairs in every agenda row.
       capacity += 128 + DeskAgenda::batch * (96 * 12 + 128);
     }
@@ -1710,7 +1711,9 @@ void WebClock::sync_task_() {
       }
       if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
     }
-    const bool display_synced = sync_desk_();
+    const auto ticket = agenda_.requested.load();
+    const bool display_synced = sync_desk_(AgendaSync::view(ticket));
+    agenda_.finished = ticket;
     if (display_synced && have_private_display_ && private_sync_allowed() && retention_supported_)
       report_retention_();
     if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;

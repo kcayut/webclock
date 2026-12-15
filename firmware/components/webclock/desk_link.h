@@ -5,6 +5,27 @@
 
 namespace esphome::webclock {
 
+// A request can still be in flight when the calendar is reopened with the same filter.
+struct AgendaSync {
+  std::atomic<uint32_t> requested{0}, finished{0};
+  uint32_t received{0};
+
+  static uint32_t view(uint32_t ticket) { return ticket & 3u; }
+  bool select(uint32_t filter) {
+    const auto previous = requested.load();
+    if (view(previous) == filter) return false;
+    requested = ((previous & ~3u) + 4u) | filter;
+    return true;
+  }
+  bool pending(uint32_t filter) const { return view(received) != filter || received != requested.load(); }
+  bool receive() {
+    const auto done = finished.load();
+    if (done == received || done != requested.load()) return false;
+    received = done;
+    return view(done) != 0;
+  }
+};
+
 // The worker schedules requests. Only the settings page needs the last successful contact.
 class DeskLink {
  public:

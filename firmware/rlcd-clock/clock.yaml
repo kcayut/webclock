@@ -15,7 +15,7 @@ substitutions:
     rlcd_tools::tools.drawn_timer_page == deskclock::menu.page &&
     rlcd_buttons::in_page(rlcd_buttons::context())
   calendar_glyphs: " !%()*+,-./0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz°·…けしちなへりるカダメモレンー一七三下九二五今停備全八六冬分初前十午同四回土夏大定寒小尚廿待後忘戻押按日明星春暑曆曜月期木未次止正步水清滿火無白短確秋種穀立続繼續聖臘至芒處蟄覧設認誕返部金鈴錄長閏間降雨雪霜露響頁驚鳴"
-  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃がび不傳克受可呼喚声失收敗数至詞錄録音風麥あれデネ令作哪対当応憶應指援播操支明析沒生目答紀聲蓋要覆記該說足路逾錯，→「」得改訊うァザ以做凍初卓右埠場宅家序必檔瀏画畫相看第組結縮群自覽読讓需順驟ぶむ力忘制增ェ追輸寶式技持方於款歐発發科綠享人他代來允內内功勿只学容將書牙現留練習能藍見訂訓許識辨近附預登ャ左お名寝昼泡洗濯烤睡秒移稱箱茶衣麵号編號輯ゴズヌノハヘ丹亞佛利努區南卡哈哥地城域基太奧安山州差市平德拉拜排斯曼杜梨檀欧治洋洲滿羅美聖與芝莫蘭谷赫辛達都里阿雪雷香"
+  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃がび不傳克受可呼喚声失收敗数至詞錄録音風麥あれデネ令作哪対当応憶應指援播操支明析沒生目答紀聲蓋要覆記該說足路逾錯，→「」得改訊うァザ以做凍初卓右埠場宅家序必檔瀏画畫相看第組結縮群自覽読讓需順驟ぶむ力忘制增ェ追輸寶式技持方於款歐発發科綠享人他代來允內内功勿只学容將書牙現留練習能藍見訂訓許識辨近附預登ャ左お名寝昼泡洗濯烤睡秒移稱箱茶衣麵号編號輯ゴズヌノハヘ丹亞佛利努區南卡哈哥地城域基太奧安山州差市平德拉拜排斯曼杜梨檀欧治洋洲滿羅美聖與芝莫蘭谷赫辛達都里阿雪雷香限（）"
 packages:
   platform: !include ../core/esp32s3.yaml
   desk: !include ../core/desk.yaml
@@ -66,9 +66,8 @@ esphome:
       then:
         - lambda: |-
             deskclock::menu.pages_enabled = true;
-            auto &settings = id(tool_settings);
-            settings.world.restore(id(tool_prefs));
-            settings.presets.validate();
+            auto &settings = id(time_tools);
+            settings.restore(id(tool_prefs), id(tool_settings));
             rlcd_tools::tools.pomodoro.minutes = settings.presets.profiles[settings.presets.selected];
             deskclock::menu.restore_visible_pages(id(visible_pages) |
                 (id(show_muse_page) ? 1u << deskclock::Menu::Muse : 0u));
@@ -445,7 +444,7 @@ esphome:
               const bool edit_alarm = alarm_menu && tools.row == rlcd_tools::Tools::EditAlarm &&
                                       key == deskclock::Menu::Confirm;
               const bool handled = tools.key(deskclock::menu, key, esp_timer_get_time() / 1000,
-                                             id(tool_prefs), id(tool_settings), [] {
+                                             id(tool_prefs), id(time_tools), [] {
                 auto &alarm = id(daily_alarm);
                 const int saved = rlcd_tools::daily_alarm_value(alarm.value, id(alarm_value));
                 return id(service_clock).save_desk_alarm(alarm, (saved + 1440) % 2880, 0, webclock::DeskEdit::Set);
@@ -518,10 +517,9 @@ esphome:
             id(refresh_button_hints).execute();
             id(dirty) = true;
           }
-          const bool calendar_open = menu.page == Menu::Week && !menu.active() && !blocked;
+          const bool calendar_open = connected && menu.page == Menu::Week && !menu.active() && !blocked;
           id(service_clock).show_agenda(calendar_open && id(display_options).reminders,
-                                        calendar_open && id(display_options).calendar,
-                                        tools.screen == rlcd_tools::Tools::CalendarMemos ? tools.memo_page : 0);
+                                        calendar_open && id(display_options).calendar);
           const bool muse_available = !menu.active() && tools.screen == rlcd_tools::Tools::Closed &&
               !blocked && !sound.active();
           if (muse.idle_return.elapsed(menu.page == Menu::Muse, millis(), id(muse_idle_minutes)) &&
@@ -708,6 +706,9 @@ globals:
     type: rlcd_tools::Prefs
     restore_value: yes
   - id: tool_settings
+    type: rlcd_tools::LegacyToolSettings
+    restore_value: yes
+  - id: time_tools
     type: rlcd_tools::ToolSettings
     restore_value: yes
   - {id: show_wifi, type: bool, restore_value: yes, initial_value: 'true'}
@@ -902,7 +903,7 @@ script:
           web.clear();
           web.current = {id(ui_language), id(display_options), id(show_wifi), id(show_environment),
                          deskclock::menu.visible_pages(), id(tool_prefs), id(wake_mode),
-                         id(muse_mode), id(muse_idle_minutes), id(tool_settings).world};
+                         id(muse_mode), id(muse_idle_minutes), id(time_tools).world};
           web.paired = id(service_clock).has_desk_time_source();
           web.token_set = muse_status() != MUSE_NO_TOKEN;
           web.muse_linked = muse_paired();
@@ -941,7 +942,7 @@ script:
               id(visible_pages) = static_cast<uint8_t>(deskclock::menu.visible_pages());
               id(show_muse_page) = deskclock::menu.page_visible(deskclock::Menu::Muse);
               id(tool_prefs) = p.tools;
-              id(tool_settings).world = p.world;
+              id(time_tools).world = p.world;
               id(wake_mode) = p.wake;
               if (p.wake != rlcd_settings::Paired) rlcd_voice::capture.suspend(true);
               id(muse_mode) = p.mode;

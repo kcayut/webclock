@@ -94,8 +94,9 @@ You can also say “Next page”. Opening a hidden page by name leaves it hidden
 
 ### Using the buttons
 
-- **Timer** — When the timer is ready, select **Choose time**. Press the right button on **04:30** or **12:30** to start. Use **Edit presets** to change either time.
-- **Pomodoro** — Before the first round, open **Presets** to set up three combinations of focus, short break and long break times. Voice commands use the last combination you chose.
+- **Calendar** — Tap the left button to open **All memos**. After syncing, you can browse up to 56 reminders and events over 30 days starting today. Tap left to turn the page. A **+** beside the page number means more items are available on the server.
+- **Timer** — When the timer is ready, select **Choose time**. Press the right button on **04:30** or **12:30** to start. Choose **Add / edit presets** and then **+ Add preset** to save another time. You can save six presets and run three timers at once.
+- **Pomodoro** — Before the first round, open **Presets** to save up to six combinations of focus, short break and long break times. Voice commands use the last combination you chose.
 - **Stopwatch** — Press the left button to start, pause or resume. To reset while paused, hold the right button, release it and press it again.
 - **World clock** — Use **Cities and order** to arrange up to six cities in different time zones. You can show the date and time difference independently.
 

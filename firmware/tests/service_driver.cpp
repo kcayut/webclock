@@ -51,7 +51,7 @@ int main() {
     if (ticker.agenda.view) {
       const auto &list = ticker.agenda;
       output["pages"] = list.pages();
-      output["offset"] = list.first(list.view, input["page"] | 0u);
+      output["more"] = list.more;
       auto rows = output["agenda"].to<JsonArray>();
       for (const auto &item : list.rows) {
         auto row = rows.add<JsonObject>();
