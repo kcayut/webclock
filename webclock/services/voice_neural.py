@@ -1,5 +1,5 @@
 """Small trainable keyword classifier. The int8 wire format is shared with RLCD."""
-from math import exp, sqrt, tanh
+from math import exp, log2, sqrt, tanh
 from struct import pack, unpack
 
 STEPS, BANDS, HIDDEN = 12, 16, 16
@@ -49,6 +49,29 @@ def score(model, x):
                          for row, b, w in zip(rows, bias, out))) / 32
 
 
+BACKGROUNDS = ('room', 'music', 'ring')
+
+
+def mix(frames, scene, seed, strength):
+    # RLCD sends centered log power. Mix in relative linear power, then center again.
+    mixed, background = [], []
+    for i, frame in enumerate(frames):
+        tone = (seed + (i // 4 if scene == 'music' else 0)) % 7 + 2
+        if scene == 'room':
+            noise = [1 / (1 + k) for k in range(BANDS)]
+        else:
+            noise = [.05 + (k == tone) + .35 * (k == tone + 4) for k in range(BANDS)]
+        power = [2 ** (v / 4) for v in frame]
+        scale = strength * sum(power) / sum(noise)
+        if scene == 'ring' and (i + seed) % 9 < 3:
+            scale *= .1
+        for dest, bands in ((background, noise), (mixed, [a + scale*b for a, b in zip(power, noise)])):
+            values = [4 * log2(v) for v in bands]
+            mean = (sum(values) - (sum(frame) if dest is mixed else 0)) / BANDS
+            dest.append([v - mean for v in values])
+    return mixed, background
+
+
 def train(takes):
     """Fit both dense layers by cross-entropy SGD. Never pass the holdout here."""
     seed = 17
@@ -62,22 +85,32 @@ def train(takes):
     out = [.25 if j % 2 else -.25 for j in range(HIDDEN)]
     offset = 0.
     examples = []
-    for frames in takes:
+    for index, frames in enumerate(takes):
         n = len(frames)
-        edge = max(1, n // 10)
-        # Jitter boundaries. Rearrange time, remove syllables or shift bands for negatives.
+        edge = max(1, n // 14)
+        # Limit boundary jitter to preserve short syllables.
         positive = [features(seq) for seq in (frames, frames[edge:], frames[:-edge])]
         negative = [features(seq) for seq in (frames[::-1], frames[n//2:]+frames[:n//2],
-                    frames[:2*n//3], frames[n//3:], [r[3:]+r[:3] for r in frames],
-                    frames[-n//3:]+frames[n//3:], frames[:2*n//3]+frames[:n//3])]
+                    [r[3:]+r[:3] for r in frames], frames[:2*n//3], frames[n//3:])]
+        for scene in BACKGROUNDS:
+            mixed, noise = mix(frames, scene, index, .05)
+            positive.append(features(mixed))
+            negative.append(features(noise))
+        negative += [[0.] * INPUTS] * 2
+        negative += [features(seq) for seq in (frames[-n//3:]+frames[n//3:],
+                    frames[:2*n//3]+frames[:n//3])]
+        # A band shift can leave a broad-spectrum frame unchanged.
+        negative = [x if x not in positive else [0.] * INPUTS for x in negative]
         examples.append((positive, negative))
     # More takes mean more correlated updates, especially for similar-sounding words.
     # Beyond eight takes keep the total step size per epoch steady.
-    base = min(8, len(takes))
-    rate = .32 * (4 / base) ** 1.5 * base / len(takes)
-    for epoch in range(21):
-        for pos, neg in examples:
-            for x, target in ((pos[epoch % 3], 1), (neg[epoch % len(neg)], 0)):
+    base = min(8, max(3, len(takes)))
+    rate = .32 * (4 / base) ** 1.5 * base / max(3, len(takes))
+    # Interleave augmentations so the last updates don't all penalize the same sound.
+    for epoch in range(42):
+        for index, (pos, neg) in enumerate(examples):
+            k = epoch + index
+            for x, target in ((pos[k % len(pos)], 1), (neg[k % len(neg)], 0)):
                 h = [tanh(b + sum(a*v for a, v in zip(row, x))) for row, b in zip(rows, bias)]
                 logit = offset + sum(w*v for w, v in zip(out, h))
                 step = rate * (target - 1 / (1 + exp(-logit)))

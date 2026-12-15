@@ -75,6 +75,9 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
         training.save_progress(session['file'], state, recording)
         session.update(changes)
 
+    def take_hash(kind, raw):
+        return sha256(raw[993:] if kind in training.WORDS else raw).hexdigest()
+
     def summary(profile):
         row = {k: profile[k] for k in ('name', 'id', 'created', 'lessons', 'total', 'engine', 'remote')}
         clips = profile.get('clips')
@@ -142,7 +145,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                                           [p['id'] for p in data['profiles']], data.get('draft'), session and session['id'],
                                           (data.get('practice') or {}).get('clips'),
                                           (data.get('practice') or {}).get('phase')]),
-                       draft=data.get('draft'), resume=resume, paused=bool(paused),
+                       draft=data.get('draft'), resume=resume, paused=bool(paused), error=paused['error'] if paused else '',
                        clips=paused['clips'] if paused else {}, checks=paused['checks'] if paused else {},
                        lessons=lessons, reported=reported, engine=engine, remote=bool(os.getenv('WEBCLOCK_VOICE_TRAIN_HOST')),
                        active=data['active'], confirmed=data.get('confirmed', {}), transfers=word_status(identity, data['active']),
@@ -211,6 +214,67 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                                    words={}, samples={}, phase='record')
             state.update(file=file, busy=False, last='', ticket='', stamp=stamp, engine=state_engine)
             open_session(key, dict(state, **draft, id=uuid4().hex))
+        elif op in ('remove_take', 'fit_now'):
+            data = training.load(file)
+            progress = data.get('practice')
+            if not progress or session and (session['busy'] or state['session']['listening']):
+                return error('busy')
+            lessons = data['draft']['lessons']
+            if op == 'remove_take':
+                kind = value.get('kind')
+                if not isinstance(kind, str):
+                    return error('invalid_request', 400)
+                clips = progress['clips']
+                rows = clips.get(kind, [])
+                clip = next((c for c in rows if c['id'] == value.get('clip_id')), None)
+                if not clip:
+                    return error('settings_changed')
+                rows.remove(clip)
+                if not rows:
+                    del clips[kind]
+                try:
+                    if not clip.get('issue'):
+                        progress['hashes'].remove(take_hash(kind, training.read_clip(file, clip)))
+                        for field in ('words', 'checks', 'samples'):
+                            progress[field].pop(kind, None)
+                        if kind in training.WORDS:
+                            for check in progress['checks'].values():
+                                check.pop('conflicts', None)
+                        index = progress['index']
+                        extra = progress['phase'] == 'record' and progress['count'] >= lessons[index]['repeat']
+                        progress.update(training.next_step(lessons, clips, index, extra))
+                    training.retire_clips(file, data, {kind: [clip]})
+                except (OSError, ValueError):
+                    if session:
+                        close(key)
+                    return error('save_failed')
+                if session:
+                    if progress['index'] != session['index']:
+                        session['ticket'] = ''
+                    session.update(progress, last='')
+            else:
+                if len(data['profiles']) >= 12 or not session and len(sessions) >= 8:
+                    return error('capacity')
+                engine, stamp = source()
+                if stamp != progress['stamp'] and any(l['id'] not in training.WORDS for l in lessons):
+                    return error('training_changed')
+                if not any(len(training.accepted(progress['clips'], l['id'])) >= 2 for l in lessons):
+                    return error('need_takes')
+                paused = not session
+                if paused:
+                    session = dict(progress, **data['draft'], id=uuid4().hex, file=file, ticket='', last='',
+                                   engine=engine, stamp=stamp)
+                    open_session(key, session)
+                session['busy'] = True
+                try:
+                    if not advance(identity, key, session, early=True):
+                        return error('settings_changed')
+                    if session['error'] == 'trainer_failed':
+                        return error('trainer_failed')
+                finally:
+                    session['busy'] = False
+                    if paused and get(key) is session:
+                        close(key)
         elif op == 'cancel' and session and value.get('id') == session['id']:
             close(key)
         elif op == 'discard' and not session:
@@ -274,12 +338,23 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             return error('settings_changed')
         return view(identity)
 
-    def advance(identity, key, session):
+    def advance(identity, key, session, early=False):
         # The last upload was committed before training. A retry needs no microphone or device ticket.
         file = session['file']
         kind = session['lessons'][session['index']]['id']
         words, checks = session['words'].copy(), session['checks'].copy()
-        final = session['done'] == session['total']
+        final = early or session['done'] == session['total']
+        clips = session['clips']
+        selected = session
+        if early:
+            groups = {k: training.accepted(clips, k) for k in clips}
+            included = {k for k, rows in groups.items() if len(rows) >= 2}
+            selected = dict(session, lessons=[dict(l, repeat=len(groups[l['id']])) for l in session['lessons']
+                                              if l['id'] in included],
+                            clips={k: clips[k] for k in included}, total=sum(len(groups[k]) for k in included),
+                            samples={k: [training.parse(k, c['text'])[0] for c in groups[k]]
+                                     for k in included if k not in training.WORDS})
+            words, checks = {}, {}
 
         def current_session():
             return (get(key) is session and target(identity['device_id']) == identity
@@ -288,26 +363,43 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
         try:
             model = {}
             with upload_window():
-                if kind in training.WORDS:
-                    recordings = [training.read_clip(file, c) for c in session['clips'][kind] if not c.get('issue')]
-                    words[kind], checks[kind] = training.word_model(kind, recordings, len(recordings))
                 issue = ''
+                if early:
+                    selected['remaining_hashes'] = [take_hash(k, training.read_clip(file, c))
+                                                    for k in groups if k not in included for c in groups[k]]
+                recordings = {}
+                for word in training.WORDS:
+                    if word in selected['clips'] and (final or word == kind):
+                        rows = [training.read_clip(file, c) for c in training.accepted(clips, word)]
+                        recordings[word] = rows
+                        if early or word == kind or word not in words:
+                            words[word], checks[word] = training.word_model(word, rows, len(rows))
                 if final:
-                    if any(not r['ready'] or 4*r['hits'] < 3*r['count'] for r in checks.values()):
+                    if len(words) == 2:
+                        for word, other in (('wake', 'stop'), ('stop', 'wake')):
+                            mixed = voice_phrases.conflicts(b64decode(words[other]), other, recordings[word])
+                            checks[word] = dict(checks[word], conflicts=mixed)
+                        if (any(r['conflicts'] for r in checks.values()) or
+                                voice_phrases.similar_words(b64decode(words['wake']), b64decode(words['stop']))):
+                            issue = 'too_similar'
+                    if not issue and any(not r['ready'] or 4*r['hits'] < 3*r['count'] for r in checks.values()):
                         issue = 'word_review'
-                    elif len(words) == 2 and voice_phrases.similar_words(b64decode(words['wake']), b64decode(words['stop'])):
-                        issue = 'too_similar'
-                    elif session['samples']:
-                        model = training.fit(session['samples'])
+                    if not issue and selected['samples']:
+                        if not all(training.valid_lesson(k, rows) for k, rows in selected['samples'].items()):
+                            issue = 'validation_failed'
+                        else:
+                            model = training.fit(selected['samples'])
             if not current_session():
                 return False
             if not final:
-                checkpoint(session, words=words, checks=checks, phase='record', index=session['index']+1,
-                           count=0, takes=[], error='')
+                checkpoint(session, words=words, checks=checks,
+                           **training.next_step(session['lessons'], clips, session['index']))
             elif issue:
-                checkpoint(session, words=words, checks=checks, phase='review', error=issue)
+                phase = 'review' if session['done'] == session['total'] else 'record'
+                checkpoint(session, words=words, checks=checks, phase=phase, error=issue)
             else:
-                training.store(file, dict(session, words=words, checks=checks), model)
+                training.store(file, dict(selected, words=words, checks=checks), model)
+                session['error'] = ''
                 close(key)
         except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
             if not current_session():
@@ -380,7 +472,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                     and source()[1] == session['stamp'])
 
         session.update(busy=True, error='')
-        finishing = session['count'] + 1 == lesson['repeat'] or session['done'] + 1 == session['total']
+        finishing = session['count'] + 1 >= lesson['repeat'] or session['done'] + 1 == session['total']
         try:
             with upload_window():
                 raw = request.stream.read(256001)
@@ -395,7 +487,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                     session['error'] = 'bad_take'
                     return error('bad_take', 422)
                 session['last'] = ''
-                digest = sha256(raw[993:]).hexdigest()
+                digest = take_hash(kind, raw)
                 if digest in session['hashes']:
                     issue = 'duplicate'
             else:
@@ -411,7 +503,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                                    deadline=time.monotonic()+60, capture='recording')
                     return '', 202
                 session['pcm'] = b''
-                digest = sha256(raw).hexdigest()
+                digest = take_hash(kind, raw)
                 if part_text is None:
                     issue = 'training_source'
                 elif digest in session['hashes']:

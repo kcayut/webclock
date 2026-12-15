@@ -1169,7 +1169,8 @@
                 state == T::NoMemory ? language("Low memory. Try again", "記憶體不足，請稍後重試", "メモリ不足です") :
                 state == T::NoMic ? language("Microphone unavailable", "麥克風尚未就緒，請重試", "マイクを確認してください") :
                 state == T::Quiet ? language("No speech. Try again", "沒聽到聲音，請重錄", "声が聞こえません") :
-                state == T::InvalidWord ? language("Say the phrase once", "請連貫念一次詞句，再送出", "一語ずつ続けて発音") :
+                state == T::Multiple ? language("Multiple phrases heard", "聽到多段聲音，請重試", "複数の声を検出") :
+                state == T::InvalidWord ? language("Too short or unclear", "聲音太短或不清楚，請重試", "短すぎるか不明瞭です") :
                 state == T::Cancelling ? language("Finishing previous take", "正在結束上次錄音，請稍候", "前の録音を終了しています") :
                 state == T::Interrupted ? language("Interrupted. Try again", "錄音中斷，請重試", "中断しました") :
                 state == T::Failed ? language("Check web before retrying", "重錄前請先看網頁進度", "再録音前に進捗を確認") :

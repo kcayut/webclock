@@ -92,7 +92,7 @@ struct KeywordNet {
     for (int epoch = 0; epoch < 21; ++epoch) {
       for (const auto &take : takes) {
         auto frames = take.view();
-        if (!Phrase::valid(frames)) return false;
+        if (!Phrase::valid(frames, Phrase::short_word)) return false;
         const int n = frames.size(), edge = std::max(1, n / 10);
         fit->update(epoch % 3 == 0 ? frames : frames.subspan(epoch % 3 == 1 ? edge : 0, n - edge), 1);
         auto &alt = fit->scratch;

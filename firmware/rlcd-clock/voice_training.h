@@ -10,7 +10,7 @@ namespace rlcd_voice {
 class Training {
  public:
   enum State { Ready, Connecting, Listening, Sending, Done, Failed, NeedMode, Offline, NeedPair, NeedPlan,
-               NoMemory, NoMic, Quiet, InvalidWord, Interrupted, Cancelling };
+               NoMemory, NoMic, Quiet, Multiple, InvalidWord, Interrupted, Cancelling };
   State state() const { return state_.load(); }
   bool recording() const { return state() == Listening; }
 
@@ -19,7 +19,7 @@ class Training {
     if (!allowed_ || state() == Sending) return;
     if (!prepared_) { retry_ = true; return; }
     if (recording()) {
-      state_ = audio_.spoken >= esphome::webclock::voice_min_active_bytes ? Sending : Quiet;
+      state_ = (word_ ? audio_.spoken != 0 : audio_.spoken >= esphome::webclock::voice_min_active_bytes) ? Sending : Quiet;
     } else {
       audio_ = {};
       state_ = Listening;
@@ -80,7 +80,8 @@ class Training {
     if (ticket[0] != 'c') {
       std::unique_ptr<PhraseSample> sample(new (std::nothrow) PhraseSample{});
       if (!sample) return NoMemory;
-      if (audio_.multiple || !training_take(*sample, buffer, length)) return InvalidWord;
+      if (audio_.multiple) return Multiple;
+      if (!training_take(*sample, buffer, length)) return InvalidWord;
       std::memcpy(buffer, &sample->profile.samples.front(), sizeof(Phrase));
       std::memcpy(buffer + sizeof(Phrase), sample->clip.data(), sample->audio_size());
       length = sizeof(Phrase) + sample->audio_size();

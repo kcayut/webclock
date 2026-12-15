@@ -54,6 +54,33 @@ int main() {
     assert(!training_take(sample, pcm.data(), pcm.size()));
   }
   {
+    // Natural short words: a quiet second syllable can follow a brief pause.
+    for (int pause : {0, 7}) {
+      ManualAudio audio;
+      PhraseInput live;
+      int floor = 55;
+      for (int i = 0; i < 8 + pause; ++i) {
+        const auto pcm = i < 4 ? frame(0, 12) : i < 4 + pause ? sounds[4] : frame(2, 16);
+        assert(audio.append(pcm.data(), pcm.size(), true));
+        assert(!live.append(Spectrum::extract(pcm.data(), &floor, live.active != 0), true));
+      }
+      PhraseSample sample;
+      assert(training_take(sample, audio.data.get(), audio.length));
+      for (int i = 1; i < PhraseInput::boundary(8); ++i) assert(!live.append({}, true));
+      assert(live.append({}, true));
+      const auto &take = sample.profile.samples.front();
+      assert(live.length == 8 + pause && take.length == live.length);
+      for (int i = 0; i < live.length; ++i) assert(take.frames[i].bands == live.frames[i].bands);
+      Recognizer word;
+      word.samples.fill(take);
+      word.net = std::make_unique<KeywordNet>();
+      assert(word.net->train(word.samples) && word.valid() && word.matches(live.view()));
+      for (int i = 0; i < 10; ++i) audio.append(sounds[4].data(), Spectrum::bytes, true);
+      for (int i = 0; i < 4; ++i) audio.append(sounds[2].data(), Spectrum::bytes, true);
+      assert(audio.multiple);
+    }
+  }
+  {
     ManualAudio long_word;
     for (int i = 0; i < 8192; ++i)
       assert(long_word.append(sounds[i / 2048].data(), Spectrum::bytes, true));
@@ -365,7 +392,7 @@ int main() {
     assert(std::any_of(short_takes->clips.begin(), short_takes->clips.begin() + 8 * 256, [](int v) { return v; }));
     assert(short_takes->body().substr(0, 4) == (stop ? "WKST" : "WKWT"));
     words.received(nullptr, 0, now);
-    assert(words.notice == Words::TrainingShort && !words.count && commits == 3);
+    assert(words.notice == Words::TrainingRejected && !words.count && commits == 3);
     assert(words.action == Words::ServerRecord);
     for (auto [bytes, reason] : {std::pair<size_t, Words::Notice>{0, Words::TrainingRejected},
                                  {SIZE_MAX, Words::TrainingError}}) {

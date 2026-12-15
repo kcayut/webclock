@@ -78,6 +78,7 @@ using Frames = std::span<const Spectrum>;
 // Keep the size of each stored sample independent of the two-word input buffer.
 struct Phrase {
   static constexpr int minimum = 10;
+  static constexpr int short_word = 6;
   static constexpr int capacity = 62;  // Fixed-size template in existing NVS and server profiles.
   static size_t position(size_t index, size_t frames) {
     return frames <= capacity ? index : index * (frames - 1) / (capacity - 1);
@@ -93,9 +94,9 @@ struct Phrase {
     return change / (int(frames.size()) - 4);
   }
 
-  static bool valid(Frames frames) {
+  static bool valid(Frames frames, int required = minimum) {
     // A sustained tone or steady fan is not a useful phrase.
-    return frames.size() >= minimum && frames.size() <= capacity && variation(frames) >= 24;
+    return frames.size() >= size_t(required) && frames.size() <= capacity && variation(frames) >= 24;
   }
 
   static float tilt(Frames frames) {
@@ -142,6 +143,8 @@ struct Phrase {
 
 struct PhraseInput {
   static constexpr int gap = 6;
+  // Give a short first syllable more time before treating it as a complete word.
+  static constexpr int boundary(size_t voiced) { return voiced < Phrase::minimum ? 10 : gap; }
   static constexpr int capacity = 2 * Phrase::capacity + gap - 1;
   std::array<Spectrum, capacity> frames{};
   std::bitset<capacity> pauses;
@@ -155,9 +158,9 @@ struct PhraseInput {
   // Keep short gaps between syllables. A continuous sound must end before another attempt.
   bool append(const Spectrum &frame, bool pair = false, bool recording = false, bool stretch = false) {
     if (frame.silent()) {
-      if (!active || ++quiet < gap) return false;
+      if (!active || ++quiet < boundary(active)) return false;
       // Server training accepts the recording first. Only the server judges the four takes.
-      if (!overflow && (recording || active >= 9)) {
+      if (!overflow && (recording || active >= Phrase::short_word)) {
         // Smooth across frame boundaries so shifting the onset does not change the word.
         auto previous = frames[0];
         for (int i = 0; i < length; ++i) {
@@ -168,7 +171,7 @@ struct PhraseInput {
             frames[i].bands[k] = (previous.bands[k] + 5 * current.bands[k] + next.bands[k]) / 7;
           previous = current;
         }
-        if (recording || length > Phrase::capacity || Phrase::valid(view())) return true;
+        if (recording || length > Phrase::capacity || Phrase::valid(view(), Phrase::short_word)) return true;
       }
       reset();
       return false;
@@ -301,7 +304,7 @@ struct PhraseSample {
     for (int i = 0; i < 4; ++i)
       if (model[sizeof(KeywordNet)-4+i] != uint8_t(sum >> (8*i))) return false;
     for (const auto &take : profile.samples) {
-      if (!Phrase::valid(take.view())) return false;
+      if (!Phrase::valid(take.view(), Phrase::short_word)) return false;
       for (const auto &frame : take.view())
         for (int v : frame.bands) if (std::abs(v) > 48) return false;
     }
@@ -367,7 +370,7 @@ struct Recognizer : PhraseProfile {
       return matches(reduced, limit);
     }
     if (2*n <= mean || n > 2*mean) return false;
-    return Phrase::valid(phrase) && net->score(phrase) >= (limit == 11 ? KeywordNet::cutoff : 0.f);
+    return Phrase::valid(phrase, Phrase::short_word) && net->score(phrase) >= (limit == 11 ? KeywordNet::cutoff : 0.f);
   }
   bool wakes(Frames phrase, int limit = 11) const {
     return net ? matches(phrase, limit) : PhraseProfile::wakes(phrase, limit);
@@ -375,12 +378,12 @@ struct Recognizer : PhraseProfile {
   int best_length(Frames input, bool suffix) const {
     if (!net) return PhraseProfile::best_length(input, suffix);
     const int mean = mean_length();
-    const int end = std::min({int(input.size()) - Phrase::minimum + 1, 2*mean, Phrase::capacity});
+    const int end = std::min({int(input.size()) - Phrase::short_word + 1, 2*mean, Phrase::capacity});
     float best = KeywordNet::cutoff;
     int length = 0;
-    for (int n = std::max(Phrase::minimum, mean/2+1); n <= end; ++n) {
+    for (int n = std::max(Phrase::short_word, mean/2+1); n <= end; ++n) {
       auto word = suffix ? input.last(n) : input.first(n);
-      if (!Phrase::valid(word)) continue;
+      if (!Phrase::valid(word, Phrase::short_word)) continue;
       const auto score = net->score(word);
       if (score >= best) { best = score; length = n; }
     }
@@ -394,22 +397,23 @@ struct ManualAudio {
   std::unique_ptr<uint8_t, decltype(&std::free)> data{nullptr, std::free};
   size_t length{}, capacity{}, spoken{}, quiet{};
   size_t stride{1}, skip{}, voiced{};
+  int floor = 55;
   bool failed{}, complete{}, multiple{};
 
   bool append(const uint8_t *pcm, size_t size, bool word = false) {
     if (failed || (word && size != Spectrum::bytes)) return false;
-    const auto active = esphome::webclock::voice_activity_bytes(pcm, size);
+    const auto active = esphome::webclock::voice_activity_bytes(pcm, size, word ? &floor : nullptr, voiced != 0);
     if (!active && (!spoken || quiet >= 10 * Spectrum::bytes)) return true;
     quiet = active ? 0 : quiet + size;
     spoken += active;
     if (word) {
       // Detect separate phrases before decimation. As in the live detector,
       // halve temporal resolution for long words instead of cutting off the end.
-      if (quiet >= PhraseInput::gap * Spectrum::bytes) {
-        complete |= voiced >= 9;
+      if (quiet >= PhraseInput::boundary(voiced) * Spectrum::bytes) {
+        complete |= voiced >= Phrase::short_word;
         voiced = 0;
       }
-      if (active && ++voiced >= 9 && complete) multiple = true;
+      if (active && ++voiced >= 3 && complete) multiple = true;
       if (complete) return true;
       if (skip) { --skip; return true; }
       if (length == 128 * Spectrum::bytes) {
@@ -443,12 +447,13 @@ inline bool training_take(PhraseSample &sample, const uint8_t *pcm, size_t lengt
   // Ignore taps and room noise outside the word. Separate words wouldn't match the live detector.
   size_t first = 0, count = 0, start = 0, end = 0, voiced = 0;
   const size_t blocks = length / Spectrum::bytes;
+  int floor = 55;
   for (size_t i = 0; i <= blocks; ++i) {
-    if (i < blocks && esphome::webclock::voice_activity_bytes(pcm + i * Spectrum::bytes, Spectrum::bytes)) {
+    if (i < blocks && esphome::webclock::voice_activity_bytes(pcm + i * Spectrum::bytes, Spectrum::bytes, &floor, voiced != 0)) {
       if (!voiced++) start = i;
       end = i + 1;
-    } else if (voiced && (i == blocks || i + 1 - end >= PhraseInput::gap)) {
-      if (voiced >= (server_check ? 3u : 9u)) {
+    } else if (voiced && (i == blocks || i + 1 - end >= size_t(PhraseInput::boundary(voiced)))) {
+      if (voiced >= (server_check || count ? 3u : Phrase::short_word)) {
         if (count) return false;
         first = start;
         count = end - start;
@@ -458,18 +463,19 @@ inline bool training_take(PhraseSample &sample, const uint8_t *pcm, size_t lengt
   }
   if (!count) return false;
   pcm += first * Spectrum::bytes;
+  floor = 55;
   // The two presses delimit the word. Fit its entire span into the device's existing template.
   for (size_t i = 0; i < std::min<size_t>(count, Phrase::capacity); ++i) {
     const auto *block = pcm + Phrase::position(i, count) * Spectrum::bytes;
-    const auto frame = Spectrum::extract(block);
-    if (frame.silent() && input.quiet == PhraseInput::gap - 1) return false;
+    const auto frame = Spectrum::extract(block, &floor, input.active != 0);
+    if (frame.silent() && input.quiet == PhraseInput::boundary(input.active) - 1) return false;
     const int gap = input.quiet;
     input.append(frame, false, true);
     if (!frame.silent()) sample.record(input.length - 1, gap, block);
   }
-  if (input.active < (server_check ? 3 : 9)) return false;
-  for (int i = input.quiet; i < PhraseInput::gap; ++i) input.append({}, false, true);
-  if (!server_check && !Phrase::valid(input.view())) return false;
+  if (input.active < (server_check ? 3 : Phrase::short_word)) return false;
+  for (int i = input.quiet; i < PhraseInput::boundary(input.active); ++i) input.append({}, false, true);
+  if (!server_check && !Phrase::valid(input.view(), Phrase::short_word)) return false;
   auto &take = sample.profile.samples.front();
   take.length = input.length;
   std::copy_n(input.frames.begin(), input.length, take.frames.begin());
@@ -532,8 +538,7 @@ class PhraseDetector {
     if (mode_ == Drain) {
       input.quiet = esphome::webclock::voice_activity_bytes(pcm, size) ? 0 : std::min(input.quiet + 1, PhraseInput::gap);
     } else if (mode_ != Idle && !pending_) {
-      const bool adaptive = mode_ == Wake || mode_ == TestWake;
-      const auto frame = Spectrum::extract(pcm, adaptive ? &wake_floor_ : nullptr, input.active != 0);
+      const auto frame = Spectrum::extract(pcm, &wake_floor_, input.active != 0);
       pending_ = input.append(frame, mode_ == Stop || mode_ == TestStop, false, true);
     }
   }
@@ -572,7 +577,7 @@ class PhraseDetector {
  private:
   std::mutex lock_;
   Mode mode_ = Idle;
-  int wake_floor_ = 125;
+  int wake_floor_ = 55;
   Sound sound_{};
   PhraseInput buffers_[2];
   std::unique_ptr<ManualAudio> take_;
@@ -839,7 +844,7 @@ class PersonalWords {
     const Frames phrase = sample->profile.samples.front().view();
     if (action == ServerRecord) {
       builtin_conflict_ |= take_conflict_;
-      short_take_ |= phrase.size() < Phrase::minimum;
+      short_take_ |= phrase.size() < Phrase::short_word;
       training_->append(stop, count, phrase, *sample);
       if (count == repeats) step = Submit;
       else ++count;
@@ -878,7 +883,7 @@ class PersonalWords {
     if (wake.matches(phrase)) return stop_word.matches(phrase, 14) ? Nothing : ListenForStop;
 
     const int n = phrase.size();
-    if (n < 2 * Phrase::minimum) return Nothing;
+    if (n < 2 * Phrase::short_word) return Nothing;
     const int left = wake.best_length(phrase, false);
     if (!left) return Nothing;
     const int right = stop_word.best_length(phrase, true);
@@ -895,7 +900,7 @@ class PersonalWords {
       change = std::max(change, std::min(phrase[i].cost(first.back()), phrase[i].cost(second.front())));
     }
     if (voiced > 1 && change > (gap > 2 ? 4 : 24)) return Nothing;
-    if (!Phrase::valid(first) || !Phrase::valid(second) ||
+    if (!Phrase::valid(first, Phrase::short_word) || !Phrase::valid(second, Phrase::short_word) ||
         stop_word.matches(first, 14) || wake.matches(second, 14)) return Nothing;
     return StopRing;
   }

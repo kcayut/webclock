@@ -15,7 +15,7 @@ def _cost(a, b):
     return sum((x - y) ** 2 for x, y in zip(a, b)) // 16
 
 
-def _unpack(data, kind, training, *, count=4):
+def _unpack(data, kind, training, *, count=4, minimum=10):
     count = count if training else 3
     start = 4 + 993 * count
     if (kind not in TAGS or not start < len(data) <= (4 + count * TAKE_SIZE if training else MAX_SAMPLE)
@@ -24,7 +24,7 @@ def _unpack(data, kind, training, *, count=4):
     takes, clips = [], []
     for offset in range(4, start, 993):
         n = data[offset + 992]
-        if not 10 <= n <= 62 or any(data[offset + n * 16:offset + 992]):
+        if not minimum <= n <= 62 or any(data[offset + n * 16:offset + 992]):
             raise ValueError
         bands = memoryview(data)[offset:offset + n * 16].cast('b')
         if min(bands) < -48 or max(bands) > 48:
@@ -45,19 +45,24 @@ def _unpack(data, kind, training, *, count=4):
 
 
 def validate_take(data, kind):
-    return _unpack(TAGS[kind] + b'T' + data, kind, True, count=1)[0][0]
+    return _unpack(TAGS[kind] + b'T' + data, kind, True, count=1, minimum=6)[0][0]
 
 
 def fit_recordings(kind, recordings):
     """Evaluate unseen recordings in four groups, then train the installed model on all of them."""
     takes = [validate_take(raw, kind) for raw in recordings]
     missed = []
-    for fold in range(4):
+    background = dict.fromkeys(neural.BACKGROUNDS, 0)
+    for fold in range(min(4, len(takes))):
         train_set = [t for i, t in enumerate(takes) if i % 4 != fold]
         candidate = neural.decode(neural.train(train_set))
-        mean = sum(map(len, train_set[:3])) // 3
-        missed.extend(i + 1 for i in range(fold, len(takes), 4)
-                      if not neural.matches(candidate, takes[i], mean))
+        mean = sum(map(len, train_set[:3])) // min(3, len(train_set))
+        for i in range(fold, len(takes), 4):
+            if not neural.matches(candidate, takes[i], mean):
+                missed.append(i + 1)
+            for scene in background:
+                mixed, _ = neural.mix(takes[i], scene, i + 3, .1)
+                background[scene] += neural.matches(candidate, mixed, mean)
 
     weights = neural.train(takes)
     model = neural.decode(weights)
@@ -66,12 +71,16 @@ def fit_recordings(kind, recordings):
     refs = [i for i, t in enumerate(takes) if neural.matches(model, t, median)]
     refs.sort(key=lambda i: abs(len(takes[i]) - median))
     refs = sorted(refs[:3])
+    # The fixed packet has three slots. Reuse a load check only, never a training or validation take.
+    if len(takes) == 2 and len(refs) == 2:
+        refs.append(refs[0])
     ready = len(refs) == 3 and neural.valid(model, [takes[i] for i in refs])
     if not ready:
-        refs = [0, 1, 2]
+        refs = [0, 1, 2 % len(takes)]
     packet = (TAGS[kind] + b'2' + b''.join(recordings[i][:993] for i in refs) +
               recordings[refs[0]][993:] + weights)
-    return packet, dict(count=len(takes), hits=len(takes)-len(missed), missed=sorted(missed), ready=ready)
+    return packet, dict(count=len(takes), hits=len(takes)-len(missed), missed=sorted(missed), ready=ready,
+                        background=background)
 
 
 def _profile(data, kind):
@@ -79,7 +88,16 @@ def _profile(data, kind):
     if data[:4] == TAGS[kind] + b'2':
         model = neural.decode(data[-neural.SIZE:])
         data = TAGS[kind] + b'1' + data[4:-neural.SIZE]
-    return _unpack(data, kind, False)[0], model
+    return _unpack(data, kind, False, minimum=6 if model else 10)[0], model
+
+
+def conflicts(packet, kind, recordings):
+    # The three on-device references need not contain the mislabeled take.
+    refs, model = _profile(packet, kind)
+    if not model:
+        return []
+    mean = sum(map(len, refs)) // 3
+    return [i for i, raw in enumerate(recordings, 1) if neural.matches(model, validate_take(raw, kind), mean)]
 
 
 def similar_words(wake, stop):
@@ -184,7 +202,7 @@ def train(data, kind, *, count=4):
     """Fit the new classifier from distinct takes and verify its quantized output."""
     if not 4 <= count <= 8:
         raise ValueError
-    takes, clips = _unpack(data, kind, True, count=count)
+    takes, clips = _unpack(data, kind, True, count=count, minimum=6)
     if len(set(clips)) != count:
         raise ValueError
     for clip in clips:

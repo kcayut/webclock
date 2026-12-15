@@ -58,7 +58,7 @@
         message('resume', plan.paused && t.train_resume.replace('{count}', plan.resume));
         $('discard').hidden = !plan.paused;
         $('start').textContent = plan.paused ? t.train_continue : t.train_begin;
-        showClips($('paused-clips'), {...plan, lessons: plan.draft?.lessons});
+        showClips($('paused-clips'), {...plan, lessons: plan.draft?.lessons}, true);
         $('words').replaceChildren();
         $('commands').replaceChildren();
         const examples = $('reference').querySelector('ul');
@@ -111,20 +111,41 @@
     function resultText(check) {
         if (!check) return '';
         return t.train_result.replaceAll('{count}', check.count).replace('{hits}', check.hits) +
-            (check.ready ? '' : ' · ' + t.train_not_ready);
+            (check.ready ? '' : ' · ' + t.train_not_ready) +
+            (check.background ? ' · ' + t.train_simulated.replaceAll('{n}', check.count)
+                .replace('{room}', check.background.room).replace('{music}', check.background.music)
+                .replace('{ring}', check.background.ring) : '');
     }
-    function showClips(container, record, expanded = false) {
-        const key = JSON.stringify([record.clips, record.checks, $('device').value, document.documentElement.lang]);
+    function showClips(container, record, editable = false) {
+        const locked = !!(record.busy || record.listening);
+        for (const button of container.querySelectorAll('button')) button.disabled = locked;
+        const key = JSON.stringify([record.clips, record.checks, record.error, $('device').value, document.documentElement.lang]);
         if (container.clipKey === key) return;
         container.clipKey = key;
         const previous = new Map(Array.from(container.querySelectorAll('audio'), a => [a.src, a]));
         const groups = [];
+        if (editable && Object.keys(record.clips || {}).length) {
+            const ready = Object.entries(record.clips).map(([kind, rows]) =>
+                [kind, rows.filter(c => !c.issue).length]).filter(([, count]) => count >= 2);
+            if (record.paused && record.error) groups.push(node('p', t[record.error] || t.train_error));
+            const hint = node('p', t.need_takes);
+            hint.className = 'help';
+            groups.push(hint);
+            if (ready.length) {
+                const fit = node('button', t.train_now);
+                fit.type = 'button';
+                fit.className = 'primary';
+                fit.disabled = locked;
+                fit.onclick = () => update({op: 'fit_now'});
+                groups.push(fit, node('p', ready.map(([k, n]) => name(k) + ' × ' + n).join(' · ')));
+            }
+        }
         for (const {id: kind} of record.lessons || plan.draft?.lessons || []) {
             const clips = record.clips?.[kind];
             if (!clips?.length) continue;
             const group = node('details'), check = record.checks?.[kind];
             group.className = 'training-audio';
-            group.open = expanded;
+            group.open = editable;
             const result = resultText(check);
             group.append(node('summary', name(kind) + ' · ' + t.train_play + ' (' + clips.length + ')' +
                 (result ? ' · ' + result : '')));
@@ -138,6 +159,7 @@
                 if (clip.issue) label.append(node('small', t[clip.issue] || t.train_error));
                 else if (check && ++used <= check.count && !clip.id.includes('-')) {
                     label.append(node('small', check.missed.includes(used) ? t.train_missed : t.train_hit));
+                    if (check.conflicts?.includes(used)) label.append(node('strong', t.train_conflict));
                 }
                 const url = new URL($('training').dataset.audio.replace('DEVICE', encodeURIComponent($('device').value))
                     .replace('CLIP', encodeURIComponent(clip.id)), location.href).href;
@@ -152,6 +174,21 @@
                 }
                 player.setAttribute('aria-label', name(kind) + ' ' + (i + 1));
                 row.append(label, player);
+                if (editable) {
+                    const remove = node('button', t.train_remove_take);
+                    const description = name(kind) + ' ' + title;
+                    remove.type = 'button';
+                    remove.className = 'danger';
+                    remove.disabled = locked;
+                    remove.setAttribute('aria-label', t.train_remove_take + ' ' + description);
+                    remove.onclick = () => {
+                        if (confirm(t.train_remove_q.replace('{take}', description))) {
+                            player.pause();
+                            update({op: 'remove_take', kind, clip_id: clip.id});
+                        }
+                    };
+                    row.append(remove);
+                }
                 group.append(row);
             });
             groups.push(group);
@@ -285,7 +322,7 @@
         clearTimeout(timer);
         pending = !!action;
         if (!polling) {
-            message('notice');
+            message('notice', action?.op === 'fit_now' && t.train_busy);
             message('error');
             $('refresh').disabled = true;
             $('device').disabled = true;
@@ -325,8 +362,10 @@
                 return;
             }
             const finished = previous?.session && !next.session && action?.op !== 'cancel';
-            const saved = finished && next.profiles.some(p => p.id === previous.session.id);
-            const draft = previous && !previous.session ? lessons(false) : null;
+            const saved = action?.op === 'fit_now' ? next.profiles.length > previous.profiles.length :
+                finished && next.profiles.some(p => p.id === previous.session.id);
+            if (action?.op === 'fit_now') message('notice');
+            const draft = previous && !previous.session && !saved ? lessons(false) : null;
             render(draft);
             if (action?.op === 'purge') {
                 message('notice', t.train_purged);
@@ -341,7 +380,10 @@
                 $('recording').scrollIntoView({block: 'nearest'});
             }
         } catch (err) {
-            if (seq === generation) message('error', t[err.message] || t.train_error);
+            if (seq === generation) {
+                message('notice');
+                message('error', t[err.message] || t.train_error);
+            }
         } finally {
             if (seq === generation) {
                 pending = false;

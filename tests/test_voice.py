@@ -1018,6 +1018,115 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(self.submit_take(final, stale, b'01'*2000).status_code, 409)
         self.assertEqual(self.plan(device)['session']['done'], 2)
 
+    def test_edit_live_and_paused_takes_then_fit_only_the_recorded_subset(self):
+        device, headers = self.wake_clock()
+        lessons = [dict(id=k, text=k, repeat=4) for k in ('wake', 'stop')]
+        session = self.plan(device, op='start', name='edit', lessons=lessons).json['session']
+        frame = phrase_packet(training=True)[4:997]
+
+        def record(i):
+            ticket = self.ticket(headers).json['ticket']
+            self.assertEqual(self.submit_take(headers, ticket, frame + bytes([14+i])*2560).status_code, 204)
+
+        record(0)
+        self.assertEqual(self.plan(device, op='fit_now').json['code'], 'need_takes')
+        stale = self.plan(device)
+        bad = stale['session']['clips']['wake'][0]['id']
+        remove = dict(op='remove_take', kind='wake', clip_id=bad)
+        record(1)
+        path = '/api/voice/training/' + device
+        self.assertEqual(self.post(self.admin, path, json=remove,
+                                   headers={'X-Voice-Revision': stale['revision']}).status_code, 409)
+        self.assertEqual(self.plan(device, **remove).json['session']['done'], 1)
+        self.assertEqual(self.admin.get(path + '/audio/' + bad, base_url=self.base).status_code, 404)
+        for i in (0, 2, 3, 4):
+            record(i)
+        paused = self.plan(device, op='cancel', id=session['id']).json
+        stop = paused['clips']['stop']
+        original = paused['clips']['wake']
+        edited = self.plan(device, op='remove_take', kind='wake', clip_id=original[1]['id']).json
+        self.assertEqual(edited['resume'], 4)
+        self.assertFalse(edited['checks'])
+        saved = self.plan(device, op='fit_now').json
+        self.assertEqual(saved['clips'], dict(stop=stop))
+        self.assertEqual(saved['resume'], 1)
+        self.assertFalse(saved['active'])
+        profile = saved['profiles'][0]
+        self.assertEqual(profile['total'], 3)
+        self.assertEqual(profile['clips'], dict(wake=[original[0], *original[2:]]))
+        self.assertEqual(profile['checks']['wake']['background'], dict(room=3, music=3, ring=3))
+        self.assertEqual(self.plan(device, op='remove_take', kind='wake',
+                                   clip_id=original[0]['id']).status_code, 409)
+        self.assertEqual(self.plan(device, op='start', **saved['draft']).json['session']['count'], 1)
+        self.plan(device, op='cancel', id=self.plan(device)['session']['id'])
+
+    @patch.object(voice, 'wyoming', return_value='幫我倒數個三分鐘')
+    def test_delete_prior_lesson_does_not_relabel_commands_or_lose_their_transcripts(self, stt):
+        self.post(self.admin, '/api/voice', json=self.external())
+        device, headers = self.wake_clock()
+        lessons = [dict(id=k, text=voice_training.LESSONS[k][0], repeat=4) for k in ('wake', 'timer.start')]
+        self.plan(device, op='start', name='mixed', lessons=lessons)
+        stt.reset_mock()
+        frame = phrase_packet(training=True)[4:997]
+        for i in range(4):
+            self.submit_take(headers, self.ticket(headers).json['ticket'], frame + bytes([14+i])*2560)
+        for i in range(3):
+            self.submit_take(headers, self.ticket(headers).json['ticket'], bytes([i+1, 10])*4000)
+        clips = self.plan(device)['session']['clips']
+        ticket = self.ticket(headers).json['ticket']
+        for op in ('fit_now', 'remove_take'):
+            self.assertEqual(self.plan(device, op=op).json['code'], 'busy')
+        self.assertEqual(self.submit_take(headers, ticket, bytes([1, 10])*4000).status_code, 422)
+        duplicate = self.plan(device)['session']['clips']['timer.start'][-1]
+        for kind, clip in [('timer.start', duplicate), ('wake', clips['wake'][0]),
+                           ('timer.start', clips['timer.start'][0]), ('wake', clips['wake'][1])]:
+            state = self.plan(device, op='remove_take', kind=kind, clip_id=clip['id']).json['session']
+            self.assertEqual(state['index'], 1)
+        self.assertEqual((state['done'], state['count']), (4, 2))
+        saved = self.plan(device, op='fit_now').json
+        self.assertFalse(saved['paused'])
+        self.assertEqual(saved['profiles'][0]['total'], 4)
+        self.assertEqual(saved['profiles'][0]['clips']['timer.start'], clips['timer.start'][1:])
+        self.assertEqual(stt.call_count, 4)
+
+    def test_edit_a_paused_failed_course_and_refit_both_words_without_recording(self):
+        device, headers = self.wake_clock()
+        lessons = [dict(id=k, text=k, repeat=8) for k in ('wake', 'stop')]
+        self.plan(device, op='start', name='review', lessons=lessons)
+        frame = phrase_packet(training=True)[4:997]
+        other = bytes((-v) % 256 for v in frame[:992]) + frame[992:]
+        for i in range(16):
+            word = frame if i <= 8 else other
+            raw = word + bytes([i+12])*2560
+            self.assertEqual(self.submit_take(headers, self.ticket(headers).json['ticket'], raw).status_code, 204)
+        session = self.plan(device)['session']
+        self.assertEqual(session['phase'], 'review')
+        paused = self.plan(device, op='cancel', id=session['id']).json
+        self.assertIn(1, paused['checks']['stop']['conflicts'])
+        wrong = paused['clips']['stop'][0]['id']
+        self.plan(device, op='remove_take', kind='stop', clip_id=wrong)
+        before = self.plan(device)
+        with patch.object(voice_training, 'word_model', side_effect=ValueError):
+            self.assertEqual(self.plan(device, op='fit_now').json['code'], 'trainer_failed')
+        self.assertEqual(before['clips'], self.plan(device)['clips'])
+        saved = self.plan(device, op='fit_now').json
+        self.assertFalse(saved['active'] or saved['paused'] or saved['session'])
+        profile = saved['profiles'][0]
+        self.assertEqual(profile['total'], 15)
+        self.assertEqual([l['repeat'] for l in profile['lessons']], [8, 7])
+        self.assertEqual(profile['clips'], before['clips'])
+
+    def test_short_neural_words_can_be_replayed_and_missing_or_static_frames_are_rejected(self):
+        for length in (6, 7, 8, 9):
+            frames = (bytes([14])*48 + bytes([242])*(16*length-48)).ljust(992, b'\0') + bytes([length])
+            recordings = [frames + bytes([16+i])*256*length for i in range(2)]
+            model, check = voice_training.word_model('wake', recordings, 2)
+            self.assertTrue(check['ready'] and voice_phrases.valid_sample(b64decode(model), 'wake'))
+            self.assertEqual(len(voice_training.word_wave(recordings[0][993:])), 44 + 512*length)
+        for bad in (bytes(992) + bytes([6]) + bytes([15])*1536, frames[:992] + bytes([5]) + bytes([15])*1280):
+            with self.assertRaises(ValueError):
+                voice_phrases.validate_take(bad, 'wake')
+
     def test_failed_word_retains_every_take_across_pause_and_retrains_with_one_more(self):
         device, headers = self.wake_clock()
         lesson = dict(id='wake', text='早安小幫手', repeat=8)

@@ -125,7 +125,7 @@ def fit(samples):
 
 
 def pcm_wave(pcm, *, rate=16000, maximum=256000):
-    if not 3840 <= len(pcm) <= maximum or len(pcm) % 2:
+    if not rate * 120 * 2 // 1000 <= len(pcm) <= maximum or len(pcm) % 2:
         raise ValueError
     out = io.BytesIO()
     with wave.open(out, 'wb') as stream:
@@ -139,7 +139,7 @@ MAX_PCM = 8 * 1024 * 1024  # Maximum buffered audio on the RLCD.
 
 
 def word_model(key, takes, repeat):
-    if not 4 <= len(takes) == repeat <= MAX_WORD_TAKES:
+    if not 2 <= len(takes) == repeat <= MAX_WORD_TAKES:
         raise ValueError
     packet, report = voice_phrases.fit_recordings(key, takes)
     return b64encode(packet).decode('ascii'), report
@@ -223,11 +223,36 @@ def selected(file):
     return next((p['model'] for p in data['profiles'] if p['id'] == data['active']), {})
 
 
+def accepted(clips, kind):
+    return [c for c in clips.get(kind, []) if not c.get('issue')]
+
+
+def next_step(lessons, clips, index, extra=False):
+    # A deletion can reopen an earlier lesson. Finish the current prompt before switching.
+    counts = [len(accepted(clips, lesson['id'])) for lesson in lessons]
+    goals = [max(n, lesson['repeat']) for n, lesson in zip(counts, lessons)]
+    if extra:
+        goals[index] = max(goals[index], counts[index] + 1)
+    pending = [i for i, n in enumerate(counts) if n < goals[i]]
+    if pending and index not in pending:
+        index = pending[0]
+    kind = lessons[index]['id']
+    takes = [] if kind in WORDS else [parse(kind, c['text'])[0] for c in accepted(clips, kind)]
+    return dict(index=index, count=counts[index], done=sum(counts), total=sum(goals), takes=takes,
+                phase='record' if pending else 'review', error='')
+
+
 def store(file, session, model):
     data = load(file)
     if len(data['profiles']) >= 12:
         raise ValueError
-    data.pop('practice', None)
+    previous = data.pop('practice')
+    remaining = {k: rows for k, rows in previous['clips'].items() if rows and k not in session['clips']}
+    if remaining:
+        lessons = [l for l in data['draft']['lessons'] if l['id'] not in session['clips']]
+        data['draft']['lessons'] = lessons
+        data['practice'] = dict(next_step(lessons, remaining, 0), stamp=previous['stamp'], clips=remaining,
+                                words={}, samples={}, checks={}, hashes=session['remaining_hashes'])
     data['profiles'].insert(0, dict(id=session['id'], name=session['name'], created=datetime.now(timezone.utc).isoformat(),
                                     lessons=session['lessons'], words=session['words'], model=model,
                                     clips=session['clips'], checks=session['checks'],
