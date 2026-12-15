@@ -246,6 +246,31 @@ int main() {
     assert(words.action == action);
     key(Menu::Confirm);
   };
+  // Testing saved words stays in the tester until Back, even after a completed non-match.
+  for (bool stop : {true, false}) {
+    words.open(stop);
+    choose(Words::Test);
+    assert(hear(true, stop, {}, 3) == Words::Redraw && words.notice == Words::Retry);
+    assert(words.step == Words::Next && words.action == Words::Test && !words.trial_active(now));
+    assert(!key(Menu::Confirm) && words.step == Words::Listening && words.notice == Words::None);
+    assert(hear(true, stop) == Words::Redraw && words.notice == Words::Matched);
+    assert(words.step == Words::Next && words.action == Words::Test && !words.trial_active(now));
+    words.builtin_wake(now);
+    assert(words.notice == Words::Matched && hear(true, false) == Words::Nothing);
+    key(Menu::Confirm);
+    now += 5500;
+    assert(words.tick(now, true, true, true, {}) == Words::Redraw && words.notice == Words::Retry);
+    assert(words.step == Words::Next && words.action == Words::Test);
+    key(Menu::Confirm);
+    words.builtin_wake(now + 400);
+    assert(words.notice == Words::TooSimilar && words.step == Words::Next && words.action == Words::Test);
+    if (!stop) {
+      key(Menu::Confirm);
+      assert(hear(true, true) == Words::Redraw && words.notice == Words::TooSimilar);
+      assert(words.step == Words::Next && words.action == Words::Test);
+    }
+    assert(!key(Menu::Back) && words.step == Words::Options && commits == 2);
+  }
   words.open(true);
   assert(!words.available(Words::ServerRecord));
   choose(Words::Test);
@@ -275,6 +300,7 @@ int main() {
   key(Menu::Back);
   choose(Words::Test);
   assert(hear(true, true) == Words::Redraw && words.notice == Words::Matched);
+  assert(!key(Menu::Back));
   auto stop_sample = std::make_unique<PhraseSample>(*words.saved[1]);
   choose(Words::Remove);
   assert(words.step == Words::Erase && commits == 2);

@@ -619,6 +619,10 @@ class PersonalWords {
     return recording() || now < trial_until_ || (notice == Interrupted && detector.awaiting_quiet());
   }
   void builtin_wake(uint64_t now) {
+    if (action == Test) {
+      if (step == Listening) finish_test_(TooSimilar);
+      return;
+    }
     if (recording() || action == ServerRecord) {
       if (recording() && now >= start_) take_conflict_ = true;
       return;
@@ -699,8 +703,7 @@ class PersonalWords {
       } else if (editor && editing()) {
         if (step == Listening && action == Test) {
           if (!trial_active(now)) {
-            step = Next;
-            notice = Retry;
+            finish_test_(Retry);
             event = Redraw;
           } else if (now >= start_) mode = stop ? D::TestStop : D::TestWake;
         }
@@ -717,12 +720,12 @@ class PersonalWords {
       if (match == ListenForStop && notice != SayStop) {
         notice = SayStop;
         trial_until_ = now + 4000;
-      } else reset_(match == StopRing ? Matched : Retry);
+      } else finish_test_(match == StopRing ? Matched : Retry);
       return Redraw;
     }
     const Frames phrase = input->view();
     if (mode == D::TestWake) {
-      reset_(similar_(phrase) ? TooSimilar : profiles[0].wakes(phrase) ? Matched : Retry);
+      finish_test_(similar_(phrase) ? TooSimilar : profiles[0].wakes(phrase) ? Matched : Retry);
       return Redraw;
     }
     if (!profiles[0].wakes(phrase) || profiles[1].wakes(phrase, 14)) return event;
@@ -736,6 +739,12 @@ class PersonalWords {
   std::unique_ptr<PhraseTraining> training_;
   bool builtin_conflict_ = false, take_conflict_ = false, short_take_ = false;
   uint64_t start_ = 0, trial_until_ = 0, cooldown_ = 0, expires_ = 0;
+
+  void finish_test_(Notice result) {
+    trial_until_ = 0;
+    step = Next;
+    notice = result;
+  }
 
   void finish_take_() {
     step = Next;
