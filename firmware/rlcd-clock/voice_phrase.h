@@ -12,6 +12,9 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#ifdef ESP_PLATFORM
+#include <esp_heap_caps.h>
+#endif
 #include <new>
 #include <span>
 
@@ -308,7 +311,57 @@ struct PhraseSample {
 };
 static_assert(sizeof(PhraseProfile) == 2979 && sizeof(PhraseSample) == 18855);
 
-inline bool training_take(PhraseSample &sample, const uint8_t *pcm, size_t length) {
+// The button, not the silence detector, ends a training take. Keep enough
+// silence to distinguish separate words without buffering the wait between taps.
+struct ManualAudio {
+  std::unique_ptr<uint8_t, decltype(&std::free)> data{nullptr, std::free};
+  size_t length{}, capacity{}, spoken{}, quiet{};
+  size_t stride{1}, skip{}, voiced{};
+  bool failed{}, complete{}, multiple{};
+
+  bool append(const uint8_t *pcm, size_t size, bool word = false) {
+    if (failed || (word && size != Spectrum::bytes)) return false;
+    const auto active = esphome::webclock::voice_activity_bytes(pcm, size);
+    if (!active && (!spoken || quiet >= 10 * Spectrum::bytes)) return true;
+    quiet = active ? 0 : quiet + size;
+    spoken += active;
+    if (word) {
+      // Detect separate phrases before decimation. As in the live detector,
+      // halve temporal resolution for long words instead of cutting off the end.
+      if (quiet >= PhraseInput::gap * Spectrum::bytes) {
+        complete |= voiced >= 9;
+        voiced = 0;
+      }
+      if (active && ++voiced >= 9 && complete) multiple = true;
+      if (complete) return true;
+      if (skip) { --skip; return true; }
+      if (length == 128 * Spectrum::bytes) {
+        length /= 2;
+        for (size_t i = Spectrum::bytes; i < length; i += Spectrum::bytes)
+          std::memcpy(data.get() + i, data.get() + 2 * i, Spectrum::bytes);
+        stride *= 2;
+      }
+      skip = stride - 1;
+    }
+    if (length + size > capacity) {
+      const size_t next = std::max(length + size, capacity + 65536);
+#ifdef ESP_PLATFORM
+      auto *p = heap_caps_realloc(data.get(), next, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+      auto *p = std::realloc(data.get(), next);
+#endif
+      if (!p) { failed = true; return false; }
+      data.release();
+      data.reset(static_cast<uint8_t *>(p));
+      capacity = next;
+    }
+    std::memcpy(data.get() + length, pcm, size);
+    length += size;
+    return true;
+  }
+};
+
+inline bool training_take(PhraseSample &sample, const uint8_t *pcm, size_t length, bool server_check = false) {
   PhraseInput input;
   // Ignore taps and room noise outside the word. Separate words wouldn't match the live detector.
   size_t first = 0, count = 0, start = 0, end = 0, voiced = 0;
@@ -318,7 +371,7 @@ inline bool training_take(PhraseSample &sample, const uint8_t *pcm, size_t lengt
       if (!voiced++) start = i;
       end = i + 1;
     } else if (voiced && (i == blocks || i + 1 - end >= PhraseInput::gap)) {
-      if (voiced >= 9) {
+      if (voiced >= (server_check ? 3u : 9u)) {
         if (count) return false;
         first = start;
         count = end - start;
@@ -337,9 +390,9 @@ inline bool training_take(PhraseSample &sample, const uint8_t *pcm, size_t lengt
     input.append(frame, false, true);
     if (!frame.silent()) sample.record(input.length - 1, gap, block);
   }
-  if (input.active < 9) return false;
+  if (input.active < (server_check ? 3 : 9)) return false;
   for (int i = input.quiet; i < PhraseInput::gap; ++i) input.append({}, false, true);
-  if (!Phrase::valid(input.view())) return false;
+  if (!server_check && !Phrase::valid(input.view())) return false;
   auto &take = sample.profile.samples.front();
   take.length = input.length;
   std::copy_n(input.frames.begin(), input.length, take.frames.begin());
@@ -374,22 +427,37 @@ static_assert(sizeof(PhraseTraining) == 67464);
 class PhraseDetector {
  public:
   using Sound = esphome::webclock::VoiceSoundState;
-  enum Mode { Idle, Wake, Stop, Learn, FirstTake, ServerTake, TestWake, TestStop, Command, Drain };
+  enum Mode { Idle, Wake, Stop, TestWake, TestStop, Command, Drain };
 
-  void mic(const uint8_t *pcm, size_t size) {
+  bool begin_take(uint64_t start) {
+    std::lock_guard guard(lock_);
+    take_start_ = start;
+    pending_ = false;
+    mode_ = Idle;
+    buffers_[writing_].reset();
+    take_.reset(new (std::nothrow) ManualAudio);
+    return bool(take_);
+  }
+
+  std::unique_ptr<ManualAudio> end_take() {
+    std::lock_guard guard(lock_);
+    return std::move(take_);
+  }
+
+  void mic(const uint8_t *pcm, size_t size, uint64_t now) {
     if (size != Spectrum::bytes) return;
     std::lock_guard guard(lock_);
+    if (take_) {
+      if (now >= take_start_) take_->append(pcm, size, true);
+      return;
+    }
     auto &input = buffers_[writing_];
     if (mode_ == Drain) {
       input.quiet = esphome::webclock::voice_activity_bytes(pcm, size) ? 0 : std::min(input.quiet + 1, PhraseInput::gap);
     } else if (mode_ != Idle && !pending_) {
-      const bool adaptive = mode_ == Wake || mode_ == TestWake || mode_ == ServerTake;
+      const bool adaptive = mode_ == Wake || mode_ == TestWake;
       const auto frame = Spectrum::extract(pcm, adaptive ? &wake_floor_ : nullptr, input.active != 0);
-      const int gap = input.quiet;
-      const bool stretch = mode_ == Wake || mode_ == TestWake || mode_ == Stop || mode_ == TestStop || mode_ == Command;
-      pending_ = input.append(frame, mode_ == Stop || mode_ == TestStop, mode_ == ServerTake, stretch);
-      if (mode_ == ServerTake && input.overflow) pending_ = true;
-      if (take_ && !frame.silent() && !input.overflow) take_->record(input.length - 1, gap, pcm);
+      pending_ = input.append(frame, mode_ == Stop || mode_ == TestStop, false, true);
     }
   }
 
@@ -404,16 +472,8 @@ class PhraseDetector {
     return mode_ == Command && input.active && !input.overflow;
   }
 
-  bool finish_take() {
-    std::lock_guard guard(lock_);
-    if (mode_ != Learn && mode_ != FirstTake && mode_ != ServerTake) return false;
-    for (int i = 0; i < PhraseInput::gap && !pending_; ++i)
-      pending_ = buffers_[writing_].append({}, false, mode_ == ServerTake);
-    return pending_;
-  }
-
   // Discard partial or completed samples across mode changes and distinct rings.
-  const PhraseInput *read(Mode mode, const Sound &sound, std::unique_ptr<PhraseSample> &sample) {
+  const PhraseInput *read(Mode mode, const Sound &sound) {
     std::lock_guard guard(lock_);
     // The next syllable can arrive between recognizing the wake and starting capture.
     if (mode_ == Wake && mode == Command) mode_ = Command;
@@ -422,15 +482,10 @@ class PhraseDetector {
       sound_ = sound;
       pending_ = false;
       buffers_[writing_].reset();
-      take_.reset(mode == FirstTake || mode == ServerTake ? new (std::nothrow) PhraseSample : nullptr);
     }
     if (!pending_) return nullptr;
     // The main loop owns the completed buffer until the next read.
     const auto *ready = &buffers_[writing_];
-    if (mode_ == FirstTake || mode_ == ServerTake) {
-      sample = std::move(take_);
-      mode_ = Idle;
-    }
     writing_ = !writing_;
     buffers_[writing_].reset();
     pending_ = false;
@@ -443,7 +498,8 @@ class PhraseDetector {
   int wake_floor_ = 125;
   Sound sound_{};
   PhraseInput buffers_[2];
-  std::unique_ptr<PhraseSample> take_;
+  std::unique_ptr<ManualAudio> take_;
+  uint64_t take_start_ = 0;
   bool writing_ = false, pending_ = false;
 };
 
@@ -454,8 +510,8 @@ class PersonalWords {
   enum Step { Options, Listening, Next, Save, Erase, Submit, Download, Rejected };
   enum Action { Replay, Record, ServerRecord, Test, Remove, ActionCount };
   enum Notice { None, Retry, TooSimilar, Matched, Saved, Removed, StorageError, Disabled, MicUnavailable, SayStop,
-                Interrupted, NeedServer, NoDownload, DownloadError, PlaybackError, NoAudio, TooLong,
-                TrainingShort, TrainingRejected, TrainingError };
+                Interrupted, NeedServer, NoDownload, DownloadError, PlaybackError, NoAudio,
+                TrainingShort, TrainingRejected, TrainingError, NoResults };
   enum Event { Nothing, Redraw, WakeClock, ListenForStop, StopRing, DiscardStop };
   static constexpr size_t repeats = 3;
   PhraseDetector detector;
@@ -466,19 +522,33 @@ class PersonalWords {
   Notice notice = None;
   bool stop = false;
   bool server_training = false;
+  bool pulling = false;
   bool trained = false;
   size_t count = 0;
 
   void open(bool stop_word, bool online = false) {
     stop = stop_word;
     server_training = online;
+    pulling = false;
     reset_();
+  }
+
+  void request_results(bool paired, bool online) {
+    open(false);
+    pulling = true;
+    if (!paired) notice = Disabled;
+    else if (!online) notice = NeedServer;
+    else step = Download;
   }
 
   bool has_word() const { return profiles[stop].present(); }
   bool has_pair() const { return profiles[0].present() && profiles[1].present(); }
   bool editing() const { return step != Options; }
   bool testing() const { return action == Test || (action == Record && count == repeats); }
+  bool training_page() const {
+    return !pulling && (action == Record || action == ServerRecord) &&
+           (step == Listening || step == Next || step == Submit || (step == Save && !review()));
+  }
   bool recording() const { return step == Listening && action != Test; }
   bool review() const { return step == Save && expires_ != 0; }
   bool incoming() const { return review() || step == Rejected; }
@@ -488,7 +558,7 @@ class PersonalWords {
     if (choice == ServerRecord) return server_training;
     return choice == Record || has_word();
   }
-  bool selectable() const { return review() || step == Options; }
+  bool selectable() const { return review() || (step == Options && !pulling); }
   esphome::webclock::VoicePcm replay() const {
     const auto &sample = review() ? clip_ : saved[stop];
     return sample && action == Replay ? sample->replay() : esphome::webclock::VoicePcm{};
@@ -496,6 +566,10 @@ class PersonalWords {
 
   void received(std::unique_ptr<PhraseSample> sample, size_t bytes, uint64_t now) {
     if (step != Download) return;
+    if (pulling) {
+      if (!bytes) return reset_(NoResults);
+      stop = sample && sample->magic == PhraseSample::tag(true);
+    }
     if (!sample || !sample->valid(bytes, stop)) {
       if (action == ServerRecord) {
         reset_(bytes ? TrainingError : short_take_ ? TrainingShort : TrainingRejected);
@@ -533,11 +607,11 @@ class PersonalWords {
   }
   std::unique_ptr<PhraseTraining> take_training() { return std::move(training_); }
   bool trial_active(uint64_t now) {
-    return now < trial_until_ || (notice == Interrupted && detector.awaiting_quiet());
+    return recording() || now < trial_until_ || (notice == Interrupted && detector.awaiting_quiet());
   }
   void builtin_wake(uint64_t now) {
-    if (action == ServerRecord) {
-      if (step == Listening && now >= start_) take_conflict_ = true;
+    if (recording() || action == ServerRecord) {
+      if (recording() && now >= start_) take_conflict_ = true;
       return;
     }
     if (step == Listening || step == Next || step == Submit || (step == Save && !review())) reset_(TooSimilar);
@@ -546,8 +620,9 @@ class PersonalWords {
   // Only the physical button handler calls this. Leave the saved profile untouched until confirmation.
   bool key(Key key, uint64_t now, bool enabled, auto store) {
     using Menu = deskclock::Menu;
-    if (key == Menu::Back || step == Rejected) {
-      const bool exit = step == Options;
+    if (key == Menu::Back || step == Rejected || (pulling && step == Options)) {
+      const bool exit = step == Options || pulling;
+      pulling = false;
       reset_();
       return exit;
     }
@@ -557,11 +632,7 @@ class PersonalWords {
     }
     if (key != Menu::Confirm || step == Download || action == Replay) return false;
     if (step == Listening) {
-      if (recording() && !detector.finish_take()) {
-        step = Next;
-        notice = action == ServerRecord ? NoAudio : Retry;
-        trial_until_ = 0;
-      }
+      if (recording()) finish_take_();
       return false;
     }
     if (step == Erase || step == Save) {
@@ -588,11 +659,12 @@ class PersonalWords {
         training_.reset(new (std::nothrow) PhraseTraining);
         if (!training_) { notice = StorageError; return false; }
       }
+      start_ = now + (action == Test ? 350 : 120);
+      if (action != Test && !detector.begin_take(start_)) { notice = StorageError; return false; }
       step = Listening;
       take_conflict_ = false;
       notice = None;
-      start_ = now + (action == ServerRecord ? 120 : 350);  // Leave the button click out of the sample.
-      trial_until_ = start_ + 5000;
+      trial_until_ = action == Test ? start_ + 5000 : 0;
     }
     return false;
   }
@@ -607,6 +679,7 @@ class PersonalWords {
     }
     if (step != Options && (!editor || sound.active() || (!enabled && step != Erase && !review() && step != Download))) {
       // Never reinterpret a trial's remaining syllables as a real stop command.
+      if (sound.active() && recording()) trial_until_ = now + 200;
       reset_(editor && sound.active() && step == Listening ? Interrupted : editor && !enabled ? MicUnavailable : None);
       event = Redraw;
     }
@@ -615,20 +688,18 @@ class PersonalWords {
         if (trial_active(now)) mode = D::Drain;
         else if (profiles[1].present()) mode = D::Stop;
       } else if (editor && editing()) {
-        if (step == Listening && !trial_active(now)) {
-          step = Next;
-          notice = action == ServerRecord ? NoAudio : Retry;
-          event = Redraw;
-        } else if (step == Listening && now >= start_) {
-          mode = stop && action == Test && has_pair() ? D::TestStop :
-              !stop && testing() ? D::TestWake : action == ServerRecord ? D::ServerTake :
-              action == Record && !count ? D::FirstTake : D::Learn;
+        if (step == Listening && action == Test) {
+          if (!trial_active(now)) {
+            step = Next;
+            notice = Retry;
+            event = Redraw;
+          } else if (now >= start_) mode = stop ? D::TestStop : D::TestWake;
         }
       } else if (listening) {
         if (profiles[1].present()) mode = D::Command;
       } else if (can_wake && now >= cooldown_ && profiles[0].present()) mode = D::Wake;
     }
-    const auto *input = detector.read(mode, sound, clip_);
+    const auto *input = detector.read(mode, sound);
     if (!input) return event;
     if (mode == D::Command) return profiles[1].wakes(input->view()) ? DiscardStop : Nothing;
     if (mode == D::Stop || mode == D::TestStop) {
@@ -641,31 +712,8 @@ class PersonalWords {
       return Redraw;
     }
     const Frames phrase = input->view();
-    if (mode == D::Learn || mode == D::FirstTake || mode == D::ServerTake || mode == D::TestWake) {
-      step = Next;
-      trial_until_ = 0;
-      if ((mode == D::FirstTake || mode == D::ServerTake) && !clip_) reset_(StorageError);
-      else if (input->overflow) { clip_.reset(); notice = TooLong; }
-      else if (mode == D::ServerTake) {
-        builtin_conflict_ |= take_conflict_;
-        short_take_ |= phrase.size() < Phrase::minimum;
-        training_->append(stop, count, phrase, *clip_);
-        clip_.reset();
-        if (count == repeats) step = Submit;
-        else ++count;
-      } else if (similar_(phrase)) reset_(TooSimilar);
-      else if (action == Test) reset_((stop ? profiles[1].matches(phrase) : profiles[0].wakes(phrase)) ? Matched : Retry);
-      else if (count == repeats) {
-        if (stop ? draft_.matches(phrase) : draft_.wakes(phrase)) {
-          clip_->magic = PhraseSample::tag(stop);
-          clip_->profile = draft_;
-          step = Save;
-        } else notice = Retry;
-      } else if (draft_.consistent(phrase, count)) {
-        auto &sample = draft_.samples[count++];
-        sample.length = phrase.size();
-        std::copy(phrase.begin(), phrase.end(), sample.frames.begin());
-      } else notice = Retry;
+    if (mode == D::TestWake) {
+      reset_(similar_(phrase) ? TooSimilar : profiles[0].wakes(phrase) ? Matched : Retry);
       return Redraw;
     }
     if (!profiles[0].wakes(phrase) || profiles[1].wakes(phrase, 14)) return event;
@@ -679,6 +727,37 @@ class PersonalWords {
   std::unique_ptr<PhraseTraining> training_;
   bool builtin_conflict_ = false, take_conflict_ = false, short_take_ = false;
   uint64_t start_ = 0, trial_until_ = 0, cooldown_ = 0, expires_ = 0;
+
+  void finish_take_() {
+    step = Next;
+    auto audio = detector.end_take();
+    std::unique_ptr<PhraseSample> sample(new (std::nothrow) PhraseSample);
+    if (!audio || audio->failed || !sample) { notice = StorageError; return; }
+    if (!audio->spoken) { notice = NoAudio; return; }
+    if (audio->multiple || !training_take(*sample, audio->data.get(), audio->length, action == ServerRecord)) {
+      notice = Retry;
+      return;
+    }
+    const Frames phrase = sample->profile.samples.front().view();
+    if (action == ServerRecord) {
+      builtin_conflict_ |= take_conflict_;
+      short_take_ |= phrase.size() < Phrase::minimum;
+      training_->append(stop, count, phrase, *sample);
+      if (count == repeats) step = Submit;
+      else ++count;
+    } else if (take_conflict_ || similar_(phrase)) reset_(TooSimilar);
+    else if (count == repeats) {
+      if (stop ? draft_.matches(phrase) : draft_.wakes(phrase)) {
+        clip_->magic = PhraseSample::tag(stop);
+        clip_->profile = draft_;
+        step = Save;
+      } else notice = Retry;
+    } else if (draft_.consistent(phrase, count)) {
+      draft_.samples[count] = sample->profile.samples.front();
+      if (!count) clip_ = std::move(sample);
+      ++count;
+    } else notice = Retry;
+  }
 
   bool similar_(Frames phrase) const {
     return profiles[!stop].wakes(phrase, 18);
@@ -715,6 +794,7 @@ class PersonalWords {
   }
 
   void reset_(Notice message = None) {
+    if (recording()) detector.end_take();
     if (message != Interrupted) trial_until_ = 0;
     step = Options;
     action = saved[stop] ? Replay : Record;

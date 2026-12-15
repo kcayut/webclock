@@ -48,6 +48,18 @@ int main() {
     std::fill_n(pcm.begin() + 32 * Spectrum::bytes, 10 * Spectrum::bytes, 0);
     assert(!training_take(sample, pcm.data(), pcm.size()));
   }
+  {
+    ManualAudio long_word;
+    for (int i = 0; i < 8192; ++i)
+      assert(long_word.append(sounds[i / 2048].data(), Spectrum::bytes, true));
+    assert(long_word.capacity <= 128 * Spectrum::bytes && long_word.stride > 1);
+    PhraseSample sample;
+    assert(training_take(sample, long_word.data.get(), long_word.length));
+    for (int i = 0; i < 2000; ++i) long_word.append(sounds[4].data(), Spectrum::bytes, true);
+    assert(long_word.complete && !long_word.multiple);
+    for (int i = 0; i < 10; ++i) long_word.append(sounds[0].data(), Spectrum::bytes, true);
+    assert(long_word.multiple);
+  }
   Words::Sound ring;
   ring.server = true;
   ring.server_start = 12;
@@ -67,7 +79,7 @@ int main() {
   auto speak = [&](bool reverse, int speed, int gap) {
     for (int i = 0; i < 4 * speed + gap; ++i) {
       const auto &pcm = sounds[i >= 4 * speed ? 4 : reverse ? 3 - i / speed : i / speed];
-      words.detector.mic(pcm.data(), pcm.size());
+      words.detector.mic(pcm.data(), pcm.size(), now);
       now += 32;
     }
   };
@@ -89,7 +101,12 @@ int main() {
     for (int i = 0; i < 4; ++i) {
       key(Menu::Confirm);
       assert(words.step == Words::Listening);
-      assert(hear(true, stop) == Words::Redraw);
+      assert(words.training_page() && words.recording());
+      assert(hear(true, stop) == Words::Nothing);
+      now += 60000;
+      assert(words.tick(now, true, true, false, {}) == Words::Nothing && words.recording());
+      key(Menu::Confirm);
+      assert(words.training_page() && !words.recording());
       assert(words.step == (i < 3 ? Words::Next : Words::Save));
       assert(!words.has_word());
     }
@@ -108,7 +125,16 @@ int main() {
   assert(words.tick(now, true, false, false, {}) == Words::Redraw && words.notice == Words::MicUnavailable);
   key(Menu::Confirm);
   now += 5500;
-  assert(words.tick(now, true, true, false, {}) == Words::Redraw && words.notice == Words::Retry);
+  assert(words.tick(now, true, true, false, {}) == Words::Nothing && words.recording());
+  key(Menu::Confirm);
+  assert(words.notice == Words::NoAudio && words.step == Words::Next);
+  key(Menu::Confirm);
+  words.detector.mic(sounds[1].data(), Spectrum::bytes, now);
+  now += 160;
+  speak(false, 24, 18);
+  assert(words.recording());
+  key(Menu::Confirm);
+  assert(words.step == Words::Next && words.count == 1);
   key(Menu::Back);
   assert(commits == 0 && !words.has_word());
   // Both kinds offer the same training paths even when nothing is saved yet.
@@ -132,13 +158,13 @@ int main() {
   assert(key(Menu::Back));
   // A quieter repeat after a quiet room should wake without lowering the stop gate.
   words.tick(now, false, true, true, {});
-  for (int i = 0; i < 6; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes);
+  for (int i = 0; i < 6; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes, now);
   for (int i = 0; i < 24; ++i) {
     const auto quiet = frame(i / 6, i ? 16 : 12);
     assert(Spectrum::extract(quiet.data()).silent());
-    words.detector.mic(quiet.data(), quiet.size());
+    words.detector.mic(quiet.data(), quiet.size(), now);
   }
-  for (int i = 0; i < 6; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes);
+  for (int i = 0; i < 6; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes, now);
   now += 36 * 32;
   assert(words.tick(now, false, true, true, {}) == Words::WakeClock);
   now += 3000;
@@ -149,10 +175,16 @@ int main() {
   assert(hear(false, false, ring) == Words::Nothing);  // No stop phrase yet.
   words.open(true);
   key(Menu::Confirm);
+  now += 400;
   words.builtin_wake(now);
+  speak(true, 6, 0);
+  assert(words.recording());
+  key(Menu::Confirm);
   assert(words.step == Words::Options && words.notice == Words::TooSimilar && commits == 1);
   key(Menu::Confirm);
-  assert(hear(true, false) == Words::Redraw && words.notice == Words::TooSimilar);
+  assert(hear(true, false) == Words::Nothing && words.recording());
+  key(Menu::Confirm);
+  assert(words.notice == Words::TooSimilar);
   assert(!words.count && words.step == Words::Options && commits == 1);
   key(Menu::Back);
   enroll(true);
@@ -168,7 +200,7 @@ int main() {
   assert(hear(false, false) == Words::WakeClock);
   speak(true, 6, 0);
   assert(words.tick(now, false, true, true, {}, true) == Words::Nothing && words.detector.checking_stop());
-  for (int i = 0; i < PhraseInput::gap; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes);
+  for (int i = 0; i < PhraseInput::gap; ++i) words.detector.mic(sounds[4].data(), Spectrum::bytes, now);
   assert(words.detector.checking_stop());
   assert(words.tick(now, false, true, true, {}, true) == Words::DiscardStop && !words.detector.checking_stop());
   speak(true, 6, 6);
@@ -184,7 +216,7 @@ int main() {
   words.tick(now, false, true, true, ring);
   speak(false, 6, 0);
   const auto extra = frame(4);
-  for (int i = 0; i < 5; ++i) words.detector.mic(extra.data(), extra.size());
+  for (int i = 0; i < 5; ++i) words.detector.mic(extra.data(), extra.size(), now);
   speak(true, 6, 6);
   assert(words.tick(now, false, true, true, ring) == Words::Nothing);
   Words::Sound preview;
@@ -230,7 +262,7 @@ int main() {
   now = trial_end - 64;
   for (int i = 0; i < 24 + PhraseInput::gap; ++i) {
     const auto &pcm = sounds[i < 24 ? 3 - i / 6 : 4];
-    words.detector.mic(pcm.data(), pcm.size());
+    words.detector.mic(pcm.data(), pcm.size(), now);
     now += 32;
     assert(words.tick(now, true, true, true, ring) == Words::Nothing);
     assert(words.trial_active(now) == (i < 24 + PhraseInput::gap - 1));
@@ -262,18 +294,28 @@ int main() {
     words.open(stop, true);
     choose(Words::ServerRecord);
     now += 5300;
-    assert(words.tick(now, true, true, false, {}) == Words::Redraw && words.notice == Words::NoAudio);
-    assert(!words.count);
+    assert(words.tick(now, true, true, false, {}) == Words::Nothing && words.recording());
     key(Menu::Confirm);
-    assert(hear(true, false, {}, 16) == Words::Redraw && words.notice == Words::TooLong && !words.count);
+    assert(words.notice == Words::NoAudio && !words.count);
+    key(Menu::Confirm);
+    assert(hear(true, false, {}, 24) == Words::Nothing && words.recording());
+    key(Menu::Confirm);
+    assert(words.count == 1 && words.training_page());
+    key(Menu::Back);
+    assert(!words.training_page() && !words.take_training());
+    key(Menu::Select);
+    if (words.action != Words::ServerRecord) key(Menu::Select);
+    assert(words.action == Words::ServerRecord);
     for (int i = 0; i < 4; ++i) {
       key(Menu::Confirm);
       assert(!words.testing());
       now += 160;
       words.tick(now, true, true, false, {});
       speak(false, i == 0 ? 2 : 6, i % 2 ? 6 : 0);
-      if (!(i % 2)) key(Menu::Confirm);
-      assert(words.tick(now, true, true, false, {}) == Words::Redraw);
+      now += 60000;
+      assert(words.tick(now, true, true, false, {}) == Words::Nothing && words.recording());
+      key(Menu::Confirm);
+      assert(words.training_page() && !words.recording());
       assert(words.step == (i == 3 ? Words::Submit : Words::Next) && words.notice == Words::None);
     }
     key(Menu::Confirm);
@@ -298,15 +340,18 @@ int main() {
   choose(Words::ServerRecord);
   now += 200;
   words.builtin_wake(now);
-  assert(hear(true, false, {}, 16) == Words::Redraw && words.notice == Words::TooLong);
+  assert(hear(true, false, {}, 16) == Words::Nothing);
+  speak(true, 6, 6);
+  key(Menu::Confirm);
+  assert(words.notice == Words::Retry && !words.count);
   for (int i = 0; i < 4; ++i) {
     key(Menu::Confirm);
     words.builtin_wake(now);  // Ignore the button guard and the previous discarded take.
     now += 400;
     words.tick(now, true, true, false, {});
     speak(true, 6, 0);
-    key(Menu::Confirm);  // End before the automatic silence detector.
-    assert(words.tick(now, true, true, false, {}) == Words::Redraw);
+    key(Menu::Confirm);
+    assert(words.tick(now, true, true, false, {}) == Words::Nothing);
     assert(words.step == (i == 3 ? Words::Submit : Words::Next));
   }
   assert(!words.has_word() && commits == 3);
@@ -361,6 +406,24 @@ int main() {
   assert(words.review() && words.saved[0].get() == original);
   key(Menu::Back);
   assert(!words.review() && words.saved[0].get() == original && commits == 4);
+  // A manual fetch opens the same preview without recording or overwriting.
+  words.request_results(false, true);
+  assert(words.pulling && words.notice == Words::Disabled && !words.selectable());
+  words.request_results(true, false);
+  assert(words.notice == Words::NeedServer);
+  words.request_results(true, true);
+  words.received(nullptr, 0, now);
+  assert(words.notice == Words::NoResults && !words.training_page());
+  assert(key(Menu::Confirm) && !words.pulling);
+  for (bool stop : {false, true}) {
+    words.request_results(true, true);
+    assert(words.step == Words::Download && !words.recording() && !words.training_page());
+    auto copy = std::make_unique<PhraseSample>(*words.saved[stop]);
+    words.received(std::move(copy), words.saved[stop]->size(), now);
+    assert(words.stop == stop && words.review() && words.pulling && !words.trained);
+    assert(key(Menu::Back) && !words.pulling && commits == 4);
+  }
+  words.open(false);
   choose(Words::Record);
   words.offer(true, std::make_unique<PhraseSample>(*stop_sample), stop_sample->size(), now);
   assert(words.step == Words::Listening && !words.stop);
@@ -371,7 +434,7 @@ int main() {
   assert(words.has_word() && !words.available(Words::Replay) && words.action == Words::Record);
   key(Menu::Confirm);
   key(Menu::Confirm);
-  assert(words.notice == Words::Retry && !words.count && words.has_word());
+  assert(words.notice == Words::NoAudio && !words.count && words.has_word());
 
   words.open(false);
   choose(Words::Remove);

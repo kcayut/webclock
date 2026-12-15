@@ -661,6 +661,8 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(self.simulate(lesson['text'], device_id=device).json['intent'], 'unsupported')
         key = state['profiles'][0]['id']
         self.assertEqual(self.plan(device, op='activate', id=key).json['active'], key)
+        self.assertEqual(self.anonymous.get('/api/v2/device/voice/phrases/active',
+                                            headers=headers, base_url=self.base).status_code, 204)
         stt.return_value = '幫我倒數個五分鐘'
         command = self.device_voice(headers['Authorization'].split()[1], 'timer.start@1', 2011)
         self.assertEqual(command.json['command']['arguments'], {'duration_seconds': 300})
@@ -694,6 +696,13 @@ class VoiceSettingsTest(unittest.TestCase):
                     resp = self.submit_take(headers, ticket, frame + bytes([14 + 8*version + 4*ix + i])*2560)
                     self.assertEqual(resp.status_code, 204, resp.data)
             profiles.append(self.plan(device)['profiles'][0]['id'])
+        manual = '/api/v2/device/voice/phrases/active'
+        def pull(ticket=None, auth=headers):
+            extra = {} if ticket is None else {'X-WebClock-Voice-Id': ticket}
+            return self.anonymous.get(manual, headers={**auth, **extra}, base_url=self.base)
+        self.assertEqual(pull().status_code, 204)  # Saved but not active.
+        self.assertEqual(pull(auth={}).status_code, 401)
+        self.assertEqual(self.anonymous.get(manual, headers=headers).status_code, 403)
         for version in (0, 1, 0):
             active = self.plan(device, op='activate', id=profiles[version])
             self.assertEqual(active.json['active'], profiles[version])
@@ -717,11 +726,61 @@ class VoiceSettingsTest(unittest.TestCase):
             state = self.plan(device)
             self.assertFalse(state['transfers'])
             self.assertEqual(set(state['confirmed']), {'wake', 'stop'})
+        # An expired or consumed background offer does not prevent a physical pull.
+        first = pull()
+        self.assertTrue(voice_phrases.valid_sample(first.data, 'wake'))
+        self.assertEqual(first.data[-1], 14)
+        self.assertEqual(first.headers['Cache-Control'], 'no-store')
+        cursor = first.headers['X-WebClock-Next-Ticket']
+        self.assertEqual(cursor, first.get_etag()[0])
+        _, other = self.wake_clock()
+        self.assertEqual(pull(auth=other).status_code, 204)
+        self.assertEqual(pull(cursor, other).status_code, 409)
+        self.assertEqual(pull('0'*32).status_code, 409)
+        self.plan(device, op='activate', id=profiles[1])
+        self.assertEqual(pull(cursor).status_code, 409)
+        first = pull()
+        self.assertEqual(self.anonymous.get(pending, headers=headers, base_url=self.base).json['phrase'], 'wake')
+        self.assertEqual(pull().get_etag(), first.get_etag())
+        second = pull(first.headers['X-WebClock-Next-Ticket'])
+        self.assertTrue(voice_phrases.valid_sample(second.data, 'stop'))
+        self.assertNotIn('X-WebClock-Next-Ticket', second.headers)
+        self.assertEqual(second.data[-1], 26)
+        self.assertEqual(self.plan(device)['confirmed'], {})
+        receipts = ','.join(r.get_etag()[0] for r in (first, second))
+        self.anonymous.get(pending, headers={**headers, 'X-WebClock-Voice-Id': receipts}, base_url=self.base)
+        self.assertEqual(set(self.plan(device)['confirmed']), {'wake', 'stop'})
+        self.assertEqual(self.anonymous.get(pending, headers=headers, base_url=self.base).status_code, 204)
+        self.plan(device, op='activate', id=profiles[0])
         self.assertEqual(self.plan(device, op='delete', id=profiles[1]).status_code, 200)
         files = list((self.root / 'voice-training').glob('*.json'))
         self.assertEqual(len(files), 1)
         clock.group_service(read_only=True).revoke(clock.auth_service().owner_id(), device)
         self.assertFalse(files[0].exists())
+        self.assertNotEqual(pull().status_code, 200)
+
+    def test_training_pull_single_word_and_pending_save(self):
+        device, headers = self.wake_clock()
+        base = '/api/v2/device/voice/'
+        for kind in ('wake', 'stop'):
+            lesson = dict(id=kind, text='桌鐘', repeat=4)
+            self.plan(device, op='start', name=kind, lessons=[lesson])
+            packet = phrase_packet(kind, training=True)
+            for i in range(4):
+                frame = packet[4 + i * 993:4 + (i + 1) * 993]
+                result = self.submit_take(headers, self.ticket(headers).json['ticket'], frame + bytes([12+i])*2560)
+                self.assertEqual(result.status_code, 204)
+            self.plan(device, op='activate', id=self.plan(device)['profiles'][0]['id'])
+            background = self.anonymous.get(base + 'phrases/' + kind, base_url=self.base, headers=headers)
+            pull = self.anonymous.get(base + 'phrases/active', base_url=self.base, headers=headers)
+            self.assertTrue(voice_phrases.valid_sample(pull.data, kind))
+            self.assertNotIn('X-WebClock-Next-Ticket', pull.headers)
+            self.assertEqual(pull.get_etag(), background.get_etag())
+            self.anonymous.get(base + 'pending?phrases=1', base_url=self.base,
+                               headers={**headers, 'X-WebClock-Voice-Id': background.get_etag()[0]})
+            self.assertEqual(list(self.plan(device)['confirmed']), [kind])
+            self.plan(device, op='disable')
+            self.assertEqual(self.anonymous.get(base + 'phrases/active', base_url=self.base, headers=headers).status_code, 204)
 
     def test_training_mandarin_transcription_variants(self):
         for key, heard in {

@@ -1,5 +1,5 @@
 """Manage speech recognition and inspect recent device recordings in memory."""
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -438,12 +438,14 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 return error('busy', 409)
         return jsonify(transfer=queue_phrase(key, previous, target, data)), 202
 
-    def queue_phrase(key, previous, target, data):
-        ticket = uuid4().hex
+    def queue_phrase(key, previous, target, data, *, manual=False):
+        # A clock may still be reporting a save for this activation. A manual
+        # retry renews its receipt and leaves an unclaimed background offer intact.
+        ticket = previous['id'] if manual and previous else uuid4().hex
 
         def expire():
             with storage_lock:
-                if phrase_transfers.get(key, {}).get('id') == ticket:
+                if phrase_transfers.get(key, {}).get('timer') is timer:
                     phrase_transfers.pop(key)
 
         timer = Timer(300, expire)
@@ -451,7 +453,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         timer.start()
         if previous:
             previous['timer'].cancel()
-        phrase_transfers[key] = dict(id=ticket, data=data, revision=target['revision'],
+        phrase_transfers[key] = dict(id=ticket, data=data, revision=target['revision'], manual=manual,
                                    until=time.monotonic() + 300, timer=timer)
         return ticket
 
@@ -461,7 +463,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             target = dict(id=identity['device_id'], revision=revision([g.diagnostic_scope, identity, kind]))
             _, item = phrase_transfer(target, kind)
             if item and item.get('profile') == profile:
-                status[kind] = 'saved' if item.get('saved') else 'fetched' if item['data'] is None else 'queued'
+                status[kind] = 'saved' if item.get('saved') else 'fetched' if item['data'] is None or item['manual'] else 'queued'
         return status
 
     def queue_words(identity, words, profile, persist):
@@ -488,8 +490,49 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 target['revision'] == revision([g.diagnostic_scope, identity, kind])):
             return target
 
+    def active_phrase(identity):
+        # A physical request can outlive the one-shot background offer. A second
+        # word must follow the first download from the same activation.
+        wake = current_phrase_target(identity, 'wake')
+        if not wake:
+            return error('wake_target', 403)
+        data = voice_training.load(voice_training.path(settings_path().parent, identity))
+        profile = next((p for p in data['profiles'] if p['id'] == data['active']), None)
+        words = profile['words'] if profile else {}
+        previous = request.headers.get('X-WebClock-Voice-Id')
+        if previous is not None:
+            first = phrase_transfer(wake, 'wake')[1]
+            if (not first or first.get('profile') != data['active'] or not first['manual']
+                    or first['id'] != previous or 'stop' not in words):
+                return error('settings_changed', 409)
+        if not words:
+            return '', 204
+        kind = 'wake' if previous is None and 'wake' in words else 'stop'
+        target = wake if kind == 'wake' else current_phrase_target(identity, kind)
+        if not target:
+            return error('wake_target', 403)
+        key, item = phrase_transfer(target, kind)
+        if (not item and len(phrase_transfers) >= 8) or (item and not item.get('profile') and item['data'] is not None):
+            return error('busy', 409)
+        try:
+            payload = b64decode(words[kind], validate=True)
+        except (TypeError, ValueError, KeyError):
+            return error('wake_invalid', 409)
+        if not voice_phrases.valid_sample(payload, kind):
+            return error('wake_invalid', 409)
+        same = item if item and item.get('profile') == data['active'] else None
+        receipt = queue_phrase(key, same, target, same and same['data'], manual=True)
+        phrase_transfers[key]['profile'] = data['active']
+        response = Response(payload, mimetype='application/octet-stream')
+        response.set_etag(receipt)
+        if kind == 'wake' and 'stop' in words:
+            response.headers['X-WebClock-Next-Ticket'] = receipt
+        return response
+
     def receive_phrase(kind):
         identity = g.device_identity
+        if kind == 'active' and request.method == 'GET':
+            return active_phrase(identity)
         target = current_phrase_target(identity, kind)
         if request.method == 'HEAD':
             return '', 204
@@ -805,15 +848,17 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 item = phrase_transfer(target, kind)[1] if target else None
                 if not item:
                     continue
-                if item['data'] is not None:
-                    offer = offer or kind
-                elif item.get('profile') and item['id'] in receipts and not item.get('saved'):
+                if (item.get('profile') and item['id'] in receipts and not item.get('saved')
+                        and (item['data'] is None or item['manual'])):
                     file = voice_training.path(settings_path().parent, identity)
                     data = voice_training.load(file)
                     if data['active'] == item['profile']:
                         data.setdefault('confirmed', {})[kind] = datetime.now(timezone.utc).isoformat()
                         save_json(file, data)
                         item['saved'] = True
+                        item['data'] = None
+                if item['data'] is not None:
+                    offer = offer or kind
             return jsonify(phrase=offer) if offer else ('', 204)
         # Older clocks back off for a minute on not_ready instead of polling an empty queue every second.
         return error('not_ready', 409)

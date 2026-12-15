@@ -49,6 +49,22 @@ class PhraseDownload {
   using Clock = esphome::webclock::WebClock;
   const std::string &receipt() const { return receipt_; }
   bool start(Clock &clock) { return begin_(clock, words.stop, 0); }
+  bool has_next() const { return !next_.empty(); }
+  bool can_skip_conflict() const {
+    return words.pulling && !words.stop && words.notice == PersonalWords::TooSimilar && has_next();
+  }
+  void pull(Clock &clock, bool paired, bool online, bool more = false) {
+    words.request_results(paired, online && clock.voice_paired() && clock.private_sync_allowed());
+    if (words.step != PersonalWords::Download) return;
+    if (running_ || sample_) {
+      words.received(nullptr, SIZE_MAX, 0);
+      return;
+    }
+    // Drop a stale poll notification. The server keeps unsaved offers available.
+    clock.take_phrase_offer();
+    if (!more) next_.clear();
+    if (!begin_(clock, more, 0, true)) words.received(nullptr, SIZE_MAX, 0);
+  }
 
   bool poll(Clock &clock, uint64_t now, bool allowed, bool idle) {
     if (!allowed) {
@@ -78,16 +94,17 @@ class PhraseDownload {
   }
 
  private:
-  bool begin_(Clock &clock, bool stop, uint64_t deadline) {
+  bool begin_(Clock &clock, bool stop, uint64_t deadline, bool pull = false) {
     if (running_ || sample_ || !clock.voice_paired() || !clock.private_sync_allowed()) return false;
     sample_.reset(new (std::nothrow) PhraseSample);
     if (!sample_) return false;
-    if (!deadline) {
+    if (!deadline && !pull) {
       training_ = words.take_training();
       if (!training_) { sample_.reset(); return false; }
     }
     clock_ = &clock;
     stop_ = stop;
+    pull_ = pull;
     deadline_ = deadline;
     discard_ = false;
     running_ = true;
@@ -104,13 +121,19 @@ class PhraseDownload {
   bool discard_ = false;
   std::unique_ptr<PhraseSample> sample_;
   std::unique_ptr<PhraseTraining> training_;
-  std::string receipt_;
+  std::string receipt_, next_;
+  bool pull_ = false;
   size_t bytes_ = 0;
   bool stop_ = false;
   static void fetch_(void *arg) {
     auto &self = *static_cast<PhraseDownload *>(arg);
     self.bytes_ = self.clock_->fetch_phrase(self.stop_, self.training_ ? self.training_->body() : std::string_view{},
-                                           self.sample_.get(), sizeof(PhraseSample), self.receipt_);
+                                           self.sample_.get(), sizeof(PhraseSample), self.receipt_,
+                                           self.pull_ ? &self.next_ : nullptr);
+    if (self.pull_ && self.bytes_ && self.bytes_ != SIZE_MAX &&
+        ((self.stop_ && self.sample_->magic != PhraseSample::tag(true)) ||
+         (!self.next_.empty() && self.sample_->magic != PhraseSample::tag(false))))
+      self.bytes_ = SIZE_MAX;
     self.training_.reset();
     self.running_ = false;
     vTaskDelete(nullptr);

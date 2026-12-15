@@ -795,11 +795,12 @@ int main() {
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::TrainingEntry && Tools::TrainingEntry == Tools::VoiceModeEntry + 1);
   voice_clock.voice_key(Menu::Confirm, 0, false);
-  assert(voice_clock.screen == Tools::VoiceTrainingMenu && voice_clock.voice_screen() && voice_clock.voice_hints());
+  assert(voice_clock.screen == Tools::VoiceTrainingMenu && voice_clock.voice_screen() && !voice_clock.voice_hints());
+  assert(voice_clock.voice_keys_ready());
   for (auto row : {Tools::WakePhraseEntry, Tools::StopPhraseEntry}) {
     assert(voice_clock.row == size_t(row) && !rlcd_voice::confirm_display(voice_menu, voice_clock));
     voice_clock.voice_key(Menu::Confirm, 0, false);
-    assert(voice_clock.screen == Tools::VoicePhrase && voice_clock.voice_screen());
+    assert(voice_clock.screen == Tools::VoicePhrase && voice_clock.voice_screen() && !voice_clock.voice_hints());
     assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
     voice_clock.screen = Tools::VoiceTrainingMenu;
     voice_clock.voice_key(Menu::Select, 0, false);
@@ -810,8 +811,16 @@ int main() {
   assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
   voice_clock.voice_key(Menu::Back, 0, false);
   assert(voice_clock.screen == Tools::VoiceTrainingMenu && voice_clock.row == Tools::ServerTrainingEntry);
+  voice_clock.voice_key(Menu::Select, 0, false);
+  assert(voice_clock.row == Tools::ReceiveTrainingEntry);
+  voice_clock.voice_key(Menu::Confirm, 0, false);
+  assert(voice_clock.screen == Tools::VoicePhrase && !voice_clock.voice_hints() && voice_clock.voice_keys_ready());
+  voice_clock.screen = Tools::VoiceTrainingMenu;
+  voice_clock.voice_key(Menu::Select, 0, false);
+  assert(voice_clock.row == Tools::WakePhraseEntry);
   voice_clock.voice_key(Menu::Back, 0, false);
   assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == Tools::TrainingEntry);
+  assert(!voice_clock.voice_hints() && voice_clock.voice_keys_ready());
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::VoiceGuideEntry);
   assert(!voice_clock.voice_key(Menu::Confirm, 0, false));

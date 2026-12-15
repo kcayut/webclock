@@ -472,7 +472,7 @@ struct Tools {
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
   enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, WebEntry, ConnectionRowCount };
   enum VoiceRow { VoiceModeEntry, TrainingEntry, VoiceGuideEntry, ServerEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
-  enum TrainingRow { WakePhraseEntry, StopPhraseEntry, ServerTrainingEntry, TrainingRowCount };
+  enum TrainingRow { WakePhraseEntry, StopPhraseEntry, ServerTrainingEntry, ReceiveTrainingEntry, TrainingRowCount };
   static constexpr int voice_guide_pages = 3;
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
   enum PairingRow { UsbEntry, PhoneEntry, ManualPairingEntry, UnpairEntry, PairingRowCount };
@@ -603,7 +603,9 @@ struct Tools {
     else screen = Closed;
   }
 
-  bool voice_hints() const {
+  bool voice_hints() const { return screen == VoiceTraining; }
+
+  bool voice_keys_ready() const {
     return screen == VoiceSettings || screen == VoiceTrainingMenu || screen == VoiceTraining || screen == VoicePhrase;
   }
 

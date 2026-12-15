@@ -105,7 +105,8 @@ class WebClock : public Component {
   enum class PhraseOffer { None, Wake, Stop };
   PhraseOffer take_phrase_offer() { return phrase_offer_.exchange(PhraseOffer::None); }
   VoiceReply poll_voice();
-  size_t fetch_phrase(bool stop, std::string_view training, void *destination, size_t capacity, std::string &receipt) const;
+  size_t fetch_phrase(bool stop, std::string_view training, void *destination, size_t capacity,
+                      std::string &receipt, std::string *next = nullptr) const;
   void phrase_saved(bool stop, const std::string &receipt) {
     std::lock_guard guard(phrase_lock_);
     phrase_receipts_[stop] = receipt;

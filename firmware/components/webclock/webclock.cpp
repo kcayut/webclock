@@ -632,13 +632,14 @@ VoiceReply WebClock::poll_voice() {
 }
 
 size_t WebClock::fetch_phrase(bool stop, std::string_view training, void *destination, size_t capacity,
-                               std::string &receipt) const {
+                             std::string &receipt, std::string *next) const {
   receipt.clear();
   if (!voice_paired() || !private_sync_allowed()) return SIZE_MAX;
-  const auto response = request(server_url_ + "/api/v2/device/voice/phrases/" + (stop ? "stop" : "wake"),
+  const VoiceHeaders headers{nullptr, next && !next->empty() ? next->c_str() : nullptr};
+  const auto response = request(server_url_ + "/api/v2/device/voice/phrases/" + (next ? "active" : stop ? "stop" : "wake"),
                                 display_token_, server_ca_, training, "",
                                 training.empty() ? HTTP_METHOD_GET : HTTP_METHOD_POST, false, false,
-                                "application/octet-stream", 10000, nullptr, capacity);
+                                "application/octet-stream", 10000, &headers, capacity);
   if (response.status == 204 || response.status == 422) return 0;
   if (response.status != 200 || response.content_type != "application/octet-stream" || !response.length ||
       !private_sync_allowed()) {
@@ -647,6 +648,11 @@ size_t WebClock::fetch_phrase(bool stop, std::string_view training, void *destin
   }
   if (training.empty() && response.etag.size() == 34 && response.etag.front() == '"' &&
       response.etag.back() == '"' && valid_voice_id(response.etag.substr(1, 32))) receipt = response.etag.substr(1, 32);
+  if (next) {
+    if (receipt.empty() || (!response.next_ticket.empty() && (!next->empty() || response.next_ticket != receipt)))
+      return SIZE_MAX;
+    *next = response.next_ticket;
+  }
   std::memcpy(destination, response.body.get(), response.length);
   return response.length;
 }

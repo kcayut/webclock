@@ -10,8 +10,7 @@ static std::function<void()> step, worker;
 static int64_t esp_timer_get_time() { return now; }
 static void vTaskDelay(int) { now += 40000; step(); }
 static void vTaskDelete(void *) {}
-static void *heap_caps_realloc(void *p, size_t n, int) { return std::realloc(p, n); }
-constexpr int pdPASS = 1, MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2;
+constexpr int pdPASS = 1;
 static int pdMS_TO_TICKS(int n) { return n; }
 static int xTaskCreate(void (*fn)(void *), const char *, int, void *ctx, int, void *) {
   worker = [=] { fn(ctx); };

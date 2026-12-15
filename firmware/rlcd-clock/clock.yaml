@@ -15,7 +15,7 @@ substitutions:
     rlcd_tools::tools.drawn_timer_page == deskclock::menu.page &&
     rlcd_buttons::in_page(rlcd_buttons::context())
   calendar_glyphs: " !%()*+,-./0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz°·…けしちなへりるカダメモレンー一七三下九二五今停備全八六冬分初前十午同四回土夏大定寒小尚廿待後忘戻押按日明星春暑曆曜月期木未次止正步水清滿火無白短確秋種穀立続繼續聖臘至芒處蟄覧設認誕返部金鈴錄長閏間降雨雪霜露響頁驚鳴"
-  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃がび不傳克受可呼喚声失收敗数至詞錄録音風麥あれデネ令作哪対当応憶應指援播操支明析沒生目答紀聲蓋要覆記該說足路逾錯，→「」得改訊うァザ以做凍初卓右埠場宅家序必檔瀏画畫相看第組結縮群自覽読讓需順驟ぶむ力忘制增ェ追輸寶式技持方於款歐発發科綠享人他代來允內内功勿只学容將書牙現留練習能藍見訂訓許識辨近附預登ャ左お名寝昼泡洗濯烤睡秒移稱箱茶衣麵号編號輯ゴズヌノハヘ丹亞佛利努區南卡哈哥地城域基太奧安山州差市平德拉拜排斯曼杜梨檀欧治洋洲滿羅美聖與芝莫蘭谷赫辛達都里阿雪雷香限（）"
+  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃がび不傳克受可呼喚声失收敗数至詞錄録音風麥あれデネ令作哪対当応憶應指援播操支明析沒生目答紀聲蓋要覆記該說足路逾錯，→「」得改訊うァザ以做凍初卓右埠場宅家序必檔瀏画畫相看第組結縮群自覽読讓需順驟ぶむ力忘制增ェ追輸寶式技持方於款歐発發科綠享人他代來允內内功勿只学容將書牙現留練習能藍見訂訓許識辨近附預登ャ左お名寝昼泡洗濯烤睡秒移稱箱茶衣麵号編號輯ゴズヌノハヘ丹亞佛利努區南卡哈哥地城域基太奧安山州差市平德拉拜排斯曼杜梨檀欧治洋洲滿羅美聖與芝莫蘭谷赫辛達都里阿雪雷香限（）果束"
 packages:
   platform: !include ../core/esp32s3.yaml
   desk: !include ../core/desk.yaml
@@ -317,8 +317,17 @@ esphome:
                 }
                 const uint64_t now = esp_timer_get_time() / 1000;
                 bool replay = false;
+                auto pull_results = [&](bool more) {
+                  download.pull(*id(service_clock), id(wake_mode) == rlcd_settings::Paired,
+                                id(wifi_enabled) && id(desk_wifi).is_connected(), more);
+                  if (words.editing()) capture.suspend(true);
+                };
                 if (phrase) {
                   const bool popup = !menu.active();
+                  if (key == Menu::Confirm && download.can_skip_conflict()) {
+                    pull_results(true);
+                    return true;
+                  }
                   if (words.review() && (id(wake_mode) != rlcd_settings::Paired ||
                       !id(service_clock).private_sync_allowed() || !id(service_clock).voice_paired())) {
                     words.cancel_download();
@@ -326,13 +335,18 @@ esphome:
                     return true;
                   }
                   replay = key == Menu::Confirm && words.selectable() && words.action == PersonalWords::Replay;
-                  const bool accepting = words.review() && !words.trained;
+                  const bool accepting = key == Menu::Confirm && words.review() && !words.trained;
                   if (words.key(key, now, id(wake_mode) != rlcd_settings::Off, save_word)) {
                     if (accepting) id(service_clock).phrase_saved(words.stop, download.receipt());
+                    if (accepting && words.pulling) {
+                      id(service_clock).take_phrase_offer();
+                      if (download.has_next()) pull_results(true);
+                      return true;
+                    }
                     tools.screen = Tools::VoiceTrainingMenu;
                   }
                   if (words.editing()) capture.suspend(true);
-                  if (key == Menu::Confirm && words.step == PersonalWords::Download) {
+                  if (!words.pulling && key == Menu::Confirm && words.step == PersonalWords::Download) {
                     const bool offline = !id(wifi_enabled) || !id(desk_wifi).is_connected();
                     if (words.action == PersonalWords::ServerRecord && id(wake_mode) != rlcd_settings::Paired)
                       words.cancel_download();
@@ -344,6 +358,10 @@ esphome:
                   replay = tools.voice_key(key, capture.wake_entry(tools.row).id, capture.wake_entry(tools.row + 1).id != 0);
                   if (tools.screen == Tools::VoiceMode) tools.field = id(wake_mode);
                   if (tools.screen == Tools::VoicePhrase) {
+                    if (tools.row == Tools::ReceiveTrainingEntry) {
+                      pull_results(false);
+                      return true;
+                    }
                     words.open(tools.row == Tools::StopPhraseEntry,
                         id(wake_mode) == rlcd_settings::Paired && id(wifi_enabled) && id(desk_wifi).is_connected() &&
                         id(service_clock).voice_paired() && id(service_clock).private_sync_allowed());
@@ -904,7 +922,7 @@ binary_sensor:
             rlcd_muse::muse.key_down(millis(), rlcd_buttons::hints_visible);
             id(muse_key_hold).execute();
           } else {
-            rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible || rlcd_tools::tools.voice_hints(), millis(), controls);
+            rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible || rlcd_tools::tools.voice_keys_ready(), millis(), controls);
             id(refresh_button_hints).execute();
           }
     on_release:
@@ -930,15 +948,20 @@ binary_sensor:
           const auto controls = rlcd_buttons::context();
           if (deskclock::menu.page == deskclock::Menu::Muse) rlcd_muse::muse.idle_return.touch(millis());
           // A display refresh can delay release past the tap threshold. Consume this press only once.
-          if (rlcd_tools::tools.screen == rlcd_tools::Tools::VoiceTraining &&
-              controls == rlcd_buttons::Context::ConfirmBack) {
+          const auto screen = rlcd_tools::tools.screen;
+          const auto &words = rlcd_voice::words;
+          const bool guided = screen == rlcd_tools::Tools::VoiceTraining;
+          const bool training_key = screen == rlcd_tools::Tools::VoicePhrase && words.training_page() &&
+              (words.recording() || words.step == rlcd_voice::PersonalWords::Next);
+          if ((guided || training_key) && (controls == rlcd_buttons::Context::ConfirmBack ||
+                                           controls == rlcd_buttons::Context::Recording)) {
             rlcd_buttons::boot_press = {};
             id(desk_confirm).execute();
             id(refresh_button_hints).execute();
             return;
           }
           rlcd_buttons::boot_press.begin(
-              rlcd_buttons::hints_visible || rlcd_tools::tools.voice_hints() || controls == rlcd_buttons::Context::PairingGuide ||
+              rlcd_buttons::hints_visible || rlcd_tools::tools.voice_keys_ready() || controls == rlcd_buttons::Context::PairingGuide ||
               (rlcd_tools::tools.screen == rlcd_tools::Tools::Firmware && controls == rlcd_buttons::Context::ConfirmBack),
               millis(), controls);
           rlcd_buttons::boot_press.reset_on_hold = deskclock::menu.page == deskclock::Menu::Stopwatch &&

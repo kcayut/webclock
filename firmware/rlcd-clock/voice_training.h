@@ -19,9 +19,9 @@ class Training {
     if (!allowed_ || state() == Sending) return;
     if (!prepared_) { retry_ = true; return; }
     if (recording()) {
-      state_ = spoken_ >= esphome::webclock::voice_min_active_bytes ? Sending : Quiet;
+      state_ = audio_.spoken >= esphome::webclock::voice_min_active_bytes ? Sending : Quiet;
     } else {
-      length_ = spoken_ = quiet_ = 0;
+      audio_ = {};
       state_ = Listening;
     }
   }
@@ -62,43 +62,30 @@ class Training {
 
   void feed(const uint8_t *data, size_t size) {
     std::lock_guard guard(lock_);
-    if (!recording() || !size) return;
-    const auto active = esphome::webclock::voice_activity_bytes(data, size);
-    // Keep the gaps between syllables but don't spend memory on a wait for the next press.
-    if (!active && (!spoken_ || quiet_ >= 10 * Spectrum::bytes)) return;
-    if (length_ + size > capacity_) {
-      const size_t next = std::max(length_ + size, capacity_ + 65536);
-      auto *p = static_cast<uint8_t *>(heap_caps_realloc(buffer_, next, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-      if (!p) { state_ = NoMemory; return; }
-      buffer_ = p;
-      capacity_ = next;
-    }
-    std::memcpy(buffer_ + length_, data, size);
-    length_ += size;
-    quiet_ = active ? 0 : quiet_ + size;
-    spoken_ += active;
+    if (recording() && size && !audio_.append(data, size, word_)) state_ = NoMemory;
   }
 
  private:
   std::mutex lock_;
   std::atomic<State> state_{Ready};
   State shown_{Ready};
-  bool running_{false}, prepared_{false};
+  bool running_{false}, prepared_{false}, word_{false};
   std::atomic<bool> allowed_{false}, retry_{false};
   esphome::webclock::WebClock *clock_{};
-  uint8_t *buffer_{};
-  size_t capacity_{}, length_{}, spoken_{}, quiet_{};
+  ManualAudio audio_;
 
   State send_(const std::string &ticket, std::string &next) {
+    auto *buffer = audio_.data.get();
+    auto length = audio_.length;
     if (ticket[0] != 'c') {
       std::unique_ptr<PhraseSample> sample(new (std::nothrow) PhraseSample{});
       if (!sample) return NoMemory;
-      if (!training_take(*sample, buffer_, length_)) return InvalidWord;
-      std::memcpy(buffer_, &sample->profile.samples.front(), sizeof(Phrase));
-      std::memcpy(buffer_ + sizeof(Phrase), sample->clip.data(), sample->audio_size());
-      length_ = sizeof(Phrase) + sample->audio_size();
+      if (audio_.multiple || !training_take(*sample, buffer, length)) return InvalidWord;
+      std::memcpy(buffer, &sample->profile.samples.front(), sizeof(Phrase));
+      std::memcpy(buffer + sizeof(Phrase), sample->clip.data(), sample->audio_size());
+      length = sizeof(Phrase) + sample->audio_size();
     }
-    std::string_view body(reinterpret_cast<const char *>(buffer_), length_);
+    std::string_view body(reinterpret_cast<const char *>(buffer), length);
     for (unsigned part = 0; allowed_; ++part) {
       // Leave enough audio for the final recognizer call, even at the packet boundary.
       const bool more = body.size() > 256000;
@@ -125,6 +112,7 @@ class Training {
         if (result == Done || result == Failed) {
           ticket = std::move(next);
           prepared_ = !ticket.empty();
+          word_ = prepared_ && ticket[0] != 'c';
           refresh = prepared_ ? esp_timer_get_time() + 15000000 : result == Done ? esp_timer_get_time() + 6000000 : 0;
         }
         state_ = result;
@@ -145,6 +133,7 @@ class Training {
         } else {
           if (!prepared_) state_ = Ready;
           ticket = std::move(renewed);
+          word_ = ticket[0] != 'c';
           prepared_ = true;
           refresh = now + 15000000;
         }
@@ -152,9 +141,7 @@ class Training {
       vTaskDelay(pdMS_TO_TICKS(40));
     }
     std::lock_guard guard(lock_);
-    std::free(buffer_);
-    buffer_ = nullptr;
-    capacity_ = length_ = 0;
+    audio_ = {};
     if (state() == Cancelling) state_ = Ready;
     running_ = false;
   }

@@ -48,7 +48,7 @@ microphone:
       - lambda: |-
           if (rlcd_voice::training.recording()) rlcd_voice::training.feed(x.data(), x.size());
           rlcd_voice::capture.data(x);
-          rlcd_voice::words.detector.mic(x.data(), x.size());
+          rlcd_voice::words.detector.mic(x.data(), x.size(), esp_timer_get_time() / 1000);
           rlcd_muse::muse.mic(x);
 
 micro_wake_word:
