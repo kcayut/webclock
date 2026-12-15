@@ -4,9 +4,18 @@
 
 ## 目前狀態
 
-- **[v1.9.4 已公開發布](https://github.com/kcayut/webclock/releases/tag/v1.9.4)**。前一個公開正式版為 1.9.2。[本版發行紀錄](releases/v1.9.4.md)
+- **[v1.9.6 已公開發布](https://github.com/kcayut/webclock/releases/tag/v1.9.6)**。前一個公開正式版為 1.9.4。[本版發行紀錄](releases/v1.9.6.md)
 - Server、Docker、HA App、HACS 整合與卡片統一版號；HA App 仍標示 `experimental`。
 - HA OS 商店／HACS 實際更新、完整備份搬家、主機斷電／重開機、實體 ARM、舊 iPad、音訊及長時間運行仍需實機驗收；詳見[更新驗證紀錄](acceptance/docker-ha-update-acceptance.md)。
+
+<a id="release-1-9-6"></a>
+## 1.9.6 發行驗證（2026-12-15）
+
+- GitHub 和 Gitea 的 `v1.9.6` 均指向 `0b57f0eda80d24a7ec378e696a8bd69d01d46e08`。[發版 CI](https://github.com/kcayut/webclock/actions/runs/49560390226) 通過 Server、Home Assistant 整合與卡片、Linux 新裝及雙架構容器測試。
+- [公開發行包](https://github.com/kcayut/webclock/releases/tag/v1.9.6) 的八份檔案均已匿名下載，與本機建置逐位元組相符。`SHA256SUMS` 的五筆校驗通過。Server、離線時鐘與配對工具壓縮檔分別含 279、18、3 個檔案。Server 包內含兩份[起床聯動藍圖](home-assistant.md#rlcd-起床聯動)。
+- 另以該提交的韌體驗證公鑰核對 RLCD 更新清單簽章、1.9.6 版號、4,189,920 位元組長度與通用映像 SHA-256 `93a132d2773529dac8ee51d1808739444504bad62d4600b7188560fce4595d74`。
+- 匿名讀取 Server 和 Home Assistant App 的 `linux/amd64` 與 `linux/arm64` 映像資訊，四個映像的版號與提交標記皆相符。Server 索引摘要為 `sha256:c616f3cf16d5c77086ba35bfe6155a2ae5d7200f282f7c3b40df13e118a1e74e`，App 為 `sha256:9850d57ebeb4fdde0beb365e47fcfd4d0211cfed252f7dc150021285cbf95632`。
+- [公開安裝與升級測試](https://github.com/kcayut/webclock/actions/runs/49562475309) 通過 systemd 全新安裝與 Docker 從 1.9.4 升級至 1.9.6，並確認重啟後的版號、自用模式與設定。[Linux 升級、備份與復原演練](https://github.com/kcayut/webclock/actions/runs/49560390884) 也已通過。
 
 <a id="release-1-9-4"></a>
 ## 1.9.4 發行驗證（2026-12-15）
@@ -159,6 +168,7 @@
 | 電腦離線時鐘 | Release 的 `webclock-clock-X.Y.Z.zip`，解壓後開啟最外層 `index.html` |
 | 裝置配對工具 | Release 的 `webclock-pairing.zip`，內含 `pairing-tool.txt` 操作說明 |
 | 下載完整性 | Release 的 `SHA256SUMS`，包含安裝器、獨立 Docker 更新入口與三個壓縮檔 |
+| RLCD 通用更新 | `webclock-rlcd.bin` 與簽章清單 `webclock-rlcd-v1.txt` 由相同提交[另行建置與簽章](https://github.com/kcayut/webclock/blob/main/firmware/rlcd-clock/README.md#產生公開更新檔)，以裝置公鑰驗證 |
 | 一般 Docker 映像 | 根目錄 `Dockerfile`，發布 `ghcr.io/kcayut/webclock:X.Y.Z` |
 | App 商店來源 | 根目錄 `repository.yaml` 與 `homeassistant/addon/config.yaml` |
 | App 映像 | 從專案根目錄建置 `homeassistant/addon/Dockerfile`，發布 `ghcr.io/kcayut/webclock-addon:版本` |
