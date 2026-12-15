@@ -1,0 +1,46 @@
+#training { max-width: 1120px; overflow-wrap: anywhere; }
+#training .page-heading a { flex-shrink: 0; }
+.train-bar { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
+.train-bar label { flex: 1 1 220px; min-width: 0; }
+.train-bar label span { display: block; font-weight: 600; margin-bottom: 5px; }
+#training :is(input:not([type=checkbox]), select) { width: 100%; min-width: 0; min-height: 44px; }
+.train-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, 32%); gap: 18px; align-items: start; }
+.train-layout aside { position: sticky; top: 16px; }
+.train-layout ol { margin: 0 0 20px; padding-left: 25px; }
+.train-layout li { margin-bottom: 12px; }
+.train-layout li::marker { color: var(--accent); font-weight: 700; }
+#plan h3 { margin: 24px 0 0; }
+#plan details { margin-top: 16px; }
+#training summary { cursor: pointer; color: var(--accent); }
+#recording, #profiles, #steps { scroll-margin-top: 84px; }
+#steps-link { display: none; }
+#start { width: 100%; margin-bottom: 8px; }
+#notice, .utterance { background: var(--tint); color: var(--tint-ink); border-radius: 8px; padding: 16px; margin-bottom: 18px; }
+#count, #engine { color: var(--accent); font-variant-numeric: tabular-nums; }
+.take, .version { display: flex; align-items: center; gap: 14px; border-top: 1px solid var(--line); padding: 11px 0; }
+.take label { display: flex; align-items: center; gap: 11px; flex: 1; margin: 0; min-width: 0; cursor: pointer; }
+.take input[type=checkbox] { accent-color: var(--accent); width: 19px; height: 19px; flex-shrink: 0; margin: 0; }
+.take small, .version small { display: block; color: var(--muted); font-weight: 400; font-size: 14px; }
+#training .take select { width: 74px; }
+#training .take .word { width: min(47%, 220px); }
+.take .fixed { text-align: center; min-width: 74px; color: var(--muted); }
+.utterance { text-align: center; padding: 48px 16px; }
+.utterance strong { display: block; margin: 24px auto; font-size: clamp(30px, 4vw, 56px); line-height: 1.35; }
+#progress { width: 100%; height: 10px; margin: 16px 0 26px; accent-color: var(--accent); }
+.version { flex-wrap: wrap; }
+.version > div { flex: 1 1 210px; }
+.version b { color: var(--accent); }
+@media (max-width: 1000px) {
+  .train-layout { display: flex; flex-direction: column; gap: 0; }
+  .train-layout .panel { width: 100%; }
+  .train-layout aside { position: static; }
+  #steps-link { display: inline-block; }
+}
+@media (max-width: 540px) {
+  #training .panel { padding: 16px; }
+  #training .page-heading { flex-wrap: wrap; gap: 8px; }
+  #words .take { flex-wrap: wrap; }
+  #training .take .word { width: 100%; order: 3; }
+  .take { gap: 8px; }
+  .train-bar { gap: 10px; }
+}

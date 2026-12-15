@@ -123,7 +123,7 @@ def _assignment_membership(content, item):
 
 class DeviceAccessService:
     def __init__(self, state_path, invite_secret, validate_settings, default_settings,
-                 content_catalog, clock=None, scope_started=None, auth_state=None):
+                 content_catalog, clock=None, scope_started=None, auth_state=None, on_remove=None):
         self.path = Path(state_path)
         self.secret = invite_secret
         self.validate_settings = validate_settings
@@ -131,6 +131,7 @@ class DeviceAccessService:
         self.content_catalog = content_catalog
         self.clock = clock or time.time
         self.auth_state = auth_state
+        self.on_remove = on_remove
         self.scope_started = scope_started or (lambda: 0)
 
     def _load(self):
@@ -1114,11 +1115,13 @@ class DeviceAccessService:
         # All callers hold storage_lock. Remove observations first: if the final
         # access write fails, the still-authorized device can report them again.
         DeviceService(self.path.with_name('devices.json')).remove(device_id)
-        del state['devices'][device_id]
+        removed = state['devices'].pop(device_id)
         # Also permit prepare with the stale cookie if the success reply is lost.
         state['attempts'] = {key: attempt for key, attempt in state['attempts'].items()
                              if attempt['device_id'] != device_id}
         save_json(self.path, state)
+        if self.on_remove:
+            self.on_remove(self._identity(removed))
 
     def revoke(self, owner_id, device_id):
         with storage_lock:

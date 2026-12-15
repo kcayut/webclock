@@ -290,6 +290,27 @@ struct PhraseSample {
 };
 static_assert(sizeof(PhraseProfile) == 2979 && sizeof(PhraseSample) == 18855);
 
+inline bool training_take(PhraseSample &sample, const uint8_t *pcm, size_t length) {
+  PhraseInput input;
+  bool complete = false;
+  for (size_t i = 0; i + Spectrum::bytes <= length; i += Spectrum::bytes) {
+    const auto frame = Spectrum::extract(pcm + i);
+    if (complete) {
+      if (!frame.silent()) return false;
+      continue;
+    }
+    const int gap = input.quiet;
+    complete = input.append(frame, false, true);
+    if (input.overflow) return false;
+    if (!frame.silent()) sample.record(input.length - 1, gap, pcm + i);
+  }
+  if (!complete || input.active < 9 || !Phrase::valid(input.view())) return false;
+  auto &take = sample.profile.samples.front();
+  take.length = input.length;
+  std::copy_n(input.frames.begin(), input.length, take.frames.begin());
+  return true;
+}
+
 // Keep all four takes in RAM only for an explicitly requested server training.
 // The server uses the 16 kHz features for alignment and the 8 kHz audio for weighting.
 struct PhraseTraining {

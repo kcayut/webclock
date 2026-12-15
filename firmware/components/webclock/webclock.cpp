@@ -542,6 +542,27 @@ VoiceReply decode_voice_reply(const Response &response, std::string_view voice_i
 }
 }  // namespace
 
+std::string WebClock::training_ticket() const {
+  if (!voice_paired() || !private_sync_allowed()) return {};
+  const auto manifest = voice_manifest();
+  const VoiceHeaders headers{manifest.c_str()};
+  const auto response = request(server_url_ + "/api/v2/device/voice/training", display_token_, server_ca_,
+                                "", "", HTTP_METHOD_GET, false, false, "application/json", 4000, &headers, 512);
+  if (response.status != 200) return {};
+  const auto json = parse(response);
+  std::string ticket = json["ticket"] | "";
+  if (ticket.size() != 33 || ticket.find_first_not_of("0123456789abcdef", 1) != std::string::npos ||
+      (ticket[0] != 'w' && ticket[0] != 's' && ticket[0] != 'c')) return {};
+  return ticket;
+}
+
+int WebClock::upload_training(const char *ticket, std::string_view body, const std::atomic<bool> &allowed) const {
+  if (!allowed || !voice_paired() || !private_sync_allowed() || body.empty()) return 0;
+  const VoiceHeaders headers{nullptr, ticket};
+  return request(server_url_ + "/api/v2/device/voice/training", display_token_, server_ca_,
+                 body, "", HTTP_METHOD_POST, false, false, "application/octet-stream", 55000, &headers, 512, &allowed).status;
+}
+
 VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, const char *language,
                                   const std::atomic<bool> &allowed) const {
   if (!allowed || !voice_paired() || !private_sync_allowed()) return {.status = 401};
@@ -571,9 +592,21 @@ VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, cons
 
 VoiceReply WebClock::poll_voice() {
   if (!voice_paired() || !private_sync_allowed()) return {.status = 401};
-  const VoiceHeaders headers{remote_voice_manifest};
+  std::string receipts;
+  {
+    std::lock_guard guard(phrase_lock_);
+    for (const auto &id : phrase_receipts_)
+      if (!id.empty()) receipts += (receipts.empty() ? "" : ",") + id;
+  }
+  const VoiceHeaders headers{remote_voice_manifest, receipts.empty() ? nullptr : receipts.c_str()};
   const auto response = request(server_url_ + "/api/v2/device/voice/pending?phrases=1", display_token_, server_ca_, "", "",
                                 HTTP_METHOD_GET, false, false, "application/json", 15'000, &headers, 2048);
+  if (!receipts.empty() && (response.status == 200 || response.status == 204)) {
+    // Keep receipts through a failed poll and leave newer confirmations queued.
+    std::lock_guard guard(phrase_lock_);
+    for (auto &id : phrase_receipts_)
+      if (!id.empty() && receipts.find(id) != std::string::npos) id.clear();
+  }
   const auto doc = parse(response);
   observe_voice_error_(response.status, doc);
   if (response.status == 200 && private_sync_allowed()) {
@@ -586,7 +619,9 @@ VoiceReply WebClock::poll_voice() {
   return decode_voice_reply(response, {}, false);
 }
 
-size_t WebClock::fetch_phrase(bool stop, std::string_view training, void *destination, size_t capacity) const {
+size_t WebClock::fetch_phrase(bool stop, std::string_view training, void *destination, size_t capacity,
+                               std::string &receipt) const {
+  receipt.clear();
   if (!voice_paired() || !private_sync_allowed()) return SIZE_MAX;
   const auto response = request(server_url_ + "/api/v2/device/voice/phrases/" + (stop ? "stop" : "wake"),
                                 display_token_, server_ca_, training, "",
@@ -598,6 +633,8 @@ size_t WebClock::fetch_phrase(bool stop, std::string_view training, void *destin
     observe_voice_error_(response.status, parse(response));
     return SIZE_MAX;
   }
+  if (training.empty() && response.etag.size() == 34 && response.etag.front() == '"' &&
+      response.etag.back() == '"' && valid_voice_id(response.etag.substr(1, 32))) receipt = response.etag.substr(1, 32);
   std::memcpy(destination, response.body.get(), response.length);
   return response.length;
 }

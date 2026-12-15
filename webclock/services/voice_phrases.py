@@ -12,8 +12,8 @@ def _cost(a, b):
     return sum((x - y) ** 2 for x, y in zip(a, b)) // 16
 
 
-def _unpack(data, kind, training):
-    count = 4 if training else 3
+def _unpack(data, kind, training, *, single=False):
+    count = 1 if single else 4 if training else 3
     start = 4 + 993 * count
     if (kind not in TAGS or not start < len(data) <= (MAX_TRAINING if training else MAX_SAMPLE)
             or data[:4] != TAGS[kind] + (b'T' if training else b'1')):
@@ -39,6 +39,19 @@ def _unpack(data, kind, training):
     if start != len(data):
         raise ValueError
     return takes, clips
+
+
+def validate_take(data, kind):
+    _unpack(TAGS[kind] + b'T' + data, kind, True, single=True)
+
+
+def similar_words(wake, stop):
+    wake_frames, _ = _unpack(wake, 'wake', False)
+    stop_frames, _ = _unpack(stop, 'stop', False)
+    # Match the clock's two-vote rejection in either installation order.
+    return any(sum(_align(take, other)[0] <= 18 for other in existing) >= 2
+               for incoming, existing in ((wake_frames, stop_frames), (stop_frames, wake_frames))
+               for take in incoming)
 
 
 def valid_sample(data, kind):

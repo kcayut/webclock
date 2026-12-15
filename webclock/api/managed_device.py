@@ -158,7 +158,8 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             g.device_bearer_authenticated = True
         g.device_token = token
         if request.endpoint in ('managed_device.voice_upload', 'managed_device.voice_result',
-                                'managed_device.voice_pending', 'managed_device.voice_feedback', 'managed_device.voice_phrase'):
+                                'managed_device.voice_pending', 'managed_device.voice_training',
+                                'managed_device.voice_feedback', 'managed_device.voice_phrase'):
             if not g.device_bearer_authenticated:
                 raise AccessError('A device Bearer credential is required', 401, 'device_authentication_required')
             if not request.is_secure:
@@ -384,6 +385,12 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             return submit(device_id)
         row = next((row for row in device_provider().list() if row['id'] == device_id), {})
         return submit(row.get('name') or device_id)
+
+    @api.route('/voice/training', methods=['GET', 'POST'])
+    def voice_training():
+        response = current_app.make_response(current_app.extensions['webclock_device_training']())
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @api.post('/voice/result')
     def voice_result():

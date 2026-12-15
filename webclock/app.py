@@ -71,7 +71,7 @@ CACHE_DURATION = 300
 
 _notes_path = Path(NOTES_FILE).resolve()
 for _reserved_name in ('ringtones.json', voice.SETTINGS_FILENAME, voice_providers.FILENAME, 'manual_note_sequence.json',
-                       'retention-reports.json'):
+                       'retention-reports.json', 'voice-training'):
     _reserved_path = STATE_DIR.resolve() / _reserved_name
     if any(_notes_path == path or _notes_path in path.parents or path in _notes_path.parents
            for path in (_reserved_path, _reserved_path.resolve())):
@@ -1929,7 +1929,7 @@ def group_service(read_only=False):
         identity.invite_secret(), validate_settings,
         owner_display_defaults,
         group_content_catalog, scope_started=lambda: identity.state().get('scope_changed_at', 0) / 1000,
-        auth_state=identity.state)
+        auth_state=identity.state, on_remove=app.extensions.get('webclock_forget_training'))
 
 
 def group_content_catalog():

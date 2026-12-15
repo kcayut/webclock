@@ -1112,6 +1112,22 @@
       rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), value,
           200 - rlcd_home::message_width<20>(value) / 2, body_y(y) - 10, ink);
     };
+    const char *training_title = language("Voice training", "語音訓練", "音声の学習");
+    if (tools.screen == Tools::VoiceTraining) {
+      using T = rlcd_voice::Training;
+      const auto state = rlcd_voice::training.state();
+      header(training_title, Menu::Settings);
+      line(72, language("Open WebClock Voice training", "請先開啟網頁的語音訓練", "WebClock の音声学習を開く"));
+      line(113, language("One press per take, no wake", "每次按右鍵錄一句，不用喚醒", "右で一回録音、起動ワード不要"));
+      line(165, state == T::Listening ? language("Listening", "聆聽中", "聴取中") :
+                state == T::Connecting ? language("Connecting", "連線中", "接続中") :
+                state == T::Sending ? language("Sending", "傳送中", "送信中") :
+                state == T::Done ? language("Received. Check web page", "已收到，請看網頁", "受信済み、画面を確認") :
+                state == T::Failed ? language("Check web before retrying", "重錄前請先看網頁進度", "再録音前に進捗を確認") :
+                language("Ready", "準備錄音", "録音準備"));
+      line(218, language("Uploads to paired server", "錄音傳送至配對的伺服器", "ペアリング先に音声を送信"));
+      return;
+    }
     if (tools.screen == Tools::VoiceGuide) {
       const auto page = std::to_string(tools.row + 1) + "/" + std::to_string(Tools::voice_guide_pages);
       header(guide_title, Menu::Settings, true, page.c_str());
@@ -1150,7 +1166,7 @@
       it.print(200, body_y(y), font, ink, TextAlign::CENTER, value.c_str());
     };
     if (tools.screen == Tools::VoiceSettings) {
-      const char *labels[]{mode_title, wake_title, stop_title, guide_title, server_title, history_title, rlcd_settings::web_title(lang)};
+      const char *labels[]{mode_title, wake_title, stop_title, guide_title, server_title, history_title, rlcd_settings::web_title(lang), training_title};
       static_assert(std::size(labels) == Tools::VoiceRowCount);
       const char *values[Tools::VoiceRowCount]{rlcd_settings::wake_label(lang, id(wake_mode)), wake_name,
           rlcd_settings::phrase_name(lang, true, words.profiles[1].present())};

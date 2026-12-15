@@ -47,6 +47,7 @@ inline bool save_word(bool stop, const PhraseProfile *profile, const PhraseSampl
 class PhraseDownload {
  public:
   using Clock = esphome::webclock::WebClock;
+  const std::string &receipt() const { return receipt_; }
   bool start(Clock &clock) { return begin_(clock, words.stop, 0); }
 
   bool poll(Clock &clock, uint64_t now, bool allowed, bool idle) {
@@ -103,12 +104,13 @@ class PhraseDownload {
   bool discard_ = false;
   std::unique_ptr<PhraseSample> sample_;
   std::unique_ptr<PhraseTraining> training_;
+  std::string receipt_;
   size_t bytes_ = 0;
   bool stop_ = false;
   static void fetch_(void *arg) {
     auto &self = *static_cast<PhraseDownload *>(arg);
     self.bytes_ = self.clock_->fetch_phrase(self.stop_, self.training_ ? self.training_->body() : std::string_view{},
-                                           self.sample_.get(), sizeof(PhraseSample));
+                                           self.sample_.get(), sizeof(PhraseSample), self.receipt_);
     self.training_.reset();
     self.running_ = false;
     vTaskDelete(nullptr);

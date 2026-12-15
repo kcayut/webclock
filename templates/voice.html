@@ -19,7 +19,9 @@
         <div class="page-heading"><div>
             <h1 id="voice-title" data-voice-text="title">{{ voice_text.title }}</h1>
             <p class="page-description" data-voice-text="hint">{{ voice_text.hint }}</p>
-        </div></div>
+        </div>
+            <a class="btn primary" href="{{ url_for('voice.training_page') }}" data-voice-text="training">{{ voice_text.training }}</a>
+        </div>
         <div class="management-tabs" data-tab-group="voice" role="tablist" aria-labelledby="voice-title">
             <button type="button" id="voice-tab-models" role="tab" aria-controls="voice-panel-models"
                     aria-selected="true" tabindex="0" data-tab-group="voice" data-management-tab="models"

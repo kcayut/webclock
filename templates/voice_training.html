@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="{{ language }}">
+<head>
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta id="csrf-token" name="csrf-token" content="{{ csrf_token() }}">
+    <title>{{ voice_text.training }} · WebClock</title>
+    {% include 'brand_head.html' %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='management.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='voice-training.css') }}">
+    <script id="voice-i18n" type="application/json">{{ voice_languages|tojson }}</script>
+    <script defer src="{{ url_for('static', filename='voice-training.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='management.js') }}"></script>
+</head>
+{% macro label(key) -%}<span data-training-label="{{ key }}">{{ voice_text[key] }}</span>{%- endmacro %}
+<body class="management" data-initial-panel="training" data-management-page="training">
+{% include 'management_nav.html' %}
+<main id="management-main" class="management-content" tabindex="-1">
+  <section data-management-panel="training" class="is-current" id="training"
+           data-devices="{{ url_for('voice.simulation_devices') }}" data-plan="{{ url_for('voice.training_plan', device='DEVICE') }}">
+    <div class="page-heading">
+      <div><h1>{{ label('training') }}</h1><p class="page-description">{{ label('train_intro') }}</p></div>
+      <a class="button" href="{{ url_for('voice.page') }}">{{ label('title') }}</a>
+    </div>
+    <div class="panel train-bar">
+      <label>{{ label('train_device') }}<select id="device" disabled></select></label>
+      <label id="profile-name">{{ label('train_name') }}<input id="name" form="plan" required maxlength="48" value="{{ voice_text.train_default }}"></label>
+      <a href="#profiles" id="jump" hidden>{{ label('train_versions') }}</a>
+      <button type="button" id="refresh">{{ label('train_connect') }}</button>
+    </div>
+    <p id="notice" role="status" hidden></p>
+    <p id="error" class="error" role="alert" hidden></p>
+    <div id="workspace" hidden>
+      <div class="train-layout">
+        <form id="plan" class="panel">
+          <div class="voice-model-heading"><h2>{{ label('train_plan') }}</h2><span id="count"></span></div>
+          <p id="capability" class="help"></p>
+          <a href="#steps" id="steps-link">{{ label('train_steps') }} ↓</a>
+          <h3>{{ label('train_words') }}</h3>
+          <p class="help">{{ label('train_wordhint') }}</p>
+          <div id="words"></div>
+          <h3>{{ label('train_cmd') }}</h3>
+          <p id="stt-hint" class="help"></p>
+          <div id="commands"></div>
+          <details id="reference"><summary>{{ label('train_reference') }}</summary><ul></ul></details>
+        </form>
+        <section id="recording" class="panel" hidden aria-live="polite">
+          <div class="voice-model-heading"><h2>{{ label('train_progress') }}</h2><b id="step"></b></div>
+          <progress id="progress" aria-label="{{ voice_text.train_progress }}"></progress>
+          <div class="utterance">
+            <span id="lesson"></span>
+            <strong id="prompt" lang="zh-TW"></strong>
+            <b id="repeat"></b>
+            <p id="cue"></p>
+          </div>
+          <p id="last"></p><p class="error" id="reason"></p>
+          <p class="help">{{ label('train_timeout') }}</p>
+          <button type="button" id="cancel" class="danger">{{ label('train_cancel') }}</button>
+        </section>
+        <aside id="steps" class="panel">
+          <h2>{{ label('train_steps') }}</h2>
+          <ol>{% for i in (1, 2, 3) %}<li>{{ label('train_' ~ i) }}</li>{% endfor %}</ol>
+          <button form="plan" id="start" class="primary" disabled>{{ label('train_begin') }}</button>
+          <p class="help">{{ label('train_privacy') }}</p>
+          <b id="engine"></b>
+          <p id="remote" class="help" hidden>{{ label('train_vm') }}</p>
+        </aside>
+      </div>
+      <section class="panel" id="profiles" tabindex="-1">
+        <div class="voice-model-heading">
+          <h2>{{ label('train_versions') }}</h2>
+          <button id="disable" type="button" hidden>{{ label('train_reset') }}</button>
+        </div>
+        <p id="keep" class="help">{{ label('train_keep') }}</p>
+        <div id="versions"></div>
+      </section>
+    </div>
+  </section>
+</main>
+</body>
+</html>

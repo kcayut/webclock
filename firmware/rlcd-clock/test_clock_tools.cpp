@@ -833,6 +833,13 @@ int main() {
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::VoiceWebEntry && !rlcd_voice::confirm_display(voice_menu, voice_clock));
   voice_clock.voice_key(Menu::Select, 0, false);
+  assert(voice_clock.row == Tools::TrainingEntry);
+  voice_clock.voice_key(Menu::Confirm, 0, false);
+  assert(voice_clock.voice_screen() && voice_clock.screen == Tools::VoiceTraining);
+  assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
+  voice_clock.voice_key(Menu::Back, 0, false);
+  assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == Tools::TrainingEntry);
+  voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::VoiceModeEntry);
   voice_clock.voice_key(Menu::Back, 0, false);
   assert(voice_clock.screen == Tools::Closed);

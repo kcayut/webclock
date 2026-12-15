@@ -5,6 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 import socket
+import subprocess
+import sys
 import struct
 import tempfile
 from threading import Event
@@ -16,7 +18,7 @@ from flask import Request
 from requests import RequestException
 
 import app as clock
-from webclock.services import voice, voice_actions, voice_phrases, voice_providers, voice_tts
+from webclock.services import voice, voice_actions, voice_learner, voice_phrases, voice_providers, voice_training, voice_tts
 from webclock.services.auth_service import AuthService
 from webclock.services.schedule_service import TAIPEI, read_schedules
 from webclock.services.storage import revision, save_json
@@ -609,6 +611,204 @@ class VoiceSettingsTest(unittest.TestCase):
                                      base_url=self.base, headers=headers)
         self.assertEqual(report.status_code, 200)
         return device, headers
+
+    def plan(self, device, **changes):
+        path = '/api/voice/training/' + device
+        state = self.admin.get(path, base_url=self.base)
+        if not changes:
+            return state.json
+        return self.post(self.admin, path, json=changes, headers={'X-Voice-Revision': state.json['revision']})
+
+    def ticket(self, headers, actions='1 timer.start@1,alarm.create@1'):
+        return self.anonymous.get('/api/v2/device/voice/training', base_url=self.base,
+                                  headers={**headers, 'X-WebClock-Actions': actions})
+
+    def submit_take(self, headers, ticket, take):
+        return self.anonymous.post('/api/v2/device/voice/training', base_url=self.base, data=take,
+                                   headers={**headers, 'X-WebClock-Voice-Id': ticket},
+                                   content_type='application/octet-stream')
+
+    @patch.object(voice, 'wyoming')
+    def test_training_takes_held_out_and_activation(self, stt):
+        self.post(self.admin, '/api/voice', json=self.external())
+        device, headers = self.wake_clock()
+        other, other_headers = self.wake_clock()
+        lesson = dict(id='timer.start', text='幫我倒數個三分鐘', repeat=3)
+        start = self.plan(device, op='start', name='早上', lessons=[lesson])
+        self.assertEqual(start.status_code, 200, start.json)
+        self.assertEqual(self.ticket(headers, '1 display.next@1').status_code, 409)
+        first = self.ticket(headers).json['ticket']
+        self.assertEqual(self.submit_take(other_headers, first, bytes(4000)).status_code, 409)
+        stt.return_value = '幫我倒數個七分鐘'
+        self.assertEqual(self.submit_take(headers, first, b'01'*2000).status_code, 422)
+        self.assertEqual(self.plan(device)['session']['count'], 0)
+        self.assertEqual(self.submit_take(headers, first, bytes(4000)).status_code, 409)
+        stt.return_value = lesson['text']
+        for i in range(3):
+            ticket = self.ticket(headers).json['ticket']
+            resp = self.submit_take(headers, ticket, bytes([i+1, 10])*4000)
+            self.assertEqual(resp.status_code, 204, resp.data)
+            if i == 0:
+                self.assertEqual(self.submit_take(headers, self.ticket(headers).json['ticket'],
+                                                   bytes([1, 10])*4000).status_code, 422)
+        self.assertEqual(stt.call_args.args[-1], 'zh')
+        state = self.plan(device)
+        self.assertIsNone(state['session'])
+        self.assertEqual(state['profiles'][0]['total'], 3)
+        self.assertEqual(self.plan(other)['profiles'], [])
+        self.assertFalse(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'])
+        self.assertEqual(self.simulate(lesson['text'], device_id=device).json['intent'], 'unsupported')
+        key = state['profiles'][0]['id']
+        self.assertEqual(self.plan(device, op='activate', id=key).json['active'], key)
+        stt.return_value = '幫我倒數個五分鐘'
+        command = self.device_voice(headers['Authorization'].split()[1], 'timer.start@1', 2011)
+        self.assertEqual(command.json['command']['arguments'], {'duration_seconds': 300})
+        self.assertEqual(stt.call_args.args[-1], 'zh')
+        self.assertEqual(self.simulate(stt.return_value, device_id=device).json['parser'], 'personal')
+        self.assertEqual(self.simulate(stt.return_value, device_id=other).json['intent'], 'unsupported')
+        for phrase in ['不要倒數個三分鐘', '倒數個三分鐘？', '倒數個三分鐘然後刪除鬧鐘', '倒數個三分鐘再五分鐘',
+                       '幫我倒數個 3 5 分鐘', '幫我倒數個 3 ⑤ 分鐘', '幫我倒數個 3 ⁵ 分鐘']:
+            self.assertNotEqual(self.simulate(phrase, device_id=device).json['intent'], 'call')
+        self.assertEqual(self.plan(device, op='delete', id=key).status_code, 409)
+        self.assertEqual(self.plan(device, op='disable').json['active'], '')
+        self.assertEqual(self.simulate(stt.return_value, device_id=device).json['intent'], 'unsupported')
+        self.assertEqual(self.plan(device, op='activate', id=key).json['active'], key)
+
+    @patch.object(voice, 'wyoming', side_effect=AssertionError('word recording must not reach STT'))
+    def test_training_word_profiles_can_be_switched_and_downloaded(self, _stt):
+        device, headers = self.wake_clock()
+        profiles = []
+        for version in range(2):
+            lessons = [dict(id=k, text=t, repeat=4) for k,t in [('wake','小時鐘'),('stop','停下來')]]
+            start = self.plan(device, op='start', name=f'Profile {version}', lessons=lessons)
+            self.assertEqual(start.status_code, 200, start.data)
+            for ix, lesson in enumerate(lessons):
+                packet = phrase_packet(lesson['id'], training=True)
+                for i in range(4):
+                    ticket = self.ticket(headers).json['ticket']
+                    self.assertEqual(ticket[0], lesson['id'][0])
+                    frame = packet[4+i*993:4+(i+1)*993]
+                    if ix:  # A distinct spectrum for the stop word.
+                        frame = bytes((-v) % 256 for v in frame[:992]) + frame[992:]
+                    resp = self.submit_take(headers, ticket, frame + bytes([14 + 8*version + 4*ix + i])*2560)
+                    self.assertEqual(resp.status_code, 204, resp.data)
+            profiles.append(self.plan(device)['profiles'][0]['id'])
+        for version in (0, 1, 0):
+            active = self.plan(device, op='activate', id=profiles[version])
+            self.assertEqual(active.json['active'], profiles[version])
+            self.assertEqual(active.json['transfers'], {'wake': 'queued', 'stop': 'queued'})
+            self.assertEqual(active.json['confirmed'], {})
+            for ix, kind in enumerate(('wake', 'stop')):
+                path = '/api/v2/device/voice/phrases/' + kind
+                transfer = self.anonymous.get(path, headers=headers, base_url=self.base)
+                self.assertTrue(voice_phrases.valid_sample(transfer.data, kind))
+                self.assertEqual(transfer.data[-1], 14+8*version+4*ix)
+                receipt = transfer.get_etag()[0]
+                pending = '/api/v2/device/voice/pending?phrases=1'
+                for token, state in [('0'*32, 'fetched'), (receipt, 'saved')]:
+                    self.anonymous.get(pending, headers={**headers, 'X-WebClock-Voice-Id': token}, base_url=self.base)
+                    current = self.plan(device)
+                    self.assertEqual(current['transfers'][kind], state)
+                    self.assertEqual(kind in current['confirmed'], state == 'saved')
+                self.assertEqual(self.anonymous.get(path, headers=headers, base_url=self.base).status_code, 204)
+        with patch('webclock.api.voice.time') as tick:
+            tick.monotonic.return_value = float('inf')
+            state = self.plan(device)
+            self.assertFalse(state['transfers'])
+            self.assertEqual(set(state['confirmed']), {'wake', 'stop'})
+        self.assertEqual(self.plan(device, op='delete', id=profiles[1]).status_code, 200)
+        files = list((self.root / 'voice-training').glob('*.json'))
+        self.assertEqual(len(files), 1)
+        clock.group_service(read_only=True).revoke(clock.auth_service().owner_id(), device)
+        self.assertFalse(files[0].exists())
+
+    def test_training_all_prompts_and_isolated_worker(self):
+        samples = {}
+        actions, _ = voice_actions.rlcd_catalogue()
+        for key, (text, _) in voice_training.LESSONS.items():
+            if key in voice_training.WORDS:
+                continue
+            phrase, _ = voice_training.parse(key, text)
+            samples[key] = [phrase, phrase]
+        model = voice_learner.fit(samples)
+        for key in samples:
+            self.assertEqual(voice_training.classify(model, voice_training.LESSONS[key][0], actions)['action'], key)
+        self.assertFalse(voice_training.classify(model, '幫我倒數個七分鐘', {}))
+        self.assertTrue(voice_phrases.similar_words(phrase_packet(), phrase_packet('stop')))
+        result = subprocess.run([sys.executable, '-IB', voice_learner.__file__], input=json.dumps(samples).encode(),
+                                capture_output=True, timeout=5, check=True)
+        with patch.dict('os.environ', WEBCLOCK_VOICE_TRAIN_HOST='speech-test'), \
+             patch.object(subprocess, 'run', return_value=result) as ssh:
+            self.assertEqual(voice_training.fit(samples), model)
+            self.assertEqual(ssh.call_args.args[0][-2], 'speech-test')
+            self.assertEqual(json.loads(ssh.call_args.kwargs['input']), samples)
+            result.stdout = b'{}'
+            with self.assertRaises(ValueError):
+                voice_training.fit(samples)
+
+    @patch.object(voice, 'wyoming')
+    def test_training_validate_each_prompt_before_moving_on(self, stt):
+        self.post(self.admin, '/api/voice', json=self.external())
+        device, headers = self.wake_clock()
+        plan = [dict(id=k, text=voice_training.LESSONS[k][0], repeat=2) for k in ('display.show_page', 'timer.start')]
+        self.plan(device, op='start', name='各句驗證', lessons=plan)
+        for i, text in enumerate(['我要看月曆', '打開月曆', '我要看月曆', '我要看月曆', '幫我倒數個三分鐘', '幫我倒數個三分鐘']):
+            stt.return_value = text
+            ticket = self.ticket(headers, '1 display.show_page@1,timer.start@1').json['ticket']
+            self.assertTrue(self.plan(device)['session']['listening'])
+            response = self.submit_take(headers, ticket, bytes([i+1, 1])*2048)
+            self.assertEqual(response.status_code, 422 if i == 1 else 204)
+            if i == 1:
+                state = self.plan(device)['session']
+                self.assertEqual((state['done'], state['index'], state['error']), (0, 0, 'validation_failed'))
+        self.assertEqual(self.plan(device)['profiles'][0]['total'], 4)
+
+    @patch.object(voice, 'wyoming')
+    def test_training_cancellation_during_transcription(self, stt):
+        self.post(self.admin, '/api/voice', json=self.external())
+        device, headers = self.wake_clock()
+        lesson = dict(id='timer.start', text='幫我倒數個三分鐘', repeat=2)
+        session = self.plan(device, op='start', name='取消', lessons=[lesson]).json['session']
+        stt.return_value = lesson['text']
+        self.submit_take(headers, self.ticket(headers).json['ticket'], bytes(4000))
+        ticket = self.ticket(headers).json['ticket']
+        started, release = Event(), Event()
+
+        def slow(*args):
+            started.set()
+            release.wait(5)
+            return lesson['text']
+
+        stt.side_effect = slow
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.submit_take, headers, ticket, b'12'*2000)
+            self.assertTrue(started.wait(3))
+            try:
+                self.assertTrue(self.plan(device)['session']['busy'])
+                self.assertEqual(self.plan(device, op='cancel', id=session['id']).status_code, 200)
+            finally:
+                release.set()
+            self.assertEqual(job.result().status_code, 409)
+        self.assertFalse(self.plan(device)['profiles'])
+
+    def test_training_scope_and_cancellation(self):
+        device, headers = self.wake_clock()
+        path = '/api/voice/training/' + device
+        page = self.admin.get('/admin/voice/training', base_url=self.base)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'voice-training.js', page.data)
+        self.assertEqual(self.member.get('/admin/voice/training', base_url=self.base).status_code, 403)
+        for client, code in ((self.member,403), (self.anonymous,401)):
+            self.assertEqual(client.get(path, base_url=self.base).status_code, code)
+        self.assertEqual(self.admin.post(path, base_url=self.base, json={}).status_code, 403)
+        self.assertEqual(self.admin.get('/api/v2/device/voice/training', base_url=self.base).status_code, 401)
+        self.assertEqual(self.anonymous.get('/api/v2/device/voice/training', headers=headers).status_code, 403)
+        self.assertEqual(self.plan(device, op='start', name='a', lessons=[dict(id='wake', text='a', repeat=2)]).status_code, 400)
+        session = self.plan(device, op='start', name='a', lessons=[dict(id='wake', text='a', repeat=4)]).json['session']
+        old = self.ticket(headers).json['ticket']
+        self.assertEqual(self.plan(device, op='cancel', id=session['id']).status_code, 200)
+        self.assertEqual(self.submit_take(headers, old, bytes(4000)).status_code, 409)
+        self.assertFalse(self.plan(device)['profiles'])
 
     def test_phrase_transfer_requires_matching_paired_clock_and_is_one_use(self):
         device, headers = self.wake_clock()

@@ -6,6 +6,7 @@ esphome:
     - voice_capture.h
     - voice_phrase.h
     - voice_phrase_store.h
+    - voice_training.h
   on_boot:
     - priority: -100
       then:
@@ -45,6 +46,7 @@ microphone:
     duplex_id: rlcd_alarm_i2s
     on_data:
       - lambda: |-
+          if (rlcd_voice::training.recording()) rlcd_voice::training.feed(x.data(), x.size());
           rlcd_voice::capture.data(x);
           rlcd_voice::words.detector.mic(x.data(), x.size());
           rlcd_muse::muse.mic(x);
@@ -64,6 +66,8 @@ micro_wake_word:
   on_wake_word_detected:
     - lambda: |-
         if (id(wake_mode) == rlcd_settings::Off || deskusb::active() || deskphone::portal.active()) return;
+        if (rlcd_tools::tools.screen == rlcd_tools::Tools::VoiceTraining &&
+            !id(ringing) && !id(service_clock).is_ringing()) return;
         if (rlcd_voice::words.editing() && !id(ringing) && !id(service_clock).is_ringing()) {
           if (wake_word == "Hey Jarvis") {
             rlcd_voice::words.builtin_wake(esp_timer_get_time() / 1000);
@@ -144,7 +148,11 @@ interval:
           const uint64_t now = esp_timer_get_time() / 1000;
           const bool learning = (rlcd_voice::words.editing() && !sounding) ||
               rlcd_voice::words.trial_active(now);
-          rlcd_voice::capture.suspend(blocked || disabled || learning);
+          const bool practice = rlcd_tools::tools.screen == rlcd_tools::Tools::VoiceTraining;
+          if (rlcd_voice::training.tick(practice && !sounding && !blocked && id(wake_mode) == rlcd_settings::Paired &&
+              id(wifi_enabled) && id(desk_wifi).is_connected() && id(service_clock).private_sync_allowed()))
+            id(dirty) = true;
+          rlcd_voice::capture.suspend(blocked || disabled || learning || (practice && !sounding));
           // Muse shares the microphone stream with the wake-word engine.
           const bool pause = blocked || (disabled && deskclock::menu.page != deskclock::Menu::Muse);
           if (pause && id(rlcd_wake_word).is_running()) id(rlcd_wake_word).stop();

@@ -12,6 +12,8 @@ from uuid import uuid4
 from flask import Blueprint, Response, abort, g, jsonify, render_template, request
 from requests import RequestException
 
+from webclock.api.voice_training import register_training
+from webclock.services import voice_training
 from webclock.csrf import same_origin
 from webclock.services import voice, voice_actions, voice_items, voice_phrases, voice_providers, voice_tts
 from webclock.services.device_access_service import AccessError
@@ -157,6 +159,14 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         handlers['clock.speak_time'] = speak_time
         return handlers.get(action, run_local)()
 
+    def personalized(device):
+        if device:
+            try:
+                return voice_training.selected(voice_training.path(settings_path().parent, device))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                pass
+        return {}
+
     def resolve_action(text, actions, sources, can_stop, started, spoken_at, verify_current, llm, device,
                        *, allow_model=True):
         if can_stop:
@@ -165,6 +175,12 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 return {'kind': 'stop', 'command': command}, 'fixed'
         if sources or not actions:
             return None, None
+        try:
+            personal = voice_training.classify(personalized(device), text, actions)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            personal = None
+        if personal:
+            return personal, 'personal'
         decision = voice_actions.basic_decision(text, actions)
         if decision is not None:
             return decision, 'fixed'
@@ -260,6 +276,11 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
     def page():
         view = context()
         return render_template('voice.html', **view, voice_text=VOICE_TEXT[view['language']], voice_languages=VOICE_TEXT)
+
+    @api.get('/admin/voice/training')
+    def training_page():
+        view = context()
+        return render_template('voice_training.html', **view, voice_text=VOICE_TEXT[view['language']], voice_languages=VOICE_TEXT)
 
     @api.get('/api/voice/config-example/<example>')
     def config_example(example):
@@ -415,6 +436,9 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                     break
             else:
                 return error('busy', 409)
+        return jsonify(transfer=queue_phrase(key, previous, target, data)), 202
+
+    def queue_phrase(key, previous, target, data):
         ticket = uuid4().hex
 
         def expire():
@@ -429,7 +453,33 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             previous['timer'].cancel()
         phrase_transfers[key] = dict(id=ticket, data=data, revision=target['revision'],
                                    until=time.monotonic() + 300, timer=timer)
-        return jsonify(transfer=ticket), 202
+        return ticket
+
+    def word_status(identity, profile):
+        status = {}
+        for kind in voice_phrases.TAGS:
+            target = dict(id=identity['device_id'], revision=revision([g.diagnostic_scope, identity, kind]))
+            _, item = phrase_transfer(target, kind)
+            if item and item.get('profile') == profile:
+                status[kind] = 'saved' if item.get('saved') else 'fetched' if item['data'] is None else 'queued'
+        return status
+
+    def queue_words(identity, words, profile, persist):
+        targets = {kind: next(phrase_targets(kind, identity['device_id'])) for kind in voice_phrases.TAGS}
+        keys = {kind: phrase_transfer(target, kind)[0] for kind, target in targets.items()}
+        if len(set(phrase_transfers) - set(keys.values())) + len(words) > 8:
+            return False
+        persist()
+        for kind, key in keys.items():
+            if kind not in words and not phrase_transfers.get(key, {}).get('profile'):
+                continue
+            previous = phrase_transfers.pop(key, None)
+            if previous:
+                previous['timer'].cancel()
+            if kind in words:
+                queue_phrase(key, None, targets[kind], words[kind])
+                phrase_transfers[key]['profile'] = profile
+        return True
 
     def current_phrase_target(identity, kind):
         authorize_owner()
@@ -470,7 +520,10 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         if not item or item['data'] is None:
             return '', 204
         data, item['data'] = item['data'], None
-        return Response(data, mimetype='application/octet-stream')
+        response = Response(data, mimetype='application/octet-stream')
+        if item.get('profile'):
+            response.set_etag(item['id'])
+        return response
 
     @api.post('/api/voice/models')
     def select_models():
@@ -639,6 +692,9 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 return error('busy', 409)
         if test_lock.locked():
             return error('busy', 409)
+        if (manifest and not sources and language is None and language_out == 'zh' and
+                (not stt or stt.language in (None, 'zh', 'device')) and personalized(device)):
+            language = 'zh'
         with test_lock:
             if turn is not None:
                 turns[turn] = started + 75
@@ -652,11 +708,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                         if stt.provider == 'wyoming':
                             hint = language or (request.headers.get('X-WebClock-Voice-Language')
                                                 if stt.language == 'device' else stt.language)
-                            # Short Mandarin words need context at both edges. Preserve the original recording.
-                            audio = pcm
-                            if hint == 'zh' and len(pcm) < 2 * voice.SAMPLE_RATE:
-                                audio = bytes(voice.SAMPLE_RATE // 5) + pcm + bytes(voice.SAMPLE_RATE)
-                            text = voice.wyoming(stt.url, audio, hint)
+                            text = wyoming_transcript(stt.url, pcm, hint)
                         else:
                             text = voice_providers.transcribe(stt, pcm, language)
                     else:
@@ -744,14 +796,25 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 return '', 204
             identity = g.device_identity
             scope = recording_scope()
+            receipts = request.headers.get('X-WebClock-Voice-Id', '')[:65].split(',')
+            offer = None
             for kind in voice_phrases.TAGS:
-                item = phrase_transfers.get((*scope, identity['device_id'], kind))
-                if not item or item['data'] is None:
+                if (*scope, identity['device_id'], kind) not in phrase_transfers:
                     continue
                 target = current_phrase_target(identity, kind)
-                if target and phrase_transfer(target, kind)[1]:
-                    return jsonify(phrase=kind)
-            return '', 204
+                item = phrase_transfer(target, kind)[1] if target else None
+                if not item:
+                    continue
+                if item['data'] is not None:
+                    offer = offer or kind
+                elif item.get('profile') and item['id'] in receipts and not item.get('saved'):
+                    file = voice_training.path(settings_path().parent, identity)
+                    data = voice_training.load(file)
+                    if data['active'] == item['profile']:
+                        data.setdefault('confirmed', {})[kind] = datetime.now(timezone.utc).isoformat()
+                        save_json(file, data)
+                        item['saved'] = True
+            return jsonify(phrase=offer) if offer else ('', 204)
         # Older clocks back off for a minute on not_ready instead of polling an empty queue every second.
         return error('not_ready', 409)
 
@@ -852,6 +915,60 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
     def transcribe():
         return receive_recording()
 
+    def wyoming_transcript(url, pcm, hint):
+        # Short Mandarin words need context at both edges. Preserve the original recording.
+        if hint == 'zh' and len(pcm) < 2 * voice.SAMPLE_RATE:
+            pcm = bytes(voice.SAMPLE_RATE // 5) + pcm + bytes(voice.SAMPLE_RATE)
+        return voice.wyoming(url, pcm, hint)
+
+    def training_source():
+        config = settings()
+        provider = config['provider']
+        engine = ''
+        if provider == 'local' and voice.local_ready(cache_path()):
+            engine = 'Whisper small'
+        elif provider == 'external':
+            engine = 'Wyoming'
+        elif provider == 'configured':
+            backend = model_settings(config).get('stt')
+            if backend and backend.status() == 'configured':
+                engine = (backend.provider + ' ' + backend.model).strip()
+        return engine, revision([settings_stamp(), config, engine, os.getenv('WEBCLOCK_VOICE_TRAIN_HOST')])
+
+    def training_transcribe(raw):
+        wav = voice_training.pcm_wave(raw)
+        config = settings()
+        backend = model_settings(config).get('stt')
+        cache = cache_path()
+        if not test_lock.acquire(blocking=False):
+            raise ValueError
+        try:
+            with upload_window():
+                if config['provider'] == 'local':
+                    return voice.transcribe_local(cache, wav, 'zh')
+                if config['provider'] == 'external':
+                    return voice.wyoming(config['url'], raw, 'zh')
+                if config['provider'] != 'configured' or not backend:
+                    raise ValueError
+                if backend.provider == 'wyoming':
+                    return wyoming_transcript(backend.url, raw, 'zh')
+                return voice_providers.transcribe(backend, raw, 'zh')
+        finally:
+            test_lock.release()
+
+    cancel_training = register_training(app, api, paired_devices, recent_recordings, recording_scope, authorize_owner,
+                                        upload_window, training_source, training_transcribe, queue_words, word_status)
+
+    def forget_training(identity):
+        directory = owner_directory(identity['owner_id'])
+        file = voice_training.path(directory, identity)
+        cancel_training(file)
+        for key in list(phrase_transfers):
+            if key[0].parent == directory and key[2:4] == (identity['owner_id'], identity['device_id']):
+                phrase_transfers.pop(key)['timer'].cancel()
+        file.unlink(missing_ok=True)
+
+    app.extensions['webclock_forget_training'] = forget_training
     app.register_blueprint(api)
     app.extensions['webclock_device_voice'] = receive_recording
     app.extensions['webclock_device_phrase'] = receive_phrase

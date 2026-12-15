@@ -20,6 +20,15 @@ static auto frame(int syllable, int divisor = 1) {
 int main() {
   Words words;
   const auto sounds = std::array{frame(0), frame(1), frame(2), frame(3), decltype(frame(0)){}};
+  {
+    PhraseSample sample;
+    std::array<uint8_t, 30 * Spectrum::bytes> pcm{};
+    assert(!training_take(sample, pcm.data(), pcm.size()));
+    for (int i = 0; i < 24; ++i)
+      std::memcpy(pcm.data() + i * Spectrum::bytes, sounds[i / 6].data(), Spectrum::bytes);
+    assert(training_take(sample, pcm.data(), pcm.size()));
+    assert(sample.profile.samples.front().length == 24 && sample.audio_size() == 24 * 256);
+  }
   Words::Sound ring;
   ring.server = true;
   ring.server_start = 12;

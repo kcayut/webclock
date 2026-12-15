@@ -60,7 +60,7 @@ def register_csrf(app):
             return None
         if (request.endpoint in ('managed_device.retention', 'managed_device.status', 'managed_device.alarm_sync', 'managed_device.daily_alarm',
                                  'managed_device.voice_upload', 'managed_device.voice_result',
-                                 'managed_device.voice_phrase') and same_origin()
+                                 'managed_device.voice_phrase', 'managed_device.voice_training') and same_origin()
                 and getattr(g, 'device_bearer_authenticated', False)):
             return None
         if (request.endpoint in {'managed_device.token_prepare', 'managed_device.token_join',
