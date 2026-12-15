@@ -783,6 +783,7 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(len(files), 1)
         clock.group_service(read_only=True).revoke(clock.auth_service().owner_id(), device)
         self.assertFalse(files[0].exists())
+        self.assertFalse(list(self.root.rglob('*.take')))
         self.assertNotEqual(pull().status_code, 200)
 
     def test_training_pull_single_word_and_pending_save(self):
@@ -860,7 +861,7 @@ class VoiceSettingsTest(unittest.TestCase):
         device, headers = self.wake_clock()
         plan = [dict(id=k, text=voice_training.LESSONS[k][0], repeat=2) for k in ('display.show_page', 'timer.start')]
         self.plan(device, op='start', name='各句驗證', lessons=plan)
-        for i, text in enumerate(['我要看月曆', '打開月曆', '我要看月曆', '我要看月曆', '幫我倒數個三分鐘', '幫我倒數個三分鐘']):
+        for i, text in enumerate(['我要看月曆', '打開月曆', '我要看月曆', '幫我倒數個三分鐘', '幫我倒數個三分鐘']):
             stt.return_value = text
             ticket = self.ticket(headers, '1 display.show_page@1,timer.start@1').json['ticket']
             self.assertTrue(self.plan(device)['session']['listening'])
@@ -868,7 +869,7 @@ class VoiceSettingsTest(unittest.TestCase):
             self.assertEqual(response.status_code, 422 if i == 1 else 204)
             if i == 1:
                 state = self.plan(device)['session']
-                self.assertEqual((state['done'], state['index'], state['error']), (0, 0, 'validation_failed'))
+                self.assertEqual((state['done'], state['index'], state['error']), (1, 0, 'validation_failed'))
         self.assertEqual(self.plan(device)['profiles'][0]['total'], 4)
 
     @patch.object(voice, 'wyoming')
@@ -949,14 +950,17 @@ class VoiceSettingsTest(unittest.TestCase):
             raise ValueError
 
         with patch.object(voice_training, 'word_model', side_effect=fail), ThreadPoolExecutor(1) as pool:
-            job = pool.submit(self.submit_take, headers, ticket, bytes(4000))
+            job = pool.submit(self.submit_take, headers, ticket, frame + bytes([17])*2560)
             self.assertTrue(started.wait(3))
             try:
-                self.assertEqual(self.plan(device, op='cancel', id=session['id']).json['resume'], 3)
+                self.assertEqual(self.plan(device, op='cancel', id=session['id']).json['resume'], 4)
             finally:
                 release.set()
             self.assertEqual(job.result().status_code, 409)
-        self.assertEqual(self.plan(device)['resume'], 3)
+        self.assertEqual(self.plan(device)['resume'], 4)
+        retried = self.plan(device, op='start', name='test', lessons=[lesson]).json['session']
+        self.assertEqual(retried['phase'], 'fit')
+        self.assertEqual(self.plan(device, op='retry', id=retried['id']).json['profiles'][0]['total'], 4)
 
     def test_training_paused_plans_do_not_use_recording_slots(self):
         lesson = dict(id='wake', text='早安', repeat=4)
@@ -968,6 +972,8 @@ class VoiceSettingsTest(unittest.TestCase):
             self.assertEqual(self.submit_take(headers, self.ticket(headers).json['ticket'], take).status_code, 204)
             self.assertEqual(self.plan(device, op='cancel', id=start.json['session']['id']).json['resume'], 1)
         other = dict(lesson, text='晚安')
+        self.assertEqual(self.plan(device, op='start', name='test', lessons=[other]).json['code'], 'different_plan')
+        self.assertEqual(self.plan(device, op='discard').status_code, 200)
         changed = self.plan(device, op='start', name='test', lessons=[other])
         self.assertEqual(changed.json['session']['done'], 0)
 
@@ -999,12 +1005,176 @@ class VoiceSettingsTest(unittest.TestCase):
         final = {**headers, 'X-WebClock-Training': 'end-0'}
         sent = self.submit_take(final, next_ticket, b'34'*3000)
         self.assertEqual(sent.status_code, 204, sent.data)
-        self.assertEqual(self.plan(device)['session']['done'], 2)
+        state = self.plan(device)['session']
+        self.assertEqual(state['done'], 2)
+        clip = state['clips']['timer.start'][0]
+        self.assertEqual(clip['text'], '幫我倒數個三分鐘')
+        wav = self.admin.get(f"/api/voice/training/{device}/audio/{clip['id']}", base_url=self.base)
+        with wave.open(io.BytesIO(wav.data)) as sound:
+            self.assertEqual(sound.readframes(sound.getnframes()), b'01'*122880 + b'23'*12000)
         stale = sent.headers['X-WebClock-Next-Ticket']
         self.plan(device, op='cancel', id=session['id'])
         self.plan(device, op='start', name='Morning', lessons=[lesson])
         self.assertEqual(self.submit_take(final, stale, b'01'*2000).status_code, 409)
         self.assertEqual(self.plan(device)['session']['done'], 2)
+
+    def test_failed_word_retains_every_take_across_pause_and_retrains_with_one_more(self):
+        device, headers = self.wake_clock()
+        lesson = dict(id='wake', text='早安小幫手', repeat=8)
+        self.plan(device, op='start', name='trained', lessons=[lesson])
+        frame = phrase_packet(training=True)[4:997]
+        actual_fit = voice_training.word_model
+        sizes = []
+
+        def low_validation(kind, inputs, count):
+            sizes.append(len(inputs))
+            packet, stats = actual_fit(kind, inputs, count)
+            if count <= 16:
+                stats.update(hits=1, missed=list(range(2, count+1)))
+            return packet, stats
+
+        with patch.object(voice_training, 'word_model', side_effect=low_validation):
+            for i in range(17):
+                if i >= 8:
+                    session = self.plan(device)['session']
+                    self.assertEqual((session['done'], session['phase'], len(session['clips']['wake'])), (i, 'review', i))
+                    self.assertEqual(self.ticket(headers).status_code, 409)
+                    if i == 16:
+                        self.plan(device, op='cancel', id=session['id'])
+                        self.assertEqual(self.plan(device)['resume'], 16)
+                        session = self.plan(device, op='start', name='trained', lessons=[lesson]).json['session']
+                        self.assertEqual(session['done'], 16)
+                    self.assertEqual(self.plan(device, op='extend', id=session['id'], kind='wake').status_code, 200)
+                ticket = self.ticket(headers).json['ticket']
+                response = self.submit_take(headers, ticket, frame + bytes([14+i])*2560)
+                self.assertEqual(response.status_code, 204)
+        self.assertEqual(sizes, list(range(8, 18)))
+        profile = self.plan(device)['profiles'][0]
+        self.assertEqual(profile['checks']['wake']['hits'], 17)
+        self.assertEqual(len(profile['clips']['wake']), 17)
+        self.assertEqual(profile['total'], 17)
+        self.assertFalse(self.plan(device)['active'])
+
+    @patch.object(voice, 'wyoming', return_value='幫我倒數個三分鐘')
+    def test_training_audio_is_private_and_purge_keeps_both_device_replays(self, _stt):
+        device, headers = self.wake_clock()
+        other, _ = self.wake_clock()
+        self.post(self.admin, '/api/voice', json=self.external())
+        lessons = [dict(id=k, text=voice_training.LESSONS[k][0], repeat=4 if k != 'timer.start' else 2)
+                   for k in ('wake', 'stop', 'timer.start')]
+        self.plan(device, op='start', name='audible', lessons=lessons)
+        for n, kind in enumerate(('wake', 'stop')):
+            for i in range(4):
+                frame = phrase_packet(training=True)[4:997]
+                if n:
+                    frame = bytes((-v) % 256 for v in frame[:992]) + frame[992:]
+                packet = frame + bytes([14+i+n*4])*2560
+                self.assertEqual(self.submit_take(headers, self.ticket(headers).json['ticket'], packet).status_code, 204)
+                if not n and not i:
+                    clip = self.plan(device)['session']['clips']['wake'][0]['id']
+                    url = f'/api/voice/training/{device}/audio/{clip}'
+                    self.assertEqual(self.anonymous.get(url, base_url=self.base).status_code, 401)
+                    self.assertEqual(self.member.get(url, base_url=self.base).status_code, 403)
+                    self.assertEqual(self.admin.get(url.replace(device, other), base_url=self.base).status_code, 404)
+                    response = self.admin.get(url, base_url=self.base)
+                    self.assertIn('no-store', response.headers['Cache-Control'])
+                    with wave.open(io.BytesIO(response.data)) as wav:
+                        self.assertEqual((wav.getframerate(), wav.getnframes()), (8000, 2560))
+                        self.assertEqual(wav.readframes(1), struct.pack('<h', 2*14*14))
+                    self.assertEqual(self.admin.get(url, headers={'Range':'bytes=0-19'}, base_url=self.base).status_code, 206)
+        for i in range(2):
+            self.assertEqual(self.submit_take(headers, self.ticket(headers).json['ticket'],
+                                              bytes([12+i, 1])*4000).status_code, 204)
+        saved = self.plan(device)['profiles'][0]
+        self.assertEqual(len(list(self.root.rglob('*.take'))), 10)
+        self.assertEqual(self.plan(device, op='activate', id=saved['id']).status_code, 200)
+        cleaned = self.plan(device, op='purge', id=saved['id']).json
+        self.assertEqual(cleaned['active'], saved['id'])
+        self.assertEqual(cleaned['profiles'][0]['checks'], saved['checks'])
+        self.assertFalse(list(self.root.rglob('*.take')))
+        self.assertEqual(self.admin.get(url, base_url=self.base).status_code, 404)
+        replays = cleaned['profiles'][0]['clips']
+        self.assertEqual({k: len(v) for k,v in replays.items()}, {'wake': 1, 'stop': 1})
+        for kind in replays:
+            replay = f"/api/voice/training/{device}/audio/{replays[kind][0]['id']}"
+            self.assertEqual(self.admin.get(replay, base_url=self.base).mimetype, 'audio/wav')
+            response = self.anonymous.get('/api/v2/device/voice/phrases/'+kind, base_url=self.base,
+                                          headers={**headers, 'X-WebClock-Phrase-Format':'2'})
+            self.assertTrue(voice_phrases.valid_sample(response.data, kind))
+
+    @patch.object(voice, 'wyoming', return_value='幫我倒數個三分鐘')
+    def test_training_keeps_untranscribed_commands_for_review(self, stt):
+        device, headers = self.wake_clock()
+        self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
+        lesson = dict(id='timer.start', text='幫我倒數個三分鐘', repeat=2)
+        self.plan(device, op='start', name='record', lessons=[lesson])
+        stt.side_effect = ValueError
+        raw = bytes([2, 7])*3000
+        response = self.submit_take(headers, self.ticket(headers).json['ticket'], raw)
+        self.assertEqual(response.status_code, 422)
+        state = self.plan(device)['session']
+        self.assertEqual(state['done'], 0)
+        clip, = state['clips']['timer.start']
+        self.assertEqual(clip['issue'], 'training_source')
+        url = f"/api/voice/training/{device}/audio/{clip['id']}"
+        self.assertEqual(self.admin.get(url, base_url=self.base).data, voice_training.pcm_wave(raw))
+
+    def test_training_word_audio_cannot_count_twice_with_modified_features(self):
+        device, headers = self.wake_clock()
+        self.plan(device, op='start', name='repeat', lessons=[dict(id='wake', text='早安', repeat=4)])
+        packet = phrase_packet(training=True)
+        for i in range(2):
+            raw = packet[4+i*993:4+(i+1)*993] + bytes([15])*2560
+            response = self.submit_take(headers, self.ticket(headers).json['ticket'], raw)
+            self.assertEqual(response.status_code, 422 if i else 204)
+        state = self.plan(device)['session']
+        self.assertEqual(state['done'], 1)
+        self.assertEqual(state['clips']['wake'][1]['issue'], 'duplicate')
+
+    def test_training_interrupted_append_restores_only_complete_recordings(self):
+        file = self.root/'voice-training'/'test.json'
+        first = dict(done=1, clips={'wake':[{'id':'1'*32}]})
+        voice_training.save_progress(file, first, ('1'*32, b'first'))
+        self.assertEqual(voice_training.load(file)['practice'], first)
+        second = dict(done=2, clips={'wake':[{'id':'1'*32}, {'id':'2'*32}]})
+        final = voice_training.clip_path(file, '2'*32)
+        # Simulate a crash before the audio rename, after committing the new index.
+        data = voice_training.load(file)
+        data['adding'] = dict(id='2'*32, practice=second)
+        save_json(file, data)
+        temp = final.with_suffix('.part')
+        temp.write_bytes(b'incomplete')
+        self.assertEqual(voice_training.load(file)['practice'], first)
+        self.assertFalse(temp.exists())
+        # A completed rename with the same index must instead preserve the new take.
+        final.write_bytes(b'second')
+        data = voice_training.load(file)
+        self.assertEqual(data['practice'], second)
+        voice_training.retire_clips(file, data, data.pop('practice')['clips'])
+        self.assertFalse(list(self.root.rglob('*.take')))
+
+    def test_training_stale_discard_and_interrupted_cleanup(self):
+        device, headers = self.wake_clock()
+        lesson = dict(id='wake', text='早安', repeat=4)
+        for i in range(2):
+            session = self.plan(device, op='start', name='same', lessons=[lesson]).json['session']
+            packet = phrase_packet(training=True)[4:997] + bytes([14+i])*2560
+            self.assertEqual(self.submit_take(headers, self.ticket(headers).json['ticket'], packet).status_code, 204)
+            paused = self.plan(device, op='cancel', id=session['id']).json
+            if not i:
+                stale = paused['revision']
+                self.assertEqual(self.plan(device, op='discard').status_code, 200)
+        response = self.post(self.admin, '/api/voice/training/'+device, json={'op':'discard'},
+                             headers={'X-Voice-Revision':stale})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.plan(device)['resume'], 1)
+        file, = (self.root/'voice-training').glob('*.json')
+        data = voice_training.load(file)
+        with patch.object(voice_training, 'finish_removal', side_effect=OSError), self.assertRaises(OSError):
+            voice_training.retire_clips(file, data, data.pop('practice')['clips'])
+        self.assertTrue(list(self.root.rglob('*.take')))
+        self.assertNotIn('removing', voice_training.load(file))
+        self.assertFalse(list(self.root.rglob('*.take')))
 
     def test_training_scope_and_cancellation(self):
         device, headers = self.wake_clock()
@@ -1213,22 +1383,23 @@ class VoiceSettingsTest(unittest.TestCase):
         with patch.object(voice_phrases, 'train', side_effect=revoke):
             self.assertIn(train(request).status_code, (401, 403))
 
-    def test_keyword_training_holds_out_last_take_and_checks_quantized_weights(self):
+    def test_keyword_training_rotates_validation_and_fits_every_take(self):
         frame = phrase_packet(training=True)[4:997]
         varied = bytes([16]) * 32 + frame[32:]
         reversed_word = frame[80:160] + frame[:80] + frame[160:]
 
         def build(seventh=frame, eighth=frame):
             takes = [f + bytes([12 + i]) * 2560 for i, f in enumerate([frame] * 6 + [seventh, eighth])]
-            return b64decode(voice_training.word_model('wake', takes, 8))
+            payload, report = voice_training.word_model('wake', takes, 8)
+            self.assertEqual(report['count'], 8)
+            return b64decode(payload)
 
         baseline = build()
         other = build(seventh=varied)
         self.assertEqual(baseline[:-3109], other[:-3109])
         self.assertNotEqual(baseline[-3109:-4], other[-3109:-4])
-        self.assertEqual(baseline, build(eighth=varied))
-        with self.assertRaises(ValueError):
-            build(eighth=reversed_word)
+        self.assertNotEqual(baseline[-3109:-4], build(eighth=varied)[-3109:-4])
+        self.assertNotEqual(baseline[-3109:-4], build(eighth=reversed_word)[-3109:-4])
         self.assertTrue(voice_phrases.valid_sample(baseline, 'wake'))
         self.assertFalse(voice_phrases.valid_sample(baseline, 'stop'))
         for bad in (baseline[:-1], baseline + b'\0', baseline[:-5] + bytes([baseline[-5] ^ 1]) + baseline[-4:]):

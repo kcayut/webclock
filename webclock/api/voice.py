@@ -1017,18 +1017,21 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         backend = model_settings(config).get('stt')
         cache = cache_path()
         if not test_lock.acquire(blocking=False):
-            raise ValueError
+            return None
         try:
             with upload_window():
-                if config['provider'] == 'local':
-                    return voice.transcribe_local(cache, wav, 'zh')
-                if config['provider'] == 'external':
-                    return voice.wyoming(config['url'], raw, 'zh')
-                if config['provider'] != 'configured' or not backend:
-                    raise ValueError
-                if backend.provider == 'wyoming':
-                    return wyoming_transcript(backend.url, raw, 'zh')
-                return voice_providers.transcribe(backend, raw, 'zh')
+                try:
+                    if config['provider'] == 'local':
+                        return voice.transcribe_local(cache, wav, 'zh')
+                    if config['provider'] == 'external':
+                        return voice.wyoming(config['url'], raw, 'zh')
+                    if config['provider'] != 'configured' or not backend:
+                        raise ValueError
+                    if backend.provider == 'wyoming':
+                        return wyoming_transcript(backend.url, raw, 'zh')
+                    return voice_providers.transcribe(backend, raw, 'zh')
+                except backend_errors:
+                    return None
         finally:
             test_lock.release()
 
@@ -1042,6 +1045,9 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         for key in list(phrase_transfers):
             if key[0].parent == directory and key[2:4] == (identity['owner_id'], identity['device_id']):
                 phrase_transfers.pop(key)['timer'].cancel()
+        for pattern in ('*.take', '*.part'):
+            for clip in file.with_suffix('').glob(pattern):
+                clip.unlink(missing_ok=True)
         file.unlink(missing_ok=True)
 
     app.extensions['webclock_forget_training'] = forget_training

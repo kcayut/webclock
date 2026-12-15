@@ -7,7 +7,7 @@ from threading import Timer
 import time
 from uuid import uuid4
 
-from flask import g, jsonify, request
+from flask import Response, abort, g, jsonify, request
 
 from webclock.services import voice_actions, voice_phrases, voice_training as training
 from webclock.services.storage import revision, save_json, storage_lock
@@ -54,9 +54,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
     def get(key):
         if key in sessions and sessions[key]['until'] <= time.monotonic():
             close(key)
-        session = sessions.get(key)
-        if session and not session.get('paused'):
-            return session
+        return sessions.get(key)
 
     def capability(identity):
         recent = next((clip for clip in recent_recordings() if clip.identity_revision == identity['identity_revision']), None)
@@ -67,6 +65,58 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
         if recent is None:
             return voice_actions.rlcd_catalogue(), False
         return (voice_actions.catalogue(recent.manifest) if recent.manifest else ({}, False)), True
+
+    # Only durable training data belongs here. Never restore a ticket, upload, timer or live session.
+    fields = ('index', 'count', 'total', 'done', 'clips', 'checks', 'words', 'samples', 'takes',
+              'hashes', 'stamp', 'phase', 'error')
+
+    def checkpoint(session, recording=None, **changes):
+        state = {k: changes.get(k, session[k]) for k in fields}
+        training.save_progress(session['file'], state, recording)
+        session.update(changes)
+
+    def summary(profile):
+        row = {k: profile[k] for k in ('name', 'id', 'created', 'lessons', 'total', 'engine', 'remote')}
+        clips = profile.get('clips')
+        if clips is None:
+            # Older profiles have one replay in each word packet.
+            clips = {kind: [dict(id=profile['id'] + '-' + kind, ms=b64decode(raw)[996] * 32)]
+                     for kind, raw in profile['words'].items()}
+        return dict(row, clips=clips, removable=bool(profile.get('clips')), checks=profile.get('checks', {}),
+                    word_engine=profile.get('word_engine', 'DTW' if profile['words'] else ''))
+
+    @api.get('/api/voice/training/<device>/audio/<clip_id>')
+    def training_audio(device, clip_id):
+        if not request.is_secure:
+            abort(403)
+        identity = target(device)
+        if not identity:
+            abort(404)
+        file, _ = current(identity)
+        data = training.load(file)
+        for record in [data.get('practice', {}), *data['profiles']]:
+            if 'clips' not in record and 'id' in record:
+                for kind, encoded in record['words'].items():
+                    if clip_id == record['id'] + '-' + kind:
+                        packet = b64decode(encoded, validate=True)
+                        if not voice_phrases.valid_sample(packet, kind):
+                            abort(404)
+                        return audio(training.word_wave(packet[2983:2983 + 256 * packet[996]]))
+            for kind, clips in record.get('clips', {}).items():
+                for clip in clips:
+                    if clip['id'] == clip_id:
+                        try:
+                            raw = training.read_clip(file, clip)
+                        except FileNotFoundError:
+                            abort(404)
+                        return audio(training.word_wave(raw[993:]) if kind in training.WORDS else
+                                     training.pcm_wave(raw, maximum=training.MAX_PCM))
+        abort(404)
+
+    def audio(wav):
+        response = Response(wav, mimetype='audio/wav', headers={'Cache-Control': 'private, no-store',
+                                                               'X-Content-Type-Options': 'nosniff'})
+        return response.make_conditional(request, accept_ranges=True, complete_length=len(wav))
 
     def view(identity):
         file, key = current(identity)
@@ -79,23 +129,24 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                        if k in actions or k == 'sound.stop' and can_stop)
         engine, stamp = source()
         progress = None
-        paused = sessions.get(key) if not session else None
-        resume = paused['done'] if paused and paused['stamp'] == stamp else 0
+        paused = data.get('practice') if not session else None
+        resume = paused['done'] if paused else 0
         if session:
             progress = {k: session[k] for k in ('id', 'name', 'lessons', 'index', 'count', 'total', 'busy',
-                                                'error', 'last', 'done')}
+                                                'error', 'last', 'done', 'phase', 'checks', 'clips')}
             progress['listening'] = bool(session['ticket'] and session.get('capture') != 'ready'
                                          and time.monotonic() < session['deadline'])
             if stamp != session['stamp']:
                 progress['error'] = 'training_changed'
         return jsonify(revision=revision([g.diagnostic_scope, identity, stamp, data.get('active'),
-                                          [p['id'] for p in data['profiles']], data.get('draft'), session and session['id']]),
-                       draft=data.get('draft'), resume=resume,
+                                          [p['id'] for p in data['profiles']], data.get('draft'), session and session['id'],
+                                          (data.get('practice') or {}).get('clips'),
+                                          (data.get('practice') or {}).get('phase')]),
+                       draft=data.get('draft'), resume=resume, paused=bool(paused),
+                       clips=paused['clips'] if paused else {}, checks=paused['checks'] if paused else {},
                        lessons=lessons, reported=reported, engine=engine, remote=bool(os.getenv('WEBCLOCK_VOICE_TRAIN_HOST')),
                        active=data['active'], confirmed=data.get('confirmed', {}), transfers=word_status(identity, data['active']),
-                       profiles=[dict({k: p[k] for k in ('name', 'id', 'created', 'lessons', 'total', 'engine', 'remote')},
-                                      word_engine=p.get('word_engine', 'DTW' if p['words'] else ''))
-                                 for p in data['profiles']],
+                       profiles=[summary(p) for p in data['profiles']],
                        session=progress)
 
     @api.route('/api/voice/training/<device>', methods=['GET', 'POST'])
@@ -120,8 +171,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
         op = value.get('op')
         if op == 'start' and not session:
             name, plan = value.get('name'), value.get('lessons')
-            active = sum(not item.get('paused') for item in sessions.values())
-            if len(state['profiles']) >= 12 or active >= 8 or (key not in sessions and len(sessions) >= 16):
+            if len(state['profiles']) >= 12 or len(sessions) >= 8:
                 return error('capacity')
             if not isinstance(name, str) or not name.strip() or len(name) > 48 or not name.isprintable():
                 return error('invalid_request', 400)
@@ -147,26 +197,56 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                 lessons.append(dict(id=lesson, repeat=count, text=text.strip()))
             data = training.load(file)
             draft = dict(name=name.strip(), lessons=lessons)
+            paused = data.get('practice')
+            state_engine, stamp = source()
+            if paused and data['draft']['lessons'] != lessons:
+                return error('different_plan')
+            if paused and paused['stamp'] != stamp and any(l['id'] not in training.WORDS for l in lessons):
+                return error('training_changed')
             if data.get('draft') != draft:
                 data['draft'] = draft
                 save_json(file, data)
-            stamp = source()[1]
-            paused = sessions.get(key)
-            if paused:
-                close(key)
-            if paused and paused['done'] and paused['lessons'] == lessons and paused['stamp'] == stamp:
-                # A fresh identity invalidates uploads still running when the user cancelled.
-                next_session = dict(paused, paused=False, ticket='', busy=False, last='', error='')
-            else:
-                next_session = dict(file=file, index=0, count=0, total=sum(l['repeat'] for l in lessons),
-                                    busy=False, error='', last='', done=0, ticket='', takes=[], hashes=set(),
-                                    words={}, samples={}, stamp=stamp, engine=state['engine'])
-            open_session(key, dict(next_session, **draft, id=uuid4().hex))
+            state = paused or dict(index=0, count=0, total=sum(l['repeat'] for l in lessons),
+                                   error='', done=0, takes=[], hashes=[], clips={}, checks={},
+                                   words={}, samples={}, phase='record')
+            state.update(file=file, busy=False, last='', ticket='', stamp=stamp, engine=state_engine)
+            open_session(key, dict(state, **draft, id=uuid4().hex))
         elif op == 'cancel' and session and value.get('id') == session['id']:
-            if session['done']:
-                session.update(paused=True, ticket='', partial='', part=0)
+            close(key)
+        elif op == 'discard' and not session:
+            data = training.load(file)
+            previous = data.pop('practice', None)
+            if not previous:
+                return error('settings_changed')
+            training.retire_clips(file, data, previous['clips'])
+        elif op in ('extend', 'retry') and session and not session['busy'] and value.get('id') == session['id']:
+            if session['stamp'] != source()[1]:
+                return error('training_changed')
+            if op == 'extend' and session['phase'] == 'review':
+                kind = value.get('kind')
+                if kind not in training.WORDS or kind not in session['checks']:
+                    return error('invalid_request', 400)
+                count = session['checks'][kind]['count']
+                if count >= training.MAX_WORD_TAKES:
+                    return error('take_limit')
+                index = next(i for i, lesson in enumerate(session['lessons']) if lesson['id'] == kind)
+                checkpoint(session, index=index, count=count, total=session['total']+1, phase='record', error='')
+            elif op == 'retry' and session['phase'] == 'fit':
+                session['busy'] = True
+                try:
+                    if not advance(identity, key, session):
+                        return error('settings_changed')
+                finally:
+                    session['busy'] = False
             else:
-                close(key)
+                return error('settings_changed')
+        elif op == 'purge':
+            data = training.load(file)
+            profile = next((p for p in data['profiles'] if p['id'] == value.get('id')), None)
+            if not profile or not profile.get('clips'):
+                return error('settings_changed')
+            # Each installed packet already contains one playable clip. Keep it and the model intact.
+            training.retire_clips(file, data, profile.pop('clips'))
         elif op in ('activate', 'delete') and not session:
             data = training.load(file)
             profile = next((p for p in data['profiles'] if p['id'] == value.get('id')), None)
@@ -176,7 +256,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                 if profile['id'] == data['active']:
                     return error('active_profile')
                 data['profiles'].remove(profile)
-                save_json(file, data)
+                training.retire_clips(file, data, profile.get('clips', {}))
             else:
                 words = {kind: b64decode(encoded, validate=True) for kind, encoded in profile['words'].items()}
                 if any(not voice_phrases.valid_sample(payload, kind) for kind, payload in words.items()):
@@ -194,6 +274,47 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             return error('settings_changed')
         return view(identity)
 
+    def advance(identity, key, session):
+        # The last upload was committed before training. A retry needs no microphone or device ticket.
+        file = session['file']
+        kind = session['lessons'][session['index']]['id']
+        words, checks = session['words'].copy(), session['checks'].copy()
+        final = session['done'] == session['total']
+
+        def current_session():
+            return (get(key) is session and target(identity['device_id']) == identity
+                    and source()[1] == session['stamp'])
+
+        try:
+            model = {}
+            with upload_window():
+                if kind in training.WORDS:
+                    recordings = [training.read_clip(file, c) for c in session['clips'][kind] if not c.get('issue')]
+                    words[kind], checks[kind] = training.word_model(kind, recordings, len(recordings))
+                issue = ''
+                if final:
+                    if any(not r['ready'] or 4*r['hits'] < 3*r['count'] for r in checks.values()):
+                        issue = 'word_review'
+                    elif len(words) == 2 and voice_phrases.similar_words(b64decode(words['wake']), b64decode(words['stop'])):
+                        issue = 'too_similar'
+                    elif session['samples']:
+                        model = training.fit(session['samples'])
+            if not current_session():
+                return False
+            if not final:
+                checkpoint(session, words=words, checks=checks, phase='record', index=session['index']+1,
+                           count=0, takes=[], error='')
+            elif issue:
+                checkpoint(session, words=words, checks=checks, phase='review', error=issue)
+            else:
+                training.store(file, dict(session, words=words, checks=checks), model)
+                close(key)
+        except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
+            if not current_session():
+                return False
+            session['error'] = 'trainer_failed'
+        return True
+
     def receive():
         authorize_owner()
         identity = g.device_identity
@@ -201,7 +322,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             return error('wake_target', 403)
         file, key = current(identity)
         session = get(key)
-        if not session or session['busy'] or source()[1] != session['stamp']:
+        if not session or session['busy'] or session['phase'] != 'record' or source()[1] != session['stamp']:
             return error('settings_changed')
         lesson = session['lessons'][session['index']]
         kind = lesson['id']
@@ -209,7 +330,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             current_kind = session['lessons'][session['index']]['id']
             token = (current_kind[0] if current_kind in training.WORDS else 'c') + uuid4().hex
             session.update(ticket=token, capture=capture, deadline=time.monotonic()+(60 if capture else 25),
-                           part=0, partial='', chain=b'')
+                           part=0, partial='', pcm=b'', stt_failed=False)
             return token
 
         mode = request.headers.get('X-WebClock-Training', '')
@@ -238,8 +359,6 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             if kind not in training.WORDS and kind not in actions:
                 session['error'] = 'not_advertised'
                 return error('not_advertised')
-            if not mode:
-                session['error'] = ''
             session['actions'] = set(actions)
             return jsonify(ticket=prepare(mode), manual=bool(mode))
         if request.method != 'POST' or not ticket or ticket != session['ticket'] or now >= session['deadline']:
@@ -261,78 +380,85 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                     and source()[1] == session['stamp'])
 
         session.update(busy=True, error='')
-        finishing = session['count'] + 1 == lesson['repeat']
+        finishing = session['count'] + 1 == lesson['repeat'] or session['done'] + 1 == session['total']
         try:
             with upload_window():
                 raw = request.stream.read(256001)
             if not valid():
                 return error('settings_changed')
-            digest = sha256(session['chain'] + raw).digest()
-            if digest in session['hashes']:
-                session['error'] = 'duplicate'
-                return error('duplicate', 422)
-            samples, words = session['samples'].copy(), session['words'].copy()
+            issue = ''
+            samples, takes = session['samples'].copy(), session['takes']
             if kind in training.WORDS:
-                takes = session['takes'] + [raw]
-                with upload_window():
-                    payload = training.word_model(kind, takes, lesson['repeat'])
-                    if payload:
-                        words[kind] = payload
-                        if len(words) == 2 and voice_phrases.similar_words(b64decode(words['wake']), b64decode(words['stop'])):
-                            session['error'] = 'too_similar'
-                            raise ValueError
-                if not valid():
-                    return error('settings_changed')
+                try:
+                    voice_phrases.validate_take(raw, kind)
+                except ValueError:
+                    session['error'] = 'bad_take'
+                    return error('bad_take', 422)
                 session['last'] = ''
+                digest = sha256(raw[993:]).hexdigest()
+                if digest in session['hashes']:
+                    issue = 'duplicate'
             else:
-                text = session['partial'] + transcribe(raw)
+                if len(session['pcm']) + len(raw) > training.MAX_PCM or len(raw) < 3840 or len(raw) % 2:
+                    return error('invalid_audio', 400)
+                part_text = None if session['stt_failed'] else transcribe(raw)
+                text = session['partial'] + (part_text or '')
                 if not valid():
                     return error('settings_changed')
-                if more and len(text) <= 96:
-                    session.update(partial=text, chain=digest, part=part+1, ticket=ticket,
+                raw = session['pcm'] + raw
+                if more:
+                    session.update(partial=text[:97], stt_failed=part_text is None, pcm=raw, part=part+1, ticket=ticket,
                                    deadline=time.monotonic()+60, capture='recording')
                     return '', 202
+                session['pcm'] = b''
+                digest = sha256(raw).hexdigest()
+                if part_text is None:
+                    issue = 'training_source'
+                elif digest in session['hashes']:
+                    issue = 'duplicate'
                 session['last'] = text[:96]
                 parsed = training.parse(kind, text) if len(text) <= 96 else None
                 expected = training.parse(kind, lesson['text'])
                 if not parsed or parsed[1] != expected[1]:
-                    session['error'] = 'mismatch'
-                    return error('mismatch', 422)
-                takes = session['takes'] + [parsed[0]]
-                if finishing:
-                    if not training.valid_lesson(kind, takes):
-                        session.update(error='validation_failed', done=session['done']-session['count'], count=0, takes=[])
-                        return error('validation_failed', 422)
-                    samples[kind] = takes
-            if finishing and session['index'] + 1 == len(session['lessons']):
-                try:
-                    with upload_window():
-                        model = training.fit(samples) if samples else {}
-                except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
-                    session['error'] = 'trainer_failed'
-                    raise
-                if not valid():
-                    return error('settings_changed')
-                training.store(file, dict(session, words=words), model)
-                close(key)
-            else:
-                session.update(words=words, samples=samples, takes=[] if finishing else takes,
-                               index=session['index']+int(finishing), count=0 if finishing else session['count']+1,
-                               done=session['done']+1)
-                session['hashes'].add(digest)
+                    issue = issue or 'mismatch'
+                elif not issue:
+                    takes = takes + [parsed[0]]
+                    if finishing:
+                        if training.valid_lesson(kind, takes):
+                            samples[kind] = takes
+                        else:
+                            issue = 'validation_failed'
+            clips = session['clips'].copy()
+            previous = clips.get(kind, [])
+            if issue and sum(bool(c.get('issue')) for c in previous) >= 32:
+                session['error'] = 'take_limit'
+                return error('take_limit', 422)
+            ms = (len(raw)-993) // 8 if kind in training.WORDS else len(raw) // 32
+            clip = dict(id=uuid4().hex, ms=ms)
+            if kind in training.WORDS:
+                clip['quiet'] = voice_phrases.quiet(raw[993:])
+            if session['last']:
+                clip['text'] = session['last']
+            if issue:
+                clip['issue'] = issue
+            clips[kind] = previous + [clip]
+            if issue:
+                checkpoint(session, (clip['id'], raw), clips=clips, error=issue)
+                return error(issue, 422)
+            checkpoint(session, (clip['id'], raw), clips=clips, samples=samples, takes=takes,
+                       count=session['count']+1, done=session['done']+1, hashes=session['hashes']+[digest],
+                       phase='fit' if finishing else 'record', error='')
+            if finishing and not advance(identity, key, session):
+                return error('settings_changed')
+            if get(key) is session and session['phase'] == 'record':
                 following = session['lessons'][session['index']]['id']
                 if mode and (following in training.WORDS or following in session['actions']):
                     return '', 204, {'X-WebClock-Next-Ticket': prepare('ready')}
             return '', 204
-        except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
+        except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
             if not valid():
                 return error('settings_changed')
-            mismatch = kind in training.WORDS and isinstance(exc, ValueError)
-            session['error'] = session['error'] or ('wake_mismatch' if mismatch else 'training_source')
-            if session['error'] in ('wake_mismatch', 'too_similar') and finishing:
-                session.update(done=session['done']-session['count'], count=0, takes=[])
-                if session['error'] == 'wake_mismatch':
-                    session['error'] = 'validation_failed'
+            session['error'] = 'save_failed'
             return error(session['error'], 422)
         finally:
             session['busy'] = False

@@ -72,7 +72,9 @@ def train(takes):
                     frames[-n//3:]+frames[n//3:], frames[:2*n//3]+frames[:n//3])]
         examples.append((positive, negative))
     # More takes mean more correlated updates, especially for similar-sounding words.
-    rate = .32 * (4 / len(takes)) ** 1.5
+    # Beyond eight takes keep the total step size per epoch steady.
+    base = min(8, len(takes))
+    rate = .32 * (4 / base) ** 1.5 * base / len(takes)
     for epoch in range(21):
         for pos, neg in examples:
             for x, target in ((pos[epoch % 3], 1), (neg[epoch % len(neg)], 0)):
@@ -93,7 +95,11 @@ def train(takes):
     return raw + checksum(raw)
 
 
+def matches(model, seq, mean):
+    return mean < 2 * len(seq) <= 4 * mean and score(model, features(seq)) >= CUTOFF
+
+
 def valid(model, takes):
     mean = sum(map(len, takes[:3])) // 3
     return (score(model, [0.] * INPUTS) < 0 and
-            all(mean < 2 * len(seq) <= 4 * mean and score(model, features(seq)) >= CUTOFF for seq in takes))
+            all(matches(model, seq, mean) for seq in takes))

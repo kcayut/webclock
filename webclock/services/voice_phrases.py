@@ -45,7 +45,33 @@ def _unpack(data, kind, training, *, count=4):
 
 
 def validate_take(data, kind):
-    _unpack(TAGS[kind] + b'T' + data, kind, True, count=1)
+    return _unpack(TAGS[kind] + b'T' + data, kind, True, count=1)[0][0]
+
+
+def fit_recordings(kind, recordings):
+    """Evaluate unseen recordings in four groups, then train the installed model on all of them."""
+    takes = [validate_take(raw, kind) for raw in recordings]
+    missed = []
+    for fold in range(4):
+        train_set = [t for i, t in enumerate(takes) if i % 4 != fold]
+        candidate = neural.decode(neural.train(train_set))
+        mean = sum(map(len, train_set[:3])) // 3
+        missed.extend(i + 1 for i in range(fold, len(takes), 4)
+                      if not neural.matches(candidate, takes[i], mean))
+
+    weights = neural.train(takes)
+    model = neural.decode(weights)
+    # RLCD checks three reference inputs at load time. A missed example still participates in fitting.
+    median = sorted(map(len, takes))[len(takes) // 2]
+    refs = [i for i, t in enumerate(takes) if neural.matches(model, t, median)]
+    refs.sort(key=lambda i: abs(len(takes[i]) - median))
+    refs = sorted(refs[:3])
+    ready = len(refs) == 3 and neural.valid(model, [takes[i] for i in refs])
+    if not ready:
+        refs = [0, 1, 2]
+    packet = (TAGS[kind] + b'2' + b''.join(recordings[i][:993] for i in refs) +
+              recordings[refs[0]][993:] + weights)
+    return packet, dict(count=len(takes), hits=len(takes)-len(missed), missed=sorted(missed), ready=ready)
 
 
 def _profile(data, kind):
@@ -99,10 +125,17 @@ def _align(a, b):
     return 2 * scores[m][n] // (m + n), path
 
 
-def _weights(clip):
-    # Decode square-root companding for relative RMS, downweight quiet frames.
+def _levels(clip):
     pcm = memoryview(clip).cast('b')
-    levels = [isqrt(sum(x ** 4 for x in pcm[i:i + 256]) // 256) for i in range(0, len(clip), 256)]
+    return [isqrt(sum(x ** 4 for x in pcm[i:i + 256]) // 256) for i in range(0, len(clip), 256)]
+
+
+def quiet(clip):
+    return max(_levels(clip)) < 125
+
+
+def _weights(clip):
+    levels = _levels(clip)
     peak = max(levels)
     if peak < 125:
         raise ValueError

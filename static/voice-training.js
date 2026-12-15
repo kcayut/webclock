@@ -55,7 +55,10 @@
             $('name').value = plan.draft?.name ?? t.train_default;
             draft = plan.draft?.lessons;
         }
-        message('resume', plan.resume && t.train_resume.replace('{count}', plan.resume));
+        message('resume', plan.paused && t.train_resume.replace('{count}', plan.resume));
+        $('discard').hidden = !plan.paused;
+        $('start').textContent = plan.paused ? t.train_continue : t.train_begin;
+        showClips($('paused-clips'), {...plan, lessons: plan.draft?.lessons});
         $('words').replaceChildren();
         $('commands').replaceChildren();
         const examples = $('reference').querySelector('ul');
@@ -105,6 +108,56 @@
         if (!plan.engine) $('reference').open = true;
         count();
     }
+    function resultText(check) {
+        if (!check) return '';
+        return t.train_result.replaceAll('{count}', check.count).replace('{hits}', check.hits) +
+            (check.ready ? '' : ' · ' + t.train_not_ready);
+    }
+    function showClips(container, record, expanded = false) {
+        const key = JSON.stringify([record.clips, record.checks, $('device').value, document.documentElement.lang]);
+        if (container.clipKey === key) return;
+        container.clipKey = key;
+        const previous = new Map(Array.from(container.querySelectorAll('audio'), a => [a.src, a]));
+        const groups = [];
+        for (const {id: kind} of record.lessons || plan.draft?.lessons || []) {
+            const clips = record.clips?.[kind];
+            if (!clips?.length) continue;
+            const group = node('details'), check = record.checks?.[kind];
+            group.className = 'training-audio';
+            group.open = expanded;
+            const result = resultText(check);
+            group.append(node('summary', name(kind) + ' · ' + t.train_play + ' (' + clips.length + ')' +
+                (result ? ' · ' + result : '')));
+            let used = 0;
+            clips.forEach((clip, i) => {
+                const title = clip.id.includes('-') ? t.train_reminder : '#' + (i + 1);
+                const row = node('div'), label = node('span', title + ' · ' + (clip.ms / 1000).toFixed(2) + ' s');
+                row.className = 'clip-row';
+                if (clip.text) label.append(node('small', clip.text));
+                if (clip.quiet) label.append(node('small', t.train_quiet));
+                if (clip.issue) label.append(node('small', t[clip.issue] || t.train_error));
+                else if (check && ++used <= check.count && !clip.id.includes('-')) {
+                    label.append(node('small', check.missed.includes(used) ? t.train_missed : t.train_hit));
+                }
+                const url = new URL($('training').dataset.audio.replace('DEVICE', encodeURIComponent($('device').value))
+                    .replace('CLIP', encodeURIComponent(clip.id)), location.href).href;
+                const player = previous.get(url) || node('audio');
+                if (!player.src) {
+                    player.controls = true;
+                    player.preload = 'none';
+                    player.src = url;
+                    player.onplay = () => document.querySelectorAll('#training audio').forEach(other => {
+                        if (other !== player) other.pause();
+                    });
+                }
+                player.setAttribute('aria-label', name(kind) + ' ' + (i + 1));
+                row.append(label, player);
+                group.append(row);
+            });
+            groups.push(group);
+        }
+        container.replaceChildren(...groups);
+    }
     function showProgress(s) {
         const current = s.lessons[s.index];
         $('name').value = s.name;
@@ -113,9 +166,29 @@
         $('progress').value = s.done;
         $('lesson').textContent = name(current.id);
         $('prompt').textContent = current.text;
-        $('repeat').textContent = (s.count + 1) + ' / ' + current.repeat +
-            (s.count + 1 === current.repeat ? ' · ' + t.train_verify : '');
-        $('cue').textContent = s.busy ? t.train_busy : s.listening ? t.train_listening : t.train_ready;
+        const review = s.phase === 'review', fitting = s.phase === 'fit';
+        const extra = s.count >= current.repeat;
+        $('repeat').textContent = review ? t.train_review : fitting ? t.train_fit :
+            (s.count + 1) + ' / ' + (extra ? s.count + 1 : current.repeat) +
+            (extra ? ' · ' + t.train_extra : !word(current.id) && s.count + 1 === current.repeat ? ' · ' + t.train_verify : '');
+        $('cue').textContent = s.busy ? t.train_busy : review || fitting ? '' : s.listening ? t.train_listening : t.train_ready;
+        const repairs = $('repairs');
+        repairs.replaceChildren();
+        if (review) {
+            for (const kind of Object.keys(s.checks)) {
+                const button = node('button', t.train_add + ' · ' + name(kind));
+                button.type = 'button';
+                button.onclick = () => update({op: 'extend', id: s.id, kind});
+                repairs.append(button);
+            }
+        } else if (fitting && !s.busy) {
+            const retry = node('button', t.train_retry);
+            retry.type = 'button';
+            retry.onclick = () => update({op: 'retry', id: s.id});
+            repairs.append(retry);
+        }
+        repairs.hidden = !repairs.childElementCount;
+        showClips($('session-clips'), s, true);
         message('last', s.last && t.train_heard + '「' + s.last + '」');
         message('reason', s.error && (t[s.error] || t.train_error));
     }
@@ -133,6 +206,7 @@
                 const stamp = plan.confirmed[l.id];
                 const state = stamp ? t.train_confirmed + ' ' + new Date(stamp).toLocaleString(document.documentElement.lang) :
                     t['train_' + (plan.transfers[l.id] || 'unknown')];
+                if (p.checks?.[l.id]) info.append(node('small', name(l.id) + ' · ' + resultText(p.checks[l.id])));
                 const engine = p.word_engine === 'MLP' ? t.train_neural : t.train_legacy;
                 info.append(node('small', name(l.id) + '「' + l.text + '」 · ' + engine + (active ? ' · ' + state : '')));
             }
@@ -158,6 +232,16 @@
                 };
                 row.append(remove);
             }
+            const recordings = node('div');
+            recordings.className = 'recording-list';
+            showClips(recordings, p);
+            if (p.removable) {
+                const purge = node('button', t.train_purge);
+                purge.className = 'danger';
+                purge.onclick = () => update({op: 'purge', id: p.id});
+                recordings.append(node('p', t.train_purge_hint), purge);
+            }
+            if (recordings.childElementCount) row.append(recordings);
             $('versions').append(row);
         }
     }
@@ -166,6 +250,9 @@
         $('name').disabled = !!plan.session;
         $('plan').hidden = $('start').hidden = !!plan.session;
         $('recording').hidden = !plan.session;
+        const inactive = $(plan.session ? 'paused-clips' : 'session-clips');
+        inactive.replaceChildren();
+        inactive.clipKey = null;
         $('engine').textContent = plan.engine || '';
         $('remote').hidden = !plan.remote;
         if (plan.session) showProgress(plan.session);
@@ -241,7 +328,10 @@
             const saved = finished && next.profiles.some(p => p.id === previous.session.id);
             const draft = previous && !previous.session ? lessons(false) : null;
             render(draft);
-            if (action?.op === 'activate' || saved || finished) {
+            if (action?.op === 'purge') {
+                message('notice', t.train_purged);
+                $('profiles').prepend($('notice'));
+            } else if (action?.op === 'activate' || saved || finished) {
                 message('notice', saved ? t.train_saved : finished ? t.train_expired : t.train_applied);
                 if (saved || action?.op === 'activate') {
                     $('profiles').prepend($('notice'));
@@ -263,6 +353,7 @@
         }
     }
     function load(refresh) {
+        for (const player of document.querySelectorAll('#training audio')) player.pause();
         plan = null;
         $('workspace').hidden = $('jump').hidden = true;
         $('workspace').before($('notice'));
@@ -284,8 +375,9 @@
         if (!pending && !plan.session) update({op: 'start', name: $('name').value.trim(),
             lessons: lessons().map(({id, text, repeat}) => ({id, text, repeat}))});
     };
-    $('cancel').onclick = () => {
-        if (confirm(t.train_cancel_q)) update({op: 'cancel', id: plan.session.id});
+    $('cancel').onclick = () => update({op: 'cancel', id: plan.session.id});
+    $('discard').onclick = () => {
+        if (confirm(t.train_discard_q)) update({op: 'discard'});
     };
     $('disable').onclick = () => update({op: 'disable'});
     $('refresh').onclick = () => load(true);

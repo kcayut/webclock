@@ -1,11 +1,13 @@
-"""Personal voice profiles. Raw command audio is transient, word templates contain one replay."""
+"""Personal voice profiles and device-scoped training takes."""
 from base64 import b64encode
 from datetime import datetime, timezone
+from array import array
 import io
 import json
 import os
 import re
 import subprocess
+import sys
 import wave
 
 from . import voice_actions as actions, voice_learner, voice_phrases, voice_time
@@ -122,23 +124,77 @@ def fit(samples):
     return model
 
 
-def pcm_wave(pcm):
-    if not 3840 <= len(pcm) <= 256000 or len(pcm) % 2:
+def pcm_wave(pcm, *, rate=16000, maximum=256000):
+    if not 3840 <= len(pcm) <= maximum or len(pcm) % 2:
         raise ValueError
     out = io.BytesIO()
     with wave.open(out, 'wb') as stream:
-        stream.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+        stream.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
         stream.writeframes(pcm)
     return out.getvalue()
 
 
+MAX_WORD_TAKES = 32
+MAX_PCM = 8 * 1024 * 1024  # Maximum buffered audio on the RLCD.
+
+
 def word_model(key, takes, repeat):
-    last = takes[-1]
-    voice_phrases.validate_take(last, key)
-    if len(takes) < repeat:
+    if not 4 <= len(takes) == repeat <= MAX_WORD_TAKES:
+        raise ValueError
+    packet, report = voice_phrases.fit_recordings(key, takes)
+    return b64encode(packet).decode('ascii'), report
+
+
+def clip_path(file, clip_id):
+    if not re.fullmatch('[a-f0-9]{32}', clip_id):
+        raise ValueError
+    return file.with_suffix('') / (clip_id + '.take')
+
+
+def save_progress(file, state, recording=None):
+    data = load(file)
+    if recording is None:
+        data['practice'] = state
+        save_json(file, data)
         return
-    data = voice_phrases.TAGS[key] + b'T' + b''.join(t[:993] for t in takes) + b''.join(t[993:] for t in takes)
-    return b64encode(voice_phrases.train(data, key, count=repeat)).decode('ascii')
+    # Commit the intended index first. The atomic rename of the take commits this step.
+    clip_id, raw = recording
+    data['adding'] = dict(id=clip_id, practice=state)
+    save_json(file, data)
+    path = clip_path(file, clip_id)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = path.with_suffix('.part')
+    with open(temp, 'xb', opener=lambda name, flags: os.open(name, flags, 0o600)) as out:
+        out.write(raw)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(temp, path)
+
+
+def read_clip(file, clip):
+    return clip_path(file, clip['id']).read_bytes()
+
+
+def retire_clips(file, data, clips):
+    # Commit the removal and cleanup list together. Interrupted cleanup resumes on next load.
+    data['removing'] = [clip['id'] for group in clips.values() for clip in group]
+    save_json(file, data)
+    finish_removal(file, data)
+
+
+def finish_removal(file, data):
+    for clip_id in data['removing']:
+        clip_path(file, clip_id).unlink(missing_ok=True)
+    del data['removing']
+    save_json(file, data)
+
+
+def word_wave(clip):
+    # Match the clock's square-root companding decoder, at the original 8 kHz replay rate.
+    samples = array('h', (2 * x * abs(x) for x in memoryview(clip).cast('b')))
+    if sys.byteorder != 'little':
+        samples.byteswap()
+    return pcm_wave(samples.tobytes(), rate=8000)
 
 
 def path(directory, identity):
@@ -150,6 +206,15 @@ def load(file):
     data = load_json(file, {'active': '', 'profiles': []})
     if not isinstance(data, dict) or not isinstance(data.get('profiles'), list) or not isinstance(data.get('active'), str):
         raise ValueError
+    addition = data.pop('adding', None)
+    if addition:
+        path = clip_path(file, addition['id'])
+        if path.is_file():
+            data['practice'] = addition['practice']
+        else:
+            path.with_suffix('.part').unlink(missing_ok=True)
+    if 'removing' in data:
+        finish_removal(file, data)
     return data
 
 
@@ -162,8 +227,10 @@ def store(file, session, model):
     data = load(file)
     if len(data['profiles']) >= 12:
         raise ValueError
+    data.pop('practice', None)
     data['profiles'].insert(0, dict(id=session['id'], name=session['name'], created=datetime.now(timezone.utc).isoformat(),
                                     lessons=session['lessons'], words=session['words'], model=model,
+                                    clips=session['clips'], checks=session['checks'],
                                     word_engine='MLP' if session['words'] else '',
                                     engine=session['engine'] if model else '', remote=bool(model and os.getenv('WEBCLOCK_VOICE_TRAIN_HOST')),
                                     total=session['total']))

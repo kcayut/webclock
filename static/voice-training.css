@@ -32,6 +32,15 @@
 .version { flex-wrap: wrap; }
 .version > div { flex: 1 1 210px; }
 .version b { color: var(--accent); }
+.version .recording-list { flex-basis: 100%; min-width: 0; }
+.training-audio { margin: 8px 0; }
+.training-audio summary { padding: 8px 0; font-weight: 600; }
+.clip-row { display: flex; gap: 8px 16px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 9px 0; }
+.clip-row span { flex: 1 1 160px; font-variant-numeric: tabular-nums; }
+.clip-row audio { max-width: 100%; width: 280px; height: 38px; }
+#training .clip-row small { color: var(--muted); display: block; }
+.training-audio .help { margin: 8px 0; }
+#training #repairs[hidden] { display: none; }
 @media (max-width: 1000px) {
   .train-layout { display: flex; flex-direction: column; gap: 0; }
   .train-layout .panel { width: 100%; }

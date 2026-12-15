@@ -16,7 +16,8 @@
 {% include 'management_nav.html' %}
 <main id="management-main" class="management-content" tabindex="-1">
   <section data-management-panel="training" class="is-current" id="training"
-           data-devices="{{ url_for('voice.simulation_devices') }}" data-plan="{{ url_for('voice.training_plan', device='DEVICE') }}">
+           data-devices="{{ url_for('voice.simulation_devices') }}" data-plan="{{ url_for('voice.training_plan', device='DEVICE') }}"
+           data-audio="{{ url_for('voice.training_audio', device='DEVICE', clip_id='CLIP') }}">
     <div class="page-heading">
       <div><h1>{{ label('training') }}</h1><p class="page-description">{{ label('train_intro') }}</p></div>
       <a class="button" href="{{ url_for('voice.page') }}">{{ label('title') }}</a>
@@ -41,6 +42,8 @@
             <button type="button" id="apply-all">{{ label('train_apply_all') }}</button>
           </div>
           <p class="help" id="resume" hidden></p>
+          <div id="paused-clips"></div>
+          <button id="discard" type="button" class="danger" hidden>{{ label('train_discard') }}</button>
           <h3>{{ label('train_words') }}</h3>
           <p class="help">{{ label('train_wordhint') }}</p>
           <div id="words"></div>
@@ -59,8 +62,10 @@
             <p id="cue"></p>
           </div>
           <p id="last"></p><p class="error" id="reason"></p>
+          <div id="repairs" class="bulk" hidden></div>
+          <div id="session-clips"></div>
           <p class="help">{{ label('train_timeout') }}</p>
-          <button type="button" id="cancel" class="danger">{{ label('train_cancel') }}</button>
+          <button type="button" id="cancel">{{ label('train_cancel') }}</button>
         </section>
         <aside id="steps" class="panel">
           <h2>{{ label('train_steps') }}</h2>
