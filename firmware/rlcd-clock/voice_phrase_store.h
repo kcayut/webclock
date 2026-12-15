@@ -54,13 +54,13 @@ class PhraseDownload {
     return words.pulling && !words.stop && words.notice == PersonalWords::TooSimilar && has_next();
   }
   void pull(Clock &clock, bool paired, bool online, bool more = false) {
-    words.request_results(paired, online && clock.voice_paired() && clock.private_sync_allowed());
+    words.request_results(paired, online && clock.voice_paired() && clock.private_sync_allowed(), more);
     if (words.step != PersonalWords::Download) return;
     if (running_ || sample_) {
       words.received(nullptr, SIZE_MAX, 0);
       return;
     }
-    // Drop a stale poll notification. The server keeps unsaved offers available.
+    // Manual review takes over from the background offer.
     clock.take_phrase_offer();
     if (!more) next_.clear();
     if (!begin_(clock, more, 0, true)) words.received(nullptr, SIZE_MAX, 0);
@@ -79,10 +79,15 @@ class PhraseDownload {
       }
       if (deadline_) {
         if (!idle) return false;
-        words.offer(stop_, std::move(sample_), bytes_, now);
+        words.offer(stop_, std::move(sample_), bytes_, now, label_);
         return words.incoming();
       }
-      words.received(std::move(sample_), bytes_, now);
+      if (words.step != PersonalWords::Download) {
+        sample_.reset();
+        return false;
+      }
+      words.received(std::move(sample_), bytes_, now, label_);
+      if (words.notice == PersonalWords::AlreadySaved && has_next()) pull(clock, true, true, true);
       return true;
     }
     if (idle && allowed) {
@@ -122,13 +127,14 @@ class PhraseDownload {
   std::unique_ptr<PhraseSample> sample_;
   std::unique_ptr<PhraseTraining> training_;
   std::string receipt_, next_;
+  esphome::webclock::PhraseLabel label_;
   bool pull_ = false;
   size_t bytes_ = 0;
   bool stop_ = false;
   static void fetch_(void *arg) {
     auto &self = *static_cast<PhraseDownload *>(arg);
     self.bytes_ = self.clock_->fetch_phrase(self.stop_, self.training_ ? self.training_->body() : std::string_view{},
-                                           self.sample_.get(), sizeof(PhraseSample), self.receipt_,
+                                           self.sample_.get(), sizeof(PhraseSample), self.receipt_, self.label_,
                                            self.pull_ ? &self.next_ : nullptr);
     if (self.pull_ && self.bytes_ && self.bytes_ != SIZE_MAX &&
         ((self.stop_ && self.sample_->magic != PhraseSample::tag(true)) ||

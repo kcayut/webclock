@@ -419,10 +419,36 @@ int main() {
     words.request_results(true, true);
     assert(words.step == Words::Download && !words.recording() && !words.training_page());
     auto copy = std::make_unique<PhraseSample>(*words.saved[stop]);
+    esphome::webclock::PhraseLabel label{.position = stop ? 2u : 1u, .total = 2};
+    // The same bytes under a new activation must still require physical approval.
+    words.received(std::move(copy), words.saved[stop]->size(), now, label);
+    assert(words.review() && key(Menu::Back));
+    words.request_results(true, true);
+    label.confirmed = true;
+    words.received(std::make_unique<PhraseSample>(*words.saved[stop]), words.saved[stop]->size(), now, label);
+    assert(words.stop == stop && words.notice == Words::AlreadySaved && !words.review() && commits == 4);
+    assert(words.label.position == label.position && key(Menu::Back) && !words.label.total);
+    words.offer(stop, std::make_unique<PhraseSample>(*words.saved[stop]), words.saved[stop]->size(), now, label);
+    assert(!words.incoming() && words.notice == Words::AlreadySaved);
+    words.request_results(true, true);
+    copy = std::make_unique<PhraseSample>(*words.saved[stop]);
+    copy->clip[0] ^= 1;
+    words.received(std::move(copy), words.saved[stop]->size(), now, label);
+    assert(words.review() && words.label.position == label.position && key(Menu::Back));
+    words.request_results(true, true);
+    copy = std::make_unique<PhraseSample>(*words.saved[stop]);
     words.received(std::move(copy), words.saved[stop]->size(), now);
     assert(words.stop == stop && words.review() && words.pulling && !words.trained);
     assert(key(Menu::Back) && !words.pulling && commits == 4);
   }
+  words.request_results(true, true);
+  esphome::webclock::PhraseLabel first{.text = {'H', 'i'}, .position = 1, .total = 2, .confirmed = true};
+  words.received(std::make_unique<PhraseSample>(*original), original->size(), now, first);
+  words.request_results(true, true, true);
+  assert(words.received_wake == "Hi" && !words.label.total);
+  words.request_results(true, true);
+  assert(words.received_wake.empty());
+  key(Menu::Back);
   words.open(false);
   choose(Words::Record);
   words.offer(true, std::make_unique<PhraseSample>(*stop_sample), stop_sample->size(), now);

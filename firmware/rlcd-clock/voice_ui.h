@@ -1,9 +1,25 @@
 #pragma once
 
+#include "buttons.h"
 #include "clock_tools.h"
 #include "rtc.h"
 
 namespace rlcd_voice {
+
+inline void begin_button(rlcd_buttons::Press &press, rlcd_buttons::Context controls, uint32_t now,
+                         const rlcd_tools::Tools &tools, bool incoming, bool ready = false) {
+  using rlcd_tools::Tools;
+  using rlcd_buttons::Context;
+  const bool receive = (tools.screen == Tools::VoiceTrainingMenu && tools.row == Tools::ReceiveTrainingEntry) ||
+                       (tools.screen == Tools::VoicePhrase && incoming);
+  // Even a long press must only wake the hints on a result screen.
+  if (receive && (!rlcd_buttons::hints_visible || rlcd_buttons::drawn_hints != controls) &&
+      (controls == Context::Menu || controls == Context::ConfirmBack || controls == Context::BackOnly)) {
+    press = {};
+    return;
+  }
+  press.begin(rlcd_buttons::hints_visible || tools.voice_keys_ready() || ready, now, controls);
+}
 
 inline bool editing(const rlcd_tools::Tools &tools) {
   using rlcd_tools::Tools;

@@ -80,6 +80,7 @@
   const bool show_button_hints = controls == Context::PairingReview ||
       ((tools.screen == Tools::Firmware || tools.voice_hints() || word_training) && device_settings && controls != Context::Unavailable && !voice_response) ||
       (rlcd_buttons::hints_visible && controls != Context::Unavailable && !(device_settings && voice_response));
+  rlcd_buttons::drawn_hints = show_button_hints ? controls : Context::Unavailable;
   const bool watch_reset = watch_page && tools.stopwatch.paused();
   const bool two_hint_rows = (tap_left && hold_left) || watch_reset;
   // Reserve the same strip for preview and selection so the rows stay aligned.
@@ -1201,12 +1202,16 @@
         line(263, language("Hold left to go back    Right for next", "長按左鍵返回    右鍵翻頁", "左の長押しで戻ります    右で次へ"));
       return;
     }
+    const bool result = tools.screen == Tools::VoicePhrase && words.label.total && (words.pulling || words.incoming());
+    const bool both_saved = result && words.pulling && words.stop && words.result_saved() && !words.received_wake.empty();
     const char *title = tools.screen == Tools::VoiceMode ? mode_title :
         tools.screen == Tools::VoiceSettings ? voice_settings_title() :
-        tools.screen == Tools::VoicePhrase ? (words.pulling && !words.review() ? receive_title : words.stop ? stop_title : wake_title) :
+        tools.screen == Tools::VoicePhrase ? (both_saved || (words.pulling && !result && !words.review()) ?
+            receive_title : words.stop ? stop_title : wake_title) :
         tools.screen == Tools::VoiceServer ? server_title :
         tools.screen == Tools::VoiceWake ? detail_title : history_title;
-    header(title, Menu::Settings);
+    const auto progress = result ? std::to_string(words.label.position) + " / " + std::to_string(words.label.total) : "";
+    header(title, Menu::Settings, false, result && !both_saved ? progress.c_str() : nullptr);
     auto voice_info = [&](const std::string &value, int y) {
       const auto &font = hint_height <= 50 && status_width(value.c_str(), id(compact_label)) <= 376
           ? id(compact_label) : id(compact_title);
@@ -1234,20 +1239,54 @@
     }
     if (tools.screen == Tools::VoicePhrase) {
       const bool train = words.action == Words::ServerRecord;
+      auto result_line = [&](int y, const std::string &text) {
+        const auto value = rlcd_home::fit_message<20>(text, 376);
+        rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), value, 200 - rlcd_home::message_width<20>(value) / 2, y, ink);
+      };
+      if (result) {
+        result_line(settings_top + 2, std::string(language("Version ", "版本　", "設定　")) + words.label.version.data());
+        const std::string text = words.label.text.data();
+        const int width = rlcd_home::message_width<24>(text);
+        const int center = (settings_top + 218) / 2;
+        if (both_saved) {
+          result_line(center - 26, std::string(wake_title) + "   " + words.received_wake);
+          result_line(center + 4, std::string(stop_title) + "   " + text);
+        } else if (width <= 376) {
+          rlcd_home::draw_clipped<24>(it, *id(ticker_atlas), text, 200 - width / 2, center - 12, ink);
+        } else {
+          // Up to 48 characters, including full-width CJK, fit in three rows.
+          std::string_view rest(text);
+          for (int y = center - 32; !rest.empty() && y <= center + 12; y += 22) {
+            size_t end = 0;
+            int used = 0;
+            while (end < rest.size()) {
+              size_t next = end;
+              used += rlcd_home::advance_width<20>(deskclock::next_char(rest, next));
+              if (used > 376) break;
+              end = next;
+            }
+            result_line(y, std::string(rest.substr(0, end)));
+            rest.remove_prefix(end);
+          }
+        }
+      }
       if (words.pulling && !words.review()) {
         const auto status = words.step == Words::Download ? language("Receiving…", "正在接收用詞", "受信中") :
+            both_saved ? language("Both phrases are on this clock", "兩個用詞都已儲存在桌鐘", "両方とも保存されています") :
+            words.notice == Words::AlreadySaved ? language("Already on this clock", "這個詞已在桌鐘上", "すでに保存されています") :
             words.notice == Words::Saved ? language("Saved on this clock", "已儲存在桌鐘", "時計に保存しました") :
             words.notice == Words::Disabled ? language("Use Send when paired", "請啟用配對後傳送", "ペアリング時に送信を選択") :
             words.notice == Words::NeedServer ? language("Check Wi-Fi and pairing", "請確認網路與配對", "Wi-Fi と登録を確認") :
             words.notice == Words::NoResults ? language("Apply a version with phrases", "請先在網頁套用含自訂詞的版本", "ワードを含む設定を適用") :
             words.notice == Words::TooSimilar ? language("Phrases too similar", "兩個用詞太像", "言葉が似ています") :
             language("Receive failed. Try again", "接收失敗，請重試", "受信失敗、もう一度");
-        line(121, status);
-        if (!words.editing()) option(192, rlcd_voice::download.can_skip_conflict() ?
+        if (result) result_line(198, status);
+        else line(121, status);
+        if (!words.editing()) option(result ? 226 : 192, rlcd_voice::download.can_skip_conflict() ?
             language("Get stop phrase", "接收停鈴詞", "停止ワードを受信") : language("Back", "返回", "戻る"), true);
         return;
       }
-      if (words.step != Words::Options && words.step != Words::Erase)
+      if (!result && words.step != Words::Options && words.step != Words::Erase)
         line(68, words.trained ? language("Server training complete", "伺服器訓練完成", "サーバーで学習が完了しました") :
             words.incoming() ? language("From your server", "來自伺服器的用詞", "サーバーから届きました") :
             train ? language("Train on paired server", "用配對的伺服器訓練", "ペアリング先で学習します") :
@@ -1284,7 +1323,7 @@
       const auto *play = rlcd_voice::speech.replaying() ? language("Stop playback", "停止重播", "再生停止") :
           language("Play recording", "重播錄音", "録音を再生");
       if (words.step == Words::Rejected) {
-        if (message) line(150, message);
+        if (message) line(result ? 211 : 150, message);
       } else if (words.step == Words::Submit) {
         line(120, message ? message : language("Send all four takes?", "將四段錄音傳到伺服器？", "4 回分の録音を送信しますか？"));
         line(161, language("Audio is discarded after training", "訓練完成後伺服器不保留錄音", "学習後にサーバーで録音を消去します"));
@@ -1293,11 +1332,18 @@
         line(150, train ? language("Uploading for training…", "正在上傳並等候訓練結果", "送信し、学習結果を待っています") :
                           language("Receiving phrase…", "正在接收用詞…", "受信中…"));
       } else if (words.review()) {
-        line(116, message ? message : words.has_word() ?
+        const auto *hint = message ? message : words.has_word() ?
             language("Save to replace the current phrase", "儲存後將取代原本的用詞", "保存すると上書きされます") :
-            language("Check the recording before saving", "請先重播確認，再儲存", "録音を確認してから保存"));
-        option(151, play, words.action == Words::Replay);
-        option(207, save_label, words.action == Words::Record);
+            language("Check the recording before saving", "請先重播確認，再儲存", "録音を確認してから保存");
+        if (result) {
+          result_line(195, hint);
+          draw_option(220, 36, play, words.action == Words::Replay, nullptr, true, id(compact_label));
+          draw_option(260, 36, save_label, words.action == Words::Record, nullptr, true, id(compact_label));
+        } else {
+          line(116, hint);
+          option(151, play, words.action == Words::Replay);
+          option(207, save_label, words.action == Words::Record);
+        }
       } else if (words.step == Words::Options) {
         if (message) line(66, message);
         else if (words.action == Words::Replay)

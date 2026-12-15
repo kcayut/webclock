@@ -813,8 +813,24 @@ int main() {
   assert(voice_clock.screen == Tools::VoiceTrainingMenu && voice_clock.row == Tools::ServerTrainingEntry);
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::ReceiveTrainingEntry);
+  rlcd_buttons::Press result_key;
+  rlcd_voice::begin_button(result_key, Context::Menu, 100, voice_clock, false);
+  assert(!result_key.down);
   voice_clock.voice_key(Menu::Confirm, 0, false);
-  assert(voice_clock.screen == Tools::VoicePhrase && !voice_clock.voice_hints() && voice_clock.voice_keys_ready());
+  assert(voice_clock.screen == Tools::VoicePhrase && !voice_clock.voice_hints());
+  for (auto controls : {Context::Menu, Context::BackOnly, Context::ConfirmBack}) {
+    rlcd_voice::begin_button(result_key, controls, 100, voice_clock, true);
+    rlcd_buttons::hints_visible = true;
+    assert(result_key.release(900, false, controls, true) == Gesture::None);
+    rlcd_voice::begin_button(result_key, controls, 950, voice_clock, true);
+    assert(!result_key.down);
+    rlcd_buttons::drawn_hints = controls;
+    rlcd_voice::begin_button(result_key, controls, 1000, voice_clock, true);
+    assert(result_key.release(1100, true, controls) == Gesture::BootTap);
+    rlcd_buttons::hints_visible = false;
+  }
+  rlcd_voice::begin_button(result_key, Context::ConfirmBack, 1200, voice_clock, false);
+  assert(result_key.release(1300, true, Context::ConfirmBack) == Gesture::BootTap);
   voice_clock.screen = Tools::VoiceTrainingMenu;
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::WakePhraseEntry);

@@ -106,7 +106,7 @@ class WebClock : public Component {
   PhraseOffer take_phrase_offer() { return phrase_offer_.exchange(PhraseOffer::None); }
   VoiceReply poll_voice();
   size_t fetch_phrase(bool stop, std::string_view training, void *destination, size_t capacity,
-                      std::string &receipt, std::string *next = nullptr) const;
+                      std::string &receipt, PhraseLabel &label, std::string *next = nullptr) const;
   void phrase_saved(bool stop, const std::string &receipt) {
     std::lock_guard guard(phrase_lock_);
     phrase_receipts_[stop] = receipt;
@@ -193,7 +193,7 @@ class WebClock : public Component {
   void restore_desk_(DeskAlarm &state, int legacy_value);
   std::atomic<bool> daily_sync_{false};
   AgendaSync agenda_;
-  std::mutex phrase_lock_;
+  mutable std::mutex phrase_lock_;
   std::string phrase_receipts_[2];
   std::atomic<PhraseOffer> phrase_offer_{PhraseOffer::None};
   DeskJournal desk_journal_;

@@ -40,7 +40,7 @@ struct Response {
   size_t length{0};
   int status{0};
   bool overflow{false};
-  std::string etag, content_type, next_ticket;
+  std::string etag, content_type, next_ticket, phrase;
 };
 struct VoiceHeaders {
   const char *actions;
@@ -53,6 +53,8 @@ esp_err_t receive(esp_http_client_event_t *event) {
   auto &r = *static_cast<Response *>(event->user_data);
   if (event->event_id == HTTP_EVENT_ON_HEADER) {
     if (strcasecmp(event->header_key, "X-WebClock-Next-Ticket") == 0) r.next_ticket = event->header_value;
+    if (strcasecmp(event->header_key, "X-WebClock-Phrase") == 0 && std::strlen(event->header_value) <= 1200)
+      r.phrase = event->header_value;
     if (strcasecmp(event->header_key, "ETag") == 0) r.etag = event->header_value;
     if (strcasecmp(event->header_key, "Content-Type") == 0) r.content_type = event->header_value;
   }
@@ -632,10 +634,12 @@ VoiceReply WebClock::poll_voice() {
 }
 
 size_t WebClock::fetch_phrase(bool stop, std::string_view training, void *destination, size_t capacity,
-                             std::string &receipt, std::string *next) const {
+                             std::string &receipt, PhraseLabel &label, std::string *next) const {
   receipt.clear();
+  label = {};
   if (!voice_paired() || !private_sync_allowed()) return SIZE_MAX;
-  const VoiceHeaders headers{nullptr, next && !next->empty() ? next->c_str() : nullptr};
+  const VoiceHeaders headers{nullptr, next && !next->empty() ? next->c_str() : nullptr, nullptr, nullptr,
+                             training.empty() ? "review" : nullptr};
   const auto response = request(server_url_ + "/api/v2/device/voice/phrases/" + (next ? "active" : stop ? "stop" : "wake"),
                                 display_token_, server_ca_, training, "",
                                 training.empty() ? HTTP_METHOD_GET : HTTP_METHOD_POST, false, false,
@@ -648,6 +652,16 @@ size_t WebClock::fetch_phrase(bool stop, std::string_view training, void *destin
   }
   if (training.empty() && response.etag.size() == 34 && response.etag.front() == '"' &&
       response.etag.back() == '"' && valid_voice_id(response.etag.substr(1, 32))) receipt = response.etag.substr(1, 32);
+  if (!receipt.empty() && !response.phrase.empty()) {
+    JsonDocument info;
+    if (deserializeJson(info, response.phrase.c_str())) return SIZE_MAX;
+    label = {decode_voice_text(info[0]), decode_voice_text(info[1]), info[2] | 0u, info[3] | 0u, info[4] | false};
+    if (!label.version.front() || !label.text.front() || !label.position ||
+        label.position > label.total || label.total > 2) return SIZE_MAX;
+    // A user can return before the next poll reports the physical save.
+    std::lock_guard guard(phrase_lock_);
+    if (receipt == phrase_receipts_[0] || receipt == phrase_receipts_[1]) label.confirmed = true;
+  }
   if (next) {
     if (receipt.empty() || (!response.next_ticket.empty() && (!next->empty() || response.next_ticket != receipt)))
       return SIZE_MAX;

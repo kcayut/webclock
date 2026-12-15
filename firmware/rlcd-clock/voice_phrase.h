@@ -511,12 +511,14 @@ class PersonalWords {
   enum Action { Replay, Record, ServerRecord, Test, Remove, ActionCount };
   enum Notice { None, Retry, TooSimilar, Matched, Saved, Removed, StorageError, Disabled, MicUnavailable, SayStop,
                 Interrupted, NeedServer, NoDownload, DownloadError, PlaybackError, NoAudio,
-                TrainingShort, TrainingRejected, TrainingError, NoResults };
+                TrainingShort, TrainingRejected, TrainingError, NoResults, AlreadySaved };
   enum Event { Nothing, Redraw, WakeClock, ListenForStop, StopRing, DiscardStop };
   static constexpr size_t repeats = 3;
   PhraseDetector detector;
   PhraseProfile profiles[2]{};
   std::unique_ptr<PhraseSample> saved[2];
+  esphome::webclock::PhraseLabel label;
+  std::string received_wake;
   Step step = Options;
   Action action = Record;
   Notice notice = None;
@@ -533,7 +535,9 @@ class PersonalWords {
     reset_();
   }
 
-  void request_results(bool paired, bool online) {
+  bool result_saved() const { return notice == Saved || notice == AlreadySaved; }
+  void request_results(bool paired, bool online, bool more = false) {
+    received_wake = more && !stop && result_saved() ? label.text.data() : "";
     open(false);
     pulling = true;
     if (!paired) notice = Disabled;
@@ -564,7 +568,8 @@ class PersonalWords {
     return sample && action == Replay ? sample->replay() : esphome::webclock::VoicePcm{};
   }
 
-  void received(std::unique_ptr<PhraseSample> sample, size_t bytes, uint64_t now) {
+  void received(std::unique_ptr<PhraseSample> sample, size_t bytes, uint64_t now,
+                const esphome::webclock::PhraseLabel &source = {}) {
     if (step != Download) return;
     if (pulling) {
       if (!bytes) return reset_(NoResults);
@@ -578,6 +583,9 @@ class PersonalWords {
       }
       return reset_(bytes == 0 ? NoDownload : DownloadError);
     }
+    label = source;
+    if (label.confirmed && saved[stop] && bytes == saved[stop]->size() &&
+        std::memcmp(saved[stop].get(), sample.get(), bytes) == 0) return reset_(AlreadySaved);
     if (builtin_conflict_) return reset_(TooSimilar);
     for (const auto &take : sample->profile.samples)
       if (similar_(take.view())) return reset_(TooSimilar);
@@ -589,12 +597,13 @@ class PersonalWords {
     expires_ = now + 120000;
   }
   // An unsolicited delivery can only open a preview. Never displace a local edit.
-  void offer(bool stop_word, std::unique_ptr<PhraseSample> sample, size_t bytes, uint64_t now) {
+  void offer(bool stop_word, std::unique_ptr<PhraseSample> sample, size_t bytes, uint64_t now,
+             const esphome::webclock::PhraseLabel &source = {}) {
     if (step != Options || !bytes || bytes == SIZE_MAX) return;
     open(stop_word, true);
     step = Download;
-    received(std::move(sample), bytes, now);
-    if (!review()) {
+    received(std::move(sample), bytes, now, source);
+    if (!review() && notice != AlreadySaved) {
       step = Rejected;
       expires_ = now + 5000;
     }
@@ -799,6 +808,7 @@ class PersonalWords {
     step = Options;
     action = saved[stop] ? Replay : Record;
     notice = message;
+    if (!result_saved() && message != TooSimilar) label = {};
     count = 0;
     expires_ = 0;
     clip_.reset();

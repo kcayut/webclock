@@ -922,7 +922,9 @@ binary_sensor:
             rlcd_muse::muse.key_down(millis(), rlcd_buttons::hints_visible);
             id(muse_key_hold).execute();
           } else {
-            rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible || rlcd_tools::tools.voice_keys_ready(), millis(), controls);
+            const auto &words = rlcd_voice::words;
+            rlcd_voice::begin_button(rlcd_buttons::key_press, controls, millis(), rlcd_tools::tools,
+                                     words.pulling || words.incoming());
             id(refresh_button_hints).execute();
           }
     on_release:
@@ -960,10 +962,9 @@ binary_sensor:
             id(refresh_button_hints).execute();
             return;
           }
-          rlcd_buttons::boot_press.begin(
-              rlcd_buttons::hints_visible || rlcd_tools::tools.voice_keys_ready() || controls == rlcd_buttons::Context::PairingGuide ||
-              (rlcd_tools::tools.screen == rlcd_tools::Tools::Firmware && controls == rlcd_buttons::Context::ConfirmBack),
-              millis(), controls);
+          rlcd_voice::begin_button(rlcd_buttons::boot_press, controls, millis(), rlcd_tools::tools,
+              words.pulling || words.incoming(), controls == rlcd_buttons::Context::PairingGuide ||
+              (screen == rlcd_tools::Tools::Firmware && controls == rlcd_buttons::Context::ConfirmBack));
           rlcd_buttons::boot_press.reset_on_hold = deskclock::menu.page == deskclock::Menu::Stopwatch &&
               rlcd_buttons::in_page(controls) && rlcd_tools::tools.stopwatch.paused();
           id(refresh_button_hints).execute();

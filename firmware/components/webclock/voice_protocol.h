@@ -69,6 +69,11 @@ struct VoicePcm {
 };
 
 using VoiceText = std::array<char, 193>;
+struct PhraseLabel {
+  VoiceText version{}, text{};
+  unsigned position{}, total{};
+  bool confirmed{};
+};
 
 struct VoiceReply {
   int status{0};

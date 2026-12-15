@@ -3,6 +3,7 @@ from base64 import b64decode, b64encode
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
 import os
 import subprocess
 from threading import BoundedSemaphore, Lock, Thread, Timer
@@ -440,7 +441,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
 
     def queue_phrase(key, previous, target, data, *, manual=False):
         # A clock may still be reporting a save for this activation. A manual
-        # retry renews its receipt and leaves an unclaimed background offer intact.
+        # retry renews its receipt, older clients also keep the background offer.
         ticket = previous['id'] if manual and previous else uuid4().hex
 
         def expire():
@@ -490,6 +491,23 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 target['revision'] == revision([g.diagnostic_scope, identity, kind])):
             return target
 
+    def phrase_response(identity, kind, payload, item, profile=None, confirmed=False):
+        response = Response(payload, mimetype='application/octet-stream')
+        if not item.get('profile'):
+            return response
+        response.set_etag(item['id'])
+        if request.headers.get('X-WebClock-Training') == 'review':
+            if profile is None:
+                data = voice_training.load(voice_training.path(settings_path().parent, identity))
+                profile = next((p for p in data['profiles'] if p['id'] == data['active'] == item['profile']), None)
+            if profile:
+                kinds = [k for k in voice_phrases.TAGS if k in profile['words']]
+                text = next((l['text'] for l in profile['lessons'] if l['id'] == kind), '')
+                if kind in kinds and text:
+                    response.headers['X-WebClock-Phrase'] = json.dumps(
+                        [profile['name'], text, kinds.index(kind) + 1, len(kinds), confirmed], ensure_ascii=True)
+        return response
+
     def active_phrase(identity):
         # A physical request can outlive the one-shot background offer. A second
         # word must follow the first download from the same activation.
@@ -521,12 +539,19 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         if not voice_phrases.valid_sample(payload, kind):
             return error('wake_invalid', 409)
         same = item if item and item.get('profile') == data['active'] else None
-        receipt = queue_phrase(key, same, target, same and same['data'], manual=True)
+        review = request.headers.get('X-WebClock-Training') == 'review'
+        receipt = queue_phrase(key, same, target, None if review else same and same['data'], manual=True)
         phrase_transfers[key]['profile'] = data['active']
-        response = Response(payload, mimetype='application/octet-stream')
-        response.set_etag(receipt)
+        response = phrase_response(identity, kind, payload, phrase_transfers[key], profile,
+                                   kind in data.get('confirmed', {}))
         if kind == 'wake' and 'stop' in words:
             response.headers['X-WebClock-Next-Ticket'] = receipt
+            if review:
+                # The manual review owns this pair, even when dismissed before the second preview.
+                other_key = (*key[:-1], 'stop')
+                other = phrase_transfers.get(other_key)
+                if other and other.get('profile') == data['active'] and not other['manual'] and other['data'] is not None:
+                    phrase_transfers.pop(other_key)['timer'].cancel()
         return response
 
     def receive_phrase(kind):
@@ -563,10 +588,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         if not item or item['data'] is None:
             return '', 204
         data, item['data'] = item['data'], None
-        response = Response(data, mimetype='application/octet-stream')
-        if item.get('profile'):
-            response.set_etag(item['id'])
-        return response
+        return phrase_response(identity, kind, data, item)
 
     @api.post('/api/voice/models')
     def select_models():

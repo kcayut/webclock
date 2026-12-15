@@ -683,7 +683,7 @@ class VoiceSettingsTest(unittest.TestCase):
         profiles = []
         for version in range(2):
             lessons = [dict(id=k, text=t, repeat=4) for k,t in [('wake','小時鐘'),('stop','停下來')]]
-            start = self.plan(device, op='start', name=f'Profile {version}', lessons=lessons)
+            start = self.plan(device, op='start', name=f'桌鐘 "{version}"', lessons=lessons)
             self.assertEqual(start.status_code, 200, start.data)
             for ix, lesson in enumerate(lessons):
                 packet = phrase_packet(lesson['id'], training=True)
@@ -728,6 +728,7 @@ class VoiceSettingsTest(unittest.TestCase):
             self.assertEqual(set(state['confirmed']), {'wake', 'stop'})
         # An expired or consumed background offer does not prevent a physical pull.
         first = pull()
+        self.assertNotIn('X-WebClock-Phrase', first.headers)
         self.assertTrue(voice_phrases.valid_sample(first.data, 'wake'))
         self.assertEqual(first.data[-1], 14)
         self.assertEqual(first.headers['Cache-Control'], 'no-store')
@@ -752,6 +753,25 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(set(self.plan(device)['confirmed']), {'wake', 'stop'})
         self.assertEqual(self.anonymous.get(pending, headers=headers, base_url=self.base).status_code, 204)
         self.plan(device, op='activate', id=profiles[0])
+        review = {**headers, 'X-WebClock-Training': 'review'}
+        first = pull(auth=review)
+        self.assertEqual(json.loads(first.headers['X-WebClock-Phrase']), ['桌鐘 "0"', '小時鐘', 1, 2, False])
+        # Dismissing a manual review must not bring either preview back on the home screen.
+        self.assertEqual(self.anonymous.get(pending, headers=headers, base_url=self.base).status_code, 204)
+        for kind in ('wake', 'stop'):
+            self.assertEqual(self.anonymous.get(manual.replace('active', kind), headers=review, base_url=self.base).status_code, 204)
+        self.assertEqual(self.plan(device)['confirmed'], {})
+        second = pull(pull(auth=review).headers['X-WebClock-Next-Ticket'], review)
+        self.assertEqual(json.loads(second.headers['X-WebClock-Phrase']), ['桌鐘 "0"', '停下來', 2, 2, False])
+        self.anonymous.get(pending, headers={**headers, 'X-WebClock-Voice-Id': first.get_etag()[0]}, base_url=self.base)
+        confirmed = self.plan(device)['confirmed']
+        self.assertEqual(list(confirmed), ['wake'])
+        again = pull(auth=review)
+        self.assertTrue(json.loads(again.headers['X-WebClock-Phrase'])[-1])
+        self.assertFalse(json.loads(pull(again.get_etag()[0], review).headers['X-WebClock-Phrase'])[-1])
+        self.assertEqual(self.plan(device)['confirmed'], confirmed)
+        self.plan(device, op='activate', id=profiles[0])
+        self.assertFalse(json.loads(pull(auth=review).headers['X-WebClock-Phrase'])[-1])
         self.assertEqual(self.plan(device, op='delete', id=profiles[1]).status_code, 200)
         files = list((self.root / 'voice-training').glob('*.json'))
         self.assertEqual(len(files), 1)
@@ -771,7 +791,9 @@ class VoiceSettingsTest(unittest.TestCase):
                 result = self.submit_take(headers, self.ticket(headers).json['ticket'], frame + bytes([12+i])*2560)
                 self.assertEqual(result.status_code, 204)
             self.plan(device, op='activate', id=self.plan(device)['profiles'][0]['id'])
-            background = self.anonymous.get(base + 'phrases/' + kind, base_url=self.base, headers=headers)
+            background = self.anonymous.get(base + 'phrases/' + kind, base_url=self.base,
+                                            headers={**headers, 'X-WebClock-Training': 'review'})
+            self.assertEqual(json.loads(background.headers['X-WebClock-Phrase']), [kind, '桌鐘', 1, 1, False])
             pull = self.anonymous.get(base + 'phrases/active', base_url=self.base, headers=headers)
             self.assertTrue(voice_phrases.valid_sample(pull.data, kind))
             self.assertNotIn('X-WebClock-Next-Ticket', pull.headers)

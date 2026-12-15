@@ -145,6 +145,7 @@ inline StopwatchInput stopwatch_input;
 #endif
 
 inline bool hints_visible = false;
+inline Context drawn_hints = Context::Unavailable;
 inline Press key_press, boot_press;
 inline Context (*context)() = [] { return Context::Page; };
 }  // namespace rlcd_buttons
