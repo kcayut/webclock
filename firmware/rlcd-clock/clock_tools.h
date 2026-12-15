@@ -416,9 +416,18 @@ inline const char *title(Menu::Page page, Language lang) {
     case Menu::Timer: return localized(lang, "Timer", "倒數計時", "タイマー");
     case Menu::Pomodoro: return localized(lang, "Pomodoro", "番茄鐘", "ポモドーロ");
     case Menu::Muse: return "Muse";
-    default: return localized(lang, "Device settings", "裝置設定", "端末設定");
+    default: return localized(lang, "Device settings", "裝置設定 Setting", "端末設定 Setting");
   }
 }
+
+inline const char *language_title(Language lang) {
+  return localized(lang, "Language", "語言 (Language)", "言語 (Language)");
+}
+
+struct ServiceRows {
+  int header_y;
+  int top(int row) const { return header_y + 47 + row * ((296 - header_y - 47) / 7); }
+};
 
 inline const char *server_download_title(Language lang) {
   return localized(lang, "Download WebClock Server", "下載 WebClock Server", "WebClock Server 入手");

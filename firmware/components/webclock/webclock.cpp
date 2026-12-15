@@ -1791,15 +1791,15 @@ void WebClock::sync_task_() {
     const auto info_ticket = voice_info_requested_.load();
     if (info_ticket != voice_info_finished_ && voice_paired()) {
       const auto response = request(server_url_ + "/api/v2/device/voice?info=1", display_token_, server_ca_,
-                                    "", "", HTTP_METHOD_GET, false, false, "application/json", 3500, nullptr, 1024);
+                                    "", "", HTTP_METHOD_GET, false, false, "application/json", 3500, nullptr, 1536);
       const auto doc = parse(response);
       observe_voice_error_(response.status, doc);
       voice_info_ = {};
       if (response.status == 200 && private_sync_allowed()) {
         size_t i = 0;
-        for (const char *key : {"stt", "llm", "tts", "language"}) {
+        for (const char *key : {"stt", "llm", "tts", "language", "stt_url", "llm_url", "tts_url"}) {
           const auto value = voice_string(doc[key]);
-          if (value.size() <= 64 && std::all_of(value.begin(), value.end(), [](char c) { return c >= 32 && c < 127; }))
+          if (value.size() <= (i < 4 ? 64u : 272u) && std::all_of(value.begin(), value.end(), [](char c) { return c >= 32 && c < 127; }))
             voice_info_[i] = value;
           ++i;
         }

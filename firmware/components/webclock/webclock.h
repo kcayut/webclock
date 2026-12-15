@@ -102,7 +102,7 @@ class WebClock : public Component {
     request_sync();
   }
   bool voice_info_pending() const { return voice_info_requested_.load() != voice_info_finished_.load(); }
-  using VoiceInfo = std::array<std::string, 4>;
+  using VoiceInfo = std::array<std::string, 7>;
   VoiceInfo voice_info() const {
     return voice_info_pending() || !private_sync_allowed() || !voice_paired() ? VoiceInfo{} : voice_info_;
   }

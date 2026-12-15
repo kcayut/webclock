@@ -1406,6 +1406,14 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertNotIn('removing', voice_training.load(file))
         self.assertFalse(list(self.root.rglob('*.take')))
 
+    def test_voice_display_origin(self):
+        from webclock.api.voice import display_origin
+        self.assertEqual(display_origin('https://example.org:8090/private/key?token=x#fragment'), 'https://example.org:8090')
+        self.assertEqual(display_origin('tcp://[::1]:10300'), 'tcp://[::1]:10300')
+        self.assertEqual(display_origin('https://例子.test/api'), 'https://xn--fsqu00a.test')
+        for url in ('https://user:key@example.org', 'https://host:bad', 'file:///secret', 'https://[', ''):
+            self.assertEqual(display_origin(url), '')
+
     def test_device_voice_info_is_authenticated_and_only_returns_display_labels(self):
         path = '/api/v2/device/voice?info=1'
         _, headers = self.wake_clock()
@@ -1420,7 +1428,8 @@ class VoiceSettingsTest(unittest.TestCase):
                                   headers={'X-Voice-Revision': saved.json['revision']}).status_code, 200)
         response = details()
         self.assertEqual(response.json, dict(stt='Wyoming', llm='Ollama ' + selection['llm']['model'],
-                                            tts='off', language='device'))
+                                            tts='off', language='device', stt_url='tcp://127.0.0.1:10300',
+                                            llm_url='http://127.0.0.1:11434'))
         self.assertIn('no-store', response.headers['Cache-Control'])
         self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
 

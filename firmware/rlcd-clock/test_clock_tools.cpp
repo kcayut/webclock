@@ -541,6 +541,31 @@ static void test_phrase_result_layout() {
 }
 
 int main() {
+  using deskclock::Language;
+  for (auto lang : {Language::English, Language::TraditionalChinese, Language::Japanese}) {
+    const std::string settings = rlcd_tools::title(deskclock::Menu::Settings, lang);
+    const std::string language = rlcd_tools::language_title(lang);
+    assert((settings.find(" Setting") != std::string::npos) == (lang != Language::English));
+    assert(language.find("Language") != std::string::npos);
+    assert((language == "Language") == (lang == Language::English));
+    assert(rlcd_home::message_width<24>(settings) <= 345);
+    assert(rlcd_home::message_width<24>(language) <= 345);
+  }
+  for (int header : {29, 57, 58, 86}) {
+    const rlcd_tools::ServiceRows rows{header};
+    assert(rows.top(0) > header + 41 && rows.top(6) + 20 <= 300);
+    for (int i = 1; i < 7; ++i) assert(rows.top(i) - rows.top(i - 1) >= 23);
+  }
+  {
+    rlcd_calendar::MemoScroll scroll;
+    scroll.begin(true, 0, 0, 0);
+    const int width = rlcd_home::message_width<20>(std::string(272, 'W'));
+    assert(scroll.offset(width, 376, 0) == 0);
+    assert(scroll.advance(250 * (4 + (width - 376 + 9) / 10)));
+    assert(scroll.offset(width, 376, 0) == width - 376);
+    scroll.begin(false, 0, 1, 0);
+    assert(!scroll.advance(2));
+  }
   test_phrase_result_layout();
   test_local_settings();
   test_voice_navigation();

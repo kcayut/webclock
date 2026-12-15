@@ -651,7 +651,12 @@ esphome:
           if (tools.screen == rlcd_tools::Tools::ServerInfo) {
             static bool previous_wifi = false, previous_sync = false, loading = false;
             const bool pending = id(service_clock).voice_info_pending();
-            if (loading != pending) id(dirty) = true;
+            static bool was_paired = false, was_allowed = false;
+            const bool paired = id(service_clock).voice_paired();
+            const bool allowed = id(service_clock).private_sync_allowed();
+            if (loading != pending || paired != was_paired || allowed != was_allowed) id(dirty) = true;
+            was_paired = paired;
+            was_allowed = allowed;
             loading = pending;
             const bool synced = rlcd_tools::server_clock.active(connected, millis());
             if (connected != previous_wifi || synced != previous_sync) id(dirty) = true;
@@ -879,6 +884,8 @@ interval:
             id(dirty) = true;
           }
           const auto &menu = deskclock::menu;
+          if (tools.screen == rlcd_tools::Tools::ServerInfo && tools.row &&
+              rlcd_calendar::service_scroll.advance(millis())) id(dirty) = true;
           if (menu.page == Menu::Week && !menu.active() &&
               (tools.screen == rlcd_tools::Tools::Closed || tools.screen == rlcd_tools::Tools::CalendarMemos) &&
               rlcd_calendar::memo_scroll.advance(millis())) id(dirty) = true;

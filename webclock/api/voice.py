@@ -10,6 +10,7 @@ import subprocess
 from threading import BoundedSemaphore, Lock, Thread, Timer
 import time
 from uuid import uuid4
+from urllib.parse import urlsplit
 
 from flask import Blueprint, Response, abort, g, jsonify, render_template, request
 from requests import RequestException
@@ -57,6 +58,25 @@ _FEEDBACK_LABELS = {
     'timer.start': ('Timer started.', '倒數已開始。', 'タイマーを開始しました。'),
 }
 _FEEDBACK_DEFAULT = ('Done.', '已執行。', '完了しました。')
+
+
+def display_origin(url):
+    """Return only the transport and host for a paired clock."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        if parts.scheme not in ('http', 'https', 'tcp') or not host or parts.username is not None:
+            return ''
+        if not host.isascii():
+            host = host.encode('idna').decode('ascii')
+        if not re.fullmatch(r'[a-zA-Z0-9.:-]+', host):
+            return ''
+        authority = f'[{host}]' if ':' in host else host
+        port = f':{parts.port}' if parts.port else ''
+        result = f'{parts.scheme}://{authority}{port}'
+        return result if len(result) <= 272 else ''
+    except ValueError:
+        return ''
 
 
 def register_voice(app, auth, context, upload_window, owner_directory, providers_path, *,
@@ -708,7 +728,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             raise VoiceSettingsChanged
         stt = models.get('stt') if provider == 'configured' else None
         if device is not None and request.method == 'GET' and request.args.get('info') == '1':
-            # The paired display gets service labels only. Never serialize endpoint or credential settings.
+            # Credentials and request paths stay on the server.
             def label(role):
                 if provider == 'off':
                     return 'off'
@@ -725,7 +745,19 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 model = detail.get('model') or ''
                 return name + ' ' + model if re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,39}', model) else name
 
-            return jsonify(stt=label('stt'), llm=label('llm'), tts=label('tts'),
+            labels = {role: label(role) for role in ('stt', 'llm', 'tts')}
+            origins = {}
+            for role, name in labels.items():
+                if name in ('off', 'rules', 'unavailable') or (role == 'stt' and provider == 'local'):
+                    continue
+                backend = models.get(role)
+                if role == 'stt' and provider == 'external':
+                    url = config['url']
+                else:
+                    url = backend.url if backend else os.getenv('WEBCLOCK_VOICE_' + role.upper() + '_URL', '')
+                if origin := display_origin(url):
+                    origins[role + '_url'] = origin
+            return jsonify(**labels, **origins,
                            language=stt.language if stt and stt.language else 'auto'), 200, {'Cache-Control': 'no-store'}
         cache = cache_path()
         if provider == 'off':

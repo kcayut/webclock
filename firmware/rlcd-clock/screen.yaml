@@ -99,6 +99,8 @@
   const int hint_height = voice_response ? button_hint_height + 28 :
       std::max(button_hint_height, syncing ? 24 + button_hint_step : 0);
   const uint32_t frame_time = millis();
+  auto &service_scroll = rlcd_calendar::service_scroll;
+  service_scroll.begin(tools.screen == Tools::ServerInfo && tools.row, service.voice_info_pending(), frame_time, 0);
   auto &memo_scroll = rlcd_calendar::memo_scroll;
   memo_scroll.begin(calendar_face && now.is_valid(), memo_list ? service.calendar_revision() : service.reminder_revision(), frame_time,
                     memo_list ? int(tools.memo_page) : -1);
@@ -120,7 +122,7 @@
       case Menu::PageVisibility: return page_visibility_title();
       case Menu::VoiceSettings: return voice_settings_title();
       case Menu::Connection: return connection_title();
-      case Menu::LanguageSelection: return tr(Text::Language);
+      case Menu::LanguageSelection: return rlcd_tools::language_title(lang);
       case Menu::CheckUpdate: return language("Check for updates", "檢查更新", "更新を確認");
       case Menu::About: return language("About", "關於", "端末情報");
       default: return nullptr;
@@ -1050,7 +1052,7 @@
     return;
   }
   if (tools.screen == Tools::LanguageSettings) {
-    header(tr(Text::Language), Menu::Settings);
+    header(rlcd_tools::language_title(lang), Menu::Settings);
     constexpr deskclock::Language choices[] = {deskclock::Language::English, deskclock::Language::TraditionalChinese,
                                                deskclock::Language::Japanese};
     for (int row = 0; row < 3; ++row)
@@ -1455,16 +1457,25 @@
           const char *roles[]{language("Transcription", "語音轉文字", "文字起こし"),
                               language("Commands", "指令解析", "指示の解析"),
                               language("Spoken replies", "語音回覆", "音声応答")};
+          const rlcd_tools::ServiceRows rows{header_y};
+          auto service_line = [&](int row, int x, const std::string &value) {
+            const int offset = service_scroll.offset(rlcd_home::message_width<20>(value), 388 - x, frame_time);
+            rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), value, x - offset, rows.top(row), ink, 0, 388, x);
+          };
           for (int i = 0; i < 3; ++i) {
             const auto &value = info[i];
             const std::string text = value == "off" ? tr(Text::Disabled) :
                 value == "rules" ? language("Rules", "內建規則", "ルール") :
                 value == "unavailable" || value.empty() ? language("Unavailable", "無法使用", "利用不可") : value;
-            line(64 + 70 * i, roles[i]);
-            line(99 + 70 * i, text);
+            const std::string role = roles[i];
+            const int x = 12 + rlcd_home::message_width<20>(role) + 16;
+            service_line(2 * i, 12, role);
+            service_line(2 * i, x, text);
+            if (!info[4 + i].empty()) service_line(2 * i + 1, 12, info[4 + i]);
+            if (i < 2) it.line(12, rows.top(2 * i + 2) - 2, 387, rows.top(2 * i + 2) - 2, ink);
           }
           if (info[0] != "off" && info[0] != "unavailable")
-            line(274, info[3] == "device" ? language("Device language", "跟隨裝置語言", "端末の言語") :
+            service_line(6, 12, info[3] == "device" ? language("Device language", "跟隨裝置語言", "端末の言語") :
                 info[3] == "zh" ? "中文" : info[3] == "ja" ? "日本語" : info[3] == "en" ? "English" :
                 language("Auto language", "自動偵測語言", "言語を自動判定"));
         }

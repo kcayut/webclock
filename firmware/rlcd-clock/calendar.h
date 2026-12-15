@@ -100,6 +100,6 @@ struct MemoScroll {
   }
 };
 
-inline MemoScroll memo_scroll;
+inline MemoScroll memo_scroll, service_scroll;
 
 }  // namespace rlcd_calendar
