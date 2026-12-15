@@ -722,6 +722,25 @@ class VoiceSettingsTest(unittest.TestCase):
         clock.group_service(read_only=True).revoke(clock.auth_service().owner_id(), device)
         self.assertFalse(files[0].exists())
 
+    def test_training_mandarin_transcription_variants(self):
+        for key, heard in {
+            'alarm.create': '帮我订个明早7点半的闹钟',
+            'pomodoro.start': '帮我开始番茄中',
+            'pomodoro.resume': '帮我继续番茄中',
+            'pomodoro.status': '番茄中剩多少时间',
+            'timer.resume': '帮我继续倒数',
+            'stopwatch.resume': '帮我继续码表',
+            'stopwatch.status': '马表跑了多久',
+            'display.show_page': '我要看日曆',
+        }.items():
+            with self.subTest(key=key):
+                expected = voice_training.parse(key, voice_training.LESSONS[key][0])
+                self.assertIsNotNone(expected)
+                self.assertEqual(voice_training.parse(key, heard), expected)
+        self.assertIsNone(voice_training.parse('alarm.create', '不要帮我订个明早7点半的闹钟'))
+        self.assertIsNone(voice_training.parse('display.show_page', '我要探閱歷'))
+        self.assertEqual(voice_training.parse('alarm.create', '帮我订个明早8点半的闹钟')[1]['time']['hour'], 8)
+
     def test_training_all_prompts_and_isolated_worker(self):
         samples = {}
         actions, _ = voice_actions.rlcd_catalogue()

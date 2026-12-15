@@ -18,18 +18,18 @@ LESSONS = {
     'wake': ('小時鐘', ''), 'stop': ('停止響鈴', ''),
     'clock.speak_time': ('請問現在幾點', r'(?:請問|请问|告訴我|告诉我)?現在(?:是)?幾點(?:了)?'),
     'display.next': ('請幫我翻到下一頁', r'(?:翻到|切到|切換到|翻)?下一頁'),
-    'display.show_page': ('我要看月曆', r'(?:我要看|我想看|給我看|打開|顯示)(月曆|日曆|行事曆)'),
+    'display.show_page': ('我要看日曆', r'(?:我要看|我想看|給我看|打開|顯示)(月曆|日曆|行事曆)'),
     'timer.start': ('幫我倒數個三分鐘', r'(?:倒數|到數|計時)(?:個)?([0-9零一二兩三四五六七八九十百]+(?:分鐘|分半|秒))'),
     'timer.status': ('倒數還剩多久', r'(?:倒數|計時器)(?:還)?剩(?:下)?(?:多久|多少時間|幾分鐘)'),
     'timer.pause': ('先把倒數暫停一下', r'(?:先)?(?:把)?(?:倒數|計時器)暫停(?:一下)?'),
     'timer.resume': ('幫我繼續倒數', r'繼續(?:倒數|計時)'),
-    'pomodoro.start': ('幫我開始番茄鐘', r'開始(?:一輪)?(?:番茄鐘|番茄中|蕃茄鐘)'),
-    'pomodoro.pause': ('幫我暫停番茄鐘', r'暫停(?:番茄鐘|番茄中)'),
-    'pomodoro.resume': ('幫我繼續番茄鐘', r'繼續(?:番茄鐘|番茄中)'),
-    'pomodoro.status': ('番茄鐘還剩多久', r'番茄鐘(?:還)?剩(?:多久|多少時間)'),
-    'stopwatch.start': ('幫我開始碼表', r'開始(?:碼表|馬表|秒錶)'),
-    'stopwatch.pause': ('幫我暫停碼表', r'暫停(?:碼表|馬表|秒錶)'),
-    'stopwatch.resume': ('幫我繼續碼表', r'繼續(?:碼表|馬表|秒錶)'),
+    'pomodoro.start': ('幫我開始番茄鐘', r'開始(?:一輪)?(?:番茄鐘|蕃茄鐘)'),
+    'pomodoro.pause': ('幫我暫停番茄鐘', r'暫停番茄鐘'),
+    'pomodoro.resume': ('幫我繼續番茄鐘', r'繼續番茄鐘'),
+    'pomodoro.status': ('番茄鐘剩多少時間', r'番茄鐘(?:還)?剩(?:多久|多少時間)'),
+    'stopwatch.start': ('幫我開始碼表', r'開始(?:碼表|秒錶)'),
+    'stopwatch.pause': ('幫我暫停碼表', r'暫停(?:碼表|秒錶)'),
+    'stopwatch.resume': ('幫我繼續碼表', r'繼續(?:碼表|秒錶)'),
     'stopwatch.status': ('碼表跑了多久', r'碼表(?:已經)?跑了多久'),
     'alarm.create': ('幫我定個明早七點半的鬧鐘', r'(?:定個|設個|設定)(明早[0-9一二兩三四五六七八九十]+點半?)的鬧鐘'),
     'reminder.create': ('十分鐘後提醒我喝水', r'([0-9一二兩三四五六七八九十]+)分鐘後提醒我(喝水|休息|吃藥)'),
@@ -37,7 +37,7 @@ LESSONS = {
 }
 EXTRA = {'display.confirm': '確認', 'sound.stop': '停止鬧鐘', 'timer.reset': '重設倒數',
          'pomodoro.reset': '重設番茄鐘', 'stopwatch.reset': '重設碼表'}
-TRADITIONAL = str.maketrans('请问帮现几点数个钟计时页历显开换还有继暂停闹码会议后药动设马', '請問幫現幾點數個鐘計時頁曆顯開換還有繼暫停鬧碼會議後藥動設馬')
+TRADITIONAL = str.maketrans('请问帮现几点数个钟计时页历显开换还有继暂停闹码会议后药动设马续订两么间课轮给诉经', '請問幫現幾點數個鐘計時頁曆顯開換還有繼暫停鬧碼會議後藥動設馬續訂兩麼間課輪給訴經')
 
 
 def parse(key, text):
@@ -49,6 +49,8 @@ def parse(key, text):
         return None
     phrase = re.sub(r'\s+', '', phrase).translate(TRADITIONAL)
     phrase = re.sub(r'^(?:請)?(?:幫我|麻煩你)', '', phrase)
+    # Canonicalize within this command grammar only, before comparing held-out takes.
+    phrase = phrase.replace('訂個明早', '定個明早').replace('番茄中', '番茄鐘').replace('馬表', '碼表')
     match = re.fullmatch(LESSONS[key][1], phrase)
     if not match:
         return None
