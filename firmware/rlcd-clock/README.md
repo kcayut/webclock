@@ -12,11 +12,17 @@
 
 Muse 語音助理可用手機藍牙配對，並使用桌鐘的麥克風與喇叭。登入與註冊步驟見[使用手冊的 Muse 章節](使用手冊.md#muse-語音助理)。
 
+## 裝置更新
+
+選「裝置設定 → 檢查更新」可直接查詢 [GitHub 最新正式版](https://github.com/kcayut/webclock/releases/latest)。只需 Wi-Fi 和正確時間，無須配對。裝置會檢查機型、版本、P-256 簽章、大小和 SHA-256，確認寫入備用槽的內容後才切換。新版需持續運作約一分鐘，且顯示器與鬧鐘資料載入正常，才會確認這次開機。[按鍵與失敗處理](使用手冊.md#檢查更新)
+
+兩個應用程式槽各 6 MiB。由 4 MiB 雙槽升級時，須先用 USB 更新分割表一次。以後下載只寫入非使用中的槽。回復機制保護應用程式，無法復原損毀的分割表、開機程式或已改寫的設定。保留完整 USB 備份。
+
 ## USB 刷入
 
 依[韌體環境說明](../README.md)準備 Python 環境。在專案根目錄執行以下命令。以實際 USB 埠取代範例埠，再輸入這台桌鐘的 OTA 密碼。
 
-從舊版首次升級到含語音功能的韌體時，須用 USB 更新分割表。僅連接要升級的桌鐘，從備份到寫入保持同一台裝置連線。在同一個 zsh 工作階段先設定 USB 埠和核對指令。
+僅連接要升級的桌鐘，從備份到寫入保持同一台裝置連線並持續供電。在同一個 zsh 工作階段先設定 USB 埠和核對指令。
 
 ```zsh
 rlcd_port=/dev/cu.REPLACE_WITH_USB_PORT
@@ -58,14 +64,41 @@ rlcd_backup_dir=$(mktemp -d "$HOME/rlcd-before-voice.XXXXXXXX") && (
 )
 ```
 
-編譯後，指令會在寫入前重新核對備份大小、SHA-256 和晶片的出廠 MAC。任一項失敗即停止，請排除原因後再重試。分段寫入會避開 `nvs` 和 `webclock` 設定分割區。升級時請避免清除整顆 Flash、刷入合併的 `firmware.factory.bin`，或使用會寫入該映像的 ESPHome USB `run` 指令。
+沿用原本的 `secrets.yaml` 和密碼。編譯成功後，依裝置現況選擇以下一種方式。
 
 ```zsh
 cp -n firmware/rlcd-clock/secrets.example.yaml firmware/rlcd-clock/secrets.yaml
 read -rs 'WEBCLOCK_DESK_OTA_PASSWORD?輸入本機 OTA 密碼：'
 export WEBCLOCK_DESK_OTA_PASSWORD
-firmware/.venv/bin/esphome compile firmware/rlcd-clock/clock.yaml && (
-  rlcd_build=firmware/rlcd-clock/.esphome/build/rlcd-clock/build
+rlcd_build=firmware/rlcd-clock/.esphome/build/rlcd-clock/build
+rlcd_table=$rlcd_build/partition_table/partition-table.bin
+firmware/.venv/bin/esphome compile firmware/rlcd-clock/clock.yaml
+```
+
+### 從 4 MiB 雙槽升級
+
+適用於已有語音功能、原生 ESPHome 密碼 OTA 及支援回復的開機程式。下列命令核對完整備份、兩份啟動紀錄、舊版開機程式和新舊分割表，只寫 `0x8000`。保留兩個槽的起點、啟動紀錄與設定。若核對失敗，先停止並查明原因。
+
+```zsh
+rlcd_check_backup &&
+  firmware/.venv/bin/python tools/rlcd_layout.py "$rlcd_backup_dir/flash.bin" "$rlcd_table" &&
+  rlcd_esptool write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x8000 "$rlcd_table" &&
+  rlcd_esptool verify-flash 0x8000 "$rlcd_table"
+```
+
+確認原韌體重啟並正常連線一分鐘後，以裝置的實際區網 IP 進行第一次 OTA。確認新版可正常開機後，再使用裝置上的「檢查更新」。
+
+```zsh
+read 'rlcd_ip?輸入裝置區網 IP：'
+[[ -n "$rlcd_ip" ]] && firmware/.venv/bin/esphome upload firmware/rlcd-clock/clock.yaml --device "$rlcd_ip" --ota-platform esphome
+```
+
+### 首次安裝或舊版移機
+
+僅供確定需要重建開機程式和啟動紀錄的舊版使用。此流程會重設開機槽並寫入 app0。先完成上方備份、設定密碼和編譯步驟，略過只更新分割表的命令。請勿清除整顆 Flash 或寫入合併的 `firmware.factory.bin`。
+
+```zsh
+(
   rlcd_check_backup && rlcd_esptool write-flash --flash-size 16MB \
     0x0 "$rlcd_build/bootloader/bootloader.bin" \
     0x8000 "$rlcd_build/partition_table/partition-table.bin" \
@@ -74,7 +107,9 @@ firmware/.venv/bin/esphome compile firmware/rlcd-clock/clock.yaml && (
 )
 ```
 
-需要回復時，讓原桌鐘按住 **右鍵** 上電進入下載模式。若已開新終端機，先重做本節第一段的 USB 埠與指令設定，再指定遷移前的備份目錄。核對通過後，從 `0x0` 寫回整顆 Flash，將覆寫目前韌體、分割表與設定。寫入成功後重啟桌鐘。
+### USB 回復
+
+若無法正常開機，讓原桌鐘按住 **右鍵** 上電進入下載模式。若已開新終端機，先重做本節第一段的 USB 埠與指令設定，再指定遷移前的備份目錄。核對通過後，從 `0x0` 寫回整顆 Flash，將覆寫目前韌體、分割表與設定。寫入成功後重啟桌鐘。
 
 ```zsh
 rlcd_backup_dir=/path/to/rlcd-before-voice.BACKUP
@@ -82,7 +117,17 @@ rlcd_check_backup && rlcd_esptool write-flash --flash-mode keep --flash-freq kee
   0x0 "$rlcd_backup_dir/flash.bin"
 ```
 
-首次移機實驗已確認保留 NVS。所有 OTA 槽的更新與整顆 Flash 回復仍待驗證。
+### 產生公開更新檔
+
+從要發布的已提交版本執行下列指令，輸出目錄必須尚未建立。工具以 `HEAD` 的韌體原始碼及空白設定隔離編譯 `github.yaml`，比對裝置公鑰後才簽章。預設簽章私鑰存放於 `~/.config/webclock/rlcd-release-p256.pem`，只允許本人讀寫。另行離線備份私鑰，避免已安裝的裝置無法驗證後續更新。
+
+```zsh
+firmware/.venv/bin/python tools/build_rlcd_update.py --output "$HOME/rlcd-$(cat VERSION)"
+```
+
+工具只產生 `webclock-rlcd-v1.txt` 和 `webclock-rlcd.bin`，不會上傳。將兩者附加到同版號的 GitHub 正式 Release（標籤 `vX.Y.Z`）後，較舊版本即可在裝置上檢查。請勿公開 `clock.yaml` 的本機編譯映像、完整 Flash 備份、私鑰或 `secrets.yaml`。通用版關閉原生 ESPHome 密碼上傳，保留已儲存的配對。使用編譯時固定伺服器憑證的裝置，請繼續使用自己的編譯版本。
+
+## 首次使用
 
 首次開機使用英文。用 **右鍵** 翻到 **Device settings**，按 **左鍵** 開選單後選 **Language** 更換語言。時鐘頁短按 **左鍵** 可選 **Set time**，鬧鐘頁短按 **左鍵** 可開啟鬧鐘設定。[各頁面的操作](使用手冊.md#切換頁面)
 

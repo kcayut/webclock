@@ -54,6 +54,9 @@ class WebClock : public Component {
   bool desk_tick(DeskAlarm &state, int legacy_value, DeskConsumedSkip &server_skip, DeskRingOverride &ring_override);
   bool save_desk_alarm(DeskAlarm &state, int value, int skip, DeskEdit kind);
   bool desk_save_error() const { return desk_save_error_; }
+  bool desk_storage_ready() const {
+    return desk_loaded_ && desk_storage_ready_ && (server_url_.empty() || storage_ready_);
+  }
   void clear_desk_save_error() { desk_save_error_ = false; }
   bool take_desk_rule_change() {
     const bool changed = desk_rule_changed_;

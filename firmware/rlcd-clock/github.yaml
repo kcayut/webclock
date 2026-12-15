@@ -1,0 +1,11 @@
+# Public devices pull signed firmware. Never distribute the private ESPHome OTA password.
+packages:
+  rlcd: !include clock.yaml
+ota: !remove
+webclock:
+  server_url: ""
+  api_token: ""
+  device_name: "WebClock Desk"
+  desk_sync:
+    control_token: ""
+    display_token: ""

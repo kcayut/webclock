@@ -136,9 +136,10 @@ interval:
   - interval: 120ms
     then:
       - lambda: |-
-          const bool blocked = deskusb::active() || deskphone::portal.active() || id(rlcd_alarm_i2s).is_failed();
           const bool sounding = id(ringing) || id(service_clock).is_ringing() ||
               rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview;
+          const bool blocked = deskusb::active() || deskphone::portal.active() || id(rlcd_alarm_i2s).is_failed() ||
+              (!sounding && rlcd_tools::tools.screen == rlcd_tools::Tools::Firmware);
           const bool disabled = id(wake_mode) == rlcd_settings::Off;
           const uint64_t now = esp_timer_get_time() / 1000;
           const bool learning = (rlcd_voice::words.editing() && !sounding) ||

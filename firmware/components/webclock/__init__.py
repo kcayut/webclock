@@ -63,6 +63,8 @@ async def to_code(config):
     cg.add(var.set_buzzer(await cg.get_variable(config["buzzer_id"])))
     if "desk_sync" in config:
         cg.add_define("USE_WEBCLOCK_DESK")
+        if config["server_url"] or config.get("api_token") or any(config["desk_sync"].values()):
+            cg.add_define("USE_WEBCLOCK_STATIC_PROFILE")
         include_builtin_idf_component("bt")
         include_builtin_idf_component("esp_coex")
         request_bluetooth()

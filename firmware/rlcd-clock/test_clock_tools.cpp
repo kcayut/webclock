@@ -103,7 +103,7 @@ static void test_voice_navigation() {
   for (auto edit : {Tools::PickCity, Tools::EditDuration, Tools::TimerName, Tools::ConfirmTimer,
                     Tools::PickPreset, Tools::EditPresets, Tools::EditTimerPreset, Tools::EditFocus,
                     Tools::WorldList, Tools::CityActions, Tools::PickRegion, Tools::MoveCity, Tools::ConfirmCity,
-                    Tools::PageVisibility, Tools::LanguageSettings,
+                    Tools::PageVisibility, Tools::LanguageSettings, Tools::Firmware,
                     Tools::VoiceMode, Tools::AlarmPreview}) {
     tools.screen = edit;
     assert(!rlcd_voice::confirm_display(menu, tools));
@@ -846,7 +846,7 @@ int main() {
   }
   assert(address.empty());
   voice_menu.open();
-  for (auto item : {Menu::Connection, Menu::Usb, Menu::PhonePair, Menu::Alarm, Menu::Time, Menu::VoiceSettings}) {
+  for (auto item : {Menu::Connection, Menu::Usb, Menu::PhonePair, Menu::Alarm, Menu::Time, Menu::VoiceSettings, Menu::CheckUpdate}) {
     voice_menu.item = item;
     assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
   }

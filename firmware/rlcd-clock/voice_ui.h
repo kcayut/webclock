@@ -13,7 +13,7 @@ inline bool editing(const rlcd_tools::Tools &tools) {
          tools.choosing_preset() || tools.editing_time() || tools.editing_world() ||
          tools.screen == Tools::TimerName || tools.screen == Tools::ConfirmTimer ||
          tools.screen == Tools::VoiceMode || tools.screen == Tools::PageVisibility ||
-         tools.screen == Tools::LanguageSettings;
+         tools.screen == Tools::LanguageSettings || tools.screen == Tools::Firmware;
 }
 
 inline esphome::webclock::VoiceResult page_action(deskclock::Menu &menu, rlcd_tools::Tools &tools,
@@ -75,7 +75,7 @@ inline bool confirm_display(const deskclock::Menu &menu, const rlcd_tools::Tools
       if (!menu.active() || menu.preferences()) return true;
       return menu.item != Menu::Connection && menu.item != Menu::Usb && menu.item != Menu::PhonePair &&
              menu.item != Menu::Time && menu.item != Menu::Alarm && menu.item != Menu::AlarmDuration &&
-             menu.item != Menu::VoiceSettings;
+             menu.item != Menu::VoiceSettings && menu.item != Menu::CheckUpdate;
     case Tools::Actions:
       return tools.row == 0;  // Changing settings and resetting timers require a physical key.
     case Tools::AlarmActions: return tools.row == Tools::TestAlarm;

@@ -44,6 +44,12 @@ esp32:
     advanced:
       # Leave room to redraw while the clock handles its first time sync.
       loop_task_stack_size: 12288
+      enable_ota_rollback: true
+
+safe_mode:
+  id: boot_guard
+  boot_is_good_after: 2min
+  boot_is_good_on_shutdown: false
 
 esphome:
   name: rlcd-clock
@@ -52,6 +58,9 @@ esphome:
     - calendar_data.h
     - calendar.h
     - clock_tools.h
+    - release_key.h
+    - firmware_release.h
+    - firmware_update.h
     - home.h
     - ticker_metrics.h
     - voice_ui.h
@@ -153,6 +162,14 @@ esphome:
                       Context::ConfirmBack : Context::BackOnly;
                 }
                 case Tools::VoiceGuide: return Context::VoiceGuide;
+                case Tools::Firmware: {
+                  const auto state = rlcd_update::updater.state;
+                  if (state == rlcd_update::State::Restart) return Context::Unavailable;
+                  if (state == rlcd_update::State::Checking || state == rlcd_update::State::Transfer ||
+                      state == rlcd_update::State::NeedUSB || state == rlcd_update::State::Private)
+                    return Context::BackOnly;
+                  return Context::ConfirmBack;
+                }
                 case Tools::ConfirmTimer:
                 case Tools::ConfirmCity:
                 case Tools::AlarmPreview: return Context::ConfirmBack;
@@ -237,6 +254,11 @@ esphome:
                 else if (menu.item == Menu::VoiceSettings) tools.screen = Tools::VoiceSettings;
                 else if (menu.item == Menu::PageVisibility) tools.screen = Tools::PageList;
                 else if (menu.item == Menu::LanguageSelection) tools.screen = Tools::LanguageSettings;
+                else if (menu.item == Menu::CheckUpdate) {
+                  tools.screen = Tools::Firmware;
+                  rlcd_update::updater.check("${webclock_version}", id(wifi_enabled) && id(desk_wifi).is_connected(),
+                                             id(wall).now().is_valid());
+                }
                 else if (menu.item == Menu::About) tools.screen = Tools::About;
                 else if (menu.item == Menu::Time && id(wifi_enabled) &&
                          rlcd_tools::server_clock.active(id(desk_wifi).is_connected(), millis()))
@@ -246,6 +268,23 @@ esphome:
                       tools.screen == Tools::Connection && id(service_clock).has_desk_time_source() ? Tools::WifiEntry : 0;
                   return true;
                 }
+              }
+              if (tools.screen == Tools::Firmware) {
+                auto &update = rlcd_update::updater;
+                using State = rlcd_update::State;
+                if (key == Menu::Back) {
+                  update.cancel();
+                  tools.screen = Tools::Closed;
+                } else if (key == Menu::Confirm) {
+                  const bool online = id(wifi_enabled) && id(desk_wifi).is_connected();
+                  if (update.state == State::Available) update.state = State::Confirm;
+                  else if (update.state == State::Confirm) {
+                    const float volts = id(cell_voltage).state;
+                    update.install(online, tools.has_timer_progress() || id(ringing) || id(service_clock).is_ringing(),
+                                   volts >= 2.5f && volts < 3.55f);
+                  } else update.check("${webclock_version}", online, id(wall).now().is_valid());
+                }
+                return true;
               }
               if (tools.screen == Tools::About) {
                 tools.about_key(key);
@@ -472,6 +511,18 @@ esphome:
         - lambda: |-
             rlcd_muse::muse.setup();
             rlcd_muse::muse.set_preference(id(muse_mode));
+            // Only the health check below may confirm a trial image.
+            id(boot_guard).disable_loop();
+            rlcd_update::updater.boot();
+        # Allow the first desk_tick to load the saved alarm journal, even without Wi-Fi.
+        - delay: 60s
+        - lambda: |-
+            if (rlcd_update::updater.healthy(!id(panel).is_failed() && id(service_clock).desk_storage_ready())) {
+              id(boot_guard).mark_successful();
+              rlcd_update::updater.confirmed();
+            } else {
+              ESP_LOGE("rlcd_update", "Startup checks failed. Further updates disabled");
+            }
   on_loop:
     then:
       - lambda: |-
@@ -507,6 +558,14 @@ esphome:
           sound.preview_start = tools.preview_started;
           const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();
           const bool blocked = deskusb::active() || deskphone::portal.active();
+          auto &update = rlcd_update::updater;
+          const bool updating = tools.screen == rlcd_tools::Tools::Firmware;
+          // Let a held Cancel finish even if the last bytes arrived during the press.
+          if ((!updating || !rlcd_buttons::key_press.down || blocked || sound.active()) &&
+              update.poll(updating, blocked || sound.active())) {
+            id(dirty) = true;
+            if (update.state == rlcd_update::State::Restart) id(restart_when_quiet).execute();
+          }
           using Muse = rlcd_muse::Muse;
           auto &muse = rlcd_muse::muse;
           auto &menu = deskclock::menu;
@@ -538,7 +597,7 @@ esphome:
               muse.close_token();
               id(wifi_setup).enable_loop();
               id(dirty) = true;
-              id(restart_after_muse_token).execute();
+              id(restart_when_quiet).execute();
             }
           }
           const bool muse_audio_ready = (muse.text_mode() || !id(rlcd_alarm_i2s).is_failed()) &&
@@ -646,7 +705,8 @@ esphome:
             }
             id(dirty) = true;
           }
-          const bool word_enabled = !blocked && id(wake_mode) != rlcd_settings::Off &&
+          const bool word_enabled = !blocked && (tools.screen != rlcd_tools::Tools::Firmware || sound.active()) &&
+              id(wake_mode) != rlcd_settings::Off &&
               id(rlcd_voice_mic).is_running() && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active();
           const auto word = words.tick(now, tools.screen == rlcd_tools::Tools::VoicePhrase,
                                        word_enabled, menu.page != Menu::Muse, sound,
@@ -860,7 +920,9 @@ binary_sensor:
           const auto controls = rlcd_buttons::context();
           if (deskclock::menu.page == deskclock::Menu::Muse) rlcd_muse::muse.idle_return.touch(millis());
           rlcd_buttons::boot_press.begin(
-              rlcd_buttons::hints_visible || controls == rlcd_buttons::Context::PairingGuide, millis(), controls);
+              rlcd_buttons::hints_visible || controls == rlcd_buttons::Context::PairingGuide ||
+              (rlcd_tools::tools.screen == rlcd_tools::Tools::Firmware && controls == rlcd_buttons::Context::ConfirmBack),
+              millis(), controls);
           rlcd_buttons::boot_press.reset_on_hold = deskclock::menu.page == deskclock::Menu::Stopwatch &&
               rlcd_buttons::in_page(controls) && rlcd_tools::tools.stopwatch.paused();
           id(refresh_button_hints).execute();
@@ -884,7 +946,7 @@ script:
       - lambda: |-
           if (rlcd_buttons::context() == rlcd_buttons::Context::MusePage)
             rlcd_muse::muse.key_hold(millis());
-  - id: restart_after_muse_token
+  - id: restart_when_quiet
     mode: single
     then:
       - delay: 300ms
@@ -921,7 +983,7 @@ script:
               const auto &request = rlcd_settings::setup;
               if (request.kind == Setup::Token) {
                 if (rlcd_tools::tools.has_timer_progress() || !muse_save_token(request.token)) return false;
-                id(restart_after_muse_token).execute();
+                id(restart_when_quiet).execute();
                 return true;
               }
               if (request.kind == Setup::Alarm) {

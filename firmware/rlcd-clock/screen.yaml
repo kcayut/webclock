@@ -77,10 +77,11 @@
       controls != Context::Ringing && controls != Context::StopPrompt;
   const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation;
   const bool show_button_hints = controls == Context::PairingReview ||
+      (tools.screen == Tools::Firmware && device_settings && controls != Context::Unavailable && !voice_response) ||
       (rlcd_buttons::hints_visible && controls != Context::Unavailable && !(device_settings && voice_response));
   const bool watch_reset = watch_page && tools.stopwatch.paused();
   const bool two_hint_rows = (tap_left && hold_left) || watch_reset;
-  // Reserve the same strip for preview and selection so the six rows stay aligned.
+  // Reserve the same strip for preview and selection so the rows stay aligned.
   const int button_hint_top = device_settings && two_hint_rows ? 3 : 8;
   const int button_hint_step = device_settings ? 13 : 14;
   const int button_hint_height = !show_button_hints ? 0 : device_settings ? status_height :
@@ -117,10 +118,16 @@
       case Menu::VoiceSettings: return voice_settings_title();
       case Menu::Connection: return connection_title();
       case Menu::LanguageSelection: return tr(Text::Language);
+      case Menu::CheckUpdate: return language("Check for updates", "檢查更新", "更新を確認");
       case Menu::About: return language("About", "關於", "端末情報");
       default: return nullptr;
     }
   };
+  using Update = rlcd_update::State;
+  const auto &firmware = rlcd_update::updater;
+  const char *update_action = firmware.state == Update::Available ? language("Next", "下一步", "次へ") :
+      firmware.state == Update::Confirm ? language("Install", "安裝", "更新する") :
+      language("Check again", "重新檢查", "再確認");
   if (hint_height) it.filled_rectangle(0, 0, 400, hint_height, ink);
   auto draw_button_hints = [&](bool can_tap_left) {
     const int left_x = center_hint ? 80 : 100;
@@ -157,7 +164,9 @@
       const char *label = muse_talk_hint ? language("Talk", "說話", "話す") :
           controls == Context::Settings ? language("Exit setup", "退出設定", "設定終了") :
           controls == Context::StopPrompt ? language("Keep ringing", "繼續響鈴", "鳴り続ける") :
-          unpair_confirmation ? language("Cancel", "取消", "キャンセル") :
+          unpair_confirmation || (tools.screen == Tools::Firmware && (firmware.state == Update::Transfer ||
+              firmware.state == Update::Confirm || firmware.state == Update::Checking)) ?
+              language("Cancel", "取消", "キャンセル") :
           language("Back", "返回", "戻る");
       const int y = first_y + (tap_left && can_tap_left ? button_hint_step : 0);
       hint(left_x, y, std::string(language("Hold", "長按", "長押し")) + "  " + label);
@@ -177,6 +186,7 @@
           tools.screen == Tools::PickPreset && tools.preset_row < id(time_tools).presets.count(tools.page == Menu::Pomodoro)
               ? language("Start", "開始", "開始") :
           tools.screen == Tools::VoiceGuide ? language("Next page", "下一頁", "次へ") :
+          tools.screen == Tools::Firmware ? update_action :
           tools.screen == Tools::About ? language("Back", "返回", "戻る") :
           (tools.screen == Tools::VoiceWake || (tools.screen == Tools::VoicePhrase && rlcd_voice::words.selectable() &&
               rlcd_voice::words.action == rlcd_voice::PersonalWords::Replay)) ? (rlcd_voice::speech.replaying()
@@ -309,7 +319,7 @@
   }
   const uint32_t uptime = esp_timer_get_time() / 1000000;
   const auto &link = service.link();
-  if (rlcd_tools::wifi_icon.shown && id(show_wifi)) {
+  if (rlcd_tools::wifi_icon.shown && id(show_wifi) && (tools.screen != Tools::Firmware || wifi_connected)) {
     stroke(wifi_x + 1, status_y - 3, wifi_x + 5, status_y - 6);
     it.filled_rectangle(wifi_x + 5, status_y - 7, 10, 2, ink);
     stroke(wifi_x + 14, status_y - 6, wifi_x + 18, status_y - 3);
@@ -456,7 +466,7 @@
       fixed_digits(end + 14, baseline, id(world_digits), ink, fraction, 30, 0);
     }
   };
-  auto alarm_name = [&](std::string_view name, int center_y) {
+  auto centered_line = [&](std::string_view name, int center_y) {
     if (name.empty()) return;
     constexpr int size = 22;
     const auto label = rlcd_home::fit_message<size>(std::string(name), 376);
@@ -580,7 +590,7 @@
       else time_face(now.is_valid() ? now.hour : -1, now.minute);
       option(timer_alarm ? 201 : 193, language("Stop alarm", "停止響鈴", "アラーム停止"), true, nullptr, 48, timer_alarm);
       if (!timer_alarm)
-        alarm_name(local_alarm_sounding ? std::string_view(tr(Text::DailyAlarm)) : service.ringing_alarm_name(), 277);
+        centered_line(local_alarm_sounding ? std::string_view(tr(Text::DailyAlarm)) : service.ringing_alarm_name(), 277);
     }
     return;
   }
@@ -900,6 +910,60 @@
         it.printf(200, 279, id(compact_title), ink, TextAlign::CENTER, "%u/%u",
                   unsigned(first / page_size + 1), unsigned((rows.size() + page_size - 1) / page_size));
     }
+    return;
+  }
+
+  if (tools.screen == Tools::Firmware) {
+    header(settings_label(Menu::CheckUpdate), Menu::Settings);
+    const int top = header_y + 41;
+    const auto state = firmware.state;
+    auto current = std::string(language("Installed", "目前版本", "現在のバージョン")) + "  v${webclock_version}";
+    if (firmware.restored) current = std::string(language("Restored", "已回復", "復元済み")) + "  v${webclock_version}";
+    centered_line(current, top + 26);
+    const char *status = language("Update failed", "更新失敗", "更新できませんでした");
+    const char *note = "GitHub   kcayut/webclock";
+    switch (state) {
+      case Update::Checking: status = language("Checking GitHub", "正在檢查更新", "更新を確認中"); break;
+      case Update::Offline: status = language("Connect to Wi-Fi", "請先連上 Wi-Fi", "Wi-Fi に接続してください"); break;
+      case Update::NeedTime: status = language("Waiting for clock sync", "請先完成校時", "時刻の同期をお待ちください"); break;
+      case Update::Missing: status = language("No firmware published", "尚無裝置韌體檔", "更新ファイルは未公開です"); break;
+      case Update::Current: status = language("Up to date", "已是最新版本", "最新バージョンです"); break;
+      case Update::Available: status = language("Update available", "有可用更新", "更新があります"); break;
+      case Update::Confirm:
+        status = language("Install and restart?", "安裝更新並重開機？", "更新して再起動しますか？");
+        note = language("Keep power connected", "請接上電源並保持供電", "電源をつないだままにしてください");
+        break;
+      case Update::Transfer:
+        status = language("Downloading", "正在下載並驗證", "ダウンロード中");
+        note = language("Do not power off", "請勿關機", "電源を切らないでください");
+        break;
+      case Update::Restart: status = language("Restarting", "驗證完成，重新啟動中", "再起動します"); break;
+      case Update::Busy: status = language("Device busy", "裝置使用中", "使用中です");
+        note = language("Finish timers first", "請結束計時或響鈴後再試", "計時やアラームを終了してください"); break;
+      case Update::LowPower: status = language("Connect power", "電量不足，請接上電源", "電源を接続してください"); break;
+      case Update::NeedUSB: status = language("USB upgrade needed", "請先透過 USB 升級", "USB で更新してください"); break;
+      case Update::Booting: status = language("Startup check in progress", "開機檢查中，請稍後再試", "起動確認中です"); break;
+      case Update::Private: status = language("Custom server settings", "這台使用專用伺服器設定", "サーバー設定が専用です");
+        note = language("Use your own build", "請用原本的韌體工具更新", "専用のファイルをご利用ください"); break;
+      case Update::NetworkError: status = language("Check connection", "連線失敗，請稍後再試", "接続できませんでした"); break;
+      case Update::Invalid: status = language("Verification failed", "更新檔驗證失敗", "更新を確認できませんでした"); break;
+      case Update::WriteError: status = language("Install failed", "安裝失敗", "更新できませんでした"); break;
+    }
+    centered_line(status, top + 68);
+    if (state == Update::Available || state == Update::Confirm || state == Update::Private) {
+      it.printf(200, top + 106, id(compact_label), ink, TextAlign::CENTER, "v%s", firmware.release.version.c_str());
+      #ifdef USE_OTA_VERSION
+      if (state == Update::Confirm)
+        centered_line(language("Disables password OTA", "通用版會關閉密碼 OTA", "パスワード OTA は無効になります"), top + 137);
+      #endif
+    } else if (state == Update::Transfer) {
+      it.rectangle(35, top + 100, 260, 16, ink);
+      if (firmware.percent) it.filled_rectangle(37, top + 102, 256 * firmware.percent / 100, 12, ink);
+      it.printf(369, top + 107, id(compact_title), ink, TextAlign::CENTER_RIGHT, "%u%%", firmware.percent);
+    } else if (state == Update::NetworkError || state == Update::WriteError || state == Update::Invalid) {
+      centered_line(language("Kept current firmware", "保留目前版本", "現在のまま使えます"), top + 106);
+    }
+    centered_line(note, 267);
     return;
   }
 
@@ -1523,7 +1587,7 @@
     for (int i = 0; i < settings_rows; ++i) {
       const auto item = Menu::rlcd_items[i];
       draw_option(settings_top + i * settings_step, settings_step - (hint_height ? 1 : 2), settings_label(item),
-                  menu.active() && menu.item == item, nullptr, true);
+                  menu.active() && menu.item == item, nullptr, true, hint_height ? id(compact_title) : id(compact_label));
     }
     page_dots();
     return;
@@ -2047,7 +2111,7 @@
       std::string label = std::string(language("Next", "下一次", "次回")) + "  " + next.strftime("%m/%d");
       if (prefs.time_style == deskclock::DisplayPrefs::H12) label += std::string("  ") + tr(next.hour < 12 ? Text::Am : Text::Pm);
       it.print(200, next_y, id(compact_label), ink, TextAlign::CENTER, label.c_str());
-      alarm_name(first.name, std::min(234, body_y(224)));
+      centered_line(first.name, std::min(234, body_y(224)));
       const auto second = upcoming(first.stamp + 1);
       if (second.stamp) {
         auto after = ESPTime::from_epoch_local(second.stamp);

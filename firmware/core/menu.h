@@ -38,7 +38,7 @@ struct DisplayPrefs {
 struct Menu {
   enum Item {
     Time, Alarm, BleSetup, Usb, Display, AlarmDuration, PhonePair, UnpairServer, StatusBar, Connection, PageVisibility,
-    LanguageSelection, VoiceSettings, RetainedAlarms, About, Count
+    LanguageSelection, VoiceSettings, RetainedAlarms, About, CheckUpdate, Count
   };
   enum Screen { Home, List, Preferences, ClockList, CalendarPreferences };
   // Page values are also the bit positions in the saved visibility mask.
@@ -62,7 +62,7 @@ struct Menu {
   int retained_alarm_row = -1;
   bool (*tool_key)(Key) = nullptr;
   Screen preferences_parent = List;
-  static constexpr Item rlcd_items[] = {StatusBar, PageVisibility, VoiceSettings, Connection, LanguageSelection, About};
+  static constexpr Item rlcd_items[] = {StatusBar, PageVisibility, VoiceSettings, Connection, LanguageSelection, CheckUpdate, About};
   static constexpr Option rlcd_options[] = {TimeFormat, DateFormat};
 
   bool active() const { return screen != Home; }

@@ -464,7 +464,7 @@ struct Tools {
   enum Screen {
     Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview, RemoteAlarms,
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
-    VoiceSettings, VoiceGuide, VoiceServer, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About,
+    VoiceSettings, VoiceGuide, VoiceServer, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About, Firmware,
     TimerList, TimerName, ConfirmTimer, PickPreset, EditPresets, EditTimerPreset, EditFocus,
     WorldList, CityActions, PickRegion, MoveCity, ConfirmCity
   };
