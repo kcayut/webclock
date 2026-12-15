@@ -1788,6 +1788,25 @@ void WebClock::sync_task_() {
     if (display_synced && have_private_display_ && private_sync_allowed() && retention_supported_)
       report_retention_();
     if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
+    const auto info_ticket = voice_info_requested_.load();
+    if (info_ticket != voice_info_finished_ && voice_paired()) {
+      const auto response = request(server_url_ + "/api/v2/device/voice?info=1", display_token_, server_ca_,
+                                    "", "", HTTP_METHOD_GET, false, false, "application/json", 3500, nullptr, 1024);
+      const auto doc = parse(response);
+      observe_voice_error_(response.status, doc);
+      voice_info_ = {};
+      if (response.status == 200 && private_sync_allowed()) {
+        size_t i = 0;
+        for (const char *key : {"stt", "llm", "tts", "language"}) {
+          const auto value = voice_string(doc[key]);
+          if (value.size() <= 64 && std::all_of(value.begin(), value.end(), [](char c) { return c >= 32 && c < 127; }))
+            voice_info_[i] = value;
+          ++i;
+        }
+      }
+      voice_info_finished_ = info_ticket;
+      if (!private_sync_allowed()) continue;
+    }
     const auto interval = link_.finish(display_synced && alarms_synced, access_refused_, esp_timer_get_time() / 1000000);
     if (!subscribe_legacy_schedules(usb_desk_only_, !display_token_.empty())) {
       ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(interval + esp_random() % 1000));

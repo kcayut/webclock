@@ -19,7 +19,10 @@ static void test_local_settings() {
   const std::string session = "session=" + std::to_string(web.session) + "\r\n";
   const auto settings = session + "group=settings\r\nwake=1\r\nmode=2\r\nidle=15\r\nlang=2\r\n"
       "time=1\r\ndate=4\r\nwifi=1\r\nmemos=1\r\np7=1\r\ncity0=2\r\ncity1=0\r\ncity2=5\r\ncity3=255\r\ncity4=255\r\ncity5=255\r\nworlddate=1\r\nseconds=5999\r\n";
-  assert(web.decode(settings) && web.kind == Setup::Settings);
+  auto quiet = settings;
+  quiet.insert(quiet.find("mode="), "chime=0\r\n");
+  assert(web.decode(quiet) && !web.draft.chime && web.current.chime);
+  assert(web.decode(settings) && web.draft.chime && web.kind == Setup::Settings);
   const auto &p = web.draft;
   assert(p.wake == Local && p.mode == 2 && p.idle == 15 && p.language == Language::Japanese);
   assert(p.display.time_style == DisplayPrefs::H12 && p.display.date_style == DisplayPrefs::YearDate);
@@ -88,7 +91,7 @@ static void test_voice_navigation() {
   const auto apply = [&](VoiceCommand command) {
     return rlcd_voice::page_action(menu, tools, command, 1000, prefs).status == VoiceStatus::Applied;
   };
-  for (auto screen : {Tools::Closed, Tools::VoiceSettings, Tools::VoiceGuide, Tools::VoiceHistory, Tools::VoiceServer, Tools::VoiceWake,
+  for (auto screen : {Tools::Closed, Tools::VoiceSettings, Tools::VoiceGuide, Tools::VoiceHistory, Tools::ServerInfo, Tools::VoiceWake,
                       Tools::VoicePhrase, Tools::About, Tools::Connection, Tools::PageList, Tools::CalendarMemos,
                       Tools::AlarmActions, Tools::Actions, Tools::RemoteAlarms, Tools::StatusBar}) {
     menu.page = Menu::Settings;
@@ -873,9 +876,8 @@ int main() {
   voice_clock.voice_key(Menu::Back, 0, false);
   assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == Tools::VoiceGuideEntry);
   voice_clock.voice_key(Menu::Select, 0, false);
-  assert(voice_clock.row == Tools::ServerEntry);
-  assert(!voice_clock.voice_key(Menu::Confirm, 0, false) && voice_clock.screen == Tools::VoiceServer);
-  voice_clock.voice_key(Menu::Back, 0, false);
+  assert(voice_clock.row == Tools::ChimeEntry);
+  assert(!voice_clock.voice_key(Menu::Confirm, 0, false) && voice_clock.screen == Tools::VoiceSettings);
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(!voice_clock.voice_key(Menu::Confirm, 0, false) && voice_clock.screen == Tools::VoiceHistory);
   assert(!voice_clock.voice_key(Menu::Confirm, 0, false) && voice_clock.screen == Tools::VoiceHistory);
@@ -1319,6 +1321,13 @@ int main() {
   assert(tools.link_key(Menu::Select) == LinkAction::None && tools.screen == Tools::GetServer);
   tools.link_key(Menu::Back);
   assert(tools.screen == Tools::Connection && tools.row == Tools::DownloadEntry);
+  tools.link_key(Menu::Select);
+  assert(tools.row == Tools::ServerEntry && tools.link_key(Menu::Confirm) == LinkAction::None);
+  assert(tools.screen == Tools::ServerInfo && tools.link_screen() && !tools.voice_screen() && !tools.row);
+  tools.link_key(Menu::Confirm);
+  assert(tools.screen == Tools::ServerInfo && tools.row == 1);
+  tools.link_key(Menu::Back);
+  assert(tools.screen == Tools::Connection && tools.row == Tools::ServerEntry);
   tools.link_key(Menu::Select);
   assert(tools.link_key(Menu::Confirm) == LinkAction::SetupDevice && tools.screen == Tools::Connection);
   tools.link_key(Menu::Select);

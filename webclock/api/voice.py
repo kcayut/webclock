@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
+import re
 import subprocess
 from threading import BoundedSemaphore, Lock, Thread, Timer
 import time
@@ -706,6 +707,26 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         if settings_stamp() != initial_settings_stamp:
             raise VoiceSettingsChanged
         stt = models.get('stt') if provider == 'configured' else None
+        if device is not None and request.method == 'GET' and request.args.get('info') == '1':
+            # The paired display gets service labels only. Never serialize endpoint or credential settings.
+            def label(role):
+                if provider == 'off':
+                    return 'off'
+                if role == 'stt' and provider == 'external':
+                    return 'Wyoming'
+                if role == 'stt' and provider == 'local':
+                    return 'Whisper small' if voice.local_ready(cache_path()) else 'unavailable'
+                detail = describe_model(role, models.get(role))
+                if detail['status'] in ('off', 'unset'):
+                    return {'llm': 'rules', 'tts': 'off'}.get(role, 'unavailable')
+                if detail['status'] != 'configured':
+                    return 'unavailable'
+                name = detail['provider'].capitalize()
+                model = detail.get('model') or ''
+                return name + ' ' + model if re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,39}', model) else name
+
+            return jsonify(stt=label('stt'), llm=label('llm'), tts=label('tts'),
+                           language=stt.language if stt and stt.language else 'auto'), 200, {'Cache-Control': 'no-store'}
         cache = cache_path()
         if provider == 'off':
             return error('not_ready', 409)

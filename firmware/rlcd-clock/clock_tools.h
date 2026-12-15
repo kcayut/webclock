@@ -464,14 +464,14 @@ struct Tools {
   enum Screen {
     Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview, RemoteAlarms,
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
-    VoiceSettings, VoiceTrainingMenu, VoiceTraining, VoiceGuide, VoiceServer, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About, Firmware,
+    VoiceSettings, VoiceTrainingMenu, VoiceTraining, VoiceGuide, ServerInfo, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About, Firmware,
     TimerList, TimerName, ConfirmTimer, PickPreset, EditPresets, EditTimerPreset, EditFocus,
     WorldList, CityActions, PickRegion, MoveCity, ConfirmCity
   };
   enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, RemoteAlarmEntry, MuteAlarms, AlarmRowCount };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
-  enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, WebEntry, ConnectionRowCount };
-  enum VoiceRow { VoiceModeEntry, TrainingEntry, VoiceGuideEntry, ServerEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
+  enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, ServerEntry, WebEntry, ConnectionRowCount };
+  enum VoiceRow { VoiceModeEntry, TrainingEntry, VoiceGuideEntry, ChimeEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
   enum TrainingRow { WakePhraseEntry, StopPhraseEntry, ServerTrainingEntry, ReceiveTrainingEntry, TrainingRowCount };
   static constexpr int voice_guide_pages = 3;
   enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
@@ -610,7 +610,7 @@ struct Tools {
   }
 
   bool voice_screen() const {
-    return screen == VoiceSettings || screen == VoiceTrainingMenu || screen == VoiceTraining || screen == VoiceGuide || screen == VoiceServer ||
+    return screen == VoiceSettings || screen == VoiceTrainingMenu || screen == VoiceTraining || screen == VoiceGuide ||
            screen == VoicePhrase || screen == VoiceMode || voice_diagnostics();
   }
 
@@ -621,8 +621,8 @@ struct Tools {
         else if (key == Menu::Select) row = (row + 1) % VoiceRowCount;
         else if (row == TrainingEntry) { row = 0; screen = VoiceTrainingMenu; }
         else if (row == VoiceModeEntry) screen = VoiceMode;
-        else if (row != VoiceWebEntry) {
-          screen = row == VoiceGuideEntry ? VoiceGuide : row == HistoryEntry ? VoiceHistory : VoiceServer;
+        else if (row == VoiceGuideEntry || row == HistoryEntry) {
+          screen = row == VoiceGuideEntry ? VoiceGuide : VoiceHistory;
           row = 0;
         }
         break;
@@ -637,9 +637,6 @@ struct Tools {
       case VoiceGuide:
         if (key == Menu::Confirm) row = (row + 1) % voice_guide_pages;
         if (key == Menu::Back) { row = VoiceGuideEntry; screen = VoiceSettings; }
-        break;
-      case VoiceServer:
-        if (key == Menu::Back) { row = ServerEntry; screen = VoiceSettings; }
         break;
       case VoiceHistory:
         if (key == Menu::Back) {
@@ -663,7 +660,7 @@ struct Tools {
   }
 
   bool link_screen() const {
-    return screen == Connection || screen == Wifi || screen == Pairing || screen == GetServer;
+    return screen == Connection || screen == Wifi || screen == Pairing || screen == GetServer || screen == ServerInfo;
   }
   static constexpr uint8_t pairing_guide_steps(bool usb, bool ble = false) { return usb || ble ? 3 : 1; }
   void next_pairing_guide(bool usb, bool ble = false) {
@@ -673,9 +670,11 @@ struct Tools {
     if (key == Menu::Back) {
       if (screen == Connection) screen = Closed;
       else {
-        row = screen == Wifi ? WifiEntry : screen == Pairing ? PairingEntry : DownloadEntry;
+        row = screen == Wifi ? WifiEntry : screen == Pairing ? PairingEntry : screen == ServerInfo ? ServerEntry : DownloadEntry;
         screen = Connection;
       }
+    } else if (screen == ServerInfo) {
+      if (key == Menu::Confirm) row = !row;
     } else if (screen != GetServer) {
       if (key == Menu::Select) {
         const int rows = screen == Connection ? int(ConnectionRowCount) :
@@ -684,7 +683,8 @@ struct Tools {
       } else if (screen == Connection) {
         if (row == BleEntry) return LinkAction::SetupBle;
         if (row == WebEntry) return LinkAction::SetupDevice;
-        static constexpr Screen entries[] = {Connection, Wifi, Pairing, GetServer};
+        static constexpr Screen entries[] = {Connection, Wifi, Pairing, GetServer, ServerInfo};
+        static_assert(std::size(entries) == WebEntry);
         screen = entries[row];
         row = 0;
       } else if (screen == Wifi) {

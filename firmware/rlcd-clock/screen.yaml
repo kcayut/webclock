@@ -75,7 +75,7 @@
   constexpr int status_height = 29;
   const bool device_settings = (menu.page == Menu::Settings || tools.voice_screen()) && !portal.active() && !usb_pairing &&
       controls != Context::Ringing && controls != Context::StopPrompt;
-  const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation;
+  const bool voice_response = voice.listening || voice.confirmation != rlcd_voice::Capture::NoConfirmation;
   const bool word_training = tools.screen == Tools::VoicePhrase && rlcd_voice::words.training_page();
   const char *test_again = language("Test again", "再測一次", "再テスト");
   const bool show_button_hints = controls == Context::PairingReview ||
@@ -95,9 +95,9 @@
       (rlcd_buttons::in_page(controls) || (memo_list && controls == Context::Menu));
   const auto memo_view = webclock::DeskAgenda::filter(prefs.reminders, prefs.calendar);
   const bool syncing = calendar_face && memo_list && memo_view && wifi_connected && service.agenda_pending(memo_view);
-  const bool center_hint = voice.listening || (syncing && !voice_response);
+  const bool center_hint = syncing && !voice_response;
   const int hint_height = voice_response ? button_hint_height + 28 :
-      std::max(button_hint_height, syncing ? 24 + button_hint_step : voice.listening ? 28 : 0);
+      std::max(button_hint_height, syncing ? 24 + button_hint_step : 0);
   const uint32_t frame_time = millis();
   auto &memo_scroll = rlcd_calendar::memo_scroll;
   memo_scroll.begin(calendar_face && now.is_valid(), memo_list ? service.calendar_revision() : service.reminder_revision(), frame_time,
@@ -205,7 +205,7 @@
               language("Finish & send", "結束並送出", "終了して送信") :
               rlcd_voice::training.state() == rlcd_voice::Training::Sending ? language("Sending", "傳送中", "送信中") :
               language("Start recording", "開始錄音", "録音開始")) :
-          tools.screen == Tools::VoiceGuide ? language("Next page", "下一頁", "次へ") :
+          (tools.screen == Tools::VoiceGuide || tools.screen == Tools::ServerInfo) ? language("Next page", "下一頁", "次へ") :
           tools.screen == Tools::Firmware ? update_action :
           (tools.screen == Tools::About || (tools.screen == Tools::VoicePhrase && rlcd_voice::words.pulling &&
               !rlcd_voice::words.editing() && !rlcd_voice::download.can_skip_conflict())) ? language("Back", "返回", "戻る") :
@@ -224,10 +224,20 @@
   if (show_button_hints && !(calendar_face && memo_list)) draw_button_hints(true);
   if (center_hint || voice_response) {
     using Capture = rlcd_voice::Capture;
-    const char *status = voice.listening ? language("Listening", "聆聽中", "聴取中") :
+    const char *status = voice.listening && voice.state != Capture::Recording && !voice.pause_alarm ?
+        language("Local only", "僅本機，不上傳", "端末のみ・送信なし") :
+        voice.listening ? language("Listening", "聆聽中", "聴取中") :
         voice_response ? voice.feedback.data() : language("Syncing", "同步中", "同期中");
     if (!*status) {
-      status = voice.confirmation == Capture::ItemSaved ? language("Saved", "已儲存", "保存しました") :
+      status = voice.confirmation == Capture::Uploading ? language("Sending", "傳送中", "送信中") :
+          voice.confirmation == Capture::TooQuiet ? language("Too quiet", "聲音太小，未送出", "音が小さく送信なし") :
+          voice.confirmation == Capture::HeardStop ? language("Stop word", "聽到停鈴詞，未送出", "停止語のため送信なし") :
+          voice.confirmation == Capture::UploadFailed ? language("Upload failed", "上傳失敗", "送信失敗") :
+          voice.confirmation == Capture::NotApplied ? language("Not applied", "指令未執行", "指示を実行できません") :
+          voice.confirmation == Capture::TimedOut ? (voice.state == Capture::Sending ?
+              language("Reply delayed", "仍在等待回覆", "応答待ち") :
+              language("Recording timed out", "錄音逾時，未送出", "録音時間切れ")) :
+          voice.confirmation == Capture::ItemSaved ? language("Saved", "已儲存", "保存しました") :
           voice.confirmation == Capture::CommandQueued ? language("Sent", "已送出", "送信しました") :
           language("Done", "已完成", "完了");
     }
@@ -751,10 +761,11 @@
       } else {
         const auto &p = request.draft;
         line(109, std::string(wake_name) + "   " + rlcd_settings::wake_label(lang, p.wake));
-        line(151, std::string("Muse   ") + rlcd_settings::mode_label(lang, p.mode));
-        line(193, std::string(deskclock::language_name(p.language)) + "   " +
+        line(142, std::string(rlcd_settings::chime_label(lang)) + "   " + tr(p.chime ? Text::Enabled : Text::Disabled));
+        line(175, std::string("Muse   ") + rlcd_settings::mode_label(lang, p.mode));
+        line(208, std::string(deskclock::language_name(p.language)) + "   " +
             std::to_string(std::popcount(p.pages)) + language(" pages", " 頁", " ページ"));
-        line(235, std::string(rlcd_tools::title(Menu::Timer, lang)) + "  " + std::to_string(p.tools.duration()) + " s");
+        line(241, std::string(rlcd_tools::title(Menu::Timer, lang)) + "  " + std::to_string(p.tools.duration()) + " s");
       }
     } else if (portal.stage == deskphone::Portal::Review) {
       const auto url = portal.review_url();
@@ -1056,9 +1067,10 @@
     }
     return;
   }
+  const char *server_title = language("Server information", "伺服器資訊", "サーバー情報");
   if (tools.screen == Tools::Connection) {
     header(connection_title(), Menu::Settings);
-    const char *rows[]{ble_title, "Wi-Fi", server_pairing, rlcd_tools::server_download_title(lang),
+    const char *rows[]{ble_title, "Wi-Fi", server_pairing, rlcd_tools::server_download_title(lang), server_title,
                        rlcd_settings::web_title(lang)};
     static_assert(std::size(rows) == Tools::ConnectionRowCount);
     const int first = settings_top;
@@ -1118,10 +1130,9 @@
     option(203, language("Set up Wi-Fi with phone", "用手機設定 Wi-Fi", "スマホで Wi-Fi を設定"), tools.row == Tools::SetupWifiEntry, nullptr, 48, true);
     return;
   }
-  if (tools.voice_screen()) {
+  if (tools.voice_screen() || tools.screen == Tools::ServerInfo) {
     using Words = rlcd_voice::PersonalWords;
     const auto &words = rlcd_voice::words;
-    const char *server_title = language("Server information", "伺服器資訊", "サーバー情報");
     const char *history_title = language("Debug", "除錯", "デバッグ");
     const char *detail_title = language("Wake record", "喚醒紀錄", "起動記録");
     const char *wake_title = language("Wake phrase", "喚醒詞", "起動ワード");
@@ -1212,7 +1223,7 @@
         tools.screen == Tools::VoiceSettings ? voice_settings_title() :
         tools.screen == Tools::VoicePhrase ? (both_saved || (words.pulling && !result && !words.review()) ?
             receive_title : words.stop ? stop_title : wake_title) :
-        tools.screen == Tools::VoiceServer ? server_title :
+        tools.screen == Tools::ServerInfo ? server_title :
         tools.screen == Tools::VoiceWake ? detail_title : history_title;
     const auto progress = result ? std::to_string(words.label.position) + " / " + std::to_string(words.label.total) : "";
     const char *engine = tools.screen == Tools::VoicePhrase && !words.pulling && words.has_word() &&
@@ -1225,9 +1236,11 @@
       it.print(200, body_y(y), font, ink, TextAlign::CENTER, value.c_str());
     };
     if (tools.screen == Tools::VoiceSettings) {
-      const char *labels[]{mode_title, training_title, guide_title, server_title, history_title, rlcd_settings::web_title(lang)};
+      const char *labels[]{mode_title, training_title, guide_title,
+                           rlcd_settings::chime_label(lang), history_title, rlcd_settings::web_title(lang)};
       static_assert(std::size(labels) == Tools::VoiceRowCount);
       const char *values[Tools::VoiceRowCount]{rlcd_settings::wake_label(lang, id(wake_mode))};
+      values[Tools::ChimeEntry] = tr(id(wake_chime) ? Text::Enabled : Text::Disabled);
       const int step = (298 - settings_top) / Tools::VoiceRowCount;
       for (int i = 0; i < Tools::VoiceRowCount; ++i)
         draw_option(settings_top + i * step, step - 2, labels[i], tools.row == i, values[i], true, id(compact_label));
@@ -1430,7 +1443,33 @@
       }
       return;
     }
-    if (tools.screen == Tools::VoiceServer) {
+    if (tools.screen == Tools::ServerInfo) {
+      if (tools.row) {
+        const auto info = service.voice_info();
+        if (!wifi_connected || !service.voice_paired() || !service.private_sync_allowed() || info[0].empty()) {
+          line(135, !service.voice_paired() ? language("Not paired", "尚未配對", "未ペアリング") :
+              !wifi_connected ? language("Wi-Fi disconnected", "Wi-Fi 未連線", "Wi-Fi 未接続") :
+              service.private_sync_allowed() && service.voice_info_pending() ?
+                  language("Loading", "讀取中", "読込中") : language("Unavailable", "無法取得語音設定", "設定を取得できません"));
+        } else {
+          const char *roles[]{language("Transcription", "語音轉文字", "文字起こし"),
+                              language("Commands", "指令解析", "指示の解析"),
+                              language("Spoken replies", "語音回覆", "音声応答")};
+          for (int i = 0; i < 3; ++i) {
+            const auto &value = info[i];
+            const std::string text = value == "off" ? tr(Text::Disabled) :
+                value == "rules" ? language("Rules", "內建規則", "ルール") :
+                value == "unavailable" || value.empty() ? language("Unavailable", "無法使用", "利用不可") : value;
+            line(64 + 70 * i, roles[i]);
+            line(99 + 70 * i, text);
+          }
+          if (info[0] != "off" && info[0] != "unavailable")
+            line(274, info[3] == "device" ? language("Device language", "跟隨裝置語言", "端末の言語") :
+                info[3] == "zh" ? "中文" : info[3] == "ja" ? "日本語" : info[3] == "en" ? "English" :
+                language("Auto language", "自動偵測語言", "言語を自動判定"));
+        }
+        return;
+      }
       const auto origin = rlcd_voice::server_origin(service.voice_server_url());
       const char *state = !service.voice_paired() ? language("Not paired", "尚未配對", "未ペアリング") :
           !wifi_connected ? language("Wi-Fi disconnected", "Wi-Fi 未連線", "Wi-Fi 未接続") :
@@ -1442,8 +1481,7 @@
         voice_info(language("No server configured", "尚未設定伺服器", "サーバーが未設定です"), 110);
       else
         server_address(origin, body_y(110), 4, true);
-      voice_info(language("Connection / Server pairing", "更改請至「連線 → 伺服器配對」",
-                          "接続 → サーバーペアリング"), 270);
+      line(269, language("Next page · Voice services", "右鍵看語音服務", "右ボタンで音声設定"));
       return;
     }
     auto wake_time = [&](const auto &entry, const char *pattern) {

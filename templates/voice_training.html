@@ -20,8 +20,13 @@
            data-audio="{{ url_for('voice.training_audio', device='DEVICE', clip_id='CLIP') }}">
     <div class="page-heading">
       <div><h1>{{ label('training') }}</h1><p class="page-description">{{ label('train_intro') }}</p></div>
-      <a class="button" href="{{ url_for('voice.page') }}">{{ label('title') }}</a>
     </div>
+    <nav class="management-tabs" aria-labelledby="training-title">
+      <a class="btn" href="{{ url_for('voice.page') }}"><span aria-hidden="true">←&nbsp;</span>{{ label('title') }}</a>
+      <span class="btn" id="training-title" aria-current="page">{{ label('training') }}</span>
+      <a class="btn" href="{{ url_for('voice.page') }}#voice-test">{{ label('test_tab') }}</a>
+      <a class="btn" href="{{ url_for('voice.page') }}#voice-wake">{{ label('wake_tab') }}</a>
+    </nav>
     <div class="panel train-bar">
       <label>{{ label('train_device') }}<select id="device" disabled></select></label>
       <label id="profile-name">{{ label('train_name') }}<input id="name" form="plan" required maxlength="48" value="{{ voice_text.train_default }}"></label>

@@ -48,8 +48,16 @@ microphone:
     on_data:
       - lambda: |-
           if (rlcd_voice::training.recording()) rlcd_voice::training.feed(x.data(), x.size());
-          rlcd_voice::capture.data(x);
-          rlcd_voice::words.detector.mic(x.data(), x.size(), esp_timer_get_time() / 1000);
+          const uint64_t now = esp_timer_get_time() / 1000;
+          const auto *input = &x;
+          if (rlcd_voice::capture.filtering_chime(now)) {
+            static std::vector<uint8_t> clean;
+            clean = x;
+            rlcd_voice::suppress_chime(clean.data(), clean.size());
+            input = &clean;
+          }
+          rlcd_voice::capture.data(*input);
+          rlcd_voice::words.detector.mic(input->data(), input->size(), now);
           rlcd_muse::muse.mic(x);
 
 micro_wake_word:
@@ -172,6 +180,9 @@ interval:
           static rlcd_voice::Capture::View previous;
           static bool previous_mic_running = false;
           const auto current = rlcd_voice::capture.view(now);
+          if (current.state != previous.state || current.confirmation != previous.confirmation)
+            ESP_LOGI("rlcd_voice", "Command state=%d feedback=%d status=%d",
+                     int(current.state), int(current.confirmation), current.status);
           id(rlcd_alarm_speaker).set_paused(sounding && current.pause_alarm);
           const bool mic_running = id(rlcd_voice_mic).is_running();
           if (current.listening != previous.listening) {

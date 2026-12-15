@@ -147,8 +147,8 @@ esphome:
                       Context::SinglePage : Context::Page;
                   return menu.screen == Menu::Preferences ? Context::Menu : Context::Settings;
                 case Tools::GetServer:
-                case Tools::ServerTime:
-                case Tools::VoiceServer: return Context::BackOnly;
+                case Tools::ServerTime: return Context::BackOnly;
+                case Tools::ServerInfo: return Context::VoiceGuide;
                 case Tools::VoicePhrase: {
                   const auto &words = rlcd_voice::words;
                   if (words.recording()) return Context::Recording;
@@ -292,6 +292,10 @@ esphome:
                 return true;
               }
               if (tools.voice_screen()) {
+                if (tools.screen == Tools::VoiceSettings && tools.row == Tools::ChimeEntry && key == Menu::Confirm) {
+                  id(wake_chime) = !id(wake_chime);
+                  return true;
+                }
                 if (tools.screen == Tools::VoiceSettings && tools.row == Tools::VoiceWebEntry && key == Menu::Confirm) {
                   id(begin_local_settings).execute();
                   return true;
@@ -435,6 +439,8 @@ esphome:
               }
               if (tools.link_screen()) {
                 const auto action = tools.link_key(key, id(service_clock).has_desk_time_source());
+                if (tools.screen == Tools::ServerInfo && tools.row == 1 && key == Menu::Confirm)
+                  id(service_clock).request_voice_info();
                 switch (action) {
                   case Tools::LinkAction::DisconnectWifi:
                     id(wifi_enabled) = !id(wifi_enabled);
@@ -642,8 +648,11 @@ esphome:
           if ((tools.screen == rlcd_tools::Tools::VoiceWake || tools.screen == rlcd_tools::Tools::VoicePhrase) &&
               replaying != was_replaying) id(dirty) = true;
           was_replaying = replaying;
-          if (tools.screen == rlcd_tools::Tools::VoiceServer) {
-            static bool previous_wifi = false, previous_sync = false;
+          if (tools.screen == rlcd_tools::Tools::ServerInfo) {
+            static bool previous_wifi = false, previous_sync = false, loading = false;
+            const bool pending = id(service_clock).voice_info_pending();
+            if (loading != pending) id(dirty) = true;
+            loading = pending;
             const bool synced = rlcd_tools::server_clock.active(connected, millis());
             if (connected != previous_wifi || synced != previous_sync) id(dirty) = true;
             previous_wifi = connected;
@@ -735,7 +744,8 @@ esphome:
           const bool word_enabled = !blocked && ((tools.screen != rlcd_tools::Tools::Firmware &&
               tools.screen != rlcd_tools::Tools::VoiceTraining) || sound.active()) &&
               id(wake_mode) != rlcd_settings::Off &&
-              id(rlcd_voice_mic).is_running() && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active();
+              id(rlcd_voice_mic).is_running() && !id(rlcd_alarm_i2s).is_failed() &&
+              (!rlcd_voice::speech.active() || voice.state == Capture::Recording);
           const auto word = words.tick(now, tools.screen == rlcd_tools::Tools::VoicePhrase,
                                        word_enabled, menu.page != Menu::Muse, sound,
                                        voice.listening || voice.state == rlcd_voice::Capture::Queued);
@@ -747,7 +757,7 @@ esphome:
           } else if (word == Words::StopRing) {
             rlcd_voice::capture.local_stop(now, &sound);
           } else if (word == Words::DiscardStop) {
-            rlcd_voice::capture.discard_stop_phrase();
+            rlcd_voice::capture.discard_stop_phrase(now);
           }
           if (word != Words::Nothing) id(dirty) = true;
           if (tools.screen == rlcd_tools::Tools::VoicePhrase && !menu.active() && !words.incoming()) {
@@ -758,7 +768,7 @@ esphome:
           rlcd_voice::capture.process_remote(now, voice_online && id(service_clock).private_sync_allowed(), execute);
           if (!sound.active() && !blocked && !id(rlcd_alarm_i2s).is_failed() && !rlcd_voice::speech.active() &&
               !muse.talking() && !muse.waiting() && !muse.playing()) {
-            auto pcm = rlcd_voice::capture.take_feedback_audio(now);
+            auto pcm = rlcd_voice::capture.take_feedback_audio(now, id(wake_chime));
             if (pcm.data) {
               const auto started = millis();
               rlcd_audio::alarm.update(0.0f, started, *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), false);
@@ -804,6 +814,7 @@ globals:
   - {id: show_muse_page, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: muse_idle_minutes, type: uint8_t, restore_value: yes, initial_value: '30'}
   - {id: muse_mode, type: uint8_t, restore_value: yes, initial_value: '0'}
+  - {id: wake_chime, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: wake_mode, type: uint8_t, restore_value: yes, initial_value: 'rlcd_settings::Paired'}
 
 font:
@@ -1009,7 +1020,7 @@ script:
           web.clear();
           web.current = {id(ui_language), id(display_options), id(show_wifi), id(show_environment),
                          deskclock::menu.visible_pages(), id(tool_prefs), id(wake_mode),
-                         id(muse_mode), id(muse_idle_minutes), id(time_tools).world};
+                         id(muse_mode), id(muse_idle_minutes), id(time_tools).world, id(wake_chime)};
           web.paired = id(service_clock).has_desk_time_source();
           web.token_set = muse_status() != MUSE_NO_TOKEN;
           web.muse_linked = muse_paired();
@@ -1050,6 +1061,7 @@ script:
               id(tool_prefs) = p.tools;
               id(time_tools).world = p.world;
               id(wake_mode) = p.wake;
+              id(wake_chime) = p.chime;
               if (p.wake != rlcd_settings::Paired) rlcd_voice::capture.suspend(true);
               id(muse_mode) = p.mode;
               rlcd_muse::muse.set_preference(p.mode);

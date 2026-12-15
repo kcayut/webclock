@@ -425,7 +425,19 @@ details[open] > summary { margin-bottom: 10px; }
     background: var(--tint); color: var(--tint-ink); }
 .memo-public { color: var(--danger); }
 .memo-badge.memo-public { background: var(--danger-bg); }
-@media (max-width: 600px) { .memo-audience label { width: 100%; } }
+@media (max-width: 600px) {
+    .memo-audience label { width: 100%; }
+    :is([data-management-page="voice"], [data-management-page="training"]) .management-tabs {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    :is([data-management-page="voice"], [data-management-page="training"]) .management-tabs > :is(button, .btn) {
+        padding: 7px 5px;
+        font-size: 14px;
+        white-space: normal;
+        text-align: center;
+    }
+}
 .note-target-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
 .note-target-preview .field-label { display: block; margin-bottom: 6px; font-size: 15px; font-weight: 600; }
 .note-target-preview [data-target-preview] { margin: 0; white-space: pre-line; }

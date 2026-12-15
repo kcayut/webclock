@@ -35,7 +35,8 @@ class Capture {
   enum State {
     Waiting, Recording, Queued, Sending, Received, Failed, Offline, Unpaired, Interrupted, Unavailable, Applied, Rejected
   };
-  enum Confirmation { NoConfirmation, CommandApplied, ItemSaved, CommandQueued };
+  enum Confirmation { NoConfirmation, CommandApplied, ItemSaved, CommandQueued,
+                      Uploading, TooQuiet, HeardStop, UploadFailed, NotApplied, TimedOut };
   struct View {
     State state = Waiting;
     uint32_t wakes = 0;
@@ -69,6 +70,9 @@ class Capture {
       current.confirmation = NoConfirmation;
       current.feedback = {};
     }
+    if (!suspended_ && !captured_sound_.active() && (current.state == Queued || current.state == Sending))
+      current.confirmation = current.state == Queued ? Uploading :
+          !upload_allowed_ ? UploadFailed : now >= sent_ + 12'000 ? TimedOut : Uploading;
     return current;
   }
 
@@ -120,6 +124,7 @@ class Capture {
     view_.intent = VoiceIntent::None;
     started_ = now;
     captured_sound_ = sound_;
+    if (!captured_sound_.active()) wake_cue_until_ = now + 500;
     local_wake_only_ = !connected || !clock_->voice_paired();
     if (local_wake_only_) {
       view_.state = connected ? Unpaired : Offline;
@@ -157,9 +162,10 @@ class Capture {
   }
 
   // A stop phrase heard after an ordinary wake is reserved even when no alarm is playing.
-  void discard_stop_phrase() {
+  void discard_stop_phrase(uint64_t now) {
     std::lock_guard guard(lock_);
     if (sound_.active()) return;
+    if (view_.state == Recording || view_.state == Queued) confirm_(HeardStop, now);
     interrupt_recording_();
     wake_log_.finish();
     preroll_size_ = 0;
@@ -178,6 +184,8 @@ class Capture {
     local_stop_pending_ = true;
     interrupt_recording_();
   }
+
+  bool filtering_chime(uint64_t now) const { return now < chime_end_; }
 
   void data(const std::vector<uint8_t> &bytes) {
     std::lock_guard guard(lock_);
@@ -198,9 +206,12 @@ class Capture {
     if (!count) return;
     std::memcpy(buffer_ + header_size + clip_size_, bytes.data(), count);
     clip_size_ += count;
-    const size_t active = esphome::webclock::voice_activity_bytes(bytes.data(), count);
-    if (command_window_.append(count, active, captured_sound_.active()) || clip_size_ == clip_capacity)
+    const bool ringing = captured_sound_.active();
+    const size_t active = command_window_.activity(bytes.data(), count, ringing);
+    if (command_window_.append(count, active, ringing) || clip_size_ == clip_capacity) {
       view_.state = command_window_.active >= esphome::webclock::voice_min_active_bytes ? Queued : Waiting;
+      if (!ringing && view_.state == Waiting) confirm_(TooQuiet, esp_timer_get_time() / 1000);
+    }
   }
 
   void suspend(bool suspended) {
@@ -227,10 +238,14 @@ class Capture {
       remote_retry_ = now + 30'000;
     }
     // A full eight-second clip can be queued before the local matcher hears the final pause.
-    if (now - started_ >= 9000 && (view_.state == Recording || checking_stop)) interrupt_recording_();
+    if (now - started_ >= 9000 && (view_.state == Recording || (view_.state == Queued && checking_stop))) {
+      interrupt_recording_();
+      if (!captured_sound_.active()) confirm_(TimedOut, now);
+    }
     if (view_.state != Queued || checking_stop) return;
     if (!poll) {
       view_.state = Offline;
+      if (!captured_sound_.active()) confirm_(UploadFailed, now);
       return;
     }
     static constexpr uint8_t wav_header[] = {
@@ -246,7 +261,10 @@ class Capture {
     sent_ = now;
     upload_turn_ = feedback_turn_;
     language_ = language;
-    if (xTaskCreate(upload_, "voice_upload", 8192, this, 2, nullptr) != pdPASS) view_.state = Failed;
+    if (xTaskCreate(upload_, "voice_upload", 8192, this, 2, nullptr) != pdPASS) {
+      view_.state = Failed;
+      if (!captured_sound_.active()) confirm_(UploadFailed, now);
+    }
   }
 
   template<typename Execute, typename Stop>
@@ -295,10 +313,16 @@ class Capture {
     xQueueSend(result_, &result, 0);
   }
 
-  VoicePcm take_feedback_audio(uint64_t now) {
+  VoicePcm take_feedback_audio(uint64_t now, bool wake_chime) {
     std::lock_guard guard(lock_);
     if (now >= feedback_until_) feedback_pcm_ = {};
-    if (suspended_ || sound_.active() || pending_.id.front() || view_.state == Recording || view_.state == Queued) return {};
+    if (suspended_ || sound_.active() || pending_.id.front()) return {};
+    if (now < std::exchange(wake_cue_until_, 0) && wake_chime) {
+      auto pcm = chime_();
+      if (pcm.data) chime_end_ = now + 320;
+      return pcm;
+    }
+    if (view_.state == Recording || view_.state == Queued) return {};
     if (now < cue_until_) {
       cue_until_ = 0;
       return chime_();
@@ -351,6 +375,7 @@ class Capture {
   QueueHandle_t remote_result_{nullptr};
   std::atomic<bool> remote_allowed_{false};
   std::atomic<bool> upload_allowed_{false};
+  std::atomic<uint64_t> chime_end_{0};
   uint64_t remote_arrived_ = 0, remote_retry_ = 0;
   int64_t remote_expires_ = 0;
   bool remote_started_ = false;
@@ -362,7 +387,7 @@ class Capture {
   FeedbackRequest feedback_request_;
   VoicePcm feedback_pcm_;
   uint32_t feedback_turn_ = 0, upload_turn_ = 0;
-  uint64_t feedback_until_ = 0, cue_until_ = 0;
+  uint64_t feedback_until_ = 0, cue_until_ = 0, wake_cue_until_ = 0;
   bool feedback_running_ = false;
 
   static uint8_t *allocate_audio_(size_t size) {
@@ -386,7 +411,7 @@ class Capture {
     ++feedback_turn_;
     feedback_request_ = {};
     feedback_pcm_ = {};
-    feedback_until_ = cue_until_ = 0;
+    feedback_until_ = cue_until_ = wake_cue_until_ = 0;
     view_.feedback = {};
   }
 
@@ -494,11 +519,15 @@ class Capture {
       self.view_.intent = reply.intent;
       self.view_.state = reply.command.id[0] ? (result.status == VoiceStatus::Applied ? Applied : Rejected) :
                          reply.status == 200 ? Received : Failed;
-      if (confirmation != NoConfirmation && turn == self.feedback_turn_ && !self.suspended_) {
+      if (turn == self.feedback_turn_ && !self.suspended_) {
         const auto now = esp_timer_get_time() / 1000;
-        if (!reply.command.id.front()) self.cue_until_ = now + 1500;
-        self.confirm_(confirmation, now);
-        self.view_.feedback = reply.answer;
+        if (confirmation != NoConfirmation) {
+          if (!reply.command.id.front()) self.cue_until_ = now + 1500;
+          self.confirm_(confirmation, now);
+          self.view_.feedback = reply.answer;
+        } else if (!self.captured_sound_.active()) {
+          self.confirm_(reply.status == 200 ? NotApplied : UploadFailed, now);
+        }
       }
     }
     if (reply.command.id.front()) self.clock_->report_voice_result(reply.command, result);

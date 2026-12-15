@@ -96,10 +96,37 @@ class WakeLog {
   }
 };
 
+// Estimate the 1 kHz echo in both phases over four cycles. Preserve simultaneous
+// speech for both the local stop matcher and the upload, including higher harmonics.
+inline void suppress_chime(uint8_t *pcm, size_t bytes) {
+  constexpr int sine[] = {0, 49, 91, 118, 128, 118, 91, 49, 0, -49, -91, -118, -128, -118, -91, -49};
+  int16_t block[64];
+  for (; bytes >= sizeof(block); pcm += sizeof(block), bytes -= sizeof(block)) {
+    std::memcpy(block, pcm, sizeof(block));
+    int in_phase = 0, quadrature = 0;
+    for (size_t i = 0; i < std::size(block); ++i) {
+      in_phase += block[i] * sine[i % 16];
+      quadrature += block[i] * sine[(i + 4) % 16];
+    }
+    in_phase /= 32 * 128;
+    quadrature /= 32 * 128;
+    for (size_t i = 0; i < std::size(block); ++i) {
+      const int echo = (in_phase * sine[i % 16] + quadrature * sine[(i + 4) % 16]) / 128;
+      block[i] = std::clamp(block[i] - echo, -32768, 32767);
+    }
+    std::memcpy(pcm, block, sizeof(block));
+  }
+}
+
 // Count post-wake PCM only. The microphone can run while the panel is still drawing.
 struct CommandWindow {
   static constexpr size_t second = WakeLog::bytes_per_second;
   size_t recorded{}, last_voice{}, active{}, wait_until{}, active_at_prompt{};
+  int floor = 55;
+
+  size_t activity(const uint8_t *pcm, size_t bytes, bool ringing) {
+    return esphome::webclock::voice_activity_bytes(pcm, bytes, ringing ? nullptr : &floor, active != 0);
+  }
 
   void prompt_shown() {
     if (wait_until) return;

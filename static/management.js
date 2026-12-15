@@ -4,6 +4,9 @@
     var tabs = document.querySelectorAll('[data-management-tab]');
     var tabPanels = document.querySelectorAll('[data-management-tab-panel]');
     function activateTab(group, name) {
+        if (group === 'voice' && /^#voice-(test|wake|models)$/.test(location.hash)) {
+            history.replaceState(history.state, '', '#voice-' + name);
+        }
         var i;
         for (i = 0; i < tabs.length; i++) {
             if (tabs[i].getAttribute('data-tab-group') !== group) continue;
@@ -190,6 +193,9 @@
             });
         }
         if (hash === 'calendar-list') activateTab('calendar', 'list');
+        if (initial === 'voice' && /^voice-(test|wake|models)$/.test(hash)) {
+            activateTab('voice', hash.slice(6));
+        }
         if (initial === 'security') {
             var securityTab = hash === 'security-invitations' ? 'invitations' :
                 hash === 'security-activity' ? 'activity' : 'overview';

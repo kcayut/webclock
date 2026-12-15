@@ -96,6 +96,16 @@ class WebClock : public Component {
     return !alarm.binding || (alarm.binding == binding_ && daily_sync_allowed() && !daily_waiting_ && minute > daily_resume_minute_);
   }
   bool voice_paired() const { return !display_token_.empty() && server_url_.starts_with("https://"); }
+  void request_voice_info() {
+    if (!sync_worker_ || !voice_paired() || !private_sync_allowed()) return;
+    ++voice_info_requested_;
+    request_sync();
+  }
+  bool voice_info_pending() const { return voice_info_requested_.load() != voice_info_finished_.load(); }
+  using VoiceInfo = std::array<std::string, 4>;
+  VoiceInfo voice_info() const {
+    return voice_info_pending() || !private_sync_allowed() || !voice_paired() ? VoiceInfo{} : voice_info_;
+  }
   uint32_t server_ring_start() const { return ring_started_; }
   std::string training_ticket(int &status, const std::string &current, bool recording) const;
   int upload_training(const char *ticket, std::string_view body, const std::atomic<bool> &allowed,
@@ -196,6 +206,8 @@ class WebClock : public Component {
   mutable std::mutex phrase_lock_;
   std::string phrase_receipts_[2];
   std::atomic<PhraseOffer> phrase_offer_{PhraseOffer::None};
+  std::atomic<uint32_t> voice_info_requested_{0}, voice_info_finished_{0};
+  VoiceInfo voice_info_;
   DeskJournal desk_journal_;
   bool desk_loaded_{false}, desk_storage_ready_{false}, desk_save_error_{false}, desk_rule_changed_{false};
   std::string control_token_, display_token_, mirror_id_;

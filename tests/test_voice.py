@@ -18,7 +18,7 @@ from flask import Request
 from requests import RequestException
 
 import app as clock
-from webclock.services import voice, voice_actions, voice_learner, voice_phrases, voice_providers, voice_training, voice_tts
+from webclock.services import voice, voice_actions, voice_learner, voice_phrases, voice_providers, voice_time, voice_training, voice_tts
 from webclock.services.auth_service import AuthService
 from webclock.translations.voice import VOICE_TEXT
 from webclock.services.schedule_service import TAIPEI, read_schedules
@@ -1406,12 +1406,32 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertNotIn('removing', voice_training.load(file))
         self.assertFalse(list(self.root.rglob('*.take')))
 
+    def test_device_voice_info_is_authenticated_and_only_returns_display_labels(self):
+        path = '/api/v2/device/voice?info=1'
+        _, headers = self.wake_clock()
+        self.assertEqual(self.anonymous.get(path, base_url=self.base).status_code, 401)
+        def details():
+            return self.anonymous.get(path, base_url=self.base, headers=headers)
+        self.assertEqual(details().json['stt'], 'off')
+        selection = voice_providers.EXAMPLES['local']
+        saved = self.post(self.admin, '/api/voice/models', json=selection, headers={
+            'X-Voice-Revision': self.admin.get('/api/voice', base_url=self.base).json['revision']})
+        self.assertEqual(self.post(self.admin, '/api/voice', json={'provider': 'configured'},
+                                  headers={'X-Voice-Revision': saved.json['revision']}).status_code, 200)
+        response = details()
+        self.assertEqual(response.json, dict(stt='Wyoming', llm='Ollama ' + selection['llm']['model'],
+                                            tts='off', language='device'))
+        self.assertIn('no-store', response.headers['Cache-Control'])
+        self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+
     def test_training_scope_and_cancellation(self):
         device, headers = self.wake_clock()
         path = '/api/voice/training/' + device
         page = self.admin.get('/admin/voice/training', base_url=self.base)
         self.assertEqual(page.status_code, 200)
         self.assertIn(b'voice-training.js', page.data)
+        for target in ('', '#voice-test', '#voice-wake'):
+            self.assertIn(f'href="/admin/voice{target}"', page.text.split('<nav class="management-tabs"')[1].split('</nav>')[0])
         for locale in VOICE_TEXT.values():
             labels = ' '.join(v for k, v in locale.items() if k.startswith('train_'))
             for stale in ('右鍵', '右ボタン', 'right key', '兩秒內', 'under two seconds'):
@@ -1709,11 +1729,12 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(self.post(self.admin, '/api/voice', json=self.external()).status_code, 200)
         _, token = self.pair(clock.auth_service().owner_id())
         cases = [('幫我倒數三分半。', 210), ('请帮我倒数 3 分钟 30 秒', 210),
+                 ('計時五秒', 5), ('倒數五秒', 5), ('即时五秒', 5), ('即時 5 秒。', 5),
                  ('計時兩分鐘', 120), ('設定半小時的倒數計時', 1800), ('倒數一秒', 1),
                  ('設定一個半小時的倒數計時', 5400), ('倒數半分鐘', 30),
                  ('倒數99分59秒', 5999), ('Start a timer for 3 minutes and 30 seconds', 210),
                  ('３分３０秒のタイマーをセットして。', 210)]
-        for turn, (text, seconds) in enumerate(cases, 90):
+        for turn, (text, seconds) in enumerate(cases, 80):
             with self.subTest(text=text):
                 stt.return_value = text
                 response = self.device_voice(token, 'timer.start@1', turn).json
@@ -1721,6 +1742,8 @@ class VoiceSettingsTest(unittest.TestCase):
                 self.assertEqual(command['arguments'], {'duration_seconds': seconds})
                 self.assertEqual((command['version'], command['action'], command['voice_id']),
                                  (1, 'timer.start', f'{turn:032x}'))
+        for phrase in ('即時', '即時天氣', '即時五秒後提醒我', '不要即時五秒'):
+            self.assertIsNone(voice_time.literal_timer(phrase))
         for turn, text in enumerate(('倒數零秒', '倒數三分六十秒', '倒數100分鐘', '幫我設定早上八點七十分的鬧鐘'), 100):
             stt.return_value = text
             response = self.device_voice(token, 'alarm.create@1,timer.start@1', turn).json

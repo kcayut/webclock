@@ -8,6 +8,26 @@ static uint8_t *allocate_pcm(size_t bytes) {
 static void test_command_window() {
   using rlcd_voice::CommandWindow;
   constexpr size_t ms = CommandWindow::second / 1000;
+  CommandWindow soft;
+  soft.prompt_shown();
+  std::array<int16_t, 512> frame;
+  constexpr int wave[] = {0, 392, 694, 854, 896, 854, 694, 392, 0, -392, -694, -854, -896, -854, -694, -392};
+  auto feed = [&](int amplitude, bool chime = false) {
+    for (size_t i = 0; i < frame.size(); ++i)
+      frame[i] = (i % 64 < 32 ? amplitude : -amplitude) + (chime ? 2 * wave[i % 16] : 0);
+    rlcd_voice::suppress_chime(reinterpret_cast<uint8_t *>(frame.data()), sizeof(frame));
+    const auto *pcm = reinterpret_cast<const uint8_t *>(frame.data());
+    soft.append(sizeof(frame), soft.activity(pcm, sizeof(frame), false), false);
+  };
+  feed(0, true);
+  feed(90);
+  assert(soft.active == 0);
+  feed(220, true);
+  for (int i = 0; i < 4; ++i) feed(160);
+  assert(soft.active >= esphome::webclock::voice_min_active_bytes);
+  assert(!soft.activity(reinterpret_cast<const uint8_t *>(frame.data()), sizeof(frame), true));
+  assert(soft.append(2000 * ms, 0, false));
+
   CommandWindow delayed;
   // Even a late refresh and residual wake-word audio must not eat the wait for speech.
   assert(!delayed.append(200 * ms, 150 * ms, false));

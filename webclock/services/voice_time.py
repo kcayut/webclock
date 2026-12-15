@@ -316,6 +316,9 @@ def literal_timer(text):
         raise VoiceTimeError('Ambiguous countdown duration')
     if '倒數' in text or '倒数' in text:
         text = re.sub(r'分[板班]$', '分半', text)
+    # Whisper can hear 計時 as 即時. Only accept an entire, explicit seconds request.
+    if re.fullmatch(rf'即[時时]{_NUMBER}秒[鐘钟]?', text):
+        text = '計時' + text[2:]
     for phrase in _TIMER_PHRASES:
         match = phrase.fullmatch(text)
         if not match:

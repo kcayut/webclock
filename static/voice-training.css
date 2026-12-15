@@ -1,5 +1,6 @@
 #training { max-width: 1120px; overflow-wrap: anywhere; }
-#training .page-heading a { flex-shrink: 0; }
+#training .management-tabs { flex-wrap: wrap; }
+#training .management-tabs [aria-current] { background: var(--tint); color: var(--tint-ink); cursor: default; border: 0; }
 .train-bar { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
 .train-bar label { flex: 1 1 220px; min-width: 0; }
 .train-bar label span { display: block; font-weight: 600; margin-bottom: 5px; }

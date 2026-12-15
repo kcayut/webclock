@@ -44,6 +44,10 @@ inline const char *mode_label(Language lang, uint8_t mode) {
   return localized(lang, "Bluetooth voice", "藍牙語音", "Bluetooth 音声");
 }
 
+inline const char *chime_label(Language lang) {
+  return localized(lang, "Wake chime", "喚醒提示音", "起動音");
+}
+
 struct Preferences {
   Language language{};
   DisplayPrefs display;
@@ -52,6 +56,7 @@ struct Preferences {
   rlcd_tools::Prefs tools;
   uint8_t wake = Paired, mode = 0, idle = 30;
   rlcd_tools::WorldClock world;
+  bool chime = true;
 };
 
 // The HTTP task reads a frozen snapshot. Only the main loop applies a reviewed draft.
@@ -115,6 +120,7 @@ struct Setup {
     if (group != "settings") return false;
     draft = current;
     draft.wake = number("wake=", Paired);
+    if (body.starts_with("chime=")) draft.chime = number("chime=", 1);
     draft.mode = number("mode=", 2);
     draft.idle = number("idle=", 60);
     const auto &idle = rlcd_muse::IdleReturn::choices;
@@ -204,6 +210,10 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
     section(t("Voice", "語音設定", "音声設定"), true);
     select("wake", t("Wake and send", "喚醒與傳送", "起動と送信"));
     for (int i = Off; i <= Paired; ++i) choice(i, current.wake, wake_label(lang, i));
+    h += "</select></label>";
+    select("chime", chime_label(lang));
+    choice(0, current.chime, tr(Text::Disabled));
+    choice(1, current.chime, tr(Text::Enabled));
     h += "</select></label>";
     note(t("Close setup and record the wake and stop phrases separately in Voice settings on the clock. When an alert rings, say the stop phrase alone or after the wake phrase. See Voice commands for examples.",
            "關閉設定後，到桌鐘「語音設定」分別錄製喚醒詞和停鈴詞。響鈴時可直接說停鈴詞，或先說喚醒詞再說停鈴詞。想試試其他指令，請看「指令說明」。",

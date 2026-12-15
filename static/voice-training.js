@@ -4,6 +4,13 @@
     const i18n = JSON.parse($('voice-i18n').textContent);
     let t = i18n[document.documentElement.lang] || i18n.en;
     let plan, devices = [], timer, generation = 0, pending = false;
+    const expanded = new Map();
+    function rememberGroup(group, key, initial = false) {
+        group.open = expanded.get(key) ?? initial;
+        group.ontoggle = () => {
+            if (group.isConnected) expanded.set(key, group.open);
+        };
+    }
     const word = id => id === 'wake' || id === 'stop';
     function name(id) {
         const [tool, action] = id.split('.');
@@ -167,7 +174,8 @@
             if (!clips?.length) continue;
             const group = node('details'), check = record.checks?.[kind];
             group.className = 'training-audio';
-            group.open = editable && (!plan.draft?.parent || !!record.error);
+            rememberGroup(group, (editable ? 'draft' : record.id) + '/' + kind,
+                editable && (!plan.draft?.parent || !!record.error));
             const result = resultText(check);
             group.append(node('summary', name(kind) + ' · ' + t.train_play + ' (' + clips.length + ')' +
                 (result ? ' · ' + result : '')));
@@ -203,10 +211,26 @@
                     remove.className = 'danger';
                     remove.disabled = locked;
                     remove.setAttribute('aria-label', t.train_remove_take + ' ' + description);
-                    remove.onclick = () => {
+                    remove.onclick = async () => {
                         if (confirm(t.train_remove_q.replace('{take}', description))) {
+                            // Keep the next take in the deleted row's place, or the preceding take where it was.
+                            const next = row.nextElementSibling;
+                            const anchor = (next || row.previousElementSibling).querySelector('audio');
+                            const top = (next ? row : row.previousElementSibling).getBoundingClientRect().top;
+                            const scroll = window.scrollY, index = Array.from(container.querySelectorAll('details')).indexOf(group);
                             player.pause();
-                            update({op: 'remove_take', kind, clip_id: clip.id});
+                            await update({op: 'remove_take', kind, clip_id: clip.id});
+                            if (row.isConnected) return;
+                            if (anchor?.isConnected) {
+                                const target = anchor.closest('.clip-row');
+                                target.querySelector('button').focus({preventScroll: true});
+                                window.scrollBy({top: target.getBoundingClientRect().top - top, behavior: 'instant'});
+                            } else {
+                                const titles = container.querySelectorAll('summary');
+                                (titles[index] || titles[index - 1] || $(plan.session ? 'cancel' : 'discard'))
+                                    .focus({preventScroll: true});
+                                window.scrollTo({top: scroll, behavior: 'instant'});
+                            }
                         }
                     };
                     row.append(remove);
@@ -274,6 +298,7 @@
             const commands = p.lessons.filter(l => !word(l.id));
             if (commands.length) {
                 const more = node('details');
+                rememberGroup(more, p.id + '/commands');
                 more.append(node('summary', t.train_cmd + ' (' + commands.length + ') · ' + (p.remote ? 'VM' : 'WebClock')));
                 for (const l of commands) more.append(node('small', l.text + ' × ' + l.repeat));
                 info.append(more);
@@ -382,6 +407,9 @@
             message('error');
             const previous = plan;
             plan = next;
+            if (action?.op === 'reload' || action?.op === 'discard' || (!next.paused && !next.session)) {
+                for (const key of expanded.keys()) if (key.startsWith('draft/')) expanded.delete(key);
+            }
             pending = false;
             if (polling && JSON.stringify(previous) === JSON.stringify(next)) return;
             if (polling && !next.session && previous.revision === next.revision) {
@@ -430,6 +458,7 @@
         }
     }
     function load(refresh) {
+        expanded.clear();
         for (const player of document.querySelectorAll('#training audio')) player.pause();
         plan = null;
         $('workspace').hidden = $('jump').hidden = true;
