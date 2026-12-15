@@ -149,8 +149,9 @@ interval:
           const bool learning = (rlcd_voice::words.editing() && !sounding) ||
               rlcd_voice::words.trial_active(now);
           const bool practice = rlcd_tools::tools.screen == rlcd_tools::Tools::VoiceTraining;
-          if (rlcd_voice::training.tick(practice, !sounding && !blocked && id(wake_mode) == rlcd_settings::Paired &&
-              id(wifi_enabled) && id(desk_wifi).is_connected() && id(service_clock).private_sync_allowed()) && practice) {
+          if (rlcd_voice::training.tick(*id(service_clock), practice, id(wake_mode) == rlcd_settings::Paired,
+              id(wifi_enabled) && id(desk_wifi).is_connected(),
+              id(rlcd_voice_mic).is_running() && !rlcd_voice::speech.active(), sounding || blocked)) {
             ESP_LOGI("voice_training", "State %d", int(rlcd_voice::training.state()));
             id(dirty) = false;
             id(panel).update();

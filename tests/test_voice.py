@@ -20,6 +20,7 @@ from requests import RequestException
 import app as clock
 from webclock.services import voice, voice_actions, voice_learner, voice_phrases, voice_providers, voice_training, voice_tts
 from webclock.services.auth_service import AuthService
+from webclock.translations.voice import VOICE_TEXT
 from webclock.services.schedule_service import TAIPEI, read_schedules
 from webclock.services.storage import revision, save_json
 
@@ -882,12 +883,51 @@ class VoiceSettingsTest(unittest.TestCase):
         changed = self.plan(device, op='start', name='test', lessons=[other])
         self.assertEqual(changed.json['session']['done'], 0)
 
+    @patch.object(voice, 'wyoming')
+    def test_training_manual_session_renewal_segments_and_next_ticket(self, stt):
+        self.post(self.admin, '/api/voice', json=self.external())
+        device, headers = self.wake_clock()
+        lesson = dict(id='timer.start', text='幫我倒數個三分鐘', repeat=3)
+        session = self.plan(device, op='start', name='Morning', lessons=[lesson]).json['session']
+        ready = {**headers, 'X-WebClock-Training': 'ready'}
+        ticket = self.ticket(ready).json['ticket']
+        self.assertFalse(self.plan(device)['session']['listening'])
+        recording = {**headers, 'X-WebClock-Training': 'recording', 'X-WebClock-Voice-Id': ticket}
+        self.assertEqual(self.ticket(recording).json['ticket'], ticket)
+        self.assertTrue(self.plan(device)['session']['listening'])
+        self.assertEqual(self.submit_take(headers, ticket, bytes(4000)).status_code, 409)
+        more = {**headers, 'X-WebClock-Training': 'more-0'}
+        end = {**headers, 'X-WebClock-Training': 'end-1'}
+        self.assertEqual(self.submit_take(end, ticket, bytes(4000)).status_code, 409)
+        stt.side_effect = ['幫我倒數', '個三分鐘', lesson['text']]
+        self.assertEqual(self.submit_take(more, ticket, b'01'*122880).status_code, 202)
+        self.assertEqual(self.submit_take(more, ticket, b'01'*122880).status_code, 409)
+        self.assertEqual(self.plan(device)['session']['done'], 0)
+        sent = self.submit_take(end, ticket, b'23'*12000)
+        self.assertEqual(sent.status_code, 204, sent.data)
+        next_ticket = sent.headers['X-WebClock-Next-Ticket']
+        self.assertNotEqual(next_ticket, ticket)
+        self.assertEqual(self.ticket(recording).status_code, 409)
+        final = {**headers, 'X-WebClock-Training': 'end-0'}
+        sent = self.submit_take(final, next_ticket, b'34'*3000)
+        self.assertEqual(sent.status_code, 204, sent.data)
+        self.assertEqual(self.plan(device)['session']['done'], 2)
+        stale = sent.headers['X-WebClock-Next-Ticket']
+        self.plan(device, op='cancel', id=session['id'])
+        self.plan(device, op='start', name='Morning', lessons=[lesson])
+        self.assertEqual(self.submit_take(final, stale, b'01'*2000).status_code, 409)
+        self.assertEqual(self.plan(device)['session']['done'], 2)
+
     def test_training_scope_and_cancellation(self):
         device, headers = self.wake_clock()
         path = '/api/voice/training/' + device
         page = self.admin.get('/admin/voice/training', base_url=self.base)
         self.assertEqual(page.status_code, 200)
         self.assertIn(b'voice-training.js', page.data)
+        for locale in VOICE_TEXT.values():
+            labels = ' '.join(v for k, v in locale.items() if k.startswith('train_'))
+            for stale in ('右鍵', '右ボタン', 'right key', '兩秒內', 'under two seconds'):
+                self.assertNotIn(stale, labels)
         self.assertEqual(self.member.get('/admin/voice/training', base_url=self.base).status_code, 403)
         for client, code in ((self.member,403), (self.anonymous,401)):
             self.assertEqual(client.get(path, base_url=self.base).status_code, code)

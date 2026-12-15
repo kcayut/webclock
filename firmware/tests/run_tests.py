@@ -44,11 +44,12 @@ with tempfile.TemporaryDirectory(prefix="webclock-firmware-test-") as folder:
              (ROOT / "rlcd-clock" / "test_clock_tools.cpp", "c++20"),
              (ROOT / "rlcd-clock" / "test_firmware_release.cpp", "c++20"),
              (ROOT / "rlcd-clock" / "test_wake_log.cpp", "c++20"),
-             (ROOT / "rlcd-clock" / "test_voice_phrase.cpp", "c++20")]
+             (ROOT / "rlcd-clock" / "test_voice_phrase.cpp", "c++20"),
+             (ROOT / "rlcd-clock" / "test_voice_training.cpp", "c++20")]
     for source, standard in tests:
         binary = temp / source.stem
         subprocess.run([compiler, f"-std={standard}", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                         "-I", str(ROOT / "components" / "webclock"), "-I", str(include),
                         "-I", str(ROOT / "core"), "-I", str(ROOT / "views"), str(source), "-o", str(binary)], check=True)
         subprocess.run([str(binary), str(fixture)] if source.stem == "test_sync_codec" else [str(binary)], check=True)
-print("PASS: alarm engine, schema-2 codec, desk retention, desk controls, RLCD clock tools, firmware releases, wake log and personal phrases; physical hardware not tested")
+print("PASS: alarm engine, schema-2 codec, desk retention, desk controls, RLCD clock tools, firmware releases, wake log, personal phrases and manual training; physical hardware not tested")

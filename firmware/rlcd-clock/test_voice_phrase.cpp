@@ -29,6 +29,25 @@ int main() {
     assert(training_take(sample, pcm.data(), pcm.size()));
     assert(sample.profile.samples.front().length == 24 && sample.audio_size() == 24 * 256);
   }
+  {
+    // No trailing silence or automatic cutoff is needed when a second press ends a slow word.
+    PhraseSample sample;
+    std::array<uint8_t, 96 * Spectrum::bytes> pcm{};
+    PhraseInput live;
+    for (int i = 0; i < 96; ++i) {
+      const auto &sound = sounds[i / 24];
+      std::memcpy(pcm.data() + i * Spectrum::bytes, sound.data(), Spectrum::bytes);
+      assert(!live.append(Spectrum::extract(sound.data()), false, false, true));
+    }
+    assert(training_take(sample, pcm.data(), pcm.size()));
+    const auto &take = sample.profile.samples.front();
+    assert(take.length == Phrase::capacity);
+    sample.profile.samples.fill(take);
+    for (int i = 0; i < PhraseInput::gap; ++i) live.append({}, false, false, true);
+    assert(sample.profile.wakes(live.view()));
+    std::fill_n(pcm.begin() + 32 * Spectrum::bytes, 10 * Spectrum::bytes, 0);
+    assert(!training_take(sample, pcm.data(), pcm.size()));
+  }
   Words::Sound ring;
   ring.server = true;
   ring.server_start = 12;

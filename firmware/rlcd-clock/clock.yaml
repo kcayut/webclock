@@ -303,10 +303,7 @@ esphome:
                   return true;
                 }
                 if (tools.screen == Tools::VoiceTraining) {
-                  if (key == Menu::Confirm)
-                    training.begin(*id(service_clock), id(wake_mode) == rlcd_settings::Paired,
-                        id(wifi_enabled) && id(desk_wifi).is_connected(),
-                        id(rlcd_voice_mic).is_running() && !id(rlcd_alarm_i2s).is_failed() && !speech.active());
+                  if (key == Menu::Confirm) training.press();
                   if (key == Menu::Back) training.cancel();
                   tools.voice_key(key, 0, false);
                   return true;
@@ -907,7 +904,7 @@ binary_sensor:
             rlcd_muse::muse.key_down(millis(), rlcd_buttons::hints_visible);
             id(muse_key_hold).execute();
           } else {
-            rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible, millis(), controls);
+            rlcd_buttons::key_press.begin(rlcd_buttons::hints_visible || rlcd_tools::tools.voice_hints(), millis(), controls);
             id(refresh_button_hints).execute();
           }
     on_release:
@@ -941,7 +938,7 @@ binary_sensor:
             return;
           }
           rlcd_buttons::boot_press.begin(
-              rlcd_buttons::hints_visible || controls == rlcd_buttons::Context::PairingGuide ||
+              rlcd_buttons::hints_visible || rlcd_tools::tools.voice_hints() || controls == rlcd_buttons::Context::PairingGuide ||
               (rlcd_tools::tools.screen == rlcd_tools::Tools::Firmware && controls == rlcd_buttons::Context::ConfirmBack),
               millis(), controls);
           rlcd_buttons::boot_press.reset_on_hold = deskclock::menu.page == deskclock::Menu::Stopwatch &&

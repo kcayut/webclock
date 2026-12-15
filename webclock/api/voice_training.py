@@ -1,4 +1,4 @@
-"""One short, explicit recording per press. Never dispatch actions from the training channel."""
+"""One recording per explicit submission. Never dispatch actions from the training channel."""
 from base64 import b64decode
 from hashlib import sha256
 import os
@@ -40,7 +40,10 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
         def expire():
             with storage_lock:
                 if sessions.get(key) is state:
-                    close(key)
+                    if state['until'] > time.monotonic():
+                        open_session(key, state)
+                    else:
+                        close(key)
         deadline = state.setdefault('until', time.monotonic() + ttl)
         timer = Timer(max(0, deadline - time.monotonic()), expire)
         timer.daemon = True
@@ -81,7 +84,8 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
         if session:
             progress = {k: session[k] for k in ('id', 'name', 'lessons', 'index', 'count', 'total', 'busy',
                                                 'error', 'last', 'done')}
-            progress['listening'] = bool(session['ticket'] and time.monotonic() < session['deadline'])
+            progress['listening'] = bool(session['ticket'] and session.get('capture') != 'ready'
+                                         and time.monotonic() < session['deadline'])
             if stamp != session['stamp']:
                 progress['error'] = 'training_changed'
         return jsonify(revision=revision([g.diagnostic_scope, identity, stamp, data.get('active'),
@@ -159,7 +163,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             open_session(key, dict(next_session, **draft, id=uuid4().hex))
         elif op == 'cancel' and session and value.get('id') == session['id']:
             if session['done']:
-                session.update(paused=True, ticket='')
+                session.update(paused=True, ticket='', partial='', part=0)
             else:
                 close(key)
         elif op in ('activate', 'delete') and not session:
@@ -200,7 +204,28 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             return error('settings_changed')
         lesson = session['lessons'][session['index']]
         kind = lesson['id']
+        def prepare(capture):
+            current_kind = session['lessons'][session['index']]['id']
+            token = (current_kind[0] if current_kind in training.WORDS else 'c') + uuid4().hex
+            session.update(ticket=token, capture=capture, deadline=time.monotonic()+(60 if capture else 25),
+                           part=0, partial='', chain=b'')
+            return token
+
+        mode = request.headers.get('X-WebClock-Training', '')
+        ticket = request.headers.get('X-WebClock-Voice-Id', '')
+        now = time.monotonic()
         if request.method == 'GET':
+            if mode not in ('', 'ready', 'recording'):
+                return error('invalid_request', 400)
+            if ticket or mode == 'recording':
+                # Renew only the take this device opened. Never move captured audio to a new plan.
+                if (not ticket or not mode or not session.get('capture') or ticket != session['ticket']
+                        or now >= session['deadline'] or session.get('part')):
+                    return error('settings_changed')
+                session.update(capture=mode, deadline=now+60)
+                if mode == 'recording':
+                    session['until'] = now + ttl
+                return jsonify(ticket=ticket, manual=True)
             try:
                 actions, can_stop = voice_actions.catalogue(request.headers.get('X-WebClock-Actions', ''))
             except ValueError:
@@ -212,14 +237,21 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             if kind not in training.WORDS and kind not in actions:
                 session['error'] = 'not_advertised'
                 return error('not_advertised')
-            session['error'] = ''
-            session['ticket'] = (kind[0] if kind in training.WORDS else 'c') + uuid4().hex
-            session['deadline'] = time.monotonic() + 25
-            return jsonify(ticket=session['ticket'])
-        if (request.method != 'POST' or not session['ticket'] or request.headers.get('X-WebClock-Voice-Id') != session['ticket']
-                or time.monotonic() >= session['deadline']):
+            if not mode:
+                session['error'] = ''
+            session['actions'] = set(actions)
+            return jsonify(ticket=prepare(mode), manual=bool(mode))
+        if request.method != 'POST' or not ticket or ticket != session['ticket'] or now >= session['deadline']:
             return error('settings_changed')
+        part = session['part']
+        more = mode == f'more-{part}'
+        if session['capture']:
+            if (not more and mode != f'end-{part}') or (more and kind in training.WORDS):
+                return error('settings_changed')
+        elif mode:
+            return error('invalid_request', 400)
         session['ticket'] = ''
+        session['until'] = now + ttl
         if request.mimetype != 'application/octet-stream' or not request.content_length or request.content_length > 256000:
             return error('invalid_audio', 400)
 
@@ -234,7 +266,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                 raw = request.stream.read(256001)
             if not valid():
                 return error('settings_changed')
-            digest = sha256(raw).digest()
+            digest = sha256(session['chain'] + raw).digest()
             if digest in session['hashes']:
                 session['error'] = 'duplicate'
                 return error('duplicate', 422)
@@ -252,9 +284,13 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                     return error('settings_changed')
                 session['last'] = ''
             else:
-                text = transcribe(raw)
+                text = session['partial'] + transcribe(raw)
                 if not valid():
                     return error('settings_changed')
+                if more and len(text) <= 96:
+                    session.update(partial=text, chain=digest, part=part+1, ticket=ticket,
+                                   deadline=time.monotonic()+60, capture='recording')
+                    return '', 202
                 session['last'] = text[:96]
                 parsed = training.parse(kind, text) if len(text) <= 96 else None
                 expected = training.parse(kind, lesson['text'])
@@ -283,6 +319,9 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                                index=session['index']+int(finishing), count=0 if finishing else session['count']+1,
                                done=session['done']+1)
                 session['hashes'].add(digest)
+                following = session['lessons'][session['index']]['id']
+                if mode and (following in training.WORDS or following in session['actions']):
+                    return '', 204, {'X-WebClock-Next-Ticket': prepare('ready')}
             return '', 204
         except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
             if not valid():

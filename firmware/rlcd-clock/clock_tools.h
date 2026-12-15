@@ -603,6 +603,10 @@ struct Tools {
     else screen = Closed;
   }
 
+  bool voice_hints() const {
+    return screen == VoiceSettings || screen == VoiceTrainingMenu || screen == VoiceTraining || screen == VoicePhrase;
+  }
+
   bool voice_screen() const {
     return screen == VoiceSettings || screen == VoiceTrainingMenu || screen == VoiceTraining || screen == VoiceGuide || screen == VoiceServer ||
            screen == VoicePhrase || screen == VoiceMode || voice_diagnostics();

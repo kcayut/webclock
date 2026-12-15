@@ -40,17 +40,19 @@ struct Response {
   size_t length{0};
   int status{0};
   bool overflow{false};
-  std::string etag, content_type;
+  std::string etag, content_type, next_ticket;
 };
 struct VoiceHeaders {
   const char *actions;
   const char *id{nullptr};
   const char *sounds{nullptr};
   const char *language{nullptr};
+  const char *training{nullptr};
 };
 esp_err_t receive(esp_http_client_event_t *event) {
   auto &r = *static_cast<Response *>(event->user_data);
   if (event->event_id == HTTP_EVENT_ON_HEADER) {
+    if (strcasecmp(event->header_key, "X-WebClock-Next-Ticket") == 0) r.next_ticket = event->header_value;
     if (strcasecmp(event->header_key, "ETag") == 0) r.etag = event->header_value;
     if (strcasecmp(event->header_key, "Content-Type") == 0) r.content_type = event->header_value;
   }
@@ -114,6 +116,7 @@ Response request(const std::string &url, const std::string &token, std::string_v
   if (native_pairing) esp_http_client_set_header(client, "X-WebClock-Client", "native-v1");
   if (!etag.empty()) esp_http_client_set_header(client, "If-None-Match", etag.c_str());
   if (voice) {
+    if (voice->training) esp_http_client_set_header(client, "X-WebClock-Training", voice->training);
     if (voice->actions) esp_http_client_set_header(client, "X-WebClock-Actions", voice->actions);
     if (voice->id) esp_http_client_set_header(client, "X-WebClock-Voice-Id", voice->id);
     if (voice->sounds && *voice->sounds) esp_http_client_set_header(client, "X-WebClock-Sound", voice->sounds);
@@ -542,26 +545,34 @@ VoiceReply decode_voice_reply(const Response &response, std::string_view voice_i
 }
 }  // namespace
 
-std::string WebClock::training_ticket(int &status) const {
+static bool valid_ticket(const std::string &ticket) {
+  return ticket.size() == 33 && ticket.find_first_not_of("0123456789abcdef", 1) == std::string::npos &&
+         (ticket[0] == 'w' || ticket[0] == 's' || ticket[0] == 'c');
+}
+
+std::string WebClock::training_ticket(int &status, const std::string &current, bool recording) const {
   if (!voice_paired() || !private_sync_allowed()) return {};
   const auto manifest = voice_manifest();
-  const VoiceHeaders headers{manifest.c_str()};
+  const VoiceHeaders headers{manifest.c_str(), current.empty() ? nullptr : current.c_str(), nullptr, nullptr,
+                             recording ? "recording" : "ready"};
   const auto response = request(server_url_ + "/api/v2/device/voice/training", display_token_, server_ca_,
                                 "", "", HTTP_METHOD_GET, false, false, "application/json", 4000, &headers, 512);
   status = response.status;
   if (response.status != 200) return {};
   const auto json = parse(response);
   std::string ticket = json["ticket"] | "";
-  if (ticket.size() != 33 || ticket.find_first_not_of("0123456789abcdef", 1) != std::string::npos ||
-      (ticket[0] != 'w' && ticket[0] != 's' && ticket[0] != 'c')) return {};
-  return ticket;
+  if (json["manual"] != true || (!current.empty() && current != ticket)) return {};
+  return valid_ticket(ticket) ? ticket : std::string{};
 }
 
-int WebClock::upload_training(const char *ticket, std::string_view body, const std::atomic<bool> &allowed) const {
+int WebClock::upload_training(const char *ticket, std::string_view body, const std::atomic<bool> &allowed,
+                              const char *part, std::string &next) const {
   if (!allowed || !voice_paired() || !private_sync_allowed() || body.empty()) return 0;
-  const VoiceHeaders headers{nullptr, ticket};
-  return request(server_url_ + "/api/v2/device/voice/training", display_token_, server_ca_,
-                 body, "", HTTP_METHOD_POST, false, false, "application/octet-stream", 55000, &headers, 512, &allowed).status;
+  const VoiceHeaders headers{nullptr, ticket, nullptr, nullptr, part};
+  const auto response = request(server_url_ + "/api/v2/device/voice/training", display_token_, server_ca_,
+                                body, "", HTTP_METHOD_POST, false, false, "application/octet-stream", 55000, &headers, 512, &allowed);
+  if (response.status == 204 && valid_ticket(response.next_ticket)) next = response.next_ticket;
+  return response.status;
 }
 
 VoiceReply WebClock::upload_voice(std::string_view wav, const char *sounds, const char *language,

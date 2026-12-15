@@ -6,7 +6,6 @@
 #training :is(input:not([type=checkbox]), select) { width: 100%; min-width: 0; min-height: 44px; }
 .train-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, 32%); gap: 18px; align-items: start; }
 .train-layout aside { position: sticky; top: 16px; }
-.train-layout ol { margin: 0 0 20px; padding-left: 25px; }
 .train-layout li { margin-bottom: 12px; }
 .train-layout li::marker { color: var(--accent); font-weight: 700; }
 #plan h3 { margin: 24px 0 0; }

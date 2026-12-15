@@ -75,7 +75,10 @@ using Frames = std::span<const Spectrum>;
 // Keep the size of each stored sample independent of the two-word input buffer.
 struct Phrase {
   static constexpr int minimum = 10;
-  static constexpr int capacity = 62;  // Just under two seconds.
+  static constexpr int capacity = 62;  // Fixed-size template in existing NVS and server profiles.
+  static size_t position(size_t index, size_t frames) {
+    return frames <= capacity ? index : index * (frames - 1) / (capacity - 1);
+  }
   std::array<Spectrum, capacity> frames{};
   uint8_t length = 0;
 
@@ -141,12 +144,13 @@ struct PhraseInput {
   std::bitset<capacity> pauses;
   int length = 0, quiet = 0, active = 0;
   bool overflow = false;
+  unsigned stride = 1, skip = 0;
 
   Frames view() const { return Frames(frames).first(length); }
-  void reset() { quiet = active = length = 0; overflow = false; }
+  void reset() { quiet = active = length = skip = 0; stride = 1; overflow = false; }
 
   // Keep short gaps between syllables. A continuous sound must end before another attempt.
-  bool append(const Spectrum &frame, bool pair = false, bool recording = false) {
+  bool append(const Spectrum &frame, bool pair = false, bool recording = false, bool stretch = false) {
     if (frame.silent()) {
       if (!active || ++quiet < gap) return false;
       // Server training accepts the recording first. Only the server judges the four takes.
@@ -167,7 +171,14 @@ struct PhraseInput {
       return false;
     }
     if (overflow) { quiet = 0; return false; }
-    if (length + quiet >= (pair ? capacity : Phrase::capacity)) {
+    if (stretch && skip) { --skip; quiet = 0; return false; }
+    if (stretch && length + quiet >= capacity) {
+      for (int i = 0; i < length / 2; ++i) frames[i] = frames[2 * i];
+      length /= 2;
+      stride *= 2;
+    }
+    skip = stride - 1;
+    if (length + quiet >= (pair || stretch ? capacity : Phrase::capacity)) {
       overflow = true;
       quiet = 0;
       return false;
@@ -204,7 +215,14 @@ struct PhraseProfile {
   bool present() const { return samples.back().length != 0; }
 
   bool matches(Frames phrase, int limit = 11) const {
-    if (!present() || !Phrase::valid(phrase)) return false;
+    if (!present()) return false;
+    if (phrase.size() > Phrase::capacity) {
+      if (samples[0].length != Phrase::capacity) return false;
+      std::array<Spectrum, Phrase::capacity> reduced;
+      for (size_t i = 0; i < reduced.size(); ++i) reduced[i] = phrase[Phrase::position(i, phrase.size())];
+      return matches(reduced, limit);
+    }
+    if (!Phrase::valid(phrase)) return false;
     int votes = 0;
     for (const auto &sample : samples)
       if (sample.distances(phrase)[phrase.size()] <= limit && ++votes == 2) return true;
@@ -212,8 +230,8 @@ struct PhraseProfile {
   }
 
   bool wakes(Frames phrase, int direct_limit = 11) const {
-    if (!present() || !Phrase::valid(phrase)) return false;
     if (matches(phrase, direct_limit)) return true;
+    if (!present() || !Phrase::valid(phrase)) return false;
     int votes = 0;
     for (const auto &sample : samples) {
       if (!Phrase::valid(sample.view())) return false;
@@ -292,19 +310,36 @@ static_assert(sizeof(PhraseProfile) == 2979 && sizeof(PhraseSample) == 18855);
 
 inline bool training_take(PhraseSample &sample, const uint8_t *pcm, size_t length) {
   PhraseInput input;
-  bool complete = false;
-  for (size_t i = 0; i + Spectrum::bytes <= length; i += Spectrum::bytes) {
-    const auto frame = Spectrum::extract(pcm + i);
-    if (complete) {
-      if (!frame.silent()) return false;
-      continue;
+  // Ignore taps and room noise outside the word. Separate words wouldn't match the live detector.
+  size_t first = 0, count = 0, start = 0, end = 0, voiced = 0;
+  const size_t blocks = length / Spectrum::bytes;
+  for (size_t i = 0; i <= blocks; ++i) {
+    if (i < blocks && esphome::webclock::voice_activity_bytes(pcm + i * Spectrum::bytes, Spectrum::bytes)) {
+      if (!voiced++) start = i;
+      end = i + 1;
+    } else if (voiced && (i == blocks || i + 1 - end >= PhraseInput::gap)) {
+      if (voiced >= 9) {
+        if (count) return false;
+        first = start;
+        count = end - start;
+      }
+      voiced = 0;
     }
-    const int gap = input.quiet;
-    complete = input.append(frame, false, true);
-    if (input.overflow) return false;
-    if (!frame.silent()) sample.record(input.length - 1, gap, pcm + i);
   }
-  if (!complete || input.active < 9 || !Phrase::valid(input.view())) return false;
+  if (!count) return false;
+  pcm += first * Spectrum::bytes;
+  // The two presses delimit the word. Fit its entire span into the device's existing template.
+  for (size_t i = 0; i < std::min<size_t>(count, Phrase::capacity); ++i) {
+    const auto *block = pcm + Phrase::position(i, count) * Spectrum::bytes;
+    const auto frame = Spectrum::extract(block);
+    if (frame.silent() && input.quiet == PhraseInput::gap - 1) return false;
+    const int gap = input.quiet;
+    input.append(frame, false, true);
+    if (!frame.silent()) sample.record(input.length - 1, gap, block);
+  }
+  if (input.active < 9) return false;
+  for (int i = input.quiet; i < PhraseInput::gap; ++i) input.append({}, false, true);
+  if (!Phrase::valid(input.view())) return false;
   auto &take = sample.profile.samples.front();
   take.length = input.length;
   std::copy_n(input.frames.begin(), input.length, take.frames.begin());
@@ -351,7 +386,8 @@ class PhraseDetector {
       const bool adaptive = mode_ == Wake || mode_ == TestWake || mode_ == ServerTake;
       const auto frame = Spectrum::extract(pcm, adaptive ? &wake_floor_ : nullptr, input.active != 0);
       const int gap = input.quiet;
-      pending_ = input.append(frame, mode_ == Stop || mode_ == TestStop, mode_ == ServerTake);
+      const bool stretch = mode_ == Wake || mode_ == TestWake || mode_ == Stop || mode_ == TestStop || mode_ == Command;
+      pending_ = input.append(frame, mode_ == Stop || mode_ == TestStop, mode_ == ServerTake, stretch);
       if (mode_ == ServerTake && input.overflow) pending_ = true;
       if (take_ && !frame.silent() && !input.overflow) take_->record(input.length - 1, gap, pcm);
     }
@@ -652,7 +688,7 @@ class PersonalWords {
     const Frames phrase = input.view();
     const auto &wake = profiles[0], &stop_word = profiles[1];
     if (stop_word.matches(phrase)) return wake.matches(phrase, 14) ? Nothing : StopRing;
-    if (!wake.present()) return Nothing;
+    if (!wake.present() || input.stride != 1) return Nothing;
     if (wake.matches(phrase)) return stop_word.matches(phrase, 14) ? Nothing : ListenForStop;
 
     const int n = phrase.size();

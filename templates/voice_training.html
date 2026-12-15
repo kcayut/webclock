@@ -64,7 +64,6 @@
         </section>
         <aside id="steps" class="panel">
           <h2>{{ label('train_steps') }}</h2>
-          <ol>{% for i in (1, 2, 3) %}<li>{{ label('train_' ~ i) }}</li>{% endfor %}</ol>
           <button form="plan" id="start" class="primary" disabled>{{ label('train_begin') }}</button>
           <p class="help">{{ label('train_privacy') }}</p>
           <b id="engine"></b>
