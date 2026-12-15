@@ -32,6 +32,8 @@ Home Assistant、ESP 或 AI agent 可用同一套 HTTP API 建立、修改、刪
 
 憑證只在核發回應中顯示一次，伺服器保存摘要；到期／撤銷後即失效。空資源清單不代表全部權限：憑證可操作自己成功建立的內容，以及明確授權的既有內容。讀取與寫入 scope 分開；指派另需 `assignments:write` 與明確群組／裝置 ID。外部行程聯動需授權 `calendar_source_ids`；自己建立的 WebClock 事件可用其精確 ID 聯動，不因此取得全部本地事件的權限。
 
+若只需要接收桌鐘的響鈴、貪睡、停鈴與逾時，核發 `alarm_events:read` 並指定 `device_ids`，使用 [GET /api/v1/control/alarm-events](alarm-events.md#程式讀取)。此權限不包含寫入操作。
+
 ## 請求與版本
 
 全部程式端路由位於 `/api/v1/control`，內容為 JSON。伺服器驗證所有時間、規則、身份與目標；不要讓模型自行推定保存成功。
@@ -120,7 +122,7 @@ Home Assistant、ESP 或 AI agent 可用同一套 HTTP API 建立、修改、刪
 
 ## Home Assistant 操作
 
-先完成原有六碼加入，再於 WebClock 整合「選項」貼入**程式寫入憑證**。留空保留目前憑證；勾選移除即停止後續程式操作。憑證不會放入卡片、sensor 屬性或自動化參數；仍須保護 HA 設定及備份。
+先完成原有六碼加入，再於 WebClock 整合「選項」貼入**程式憑證**。留空保留目前憑證；勾選移除即停止後續程式操作。憑證不會放入卡片、sensor 屬性或自動化參數；仍須保護 HA 設定及備份。
 
 整合提供 `list_alarms`、`create_alarm`、`update_alarm`、`delete_alarm`，以及對應的 `list_events`、`create_event`、`update_event`、`delete_event`。`get_target`／`assign_content` 用於群組或單台指派。`list_calendar_events` 以 `source_ids` 陣列取得已授權外部來源未來一年的行程目錄，供選擇精確事件聯動；本地事件使用 `list_events`。
 

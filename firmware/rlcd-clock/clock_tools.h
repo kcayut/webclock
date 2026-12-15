@@ -731,11 +731,15 @@ struct Tools {
     return next.page;
   }
 
+  bool timer_alert(bool ringing, uint32_t started, int alarm_minute) const {
+    return ringing && alert_page != Menu::Clock && started == alert_started && alarm_minute == alert_minute;
+  }
+
   void sync_alert(bool &ringing, uint32_t started, int alarm_minute, bool server) {
     if (alert_page == Menu::Clock) return;
     if (ringing) {
       // A scheduled alarm can take over even in the same millisecond. Resume this prompt after it.
-      const bool replaced = started != alert_started || alarm_minute != alert_minute;
+      const bool replaced = !timer_alert(ringing, started, alarm_minute);
       if (!replaced && !server) return;
       if (!replaced) ringing = false;
       if (pending_count < pending_alerts.size()) {

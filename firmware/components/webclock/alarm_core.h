@@ -36,6 +36,7 @@ struct Snapshot {
   std::string config_revision;
   std::string schedule_revision;
   std::string holiday_revision;
+  std::string event_scope;
   std::vector<Schedule> schedules;
   int32_t holiday_start{0};
   std::vector<uint8_t> days;  // Consecutive days: 0 unknown, 1 workday, 2 holiday.
@@ -211,6 +212,14 @@ class ActiveAlarms {
     return {};
   }
   void clear() { entries_.clear(); }
+
+  void resume(ActiveAlarms &pending, uint32_t tick) {
+    for (auto &entry : pending.entries_) {
+      entry.started = tick;
+      entries_.push_back(std::move(entry));
+    }
+    pending.clear();
+  }
 
   void start(const Snapshot &snapshot, int64_t occurrence, uint32_t tick, bool audible_only) {
     for (const auto &row : snapshot.schedules) {

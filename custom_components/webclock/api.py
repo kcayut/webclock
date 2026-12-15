@@ -75,6 +75,35 @@ class WebClockClient:
             raise ApiError("authentication_required")
         return await self._request(method, path, body, token)
 
+    async def alarm_events(self, token):
+        if not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,512}", token):
+            raise ApiError("authentication_required")
+        result = await self._request("GET", "/api/v1/control/alarm-events", None, token)
+        stamp, rows = result.get("server_timestamp"), result.get("events")
+        if (type(stamp) is not int or not 0 < stamp < 253_402_300_800_000
+                or not isinstance(rows, list) or len(rows) > 1000):
+            raise ApiError("invalid_response")
+        devices = set()
+        for row in rows:
+            if (not isinstance(row, dict) or set(row) != {"device_id", "session_id", "sequence", "event",
+                    "event_id", "changed_at", "observed_at", "snooze_minutes"}
+                    or not all(isinstance(row[k], str) and re.fullmatch(pattern, row[k]) for k, pattern in (
+                        ("device_id", r"[a-zA-Z0-9_-]{1,128}"), ("session_id", "[0-9a-f]{32}"),
+                        ("event_id", "[0-9a-f]{64}")))
+                    or row["device_id"] in devices or type(row["sequence"]) is not int
+                    or not 1 <= row["sequence"] <= 2**32 - 1
+                    or row["event"] not in ("alarm_started", "alarm_snoozed", "alarm_timeout",
+                                            "alarm_dismissed", "alarm_cancelled")
+                    or type(row["snooze_minutes"]) is not int
+                    or row["snooze_minutes"] not in ((5, 10, 15) if row["event"] == "alarm_snoozed" else (0,))
+                    or type(row["changed_at"]) is not int or type(row["observed_at"]) is not int
+                    or not 0 < row["changed_at"] <= row["observed_at"]
+                    or (row["event"] != "alarm_started" and row["changed_at"] != row["observed_at"])
+                    or not stamp - 15000 < row["observed_at"] <= stamp + 2000):
+                raise ApiError("invalid_response")
+            devices.add(row["device_id"])
+        return result
+
     async def calendar_catalog(self, source_ids, *, token):
         if (not isinstance(source_ids, list) or not 1 <= len(source_ids) <= 50
                 or any(not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value)

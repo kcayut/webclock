@@ -9,6 +9,7 @@ from webclock import __version__
 from webclock.auth import client_transport_allowed
 from webclock.csrf import same_origin
 from webclock.services import retention as mode_retention
+from webclock.services.alarm_events import event_scope
 from webclock.services.auth_service import AuthStateError
 from webclock.services.control_service import ControlError
 from webclock.services.device_access_service import AccessError
@@ -327,6 +328,18 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
                 return jsonify(code=error.code), error.status
             return jsonify(result), status, {'Cache-Control': 'no-store'}
 
+    @api.post('/alarm-events')
+    def alarm_event():
+        if not g.device_bearer_authenticated:
+            raise AccessError('A device credential is required', 401, 'device_authentication_required')
+        if not request.is_secure:
+            raise AccessError('HTTPS is required', 403, 'https_required')
+        with storage_lock:
+            identity = access_provider().authenticate(g.device_token, owner())
+            events = current_app.extensions['webclock_alarm_events']
+            event_id = events.observe(identity, auth_provider().state(), request.get_json())
+            return jsonify(event_id=event_id)
+
     @api.route('/alarm-sync', methods=['GET', 'POST'])
     def alarm_sync():
         if alarm_snapshot_provider is None:
@@ -342,7 +355,7 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             if request.method in ('GET', 'HEAD'):
                 lease = alarm_lease_token(snapshot['revision'], snapshot['lease']['expires_at'])
                 response = jsonify(dict(snapshot, lease_token=lease, report=devices.alarm_ack(device_id),
-                                        daily_alarm=1))
+                                        event_scope=event_scope(identity, auth_provider().state()), daily_alarm=1))
                 if schedule_revisions is not None:
                     devices.record_alarm_offer(identity, snapshot, schedule_revisions)
                 return response, 200, {'Cache-Control': 'no-store'}

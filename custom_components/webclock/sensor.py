@@ -14,7 +14,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 class WebClockSensor(CoordinatorEntity, SensorEntity):
     _attr_has_entity_name = True
-    _unrecorded_attributes = frozenset({"events", "alarms", "server_timestamp", "lease_expires_at", "next_event"})
+    _unrecorded_attributes = frozenset({"events", "alarms", "server_timestamp", "lease_expires_at", "next_event", "ringing_devices"})
 
     def __init__(self, coordinator, key):
         super().__init__(coordinator)
@@ -50,6 +50,9 @@ class WebClockSensor(CoordinatorEntity, SensorEntity):
         attrs = {"webclock_kind": self.key, "entry_id": self.coordinator.entry.entry_id,
                  "integration_version": VERSION, "server_version": None,
                  "version_alignment": "unknown"}
+        if self.key == "alarms":
+            attrs["device_event_status"] = self.coordinator.device_event_status
+            attrs["ringing_devices"] = self.coordinator.ringing_devices if self.available else {}
         if not data:
             if self.key == "calendar":
                 attrs["events"] = []

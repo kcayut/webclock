@@ -19,7 +19,7 @@
       },
       "reconfigure": {
         "title": "變更伺服器位址",
-        "description": "輸入新的伺服器位址及新的加入碼。保留 Home Assistant 裝置、實體與卡片，並建立新的 WebClock 裝置身份；程式寫入憑證會清除。舊伺服器離線時，請手動移除舊裝置。",
+        "description": "輸入新的伺服器位址及新的加入碼。保留 Home Assistant 裝置、實體與卡片，並建立新的 WebClock 裝置身份；程式憑證會清除。舊伺服器離線時，請手動移除舊裝置。",
         "data": {
           "server_url": "伺服器位址",
           "join_code": "加入碼"
@@ -48,13 +48,17 @@
         "title": "選項",
         "data": {
           "emit_alarm_events": "發出 webclock_alarm 事件（另行設定 HA 自動化）",
-          "write_token": "程式寫入憑證（留空保留現有憑證）",
-          "clear_write_token": "移除已儲存的寫入憑證"
+          "alarm_lead_minutes": "提前幾分鐘發出 webclock_alarm_upcoming（須開啟事件，0 關閉）",
+          "emit_device_alarm_events": "接收指定桌鐘響鈴狀態（須有 alarm_events:read 權限）",
+          "write_token": "程式憑證（留空保留現有憑證）",
+          "clear_write_token": "移除已儲存的程式憑證"
         },
         "description": "請在 WebClock 管理頁建立獨立的程式憑證；此憑證不取代顯示裝置憑證。勾選移除後，後續操作將停用。"
       }
     },
     "error": {
+      "missing_event_token": "請輸入已授權讀取指定桌鐘響鈴狀態的程式憑證。",
+      "invalid_lead": "請輸入 0 至 60 的整數。",
       "invalid_write_token": "憑證格式無效，請貼上不含空白的程式憑證。"
     }
   },

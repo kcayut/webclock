@@ -48,13 +48,17 @@
         "title": "オプション",
         "data": {
           "emit_alarm_events": "webclock_alarm イベントを送信（HA 自動化を別途設定）",
-          "write_token": "プログラム書き込みトークン（空欄で現在の値を保持）",
-          "clear_write_token": "保存済みの書き込みトークンを削除"
+          "alarm_lead_minutes": "webclock_alarm_upcoming を何分前に送信するか（イベント送信が必要、0 で無効）",
+          "emit_device_alarm_events": "指定時計の鳴動状態を受信（alarm_events:read が必要）",
+          "write_token": "プログラムトークン（空欄で現在の値を保持）",
+          "clear_write_token": "保存済みのプログラムトークンを削除"
         },
         "description": "WebClock 管理画面で専用のプログラム認証情報を作成してください。表示用の認証情報は変更されません。削除すると以降の操作は無効になります。"
       }
     },
     "error": {
+      "missing_event_token": "対象端末の鳴動状態を読めるプログラム認証情報を入力してください。",
+      "invalid_lead": "0 から 60 までの整数を入力してください。",
       "invalid_write_token": "空白を含まないプログラム認証情報を入力してください。"
     }
   },

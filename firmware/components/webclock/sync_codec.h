@@ -156,6 +156,7 @@ inline bool decode_managed_alarms(JsonObjectConst doc, Snapshot &snapshot, Alarm
   Snapshot result;
   if (!decode_schedules(doc["schedules"].as<JsonArrayConst>(), result, true)) return false;
   result.schedule_revision = doc["revision"].as<std::string>();
+  if (revision(doc["event_scope"])) result.event_scope = doc["event_scope"].as<std::string>();
   snapshot = std::move(result);
   lease.server_ms = start;
   lease.duration = end - start;

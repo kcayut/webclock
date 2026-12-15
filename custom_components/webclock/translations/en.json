@@ -48,13 +48,17 @@
         "title": "Options",
         "data": {
           "emit_alarm_events": "Emit webclock_alarm events (configure HA automations separately)",
-          "write_token": "Program write token (blank keeps the current token)",
-          "clear_write_token": "Remove the stored write token"
+          "alarm_lead_minutes": "Minutes before the alarm to emit webclock_alarm_upcoming (requires events, 0 disables)",
+          "emit_device_alarm_events": "Receive alarm state from selected clocks (requires alarm_events:read)",
+          "write_token": "Program token (blank keeps the current token)",
+          "clear_write_token": "Remove the stored program token"
         },
         "description": "Create a separate program credential in WebClock management. This does not replace the display credential. Clear removes access for future actions."
       }
     },
     "error": {
+      "missing_event_token": "Enter a program token with permission to read ringing state for selected devices.",
+      "invalid_lead": "Enter a whole number from 0 to 60.",
       "invalid_write_token": "Invalid token; paste the program credential without spaces."
     }
   },

@@ -24,6 +24,7 @@ SERVER_FILES = frozenset((
     'docker_update.sh', 'README.md', 'README_en.md',
     'README_jp.md', 'CHANGELOG.md', 'repository.yaml', 'hacs.json',
     'homeassistant/README.md', 'homeassistant/prepare_local_app.sh',
+    'homeassistant/blueprints/desk_alarm.yaml', 'homeassistant/blueprints/wake_up.yaml',
     'firmware/setup/pair.py',
 ))
 SERVER_DIRS = ('webclock/', 'templates/', 'static/', 'scripts/', 'doc/',

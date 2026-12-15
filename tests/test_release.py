@@ -55,6 +55,9 @@ class ReleaseTest(unittest.TestCase):
             'tools/build_release.py': '# development only\n',
             'tests/rehearsal/rehearse_linux.py': '# disposable host only\n',
             'homeassistant/tests/check_container.py': '# CI only\n',
+            'homeassistant/blueprints/desk_alarm.yaml': 'desk\n',
+            'homeassistant/blueprints/wake_up.yaml': 'lights\n',
+            'homeassistant/blueprints/personal.yaml': 'local only\n',
             'firmware/setup/pair.py': '# USB pairing tool\n',
             'firmware/rlcd-clock/clock.yaml': '# firmware build source\n',
             'homeassistant/prepare_local_app.sh': '#!/bin/bash\n',
@@ -128,6 +131,9 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(server.extractfile(prefix + name).read(),
                                  server.extractfile(prefix + 'scripts/update/' + name).read())
             self.assertIn(prefix + 'homeassistant/prepare_local_app.sh', names)
+            self.assertIn(prefix + 'homeassistant/blueprints/desk_alarm.yaml', names)
+            self.assertIn(prefix + 'homeassistant/blueprints/wake_up.yaml', names)
+            self.assertNotIn(prefix + 'homeassistant/blueprints/personal.yaml', names)
             self.assertIn(prefix + 'doc/operations/update-operations.md', names)
             self.assertIn(prefix + 'firmware/setup/pair.py', names)
             self.assertNotIn(prefix + 'firmware/setup/WebClock-Pairing.pyw', names)

@@ -74,11 +74,12 @@
   const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
   constexpr int status_height = 29;
   const bool device_settings = (menu.page == Menu::Settings || tools.voice_screen()) && !portal.active() && !usb_pairing &&
-      controls != Context::Ringing && controls != Context::StopPrompt;
+      controls != Context::Ringing && controls != Context::StopPrompt &&
+      controls != Context::Alarm && controls != Context::Snooze;
   const bool voice_response = voice.listening || voice.confirmation != rlcd_voice::Capture::NoConfirmation;
   const bool word_training = tools.screen == Tools::VoicePhrase && rlcd_voice::words.training_page();
   const char *test_again = language("Test again", "再測一次", "再テスト");
-  const bool show_button_hints = controls == Context::PairingReview ||
+  const bool show_button_hints = rlcd_buttons::alarm_hints(controls) || controls == Context::PairingReview ||
       ((tools.screen == Tools::Firmware || tools.voice_hints() || word_training) && device_settings && controls != Context::Unavailable && !voice_response) ||
       (rlcd_buttons::hints_visible && controls != Context::Unavailable && !(device_settings && voice_response));
   rlcd_buttons::drawn_hints = show_button_hints ? controls : Context::Unavailable;
@@ -161,7 +162,9 @@
       it.line(left_x, guide_y, 156, guide_y, paper);
     }
     if (tap_left && can_tap_left) {
-      const char *label = calendar_face ? (memo_list ? language("Next page", "下一頁", "次へ") :
+      const char *label = controls == Context::Alarm ? language("Snooze", "再睡", "二度寝") :
+          controls == Context::Snooze ? language("Minutes", "調整分鐘", "分を変更") :
+          calendar_face ? (memo_list ? language("Next page", "下一頁", "次へ") :
           language("All memos", "全部備忘", "メモ一覧")) :
           controls == Context::MusePage && muse_status() == MUSE_CONFIRM
               ? language("Confirm pairing", "確認配對", "ペアリング") :
@@ -178,6 +181,7 @@
       const char *label = muse_talk_hint ? language("Talk", "說話", "話す") :
           controls == Context::Settings ? language("Exit setup", "退出設定", "設定終了") :
           controls == Context::StopPrompt ? language("Keep ringing", "繼續響鈴", "鳴り続ける") :
+          controls == Context::Snooze ? language("Back", "返回", "戻る") :
           unpair_confirmation || (tools.screen == Tools::Firmware && (firmware.state == Update::Transfer ||
               firmware.state == Update::Confirm || firmware.state == Update::Checking)) ?
               language("Cancel", "取消", "キャンセル") :
@@ -188,13 +192,14 @@
     if (tap_right) {
       const char *label = calendar_face && memo_list ? language("Setup", "設定", "設定") :
           (controls == Context::Page || controls == Context::MusePage) ? language("Next page", "下一頁", "次へ") :
-          controls == Context::Ringing ? language("Stop alarm", "停止", "停止") :
+          controls == Context::Snooze ? language("Confirm", "確認", "決定") :
+          (controls == Context::Alarm || controls == Context::Ringing) ? language("Stop alarm", "停止", "停止") :
+          controls == Context::StopPrompt ? language("Confirm stop", "確認停止", "停止する") :
           word_training && rlcd_voice::words.step == rlcd_voice::PersonalWords::Next ?
               language("Start recording", "開始錄音", "録音開始") :
           tools.screen == Tools::VoicePhrase && rlcd_voice::words.action == rlcd_voice::PersonalWords::Test &&
               rlcd_voice::words.step == rlcd_voice::PersonalWords::Next ? test_again :
           controls == Context::Recording ? language("End recording", "結束錄音", "録音終了") :
-          controls == Context::StopPrompt ? language("Confirm stop", "確認停止", "停止する") :
           controls == Context::MuseConfirmBack
               ? language("Remove pairing", "確認解除", "登録解除") :
           guide_action ? guide_action :
@@ -330,11 +335,17 @@
   };
   const int battery = prefs.battery ? rlcd_home::battery_bars(id(cell_voltage).state) : -1;
   const int64_t minute_stamp = now.is_valid() ? now.timestamp - now.second : 0;
-  const bool local_alarm_sounding = id(ringing) && tools.alert_page == Menu::Clock;
+  const bool local_alarm_sounding = id(ringing) && !tools.timer_alert(true, id(ring_start), id(last_minute));
   const auto upcoming = [&](int64_t after) {
     if (service.alarms_muted()) return esphome::webclock::AlarmOccurrence{};
-    return rlcd_tools::next_desk_alarm(alarm.value, alarm.skip, id(last_minute), after,
-                                     service.next_remote_alarm(after), id(server_skip).for_alarm(alarm));
+    auto next = rlcd_tools::next_desk_alarm(alarm.value, alarm.skip, id(last_minute), after,
+                                           service.next_remote_alarm(after), id(server_skip).for_alarm(alarm));
+    if (now.is_valid()) {
+      const auto snoozed = service.next_snooze(now.timestamp, frame_time, after);
+      if (snoozed && (!next.stamp || snoozed <= next.stamp))
+        return esphome::webclock::AlarmOccurrence{snoozed, language("Snooze", "再睡", "二度寝")};
+    }
+    return next;
   };
   const auto first_alarm = upcoming(minute_stamp);
   const bool armed = prefs.alarms && (first_alarm.stamp || local_alarm_sounding || service.ring_volume() > 0);
@@ -609,19 +620,23 @@
   };
 
   if (id(ringing) || service.is_ringing()) {
-    const bool timer_alarm = tools.alert_page != deskclock::Menu::Clock && id(ringing) &&
-                             id(ring_start) == tools.alert_started;
+    const bool timer_alarm = tools.timer_alert(id(ringing), id(ring_start), id(last_minute));
     if (timer_alarm && tools.alert_page == Menu::Timer)
       header(timers.title(tools.alert_slot, lang).c_str(), Menu::Timer, false, timer_status(Countdown::Finished));
     else if (timer_alarm) tool_header(tools.alert_page);
     else header(tr(Text::AlarmRinging));
-    if (stop.open) {
+    if (controls == Context::Snooze) {
+      const auto minutes = std::to_string(rlcd_buttons::snooze_minutes);
+      const auto label = language("Snooze ", "再睡 ", "") + minutes + language(" min", " 分鐘", " 分後に再開");
+      draw_option(158, 52, label.c_str(), true, nullptr, true);
+      centered_line(language("5 / 10 / 15 min", "5 / 10 / 15 分鐘", "5 / 10 / 15 分"), 244);
+    } else if (stop.open) {
       text(16, 53, tr(Text::StopQuestion));
-      option(132, language("Confirm stop", "確認停止", "停止する"), true);
+      option(132, language("Confirm stop", "確認停止", "停止する"), true, nullptr, 52, true);
     } else {
       if (timer_alarm) timer_face(0, 0);
       else time_face(now.is_valid() ? now.hour : -1, now.minute);
-      option(timer_alarm ? 201 : 193, language("Stop alarm", "停止響鈴", "アラーム停止"), true, nullptr, 48, timer_alarm);
+      option(timer_alarm ? 201 : 193, language("Stop alarm", "停止響鈴", "アラーム停止"), true, nullptr, 48, true);
       if (!timer_alarm)
         centered_line(local_alarm_sounding ? std::string_view(tr(Text::DailyAlarm)) : service.ringing_alarm_name(), 277);
     }

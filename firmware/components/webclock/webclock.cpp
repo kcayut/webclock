@@ -319,6 +319,16 @@ void WebClock::loop() {
     if ((rlcd_display_ || has_phone_alarms()) && (!snapshot_ || !update.snapshot ||
         snapshot_->schedule_revision != update.snapshot->schedule_revision ||
         snapshot_->holiday_revision != update.snapshot->holiday_revision)) alarm_page_dirty_ = true;
+    if (rlcd_display_ && snapshot_ && (!update.snapshot || snapshot_->event_scope != update.snapshot->event_scope)) {
+      snooze_.remote.clear();
+      snooze_.daily_session = {};
+      // Do not re-announce an old ring to a new authorization scope.
+      const bool was_active = alarm_session_.active;
+      alarm_session_ = {};
+      alarm_session_.active = was_active;
+      std::lock_guard guard(observation_lock_);
+      observation_ = {};
+    }
 #endif
     snapshot_.reset(update.snapshot);
     authorized_ = update.authorized;
@@ -383,6 +393,16 @@ void WebClock::loop() {
   if (ringing_ && (updated || !ready)) {
     active_rings_.reconcile(ready ? snapshot_.get() : nullptr, leased || paused_alarm);
   }
+#ifdef USE_WEBCLOCK_DESK
+  if (rlcd_display_) {
+    if (ringing_ && !active_rings_.ringing()) alarm_cancelled_ = true;
+    if (updated || !ready) snooze_.reconcile(ready ? snapshot_.get() : nullptr, leased || paused_alarm);
+    if (ready && !alarms_muted_ && snooze_.resume(active_rings_, alarm_session_, tick)) {
+      ring_started_ = tick;
+      server_ring_late_ = false;
+    }
+  }
+#endif
   if (updated) {
 #ifdef USE_WEBCLOCK_DESK
     if (!update.wipe_daily && !update.retained.valid() && !update.reset_current_minute) applied = ready;
@@ -506,7 +526,12 @@ VoiceReply decode_voice_reply(const Response &response, std::string_view voice_i
   if (command.tool == VoiceTool::Sound) {
     const auto source = voice_string(arguments["source"]);
     const auto sound = std::find(voice_sounds.begin(), voice_sounds.end(), source);
-    if (arguments.size() != 1 || sound == voice_sounds.end() || !sounding) return reply;
+    if (sound == voice_sounds.end() || !sounding) return reply;
+    if (command.verb == VoiceVerb::Snooze) {
+      if (source != "alarm" || arguments.size() != 2 || !arguments["minutes"].is<int>() ||
+          !DeskSnooze::valid(arguments["minutes"].as<int>())) return reply;
+      command.seconds = arguments["minutes"].as<int>() * 60;
+    } else if (arguments.size() != 1) return reply;
     command.sound = static_cast<VoiceSound>(sound - voice_sounds.begin());
   } else if (command.tool == VoiceTool::Clock) {
     if (arguments.size() != 1 || !arguments["pcm_b64"].is<const char *>() || sounding) return reply;
@@ -1022,7 +1047,11 @@ bool WebClock::save_alarm_mute_(const char *key, bool muted) {
 bool WebClock::set_alarms_muted(bool muted) {
   if (!save_alarm_mute_("all", muted)) return false;
   alarms_muted_ = muted;
-  if (muted) stop();
+  if (muted) {
+    alarm_cancelled_ = true;
+    snooze_ = {};
+    stop();
+  }
   alarm_page_dirty_ = true;
   return true;
 }
@@ -1035,6 +1064,7 @@ bool WebClock::toggle_remote_alarm(const std::string &id) {
   const auto key = fingerprint(alarm_pref_scope_, id).substr(0, 15);
   if (!save_alarm_mute_(key.c_str(), !row->muted_on_device)) return false;
   row->muted_on_device = !row->muted_on_device;
+  snooze_.reconcile(remote_alarms_ready_ ? snapshot_.get() : nullptr, alarm_lease_.duration != 0);
   active_rings_.reconcile(remote_alarms_ready_ ? snapshot_.get() : nullptr, alarm_lease_.duration != 0);
   alarm_page_dirty_ = true;
   return true;
@@ -1519,6 +1549,91 @@ void WebClock::report_retention_() {
   }
 }
 
+void WebClock::record_observation_(const char *event, uint8_t minutes) {
+  const uint32_t tick = millis();
+  if (!rlcd_display_ || !has_phone_alarms() || !private_sync_allowed() || !snapshot_ ||
+      snapshot_->event_scope.empty() || !alarm_lease_.active(tick) || alarm_session_.id.empty()) return;
+  const auto stamp = alarm_lease_.server_ms + uint32_t(tick - alarm_lease_.received);
+  if (!alarm_session_.changed) alarm_session_.changed = stamp;
+  {
+    std::lock_guard guard(observation_lock_);
+    observation_ = {snapshot_->event_scope, alarm_session_.id, alarm_session_.sequence, tick, stamp,
+                    alarm_session_.changed, event, minutes};
+  }
+  request_sync();
+}
+
+void WebClock::send_observation_() {
+  AlarmObservation item;
+  {
+    std::lock_guard guard(observation_lock_);
+    if (!observation_.event) return;
+    item = std::move(observation_);
+    observation_ = {};
+  }
+  if (!private_sync_allowed() || millis() - item.tick >= 10000) return;
+  const auto body = json::build_json([&](JsonObject root) {
+    root["scope"] = item.scope;
+    root["session_id"] = item.session;
+    root["sequence"] = item.sequence;
+    root["event"] = item.event;
+    root["observed_at"] = item.stamp;
+    root["changed_at"] = item.changed;
+    root["snooze_minutes"] = item.minutes;
+  });
+  const auto response = request(server_url_ + "/api/v2/device/alarm-events", display_token_, server_ca_,
+      std::string_view(body.data(), body.size()), "", HTTP_METHOD_POST, false, false, "application/json", 2500, nullptr, 1024);
+  if (response.status == 401 || response.status == 403) observe_voice_error_(response.status, parse(response));
+  if ((!response.status || response.status >= 500) && millis() - item.tick < 7000 && private_sync_allowed()) {
+    std::lock_guard guard(observation_lock_);
+    if (!observation_.event) {
+      observation_ = std::move(item);
+      request_sync();
+    }
+  }
+}
+
+void WebClock::observe_alarm(bool daily) {
+  const bool active = daily || is_ringing();
+  const bool cancelled = alarm_cancelled_;
+  alarm_cancelled_ = false;
+  if (active && !alarm_session_.active && alarm_session_.id.empty() && has_phone_alarms() &&
+      private_sync_allowed() && snapshot_ && !snapshot_->event_scope.empty() && alarm_lease_.active(millis())) {
+    char id[33];
+    snprintf(id, sizeof(id), "%08x%08x%08x%08x", unsigned(esp_random()), unsigned(esp_random()),
+             unsigned(esp_random()), unsigned(esp_random()));
+    alarm_session_.id = id;
+  }
+  if (const char *event = alarm_session_.observe(active, cancelled, millis())) {
+    record_observation_(event);
+    if (!active) alarm_session_ = {};
+  }
+}
+
+void WebClock::dismiss_alarm() {
+  if (alarm_session_.finish()) {
+    record_observation_("alarm_dismissed");
+    alarm_session_ = {};
+  }
+}
+
+void WebClock::snooze_alarm(uint8_t minutes, const DeskAlarm *daily, uint32_t duration) {
+  if (!DeskSnooze::valid(minutes) || (!daily && !ringing_)) return;
+  if (alarm_session_.finish()) record_observation_("alarm_snoozed", minutes);
+  snooze_.defer(active_rings_, daily, duration, millis(), minutes, alarm_session_);
+  alarm_session_ = {};
+  stop();
+  ring_level_ = 0;
+}
+
+bool WebClock::resume_daily(const DeskAlarm &daily, int minute, uint32_t &duration) {
+  if (!snooze_.daily_delay || !snooze_.take(daily, !alarms_muted_ && daily_alarm_allowed(daily, minute), millis()))
+    return false;
+  if (!alarm_session_.active && !ringing_) alarm_session_ = snooze_.daily_session;
+  duration = snooze_.duration;
+  return true;
+}
+
 bool WebClock::sync_phone_alarms_(bool &reported) {
   const auto url = server_url_ + "/api/v2/device/alarm-sync";
   AlarmLease lease;
@@ -1771,6 +1886,7 @@ void WebClock::sync_task_() {
         continue;
       }
     }
+    if (rlcd_display_ && has_phone_alarms()) send_observation_();
     bool alarms_synced = !has_phone_alarms();
     if (voice_paired()) {
       const bool synced = has_phone_alarms() && sync_phone_alarms_(phone_reported);

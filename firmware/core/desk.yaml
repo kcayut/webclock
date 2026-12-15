@@ -212,6 +212,7 @@ script:
       - lambda: |-
           if (id(ringing) || id(service_clock).is_ringing()) {
             if (deskclock::ring_cancel.confirm()) {
+              id(service_clock).dismiss_alarm();
               id(service_clock).stop();
               id(ringing) = false;
               id(remote_level) = 0;

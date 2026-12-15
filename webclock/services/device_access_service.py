@@ -747,6 +747,11 @@ class DeviceAccessService:
                     updated['content_version'] += 1
                 updated['updated_at'] = _stamp(self.clock())
                 state['groups'][group_id] = updated
+                if updated['enabled'] != row['enabled']:
+                    # Reviving a group must not revive old device observations or leases.
+                    for member in state['devices'].values():
+                        if member['owner_id'] == owner_id and member['group_id'] == group_id:
+                            member['assignment_revision'] += 1
                 save_json(self.path, state)
             return self._public_group(updated)
 

@@ -15,7 +15,7 @@ from webclock.services.storage import load_json, save_json, storage_lock
 
 
 SCOPES = frozenset(('schedules:read', 'schedules:write', 'events:read',
-                    'events:write', 'assignments:write'))
+                    'events:write', 'assignments:write', 'alarm_events:read'))
 MOBILE_SCOPE = 'mobile:manage'
 GRANT_FIELDS = ('group_ids', 'device_ids', 'calendar_source_ids', 'schedule_ids', 'event_ids')
 MAX_CLIENTS = 100

@@ -4,6 +4,7 @@
 #include "alarm_core.h"
 #ifdef USE_WEBCLOCK_DESK
 #include "desk_retention.h"
+#include "alarm_session.h"
 #include "desk_link.h"
 #include "phone_pairing.h"
 #include "voice_protocol.h"
@@ -41,6 +42,11 @@ class WebClock : public Component {
   bool is_ringing() const { return ringing_; }
 
 #ifdef USE_WEBCLOCK_DESK
+  void observe_alarm(bool daily);
+  void dismiss_alarm();
+  void snooze_alarm(uint8_t minutes, const DeskAlarm *daily, uint32_t duration);
+  int64_t next_snooze(int64_t now, uint32_t tick, int64_t after) const { return snooze_.next(now, tick, after); }
+  bool resume_daily(const DeskAlarm &daily, int minute, uint32_t &duration);
   void set_desk_tokens(const std::string &control, const std::string &display) {
     control_token_ = control; display_token_ = display;
   }
@@ -144,6 +150,13 @@ class WebClock : public Component {
 #endif
  protected:
 #ifdef USE_WEBCLOCK_DESK
+  DeskSnooze snooze_;
+  AlarmSession alarm_session_;
+  bool alarm_cancelled_{false};
+  void send_observation_();
+  void record_observation_(const char *event, uint8_t minutes = 0);
+  std::mutex observation_lock_;
+  AlarmObservation observation_;
   bool usb_desk_only_{false};
   std::string control_url_, server_ca_;
   const std::string &control_server_() const { return control_url_.empty() ? server_url_ : control_url_; }

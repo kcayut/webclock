@@ -11,10 +11,14 @@
 namespace rlcd_buttons {
 enum class Context {
   Page, SinglePage, MusePage, MuseMenu, MuseBackOnly, MuseConfirmBack, Settings, Menu, Adjust,
-  BackOnly, ConfirmBack, Recording, VoiceGuide, PairingGuide, PairingReview, Ringing, StopPrompt, Unavailable
+  BackOnly, ConfirmBack, Recording, VoiceGuide, PairingGuide, PairingReview, Ringing, Alarm, Snooze, StopPrompt, Unavailable
 };
 enum class Gesture { None, KeyTap, KeyHold, BootTap };
-enum class Action { None, Select, Confirm, Back, NextPairingPage };
+enum class Action { None, Select, Confirm, Back, Snooze, NextPairingPage };
+
+constexpr bool alarm_hints(Context context) {
+  return context == Context::Alarm || context == Context::Snooze || context == Context::StopPrompt;
+}
 
 constexpr bool in_page(Context context) {
   return context == Context::Page || context == Context::SinglePage || context == Context::MusePage;
@@ -25,12 +29,13 @@ constexpr Action action(Context context, Gesture gesture) {
   switch (gesture) {
     case Gesture::None: break;
     case Gesture::KeyTap:
+      if (context == Context::Alarm || context == Context::Snooze) return Action::Snooze;
       if (in_page(context)) return Action::Confirm;
       if (context == Context::Settings || context == Context::Menu || context == Context::MuseMenu ||
           context == Context::Adjust) return Action::Select;
       break;
     case Gesture::KeyHold:
-      if (!in_page(context) && context != Context::Ringing) return Action::Back;
+      if (!in_page(context) && context != Context::Ringing && context != Context::Alarm) return Action::Back;
       break;
     case Gesture::BootTap:
       if (context == Context::Page || context == Context::MusePage) return Action::Select;
@@ -53,7 +58,7 @@ struct Press {
   void begin(bool visible, uint32_t now, Context context = Context::Unavailable) {
     down = true;
     reset_on_hold = false;
-    armed = visible || context == Context::PairingReview || context == Context::Recording || context == Context::VoiceGuide;
+    armed = visible || alarm_hints(context) || context == Context::PairingReview || context == Context::Recording || context == Context::VoiceGuide;
     started = now;
     context_at_press = context;
   }
@@ -144,6 +149,7 @@ class StopwatchInput {
 inline StopwatchInput stopwatch_input;
 #endif
 
+inline uint8_t snooze_minutes = 0;
 inline bool hints_visible = false;
 inline Context drawn_hints = Context::Unavailable;
 inline Press key_press, boot_press;

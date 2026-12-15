@@ -108,8 +108,11 @@ esphome:
               using Tools = rlcd_tools::Tools;
               const auto &menu = deskclock::menu;
               const auto &portal = deskphone::portal;
-              if (id(ringing) || id(service_clock).is_ringing())
-                return deskclock::ring_cancel.open ? Context::StopPrompt : Context::Ringing;
+              if (id(ringing) || id(service_clock).is_ringing()) {
+                if (deskclock::ring_cancel.open) return Context::StopPrompt;
+                if (rlcd_tools::tools.timer_alert(id(ringing), id(ring_start), id(last_minute))) return Context::Ringing;
+                return rlcd_buttons::snooze_minutes ? Context::Snooze : Context::Alarm;
+              }
               if (portal.active()) {
                 if (portal.stage == deskphone::Portal::BleWaiting ||
                     (portal.stage == deskphone::Portal::Waiting && !portal.setting_wifi())) return Context::PairingGuide;
@@ -563,6 +566,19 @@ esphome:
           auto &tools = rlcd_tools::tools;
           const uint64_t now = esp_timer_get_time() / 1000;
           tools.sync_alert(id(ringing), id(ring_start), id(last_minute), id(service_clock).is_ringing());
+          const auto wall_now = id(wall).now();
+          if (wall_now.is_valid() && id(service_clock).resume_daily(id(daily_alarm), wall_now.timestamp / 60, id(ring_limit_ms))) {
+            id(ring_start) = millis();
+            if (tools.alert_page != Menu::Clock && id(ring_start) == tools.alert_started) --id(ring_start);
+            id(ringing) = true;
+            tools.sync_alert(id(ringing), id(ring_start), id(last_minute), id(service_clock).is_ringing());
+            deskclock::ring_cancel.reset();
+            id(mix_audio).execute();
+            id(dirty) = true;
+          }
+          const bool daily_ring = id(ringing) && tools.alert_page == Menu::Clock;
+          if (!daily_ring && !id(service_clock).is_ringing()) rlcd_buttons::snooze_minutes = 0;
+          id(service_clock).observe_alarm(daily_ring);
           if (tools.finish_timers(now)) id(dirty) = true;
           const auto alert = tools.take_alert(id(ringing) || id(service_clock).is_ringing());
           if (alert != Menu::Clock) {
@@ -672,6 +688,9 @@ esphome:
             const bool preview = VoiceSoundState::match(target, VoiceSound::Preview) &&
                 sound.preview && heard.preview && sound.preview_start == heard.preview_start;
             if (!local && !server && !preview) return {VoiceStatus::InvalidState};
+            if (((local && sound.local == VoiceSound::Alarm) || server) &&
+                (sound.local != VoiceSound::Alarm || local) && (!sound.server || server))
+              id(service_clock).dismiss_alarm();
             if (local) id(ringing) = false;
             if (server) id(service_clock).stop();
             if (preview) tools.screen = rlcd_tools::Tools::AlarmActions;
@@ -683,6 +702,12 @@ esphome:
           };
           auto execute = [&](const VoiceCommand &command, const VoiceSoundState &heard, VoicePcm pcm) -> VoiceResult {
             if (blocked || !id(service_clock).private_sync_allowed()) return {VoiceStatus::Expired};
+            if (command.tool == VoiceTool::Sound && command.verb == VoiceVerb::Snooze) {
+              if (heard != sound || (!sound.server && sound.local != VoiceSound::Alarm))
+                return {VoiceStatus::InvalidState};
+              id(snooze_current).execute(command.seconds / 60);
+              return {VoiceStatus::Applied};
+            }
             if (command.tool == VoiceTool::Sound) return stop_sound(command.sound, heard);
             if (sound.active() || heard.active()) return {VoiceStatus::InvalidState};
             if (command.tool == VoiceTool::Clock) {
@@ -1081,6 +1106,20 @@ script:
             []() { rlcd_settings::setup.clear(); }
           });
           id(dirty) = true;
+  - id: snooze_current
+    parameters:
+      minutes: int
+    then:
+      - lambda: |-
+          const bool daily = id(ringing) && !rlcd_tools::tools.timer_alert(true, id(ring_start), id(last_minute));
+          if ((!daily && !id(service_clock).is_ringing()) || !webclock::DeskSnooze::valid(minutes)) return;
+          id(service_clock).snooze_alarm(minutes, daily ? &id(daily_alarm) : nullptr, id(ring_limit_ms));
+          if (daily) id(ringing) = false;
+          rlcd_buttons::snooze_minutes = 0;
+          deskclock::ring_cancel.reset();
+          id(remote_level) = 0;
+          id(mix_audio).execute();
+          id(dirty) = true;
   - id: onboard_button
     parameters:
       gesture: int
@@ -1089,8 +1128,21 @@ script:
           using rlcd_buttons::Action;
           switch (rlcd_buttons::action(rlcd_buttons::context(), static_cast<rlcd_buttons::Gesture>(gesture))) {
             case Action::Select: id(desk_select).execute(); break;
-            case Action::Confirm: id(desk_confirm).execute(); break;
-            case Action::Back: id(desk_back).execute(); break;
+            case Action::Snooze:
+              rlcd_buttons::snooze_minutes = rlcd_buttons::snooze_minutes % 15 + 5;
+              id(dirty) = true;
+              break;
+            case Action::Confirm:
+              if (rlcd_buttons::context() == rlcd_buttons::Context::Snooze)
+                id(snooze_current).execute(rlcd_buttons::snooze_minutes);
+              else id(desk_confirm).execute();
+              break;
+            case Action::Back:
+              if (rlcd_buttons::context() == rlcd_buttons::Context::Snooze) {
+                rlcd_buttons::snooze_minutes = 0;
+                id(dirty) = true;
+              } else id(desk_back).execute();
+              break;
             case Action::NextPairingPage:
               rlcd_tools::tools.next_pairing_guide(deskusb::active(), deskphone::portal.stage == deskphone::Portal::BleWaiting);
               id(dirty) = true;

@@ -1,0 +1,99 @@
+blueprint:
+  name: WebClock 桌鐘與其他房間音響
+  description: >-
+    依指定桌鐘的實際回報執行。延遲後須再次收到仍在響鈴的回報才會加開音響。
+    請使用專用播放器，並設定播放與停止動作。停止動作也會在斷線、停權或逾時時執行。
+  domain: automation
+  input:
+    alarm_sensor:
+      name: WebClock 鬧鐘感測器
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              integration: webclock
+    clock_id:
+      name: 桌鐘 device_id
+      description: 從 webclock_device_alarm 事件取得，請勿填入 HA 整合本身的 ID。
+      selector:
+        text:
+    delay_seconds:
+      name: 持續響鈴多久才加開音響（秒）
+      default: 30
+      selector:
+        number:
+          min: 5
+          max: 300
+          step: 1
+    play:
+      name: 加開音響（請選非阻塞的播放動作）
+      selector:
+        action:
+    stop:
+      name: 停止上述音響
+      selector:
+        action:
+    snoozed:
+      name: 貪睡時暫停情境
+      default: []
+      selector:
+        action:
+    dismissed:
+      name: 確認起床後（例如開窗簾與播報簡報）
+      default: []
+      selector:
+        action:
+    timeout:
+      name: 響鈴逾時
+      default: []
+      selector:
+        action:
+mode: restart
+variables:
+  sensor: !input alarm_sensor
+  clock: !input clock_id
+  delay_seconds: !input delay_seconds
+triggers:
+  - trigger: event
+    event_type: webclock_device_alarm
+    event_data:
+      device_id: !input clock_id
+conditions:
+  - condition: template
+    value_template: >-
+      {{ state_attr(sensor, 'webclock_kind') == 'alarms'
+         and state_attr(sensor, 'entry_id') == trigger.event.data.entry_id }}
+actions:
+  # A new session may replace a previous one between polls. Clean up even
+  # when the previous run was cancelled while its play action was in flight.
+  - sequence: !input stop
+    continue_on_error: true
+  - choose:
+      - conditions: "{{ trigger.event.data.event == 'alarm_started' }}"
+        sequence:
+          - variables:
+              expected: "{{ trigger.event.data.event_id }}"
+              threshold: "{{ trigger.event.data.observed_at + delay_seconds * 1000 }}"
+          - wait_template: >-
+              {% set latest = (state_attr(sensor, 'ringing_devices') or {}).get(clock, {}) %}
+              {{ latest.get('event_id') != expected or latest.get('observed_at', 0) >= threshold }}
+            timeout:
+              seconds: "{{ delay_seconds + 16 }}"
+            continue_on_timeout: false
+          - condition: template
+            value_template: >-
+              {{ (state_attr(sensor, 'ringing_devices') or {}).get(clock, {}).get('event_id') == expected }}
+          - sequence: !input play
+            continue_on_error: true
+          - wait_template: >-
+              {{ (state_attr(sensor, 'ringing_devices') or {}).get(clock, {}).get('event_id') != expected }}
+            timeout: "01:00:00"
+          - sequence: !input stop
+    default:
+      - choose:
+          - conditions: "{{ trigger.event.data.event == 'alarm_dismissed' }}"
+            sequence: !input dismissed
+          - conditions: "{{ trigger.event.data.event == 'alarm_snoozed' }}"
+            sequence: !input snoozed
+          - conditions: "{{ trigger.event.data.event == 'alarm_timeout' }}"
+            sequence: !input timeout

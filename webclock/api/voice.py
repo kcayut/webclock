@@ -54,6 +54,7 @@ _FEEDBACK_LABELS = {
     'alarm.create': ('Alarm set.', '已設定鬧鐘。', 'アラームを設定しました。'),
     'calendar.create': ('Event saved.', '已新增行事曆。', '予定を追加しました。'),
     'reminder.create': ('Memo saved.', '已新增備忘。', 'メモを追加しました。'),
+    'sound.snooze': ('Alarm snoozed.', '已稍後提醒。', 'スヌーズしました。'),
     'sound.stop': ('Sound stopped.', '已停止聲響。', '音を止めました。'),
     'timer.start': ('Timer started.', '倒數已開始。', 'タイマーを開始しました。'),
 }
@@ -190,7 +191,12 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         return {}
 
     def resolve_action(text, actions, sources, can_stop, started, spoken_at, verify_current, llm, device,
-                       *, allow_model=True):
+                       *, allow_model=True, can_snooze=False):
+        if can_snooze:
+            minutes = voice_actions.snooze_minutes(text)
+            if minutes:
+                command = dict(action='sound.snooze', arguments=dict(source='alarm', minutes=minutes))
+                return {'kind': 'stop', 'command': command if 'alarm' in sources else None}, 'fixed'
         if can_stop:
             matched, command = voice_actions.stop_phrase(text, sources)
             if matched:
@@ -378,7 +384,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         started = time.monotonic()
         now = datetime.now(TAIPEI)
         decision, parser = resolve_action(text, actions, {sound} if sound else set(), can_stop, started, now,
-                                          verify, llm, identity, allow_model=use_model)
+                                          verify, llm, identity, allow_model=use_model,
+                                          can_snooze=not report or 'sound.snooze@1' in report.manifest[2:].split(','))
         verify()
         kind = decision['kind'] if decision else 'ringing' if sound else 'unsupported'
         if report and kind in ('unsupported', 'ringing'):
@@ -860,7 +867,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 outcome = {'intent': 'unsupported'}
             elif manifest is not None and text and not failure:
                 decision, parser = resolve_action(text, actions, sources, can_stop, started, spoken_at,
-                                                  verify_current, models.get('llm'), device)
+                                                  verify_current, models.get('llm'), device,
+                                                  can_snooze='sound.snooze@1' in manifest[2:].split(','))
                 timings['parse_ms'] = round((time.monotonic() - parsed_at) * 1000)
                 if decision is not None:
                     kind = decision['kind']

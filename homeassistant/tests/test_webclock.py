@@ -65,6 +65,7 @@ class WebClockHATest(unittest.IsolatedAsyncioTestCase):
         self.hass.config_entries = ConfigEntries(self.hass, {})
         self.client = AsyncMock()
         self.client.snapshot.return_value = snapshot()
+        self.client.request.return_value = {"status": "acknowledged"}
         self.entry = entry()
         self.coordinator = WebClockCoordinator(self.hass, self.entry, self.client)
         self.coordinator._store = AsyncMock()
@@ -235,6 +236,46 @@ class WebClockHATest(unittest.IsolatedAsyncioTestCase):
         self.client.request.assert_not_awaited()
         self.assertFalse(self.coordinator.lease_valid())
 
+    async def test_real_https_device_report_to_program_reader_and_ha_bus(self):
+        import app as clock
+        from test_alarm_events import AlarmEventTest
+        fixture = AlarmEventTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        server = make_server('127.0.0.1', 0, clock.app, ssl_context='adhoc', request_handler=QuietHandler)
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            async with ClientSession(cookie_jar=DummyCookieJar(), connector=TCPConnector(ssl=False)) as session:
+                origin = f'https://127.0.0.1:{server.server_port}'
+                device = WebClockClient(session, origin, fixture.token)
+                _, display_token = fixture.fixture.join(fixture.fixture.group('HA')['id'])
+                client = WebClockClient(session, origin, display_token)
+                configured = entry(data={'server_url': origin, 'device_token': display_token},
+                                   options={'emit_device_alarm_events': True, 'write_token': fixture.reader})
+                self.coordinator = c = WebClockCoordinator(self.hass, configured, client)
+                await self.update()
+                c._event_timer.cancel()
+                received = []
+                self.hass.bus.async_listen('webclock_device_alarm', lambda ev: received.append(ev.data))
+                sync = await device.request('alarm-sync')
+                for sequence, event in enumerate(['alarm_started', 'alarm_snoozed', 'alarm_started', 'alarm_dismissed'], 1):
+                    now = int(time() * 1000)
+                    report = dict(fixture.payload, scope=sync['event_scope'], sequence=sequence, event=event,
+                                  snooze_minutes=10 if sequence == 2 else 0, observed_at=now, changed_at=now)
+                    ack = await device.request('alarm-events', report)
+                    for _ in range(2):
+                        await c._poll_devices(c._event_binding)
+                        c._event_timer.cancel()
+                    await self.hass.async_block_till_done()
+                    self.assertEqual(len(received), sequence)
+                    self.assertEqual(received[-1]['event_id'], ack['event_id'])
+                    self.assertEqual(received[-1]['device_id'], fixture.device)
+                    self.assertEqual(received[-1]['event'], event)
+                self.assertFalse(c.ringing_devices)
+        finally:
+            await asyncio.to_thread(server.shutdown)
+            server.server_close()
+
     async def test_real_mode_switch_preserves_ha_memos_across_reload_and_clears_before_receipt(self):
         import app as clock
         from test_mode_spaces import ModeSpacesTest
@@ -306,6 +347,154 @@ class WebClockHATest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 normalize_url(value)
         self.assertEqual(normalize_url('HTTPS://LOCALHOST/'), 'https://localhost')
+
+    async def test_schedule_deadline_crossing_and_independent_pre_alarm(self):
+        self.coordinator.entry = entry(options={'emit_alarm_events': True, 'alarm_lead_minutes': 1})
+        row = self.client.snapshot.return_value['alarms']['alarms'][0]
+        row['starts_at'] += 20000
+        await self.update()
+        c = self.coordinator
+        self.assertEqual(len(c._alarm_timers), 2)
+        received = []
+        for name in ('webclock_alarm_upcoming', 'webclock_alarm'):
+            self.hass.bus.async_listen(name, lambda event: received.append((event.event_type, event.data)))
+        for offset in (1, 0):
+            at = row['starts_at'] - offset * 60000
+            with patch.object(c, 'server_now', return_value=at + 1):
+                c._schedule_alarms(c.data)
+                await asyncio.sleep(0.02)
+                await self.hass.async_block_till_done()
+                c._schedule_alarms(c.data)
+        self.assertEqual([name for name, _ in received], ['webclock_alarm_upcoming', 'webclock_alarm'])
+        self.assertEqual(received[0][1]['lead_minutes'], 1)
+        self.assertEqual(received[0][1]['occurrence_id'], received[1][1]['occurrence_id'])
+        self.assertNotIn('lead_minutes', received[1][1])
+        self.assertEqual(len(c._fired), 2)
+
+    async def test_device_events_live_dedup_error_and_revocation(self):
+        c = self.coordinator
+        c.entry = entry(options={'emit_device_alarm_events': True, 'write_token': 'program'})
+        received = []
+        self.hass.bus.async_listen('webclock_device_alarm', lambda event: received.append(event.data))
+        await self.update()
+        c._event_timer.cancel()
+        binding = c._event_binding
+        now = int(c.server_now()) + 1
+        row = dict(device_id='clock', session_id='a'*32, sequence=1, event_id='1'*64, event='alarm_started',
+                   snooze_minutes=0, observed_at=now, changed_at=now)
+        async def poll():
+            self.client.alarm_events.return_value = dict(server_timestamp=now, events=[row.copy()])
+            await c._poll_devices(binding)
+            c._event_timer.cancel()
+            await self.hass.async_block_till_done()
+        await poll()
+        await poll()
+        self.assertEqual(len(received), 1)
+        # A heartbeat after reload is current state but must never trigger another start.
+        c._seen_events.clear()
+        row.update(changed_at=now - 30000)
+        await poll()
+        self.assertEqual(len(received), 1)
+        row.update(changed_at=now)
+        self.assertIn('clock', WebClockSensor(c, 'alarms').extra_state_attributes['ringing_devices'])
+        for i, event in enumerate(['alarm_snoozed', 'alarm_started', 'alarm_dismissed'], 2):
+            row.update(sequence=i, event_id=str(i)*64, event=event, snooze_minutes=5 if i == 2 else 0)
+            await poll()
+            self.assertEqual(bool(c.ringing_devices), i == 3)
+        self.assertEqual(len(received), 4)
+        self.assertNotIn('program', json.dumps(received))
+        self.client.alarm_events.side_effect = ApiError('permission_denied', 403)
+        await poll()
+        self.assertEqual(c.device_event_status, 'denied')
+        self.assertTrue(c.lease_valid())
+        self.client.alarm_events.side_effect = ApiError('sync_revoked', 403)
+        await c._poll_devices(binding)
+        self.assertIsNone(c._event_timer)
+        self.assertEqual(c.device_event_status, 'denied')
+        async def revoke(token):
+            c._clear_private()
+            return dict(server_timestamp=now, events=[dict(row, event_id='5'*64)])
+        self.client.alarm_events.side_effect = revoke
+        await c._poll_devices(binding)
+        self.assertIsNone(c._event_timer)
+        self.assertEqual(c.ringing_devices, {})
+        self.assertEqual(len(received), 4)
+
+    async def test_device_event_api_schema(self):
+        now = int(time()*1000)
+        row = dict(device_id='clock', session_id='a'*32, sequence=1, event_id='1'*64, event='alarm_started',
+                   snooze_minutes=0, observed_at=now, changed_at=now)
+        client = WebClockClient(None, 'https://server.test', 'device')
+        for change in [{}, {'event': 'unknown'}, {'device_id': []}, {'secret': 'private'},
+                       {'sequence': True}, {'observed_at': now-20000}, {'snooze_minutes': 15}]:
+            client._request = AsyncMock(return_value=dict(server_timestamp=now, events=[dict(row, **change)]))
+            if not change:
+                self.assertEqual((await client.alarm_events('program'))['events'], [row])
+                client._request.assert_awaited_once_with('GET', '/api/v1/control/alarm-events', None, 'program')
+            else:
+                with self.assertRaises(ApiError):
+                    await client.alarm_events('program')
+
+    async def test_blueprints_in_ha(self):
+        from homeassistant.components.automation.config import AUTOMATION_BLUEPRINT_SCHEMA, PLATFORM_SCHEMA
+        from homeassistant.components.blueprint.models import Blueprint, BlueprintInputs
+        from homeassistant.util.yaml import load_yaml
+        from homeassistant.helpers.script import Script
+        from homeassistant.core import Context, callback
+        calls = []
+        @callback
+        def record(call):
+            calls.append((call.service, dict(call.data)))
+        self.hass.services.async_register('light', 'turn_on', record)
+        self.hass.services.async_register('cover', 'set_cover_position', record)
+        for name in ('wake_up', 'desk_alarm'):
+            path = ROOT / 'homeassistant' / 'blueprints' / (name + '.yaml')
+            blueprint = Blueprint(await self.hass.async_add_executor_job(load_yaml, path),
+                                  expected_domain='automation', schema=AUTOMATION_BLUEPRINT_SCHEMA)
+            fields = {'alarm_sensor': 'sensor.webclock_alarms'}
+            if name == 'desk_alarm':
+                fields.update(clock_id='clock', play=[{'event': 'play'}], stop=[{'event': 'stop'}],
+                              dismissed=[{'event': 'morning'}], snoozed=[{'event': 'snooze'}])
+            else:
+                fields.update(lights=['light.bedroom'], covers=['cover.bedroom'])
+            inputs = BlueprintInputs(blueprint, {'use_blueprint': {'input': fields}})
+            inputs.validate()
+            config = PLATFORM_SCHEMA(inputs.async_substitute())
+            script = Script(self.hass, config['actions'], name, 'automation', script_mode=config['mode'],
+                            variables=config['variables'])
+            async def execute(stage, **data):
+                await script.async_run({'trigger': {'id': stage, 'event': {'data': data}}}, Context())
+            if name == 'wake_up':
+                await execute('upcoming', lead_minutes=5)
+                await execute('due')
+                self.assertEqual([x[0] for x in calls], ['turn_on', 'set_cover_position', 'set_cover_position'])
+                self.assertEqual(calls[0][1]['transition'], 300)
+                self.assertEqual([x[1]['position'] for x in calls[1:]], [20, 100])
+                continue
+            events = []
+            @callback
+            def collect(event):
+                events.append(event.event_type)
+            for kind in ('play', 'stop', 'morning', 'snooze'):
+                self.hass.bus.async_listen(kind, collect)
+            def observe(stamp):
+                active = {'clock': dict(event_id='live', observed_at=stamp)} if stamp else {}
+                self.hass.states.async_set(fields['alarm_sensor'], '1', {'ringing_devices': active})
+            observe(1000)
+            task = asyncio.create_task(execute('device', event='alarm_started', observed_at=1000, event_id='live'))
+            await asyncio.sleep(0.02)
+            self.assertEqual(events, ['stop'])
+            observe(32000)
+            await asyncio.sleep(0.02)
+            self.assertEqual(events, ['stop', 'play'])
+            observe(None)
+            await asyncio.wait_for(task, 1)
+            self.assertEqual(events, ['stop', 'play', 'stop'])
+            await execute('device', event='alarm_snoozed')
+            await execute('device', event='alarm_dismissed')
+            self.assertEqual(events[-4:], ['stop', 'snooze', 'stop', 'morning'])
+            await execute('device', event='alarm_started', observed_at=1000, event_id='old')
+            self.assertEqual(events.count('play'), 1)
 
     async def test_opt_in_alarm_event_persisted_once_revocation_and_no_late_replay(self):
         self.entry = entry(options={'emit_alarm_events': True})
@@ -495,6 +684,11 @@ class WebClockHATest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('write_token', result['data'])
             result = await flow.async_step_init({'write_token': 'new-secret'})
             self.assertEqual(result['data']['write_token'], 'new-secret')
+            result = await flow.async_step_init({'emit_device_alarm_events': True, 'alarm_lead_minutes': 15})
+            self.assertTrue(result['data']['emit_device_alarm_events'])
+            self.assertEqual(result['data']['alarm_lead_minutes'], 15)
+            result = await flow.async_step_init({'alarm_lead_minutes': 61})
+            self.assertEqual(result['errors'], {'base': 'invalid_lead'})
             result = await flow.async_step_init({'write_token': 'invalid\nsecret'})
             self.assertEqual(result['errors'], {'base': 'invalid_write_token'})
 

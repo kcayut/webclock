@@ -10,7 +10,7 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 
 from .api import ApiError, WebClockClient, normalize_url
-from .const import (CONF_CLEAR_WRITE_TOKEN, CONF_CODE, CONF_EMIT, CONF_TOKEN,
+from .const import (CONF_CLEAR_WRITE_TOKEN, CONF_CODE, CONF_DEVICE_EVENTS, CONF_EMIT, CONF_LEAD, CONF_TOKEN,
                     CONF_URL, CONF_WRITE_TOKEN, DOMAIN)
 
 
@@ -65,6 +65,7 @@ class WebClockConfigFlow(ConfigFlow, domain=DOMAIN):
                         reason = "reconfigure_successful_cleanup_required"
                     options = dict(entry.options)
                     options.pop(CONF_WRITE_TOKEN, None)
+                    options.pop(CONF_DEVICE_EVENTS, None)
                     return self.async_update_reload_and_abort(
                         entry, data=data, unique_id=unique_id, options=options, reason=reason)
                 if entry:
@@ -91,18 +92,36 @@ class WebClockOptionsFlow(OptionsFlow):
         errors = {}
         if user_input is not None:
             token = user_input.get(CONF_WRITE_TOKEN, "").strip()
-            if token and not re.fullmatch(r"[\x21-\x7e]{1,512}", token):
+            lead = user_input.get(CONF_LEAD, 0)
+            if type(lead) is not int or not 0 <= lead <= 60:
+                errors["base"] = "invalid_lead"
+            elif token and not re.fullmatch(r"[\x21-\x7e]{1,512}", token):
                 errors["base"] = "invalid_write_token"
             else:
                 options = dict(self.config_entry.options)
                 options[CONF_EMIT] = user_input.get(CONF_EMIT, False)
+                if lead:
+                    options[CONF_LEAD] = lead
+                else:
+                    options.pop(CONF_LEAD, None)
                 if user_input.get(CONF_CLEAR_WRITE_TOKEN):
                     options.pop(CONF_WRITE_TOKEN, None)
                 elif token:
                     options[CONF_WRITE_TOKEN] = token
-                return self.async_create_entry(data=options)
+                if user_input.get(CONF_DEVICE_EVENTS) and not user_input.get(CONF_CLEAR_WRITE_TOKEN):
+                    if options.get(CONF_WRITE_TOKEN):
+                        options[CONF_DEVICE_EVENTS] = True
+                    else:
+                        errors["base"] = "missing_event_token"
+                else:
+                    options.pop(CONF_DEVICE_EVENTS, None)
+                if not errors:
+                    return self.async_create_entry(data=options)
         return self.async_show_form(step_id="init", errors=errors, data_schema=vol.Schema({
             vol.Optional(CONF_EMIT, default=self.config_entry.options.get(CONF_EMIT, False)): bool,
+            vol.Optional(CONF_LEAD, default=self.config_entry.options.get(CONF_LEAD, 0)):
+                vol.All(vol.Coerce(int), vol.Range(min=0, max=60)),
+            vol.Optional(CONF_DEVICE_EVENTS, default=self.config_entry.options.get(CONF_DEVICE_EVENTS, False)): bool,
             vol.Optional(CONF_WRITE_TOKEN): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
             vol.Optional(CONF_CLEAR_WRITE_TOKEN, default=False): bool,
         }))

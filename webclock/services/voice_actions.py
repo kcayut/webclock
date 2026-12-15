@@ -271,6 +271,18 @@ def model_catalogue(text, actions, other_names):
     return {name: actions[name]}
 
 
+def snooze_minutes(text):
+    if has_question_mark(text):
+        return None
+    phrase = normalized_phrase(_WAKE_PREFIX.sub('', text))
+    for minutes, zh, en in ((5, '五', 'five'), (10, '十', 'ten'), (15, '十五', 'fifteen')):
+        if phrase in (f'snooze {minutes} minutes', f'snooze {en} minutes', f'あと{minutes}分'):
+            return minutes
+        if phrase.replace(' ', '') in {f'再睡{n}分{unit}' for n in (minutes, zh) for unit in ('鐘', '钟', '')}:
+            return minutes
+    return None
+
+
 def stop_phrase(text, sources):
     text = _WAKE_PREFIX.sub('', text)
     source = None if has_question_mark(text) else STOP_COMMANDS.get(normalized_phrase(text))

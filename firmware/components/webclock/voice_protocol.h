@@ -11,7 +11,7 @@
 namespace esphome::webclock {
 
 enum class VoiceTool { Timer, Pomodoro, Stopwatch, Sound, Display, Clock };
-enum class VoiceVerb { Start, Pause, Resume, Reset, Status, Stop, Next, Confirm, ShowPage, SpeakTime };
+enum class VoiceVerb { Start, Pause, Resume, Reset, Status, Stop, Next, Confirm, ShowPage, SpeakTime, Snooze };
 enum class VoiceSound { All, Alarm, Timer, Pomodoro, Preview, Prompt };
 enum class VoicePage { Clock, World, Alarm, Calendar, Timer, Pomodoro, Stopwatch, Voice, Settings };
 enum class VoiceIntent { None, Clarify, Unsupported, NoSound, ModelUnavailable, Expired, Saved, Queued, TtsUnavailable, Answered };
@@ -100,8 +100,8 @@ struct VoiceResult {
 };
 
 inline constexpr std::array<std::string_view, 6> voice_tools{"timer", "pomodoro", "stopwatch", "sound", "display", "clock"};
-inline constexpr std::array<std::string_view, 10> voice_verbs{
-    "start", "pause", "resume", "reset", "status", "stop", "next", "confirm", "show_page", "speak_time"};
+inline constexpr std::array<std::string_view, 11> voice_verbs{
+    "start", "pause", "resume", "reset", "status", "stop", "next", "confirm", "show_page", "speak_time", "snooze"};
 inline constexpr std::array<std::string_view, 6> voice_sounds{"all", "alarm", "timer", "pomodoro", "preview", "prompt"};
 inline constexpr std::array<std::string_view, 9> voice_pages{
     "clock", "world", "alarm", "calendar", "timer", "pomodoro", "stopwatch", "voice", "settings"};
@@ -148,7 +148,7 @@ inline bool remote_voice_fresh(uint64_t now, uint64_t received, int64_t wall_ms,
 
 inline bool voice_supported(VoiceTool tool, VoiceVerb verb) {
   switch (tool) {
-    case VoiceTool::Sound: return verb == VoiceVerb::Stop;
+    case VoiceTool::Sound: return verb == VoiceVerb::Stop || verb == VoiceVerb::Snooze;
     case VoiceTool::Display: return verb == VoiceVerb::Next || verb == VoiceVerb::Confirm || verb == VoiceVerb::ShowPage;
     case VoiceTool::Clock: return verb == VoiceVerb::SpeakTime;
     default: return verb <= VoiceVerb::Status;

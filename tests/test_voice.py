@@ -2090,6 +2090,18 @@ class VoiceSettingsTest(unittest.TestCase):
             backend.return_value = text
             result = self.device_voice(token, 'sound.stop@1', turn, **{'X-WebClock-Sound': 'alarm'}).json
             self.assertNotIn('command', result)
+        for turn, phrase, minutes in [(10, '再睡五分鐘。', 5), (11, '再睡 10 分钟', 10),
+                                      (12, 'あと15分', 15), (13, 'snooze five minutes', 5)]:
+            backend.return_value = phrase
+            result = self.device_voice(token, 'sound.snooze@1', turn, **{'X-WebClock-Sound': 'alarm'}).json
+            self.assertEqual(result['command']['action'], 'sound.snooze')
+            self.assertEqual(result['command']['arguments'], {'source': 'alarm', 'minutes': minutes})
+        for turn, phrase, capability, source in [(14, '不要再睡五分鐘', 'sound.snooze@1', 'alarm'),
+                                                  (15, '再睡五分鐘', 'sound.stop@1', 'alarm'),
+                                                  (16, '再睡五分鐘', 'sound.snooze@1', 'timer')]:
+            backend.return_value = phrase
+            result = self.device_voice(token, capability, turn, **{'X-WebClock-Sound': source}).json
+            self.assertNotIn('command', result)
         backend.return_value = '關掉'
         self.assertEqual(self.device_voice(token, 'sound.stop@1', 9).json['intent'], 'no_sound')
         model.assert_not_called()

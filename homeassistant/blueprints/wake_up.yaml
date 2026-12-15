@@ -1,0 +1,87 @@
+blueprint:
+  name: WebClock 起床前與到點聯動
+  description: >-
+    依 WebClock Server 排程分兩階段執行。在整合選項開啟事件並設定提前分鐘數。
+    每次收到新事件才執行對應階段。到點不代表桌鐘已響鈴。
+  domain: automation
+  input:
+    alarm_sensor:
+      name: WebClock 鬧鐘感測器
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              integration: webclock
+    alarm_id:
+      name: 鬧鐘 ID
+      description: 從鬧鐘感測器的 alarms 屬性取得 id。留空會套用到所有已指派的鬧鐘。
+      default: ""
+      selector:
+        text:
+    lights:
+      name: 提前漸亮的燈具（需支援亮度與過渡）
+      default: []
+      selector:
+        entity:
+          filter:
+            - domain: light
+          multiple: true
+    covers:
+      name: 分段開啟的窗簾（需支援位置控制）
+      description: 提前開到 20%，到點全開。
+      default: []
+      selector:
+        entity:
+          filter:
+            - domain: cover
+          multiple: true
+    before:
+      name: 其他提前動作
+      default: []
+      selector:
+        action:
+    due:
+      name: 到點動作（例如傳送通知）
+      default: []
+      selector:
+        action:
+mode: parallel
+variables:
+  sensor: !input alarm_sensor
+  selected: !input alarm_id
+  lights: !input lights
+  covers: !input covers
+triggers:
+  - trigger: event
+    event_type: webclock_alarm_upcoming
+    id: upcoming
+  - trigger: event
+    event_type: webclock_alarm
+    id: due
+conditions:
+  - condition: template
+    value_template: >-
+      {{ state_attr(sensor, 'webclock_kind') == 'alarms'
+         and state_attr(sensor, 'entry_id') == trigger.event.data.entry_id
+         and (not selected or selected == trigger.event.data.alarm_id) }}
+actions:
+  - if: "{{ trigger.id == 'upcoming' and lights | length > 0 }}"
+    then:
+      - action: light.turn_on
+        continue_on_error: true
+        target:
+          entity_id: !input lights
+        data:
+          brightness_pct: 100
+          transition: "{{ trigger.event.data.lead_minutes * 60 }}"
+  - if: "{{ covers | length > 0 }}"
+    then:
+      - action: cover.set_cover_position
+        continue_on_error: true
+        target:
+          entity_id: !input covers
+        data:
+          position: "{{ 20 if trigger.id == 'upcoming' else 100 }}"
+  - if: "{{ trigger.id == 'upcoming' }}"
+    then: !input before
+    else: !input due

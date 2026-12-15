@@ -7,6 +7,7 @@ from flask import Blueprint, g, jsonify, render_template, request
 from webclock.auth import client_transport_allowed, management_transport_allowed
 from webclock.csrf import same_origin
 from webclock.services import retention
+from webclock.services.alarm_events import AlarmEvents
 from webclock.services.auth_service import AuthStateError
 from webclock.services.control_access_service import (
     ControlAccessService, ControlAccessError, ControlAccessStateError, GRANT_FIELDS, MOBILE_SCOPE, SCOPES,
@@ -144,6 +145,16 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
         with storage_lock:
             client = authenticate()
             return jsonify(client=client, mode=auth().mode())
+
+    observations = app.extensions['webclock_alarm_events'] = AlarmEvents()
+
+    @api.get('/alarm-events')
+    def alarm_events():
+        with storage_lock:
+            client = authenticate()
+            if 'alarm_events:read' not in client['scopes'] or not client['device_ids']:
+                raise ControlError('permission_denied', 403)
+            return jsonify(observations.read(client, groups(), auth().state())), 200, {'Cache-Control': 'no-store'}
 
     @api.get('/targets')
     def targets():

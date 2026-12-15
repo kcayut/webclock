@@ -1,4 +1,5 @@
 #include "buttons.h"
+#include "alarm_session.h"
 #include "calendar.h"
 #include "clock_tools.h"
 #include "desk_sync.h"
@@ -8,6 +9,89 @@
 #include "voice_ui.h"
 #include <cassert>
 #include <limits>
+
+static void test_desk_alarm_session() {
+  using namespace esphome::webclock;
+  using namespace rlcd_buttons;
+  Press left;
+  left.begin(false, 1000, Context::Alarm);
+  assert(action(Context::Alarm, left.release(1100, false, Context::Alarm)) == Action::Snooze);
+  for (const auto state : {Context::Alarm, Context::Snooze, Context::StopPrompt}) {
+    Press right;
+    right.begin(false, 1000, state);
+    assert(action(state, right.release(1100, true, state)) == Action::Confirm);
+  }
+  assert(action(Context::Alarm, Gesture::KeyTap) == Action::Snooze);
+  assert(action(Context::Alarm, Gesture::BootTap) == Action::Confirm);
+  assert(action(Context::Snooze, Gesture::KeyTap) == Action::Snooze);
+  assert(action(Context::Snooze, Gesture::KeyHold) == Action::Back);
+  assert(action(Context::Snooze, Gesture::BootTap) == Action::Confirm);
+  assert(action(Context::Ringing, Gesture::KeyTap) == Action::None);
+  for (const std::string &name : {std::string(256, 'W'), std::string(256, 'i') + "起床鬧鐘",
+                                 std::string(256, 'M') + "アラーム"}) {
+    const auto fitted = rlcd_home::fit_message<22>(name, 376);
+    assert(fitted.ends_with("…") && rlcd_home::message_width<22>(fitted) <= 376);
+    const auto error = rlcd_home::fit_message<20>(name, 376);
+    assert(error.ends_with("…") && rlcd_home::message_width<20>(error) <= 376);
+  }
+  assert(voice_manifest().find("sound.snooze@1") != std::string::npos);
+  const uint32_t tick = UINT32_MAX - 200;
+  AlarmSession session;
+  assert(!session.observe(false, false, tick));
+  assert(std::string(session.observe(true, false, tick)) == "alarm_started" && session.sequence == 1);
+  assert(!session.observe(true, false, tick + 5999));
+  assert(session.observe(true, false, tick + 6000) && session.sequence == 1);
+  assert(session.finish() && session.sequence == 2 && !session.finish());
+  assert(!session.observe(false, false, tick + 8000));
+  assert(session.observe(true, false, tick + 300000) && session.sequence == 3);
+  assert(std::string(session.observe(false, false, tick + 360000)) == "alarm_timeout");
+  assert(session.observe(true, false, 123));
+  assert(std::string(session.observe(false, true, 124)) == "alarm_cancelled");
+  DeskAlarm daily;
+  daily.value = 1500;
+  Snapshot data;
+  Schedule row;
+  row.minute_of_day = 480;
+  row.id = "wake";
+  row.ring_minutes = 1;
+  data.schedules.push_back(row);
+  DeskSnooze overlapping;
+  ActiveAlarms live;
+  live.start(data, 0, tick, true);
+  session.id = "A";
+  overlapping.defer(live, nullptr, 0, tick, 15, session);
+  live.start(data, 0, tick + 300000, true);
+  session.id = "B";
+  overlapping.defer(live, nullptr, 0, tick + 300000, 5, session);
+  session = {};
+  assert(overlapping.next(1000, tick + 300000, 1000) == 1300);
+  assert(overlapping.next(1000, tick + 300000, 1301) == 1600);
+  assert(overlapping.resume(live, session, tick + 600000) && live.size() == 1 && session.id == "B");
+  live.clear();
+  assert(!overlapping.resume(live, session, tick + 899999));
+  assert(overlapping.resume(live, session, tick + 900000) && live.size() == 1 && session.id == "A");
+  for (int minutes : {5, 10, 15}) {
+    const auto end = tick + minutes * 60000u;
+    DeskSnooze later;
+    ActiveAlarms alarms;
+    alarms.start(data, 0, tick, true);
+    assert(alarms.ringing());
+    later.defer(alarms, &daily, 1234, tick, minutes);
+    assert(!alarms.ringing() && later.remote.size() == 1 && later.duration == 1234);
+    assert(!later.take(daily, true, end - 1) && !later.resume(alarms, session, end - 1));
+    assert(later.take(daily, true, end) && !later.take(daily, true, end + 1));
+    assert(later.resume(alarms, session, end));
+    assert(later.remote.empty() && alarms.expire(end + 59999) && !alarms.expire(end + 60000));
+    alarms.start(data, 0, tick, true);
+    later.defer(alarms, &daily, 1234, tick, minutes);
+    later.reconcile(nullptr, true);
+    assert(later.remote.empty());
+    assert(!later.take(daily, false, tick + 1) && !later.take(daily, true, end));
+    later.defer(alarms, &daily, 1234, tick, minutes);
+    ++daily.generation;
+    assert(!later.take(daily, true, end));
+  }
+}
 
 static void test_local_settings() {
   using namespace rlcd_settings;
@@ -566,6 +650,7 @@ int main() {
     scroll.begin(false, 0, 1, 0);
     assert(!scroll.advance(2));
   }
+  test_desk_alarm_session();
   test_phrase_result_layout();
   test_local_settings();
   test_voice_navigation();
@@ -623,7 +708,7 @@ int main() {
     assert(action(context, hidden_key.release(649, false, context)) == Action::None);
   }
   for (const auto context : {Context::Page, Context::SinglePage, Context::MusePage, Context::Unavailable,
-                             Context::Ringing, Context::StopPrompt}) {
+                             Context::Ringing}) {
     hidden_key.begin(false, 0, context);
     assert(hidden_key.release(800, false, context) == Gesture::None);
   }
