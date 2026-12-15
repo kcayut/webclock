@@ -267,20 +267,45 @@ struct PhraseProfile {
   }
 };
 
+}  // namespace rlcd_voice
+
+#include "voice_neural.h"
+
+namespace rlcd_voice {
+
 // One bounded blob for both NVS and OTA. The first take is 8 kHz square-root
 // companded mono, independent of the 16 kHz features used for recognition.
 struct PhraseSample {
   static constexpr size_t per_frame = 256;
-  static constexpr std::array<char, 4> tag(bool stop) { return {'W', 'K', stop ? 'S' : 'W', '1'}; }
+  static constexpr std::array<char, 4> tag(bool stop, bool neural = false) {
+    return {'W', 'K', stop ? 'S' : 'W', neural ? '2' : '1'};
+  }
+  bool is_word(bool stop) const { return magic == tag(stop) || magic == tag(stop, true); }
+  bool neural() const { return magic[3] == '2'; }
   std::array<char, 4> magic{};
   PhraseProfile profile;
-  std::array<int8_t, Phrase::capacity * per_frame> clip{};
+  // V2 appends signed model parameters to the variable-length V1 replay.
+  static constexpr size_t max_audio = Phrase::capacity * per_frame;
+  std::array<int8_t, max_audio + sizeof(KeywordNet)> clip{};
 
   size_t audio_size() const { return per_frame * profile.samples.front().length; }
-  size_t size() const { return sizeof(magic) + sizeof(profile) + audio_size(); }
+  size_t size() const {
+    return sizeof(magic) + sizeof(profile) + audio_size() + (neural() ? sizeof(KeywordNet) : 0);
+  }
   bool valid(size_t bytes, bool stop) const {
-    return magic == tag(stop) && bytes == size() && profile.valid() &&
-        std::any_of(clip.begin(), clip.begin() + audio_size(), [](int v) { return v != 0; });
+    if (!is_word(stop) || bytes != size() || audio_size() > max_audio ||
+        !std::any_of(clip.begin(), clip.begin() + audio_size(), [](int v) { return v != 0; })) return false;
+    if (!neural()) return profile.valid();
+    const auto *model = reinterpret_cast<const uint8_t *>(clip.data() + audio_size());
+    const auto sum = KeywordNet::checksum(model);
+    for (int i = 0; i < 4; ++i)
+      if (model[sizeof(KeywordNet)-4+i] != uint8_t(sum >> (8*i))) return false;
+    for (const auto &take : profile.samples) {
+      if (!Phrase::valid(take.view())) return false;
+      for (const auto &frame : take.view())
+        for (int v : frame.bands) if (std::abs(v) > 48) return false;
+    }
+    return true;
   }
 
   void record(int index, int gap, const uint8_t *pcm) {
@@ -297,7 +322,7 @@ struct PhraseSample {
 
   esphome::webclock::VoicePcm replay() const {
     esphome::webclock::VoicePcm pcm;
-    if (!audio_size() || audio_size() > clip.size()) return pcm;
+    if (!audio_size() || audio_size() > max_audio) return pcm;
     pcm.data.reset(static_cast<uint8_t *>(std::malloc(4 * audio_size())));
     if (!pcm.data) return pcm;
     pcm.size = 4 * audio_size();
@@ -309,7 +334,59 @@ struct PhraseSample {
     return pcm;
   }
 };
-static_assert(sizeof(PhraseProfile) == 2979 && sizeof(PhraseSample) == 18855);
+static_assert(sizeof(PhraseProfile) == 2979 && sizeof(PhraseSample) == 18855 + sizeof(KeywordNet));
+
+struct Recognizer : PhraseProfile {
+  std::unique_ptr<KeywordNet> net;
+
+  bool load(const PhraseSample &sample) {
+    samples = sample.profile.samples;
+    net.reset();
+    if (!sample.neural()) return true;
+    net.reset(new (std::nothrow) KeywordNet);
+    if (!net) return false;
+    std::memcpy(net.get(), sample.clip.data() + sample.audio_size(), sizeof(KeywordNet));
+    return valid();
+  }
+  bool valid() const {
+    if (!net) return PhraseProfile::valid();
+    if (net->score({}) >= 0) return false;
+    for (const auto &take : samples)
+      if (!matches(take.view())) return false;
+    return true;
+  }
+  int mean_length() const {
+    return (samples[0].length + samples[1].length + samples[2].length) / 3;
+  }
+  bool matches(Frames phrase, int limit = 11) const {
+    if (!net) return PhraseProfile::matches(phrase, limit);
+    const int n = phrase.size(), mean = mean_length();
+    if (n > Phrase::capacity) {
+      std::array<Spectrum, Phrase::capacity> reduced;
+      for (int i = 0; i < Phrase::capacity; ++i) reduced[i] = phrase[Phrase::position(i, n)];
+      return matches(reduced, limit);
+    }
+    if (2*n <= mean || n > 2*mean) return false;
+    return Phrase::valid(phrase) && net->score(phrase) >= (limit == 11 ? KeywordNet::cutoff : 0.f);
+  }
+  bool wakes(Frames phrase, int limit = 11) const {
+    return net ? matches(phrase, limit) : PhraseProfile::wakes(phrase, limit);
+  }
+  int best_length(Frames input, bool suffix) const {
+    if (!net) return PhraseProfile::best_length(input, suffix);
+    const int mean = mean_length();
+    const int end = std::min({int(input.size()) - Phrase::minimum + 1, 2*mean, Phrase::capacity});
+    float best = KeywordNet::cutoff;
+    int length = 0;
+    for (int n = std::max(Phrase::minimum, mean/2+1); n <= end; ++n) {
+      auto word = suffix ? input.last(n) : input.first(n);
+      if (!Phrase::valid(word)) continue;
+      const auto score = net->score(word);
+      if (score >= best) { best = score; length = n; }
+    }
+    return length;
+  }
+};
 
 // The button, not the silence detector, ends a training take. Keep enough
 // silence to distinguish separate words without buffering the wait between taps.
@@ -515,7 +592,7 @@ class PersonalWords {
   enum Event { Nothing, Redraw, WakeClock, ListenForStop, StopRing, DiscardStop };
   static constexpr size_t repeats = 3;
   PhraseDetector detector;
-  PhraseProfile profiles[2]{};
+  Recognizer profiles[2]{};
   std::unique_ptr<PhraseSample> saved[2];
   esphome::webclock::PhraseLabel label;
   std::string received_wake;
@@ -573,7 +650,7 @@ class PersonalWords {
     if (step != Download) return;
     if (pulling) {
       if (!bytes) return reset_(NoResults);
-      stop = sample && sample->magic == PhraseSample::tag(true);
+      stop = sample && sample->is_word(true);
     }
     if (!sample || !sample->valid(bytes, stop)) {
       if (action == ServerRecord) {
@@ -589,7 +666,10 @@ class PersonalWords {
     if (builtin_conflict_) return reset_(TooSimilar);
     for (const auto &take : sample->profile.samples)
       if (similar_(take.view())) return reset_(TooSimilar);
-    draft_ = sample->profile;
+    if (!draft_.load(*sample)) return reset_(DownloadError);
+    if (profiles[!stop].present())
+      for (const auto &take : profiles[!stop].samples)
+        if (draft_.wakes(take.view(), 18)) return reset_(TooSimilar);
     clip_ = std::move(sample);
     step = Save;
     trained = action == ServerRecord;
@@ -653,7 +733,7 @@ class PersonalWords {
       if (review() && now >= expires_) { reset_(NoDownload); return false; }
       if (store(stop, erase ? nullptr : &draft_, erase ? nullptr : clip_.get())) {
         if (erase) profiles[stop] = {};
-        else profiles[stop] = draft_;
+        else profiles[stop] = std::move(draft_);
         saved[stop] = std::move(clip_);
         reset_(erase ? Removed : Saved);
         return !erase;  // Leave the suspended editor and resume recognition.
@@ -734,7 +814,7 @@ class PersonalWords {
   }
 
  private:
-  PhraseProfile draft_;
+  Recognizer draft_;
   std::unique_ptr<PhraseSample> clip_;
   std::unique_ptr<PhraseTraining> training_;
   bool builtin_conflict_ = false, take_conflict_ = false, short_take_ = false;
@@ -765,16 +845,25 @@ class PersonalWords {
       else ++count;
     } else if (take_conflict_ || similar_(phrase)) reset_(TooSimilar);
     else if (count == repeats) {
-      if (stop ? draft_.matches(phrase) : draft_.wakes(phrase)) {
-        clip_->magic = PhraseSample::tag(stop);
+      if (!draft_.net) {
+        draft_.net.reset(new (std::nothrow) KeywordNet);
+        if (!draft_.net || !draft_.net->train(draft_.samples)) return reset_(StorageError);
+        if (!draft_.valid()) return reset_(Retry);
+        if (profiles[!stop].present())
+          for (const auto &take : profiles[!stop].samples)
+            if (draft_.wakes(take.view(), 18)) return reset_(TooSimilar);
+      }
+      if (draft_.matches(phrase)) {
+        clip_->magic = PhraseSample::tag(stop, true);
         clip_->profile = draft_;
+        std::memcpy(clip_->clip.data() + clip_->audio_size(), draft_.net.get(), sizeof(KeywordNet));
         step = Save;
       } else notice = Retry;
-    } else if (draft_.consistent(phrase, count)) {
+    } else {
       draft_.samples[count] = sample->profile.samples.front();
       if (!count) clip_ = std::move(sample);
       ++count;
-    } else notice = Retry;
+    }
   }
 
   bool similar_(Frames phrase) const {

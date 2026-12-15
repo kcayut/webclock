@@ -32,10 +32,10 @@ int main() {
   {
     // No trailing silence or automatic cutoff is needed when a second press ends a slow word.
     PhraseSample sample;
-    std::array<uint8_t, 96 * Spectrum::bytes> pcm{};
+    std::array<uint8_t, 128 * Spectrum::bytes> pcm{};
     PhraseInput live;
-    for (int i = 0; i < 96; ++i) {
-      const auto &sound = sounds[i / 24];
+    for (int i = 0; i < 128; ++i) {
+      const auto &sound = sounds[i / 32];
       std::memcpy(pcm.data() + i * Spectrum::bytes, sound.data(), Spectrum::bytes);
       assert(!live.append(Spectrum::extract(sound.data()), false, false, true));
     }
@@ -45,6 +45,11 @@ int main() {
     sample.profile.samples.fill(take);
     for (int i = 0; i < PhraseInput::gap; ++i) live.append({}, false, false, true);
     assert(sample.profile.wakes(live.view()));
+    Recognizer neural;
+    neural.samples = sample.profile.samples;
+    neural.net = std::make_unique<KeywordNet>();
+    assert(neural.net->train(neural.samples) && neural.valid());
+    assert(live.length == 128 && neural.wakes(live.view()));
     std::fill_n(pcm.begin() + 32 * Spectrum::bytes, 10 * Spectrum::bytes, 0);
     assert(!training_take(sample, pcm.data(), pcm.size()));
   }
@@ -112,6 +117,14 @@ int main() {
     }
     assert(key(Menu::Confirm));
     assert(words.has_word() && words.notice == Words::Saved);
+    assert(words.profiles[stop].net && words.saved[stop]->neural());
+    auto copy = *words.saved[stop];
+    Recognizer loaded;
+    assert(loaded.load(copy) && loaded.net);
+    copy.clip[copy.audio_size()] ^= 1;
+    assert(!copy.valid(copy.size(), stop));
+    copy.magic = PhraseSample::tag(stop);
+    assert(copy.valid(copy.size(), stop) && loaded.load(copy) && !loaded.net);
     const auto replay = words.replay();
     assert(replay.data && replay.size == 24 * Spectrum::bytes);
     assert(std::any_of(replay.data.get(), replay.data.get() + replay.size, [](auto byte) { return byte; }));
@@ -171,7 +184,9 @@ int main() {
   auto shifted = words.profiles[0].samples[0];
   for (auto &spectrum : std::span(shifted.frames).first(shifted.length))
     for (int k = 0; k < 16; ++k) spectrum.bands[k] += std::round((2 * k - 15) * 0.45f);
-  assert(!words.profiles[0].matches(shifted.view()) && words.profiles[0].wakes(shifted.view()));
+  const PhraseProfile &legacy = words.profiles[0];
+  assert(!legacy.matches(shifted.view()) && legacy.wakes(shifted.view()));
+  assert(words.profiles[0].net && words.profiles[0].wakes(shifted.view()));
   assert(hear(false, false, ring) == Words::Nothing);  // No stop phrase yet.
   words.open(true);
   key(Menu::Confirm);
@@ -401,7 +416,7 @@ int main() {
   assert(words.notice == Words::DownloadError && words.step == Words::Rejected);
   key(Menu::Confirm);
   auto conflict = std::make_unique<PhraseSample>(*words.saved[0]);
-  conflict->magic = PhraseSample::tag(true);
+  conflict->magic = PhraseSample::tag(true, conflict->neural());
   receive(*conflict, conflict->size());
   assert(words.notice == Words::TooSimilar && !words.review());
   key(Menu::Back);

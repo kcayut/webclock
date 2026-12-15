@@ -52,8 +52,8 @@ async page => {
             await find('wake-send').click();
             check((await ack).status() === 202, 'Queued for the intended kind');
             const [size, tag] = await page.evaluate(async () => [lastPacket.size, await lastPacket.slice(0, 4).text()]);
-            check(size === 2983 + 24 * 256 && tag === (kind === 'stop' ? 'WKS1' : 'WKW1'),
-                'Send only templates and the first replay clip');
+            check(size === 2983 + 24 * 256 + 3109 && tag === (kind === 'stop' ? 'WKS2' : 'WKW2'),
+                'Send the neural model, reference features and the first replay clip');
             await page.waitForFunction(() => !document.querySelector('#voice-wake-refresh').disabled);
         }
         await find('wake-reset').click();

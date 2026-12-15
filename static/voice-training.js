@@ -133,7 +133,8 @@
                 const stamp = plan.confirmed[l.id];
                 const state = stamp ? t.train_confirmed + ' ' + new Date(stamp).toLocaleString(document.documentElement.lang) :
                     t['train_' + (plan.transfers[l.id] || 'unknown')];
-                info.append(node('small', name(l.id) + '「' + l.text + '」' + (active ? ' · ' + state : '')));
+                const engine = p.word_engine === 'MLP' ? t.train_neural : t.train_legacy;
+                info.append(node('small', name(l.id) + '「' + l.text + '」 · ' + engine + (active ? ' · ' + state : '')));
             }
             const commands = p.lessons.filter(l => !word(l.id));
             if (commands.length) {

@@ -1214,7 +1214,10 @@
         tools.screen == Tools::VoiceServer ? server_title :
         tools.screen == Tools::VoiceWake ? detail_title : history_title;
     const auto progress = result ? std::to_string(words.label.position) + " / " + std::to_string(words.label.total) : "";
-    header(title, Menu::Settings, false, result && !both_saved ? progress.c_str() : nullptr);
+    const char *engine = tools.screen == Tools::VoicePhrase && !words.pulling && words.has_word() &&
+        (words.step == Words::Options || words.action == Words::Test) ?
+        (words.profiles[words.stop].net ? "MLP" : "DTW") : nullptr;
+    header(title, Menu::Settings, false, result && !both_saved ? progress.c_str() : engine);
     auto voice_info = [&](const std::string &value, int y) {
       const auto &font = hint_height <= 50 && status_width(value.c_str(), id(compact_label)) <= 376
           ? id(compact_label) : id(compact_title);

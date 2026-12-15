@@ -16,14 +16,14 @@ inline void load_words() {
     auto &profile = words.profiles[i];
     size_t size = 0;
     if (nvs_get_blob(handle, profile_keys[i], nullptr, &size) != ESP_OK) continue;
-    if (size == sizeof(profile)) {  // Profiles saved before replay was supported.
-      if (nvs_get_blob(handle, profile_keys[i], &profile, &size) != ESP_OK ||
-          size != sizeof(profile) || !profile.valid()) profile = {};
+    if (size == sizeof(PhraseProfile)) {  // Profiles saved before replay was supported.
+      if (nvs_get_blob(handle, profile_keys[i], static_cast<PhraseProfile *>(&profile), &size) != ESP_OK ||
+          size != sizeof(PhraseProfile) || !profile.valid()) profile = {};
     } else if (size <= sizeof(PhraseSample)) {
       std::unique_ptr<PhraseSample> sample(new (std::nothrow) PhraseSample);
       if (sample && nvs_get_blob(handle, profile_keys[i], sample.get(), &size) == ESP_OK && sample->valid(size, i)) {
-        profile = sample->profile;
-        words.saved[i] = std::move(sample);
+        if (profile.load(*sample)) words.saved[i] = std::move(sample);
+        else profile = {};
       }
     }
   }
@@ -137,8 +137,8 @@ class PhraseDownload {
                                            self.sample_.get(), sizeof(PhraseSample), self.receipt_, self.label_,
                                            self.pull_ ? &self.next_ : nullptr);
     if (self.pull_ && self.bytes_ && self.bytes_ != SIZE_MAX &&
-        ((self.stop_ && self.sample_->magic != PhraseSample::tag(true)) ||
-         (!self.next_.empty() && self.sample_->magic != PhraseSample::tag(false))))
+        ((self.stop_ && !self.sample_->is_word(true)) ||
+         (!self.next_.empty() && !self.sample_->is_word(false))))
       self.bytes_ = SIZE_MAX;
     self.training_.reset();
     self.running_ = false;

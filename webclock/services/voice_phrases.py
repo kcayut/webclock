@@ -1,10 +1,12 @@
-"""Local RLCD template training. The binary layout matches voice_phrase.h."""
+"""RLCD keyword training. The binary layout matches voice_phrase.h."""
 from math import isqrt
 from struct import pack
 
+from webclock.services import voice_neural as neural
+
 
 TAGS = {'wake': b'WKW', 'stop': b'WKS'}
-MAX_SAMPLE = 4 + 3 * 993 + 62 * 256
+MAX_SAMPLE = 4 + 3 * 993 + 62 * 256 + neural.SIZE
 TAKE_SIZE = 993 + 62 * 256
 MAX_TRAINING = 4 + 4 * TAKE_SIZE
 
@@ -46,9 +48,21 @@ def validate_take(data, kind):
     _unpack(TAGS[kind] + b'T' + data, kind, True, count=1)
 
 
+def _profile(data, kind):
+    model = None
+    if data[:4] == TAGS[kind] + b'2':
+        model = neural.decode(data[-neural.SIZE:])
+        data = TAGS[kind] + b'1' + data[4:-neural.SIZE]
+    return _unpack(data, kind, False)[0], model
+
+
 def similar_words(wake, stop):
-    wake_frames, _ = _unpack(wake, 'wake', False)
-    stop_frames, _ = _unpack(stop, 'stop', False)
+    wake_frames, wake_model = _profile(wake, 'wake')
+    stop_frames, stop_model = _profile(stop, 'stop')
+    if wake_model and stop_model:
+        return any(neural.score(model, neural.features(t)) >= 0
+                   for model, other in ((wake_model, stop_frames), (stop_model, wake_frames))
+                   for t in other)
     # Match the clock's two-vote rejection in either installation order.
     return any(sum(_align(take, other)[0] <= 18 for other in existing) >= 2
                for incoming, existing in ((wake_frames, stop_frames), (stop_frames, wake_frames))
@@ -57,8 +71,10 @@ def similar_words(wake, stop):
 
 def valid_sample(data, kind):
     try:
-        _unpack(data, kind, False)
-        return True
+        if kind not in TAGS:
+            return False
+        frames, model = _profile(data, kind)
+        return not model or neural.valid(model, frames)
     except ValueError:
         return False
 
@@ -93,7 +109,7 @@ def _weights(clip):
     return [1 + 3 * value // peak for value in levels]
 
 
-def train(data, kind, *, count=4):
+def legacy_train(data, kind, *, count=4):
     """Keep three timings for the device, fitting all but the last verification take."""
     if not 4 <= count <= 8:
         raise ValueError
@@ -129,3 +145,20 @@ def train(data, kind, *, count=4):
     if not valid_sample(payload, kind):
         raise ValueError
     return payload
+
+
+def train(data, kind, *, count=4):
+    """Fit the new classifier from distinct takes and verify its quantized output."""
+    if not 4 <= count <= 8:
+        raise ValueError
+    takes, clips = _unpack(data, kind, True, count=count)
+    if len(set(clips)) != count:
+        raise ValueError
+    for clip in clips:
+        _weights(clip)  # Keep the low-signal rejection used by the recorder.
+    weights = neural.train(takes[:-1])
+    model = neural.decode(weights)
+    if not neural.valid(model, takes):
+        raise ValueError
+    # Keep three inputs for cross-word checks and a single original clip for replay.
+    return TAGS[kind] + b'2' + data[4:4+3*993] + clips[0] + weights

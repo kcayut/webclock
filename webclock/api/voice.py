@@ -508,6 +508,9 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                         [profile['name'], text, kinds.index(kind) + 1, len(kinds), confirmed], ensure_ascii=True)
         return response
 
+    def compatible_phrase(payload):
+        return payload[3:4] != b'2' or request.headers.get('X-WebClock-Phrase-Format') == '2'
+
     def active_phrase(identity):
         # A physical request can outlive the one-shot background offer. A second
         # word must follow the first download from the same activation.
@@ -537,6 +540,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         except (TypeError, ValueError, KeyError):
             return error('wake_invalid', 409)
         if not voice_phrases.valid_sample(payload, kind):
+            return error('wake_invalid', 409)
+        if not compatible_phrase(payload):
             return error('wake_invalid', 409)
         same = item if item and item.get('profile') == data['active'] else None
         review = request.headers.get('X-WebClock-Training') == 'review'
@@ -576,7 +581,9 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             try:
                 with upload_window():
                     try:
-                        data = voice_phrases.train(training, kind)
+                        train = (voice_phrases.train if request.headers.get('X-WebClock-Phrase-Format') == '2'
+                                 else voice_phrases.legacy_train)
+                        data = train(training, kind)
                     except ValueError:
                         return error('wake_mismatch', 422)
             finally:
@@ -587,6 +594,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         _, item = phrase_transfer(target, kind)
         if not item or item['data'] is None:
             return '', 204
+        if not compatible_phrase(item['data']):
+            return error('wake_invalid', 409)
         data, item['data'] = item['data'], None
         return phrase_response(identity, kind, data, item)
 
@@ -879,7 +888,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                         save_json(file, data)
                         item['saved'] = True
                         item['data'] = None
-                if item['data'] is not None:
+                if item['data'] is not None and compatible_phrase(item['data']):
                     offer = offer or kind
             return jsonify(phrase=offer) if offer else ('', 204)
         # Older clocks back off for a minute on not_ready instead of polling an empty queue every second.

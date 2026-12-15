@@ -5,6 +5,7 @@ esphome:
     - wake_log.h
     - voice_capture.h
     - voice_phrase.h
+    - voice_neural.h
     - voice_phrase_store.h
     - voice_training.h
   on_boot:

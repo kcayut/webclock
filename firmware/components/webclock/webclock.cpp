@@ -48,6 +48,7 @@ struct VoiceHeaders {
   const char *sounds{nullptr};
   const char *language{nullptr};
   const char *training{nullptr};
+  bool neural{false};
 };
 esp_err_t receive(esp_http_client_event_t *event) {
   auto &r = *static_cast<Response *>(event->user_data);
@@ -119,6 +120,7 @@ Response request(const std::string &url, const std::string &token, std::string_v
   if (!etag.empty()) esp_http_client_set_header(client, "If-None-Match", etag.c_str());
   if (voice) {
     if (voice->training) esp_http_client_set_header(client, "X-WebClock-Training", voice->training);
+    if (voice->neural) esp_http_client_set_header(client, "X-WebClock-Phrase-Format", "2");
     if (voice->actions) esp_http_client_set_header(client, "X-WebClock-Actions", voice->actions);
     if (voice->id) esp_http_client_set_header(client, "X-WebClock-Voice-Id", voice->id);
     if (voice->sounds && *voice->sounds) esp_http_client_set_header(client, "X-WebClock-Sound", voice->sounds);
@@ -612,7 +614,8 @@ VoiceReply WebClock::poll_voice() {
     for (const auto &id : phrase_receipts_)
       if (!id.empty()) receipts += (receipts.empty() ? "" : ",") + id;
   }
-  const VoiceHeaders headers{remote_voice_manifest, receipts.empty() ? nullptr : receipts.c_str()};
+  VoiceHeaders headers{remote_voice_manifest, receipts.empty() ? nullptr : receipts.c_str()};
+  headers.neural = true;
   const auto response = request(server_url_ + "/api/v2/device/voice/pending?phrases=1", display_token_, server_ca_, "", "",
                                 HTTP_METHOD_GET, false, false, "application/json", 15'000, &headers, 2048);
   if (!receipts.empty() && (response.status == 200 || response.status == 204)) {
@@ -639,7 +642,7 @@ size_t WebClock::fetch_phrase(bool stop, std::string_view training, void *destin
   label = {};
   if (!voice_paired() || !private_sync_allowed()) return SIZE_MAX;
   const VoiceHeaders headers{nullptr, next && !next->empty() ? next->c_str() : nullptr, nullptr, nullptr,
-                             training.empty() ? "review" : nullptr};
+                             training.empty() ? "review" : nullptr, true};
   const auto response = request(server_url_ + "/api/v2/device/voice/phrases/" + (next ? "active" : stop ? "stop" : "wake"),
                                 display_token_, server_ca_, training, "",
                                 training.empty() ? HTTP_METHOD_GET : HTTP_METHOD_POST, false, false,

@@ -93,8 +93,9 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                        draft=data.get('draft'), resume=resume,
                        lessons=lessons, reported=reported, engine=engine, remote=bool(os.getenv('WEBCLOCK_VOICE_TRAIN_HOST')),
                        active=data['active'], confirmed=data.get('confirmed', {}), transfers=word_status(identity, data['active']),
-                       profiles=[{k: p[k] for k in ('name', 'id', 'created', 'lessons', 'total', 'engine', 'remote')}
-                                                        for p in data['profiles']],
+                       profiles=[dict({k: p[k] for k in ('name', 'id', 'created', 'lessons', 'total', 'engine', 'remote')},
+                                      word_engine=p.get('word_engine', 'DTW' if p['words'] else ''))
+                                 for p in data['profiles']],
                        session=progress)
 
     @api.route('/api/voice/training/<device>', methods=['GET', 'POST'])

@@ -164,6 +164,7 @@ def store(file, session, model):
         raise ValueError
     data['profiles'].insert(0, dict(id=session['id'], name=session['name'], created=datetime.now(timezone.utc).isoformat(),
                                     lessons=session['lessons'], words=session['words'], model=model,
+                                    word_engine='MLP' if session['words'] else '',
                                     engine=session['engine'] if model else '', remote=bool(model and os.getenv('WEBCLOCK_VOICE_TRAIN_HOST')),
                                     total=session['total']))
     save_json(file, data)

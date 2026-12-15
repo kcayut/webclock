@@ -695,7 +695,11 @@ class VoiceSettingsTest(unittest.TestCase):
                         frame = bytes((-v) % 256 for v in frame[:992]) + frame[992:]
                     resp = self.submit_take(headers, ticket, frame + bytes([14 + 8*version + 4*ix + i])*2560)
                     self.assertEqual(resp.status_code, 204, resp.data)
-            profiles.append(self.plan(device)['profiles'][0]['id'])
+            profile = self.plan(device)['profiles'][0]
+            self.assertEqual(profile['word_engine'], 'MLP')
+            profiles.append(profile['id'])
+        legacy = headers
+        headers = {**headers, 'X-WebClock-Phrase-Format': '2'}
         manual = '/api/v2/device/voice/phrases/active'
         def pull(ticket=None, auth=headers):
             extra = {} if ticket is None else {'X-WebClock-Voice-Id': ticket}
@@ -710,9 +714,11 @@ class VoiceSettingsTest(unittest.TestCase):
             self.assertEqual(active.json['confirmed'], {})
             for ix, kind in enumerate(('wake', 'stop')):
                 path = '/api/v2/device/voice/phrases/' + kind
+                self.assertEqual(self.anonymous.get(path, headers=legacy, base_url=self.base).status_code, 409)
                 transfer = self.anonymous.get(path, headers=headers, base_url=self.base)
+                self.assertEqual(transfer.data[:4], voice_phrases.TAGS[kind] + b'2')
                 self.assertTrue(voice_phrases.valid_sample(transfer.data, kind))
-                self.assertEqual(transfer.data[-1], 14+8*version+4*ix)
+                self.assertEqual(transfer.data[2983], 14+8*version+4*ix)
                 receipt = transfer.get_etag()[0]
                 pending = '/api/v2/device/voice/pending?phrases=1'
                 for token, state in [('0'*32, 'fetched'), (receipt, 'saved')]:
@@ -730,7 +736,7 @@ class VoiceSettingsTest(unittest.TestCase):
         first = pull()
         self.assertNotIn('X-WebClock-Phrase', first.headers)
         self.assertTrue(voice_phrases.valid_sample(first.data, 'wake'))
-        self.assertEqual(first.data[-1], 14)
+        self.assertEqual(first.data[2983], 14)
         self.assertEqual(first.headers['Cache-Control'], 'no-store')
         cursor = first.headers['X-WebClock-Next-Ticket']
         self.assertEqual(cursor, first.get_etag()[0])
@@ -746,7 +752,7 @@ class VoiceSettingsTest(unittest.TestCase):
         second = pull(first.headers['X-WebClock-Next-Ticket'])
         self.assertTrue(voice_phrases.valid_sample(second.data, 'stop'))
         self.assertNotIn('X-WebClock-Next-Ticket', second.headers)
-        self.assertEqual(second.data[-1], 26)
+        self.assertEqual(second.data[2983], 26)
         self.assertEqual(self.plan(device)['confirmed'], {})
         receipts = ','.join(r.get_etag()[0] for r in (first, second))
         self.anonymous.get(pending, headers={**headers, 'X-WebClock-Voice-Id': receipts}, base_url=self.base)
@@ -781,6 +787,7 @@ class VoiceSettingsTest(unittest.TestCase):
 
     def test_training_pull_single_word_and_pending_save(self):
         device, headers = self.wake_clock()
+        headers['X-WebClock-Phrase-Format'] = '2'
         base = '/api/v2/device/voice/'
         for kind in ('wake', 'stop'):
             lesson = dict(id=kind, text='桌鐘', repeat=4)
@@ -1141,6 +1148,16 @@ class VoiceSettingsTest(unittest.TestCase):
             received = self.anonymous.get(path + kind, base_url=self.base, headers=headers)
             self.assertEqual(received.data, phrase_packet(kind))
 
+        neural = voice_phrases.train(phrase_packet(training=True), 'wake')
+        self.assertEqual(send('wake', neural, 'wake').status_code, 202)
+        self.assertEqual(send('stop', phrase_packet('stop'), 'stop').status_code, 202)
+        pending = '/api/v2/device/voice/pending?phrases=1'
+        self.assertEqual(self.anonymous.get(pending, base_url=self.base, headers=headers).json['phrase'], 'stop')
+        modern = {**headers, 'X-WebClock-Phrase-Format': '2'}
+        self.assertEqual(self.anonymous.get(pending, base_url=self.base, headers=modern).json['phrase'], 'wake')
+        self.assertEqual(self.anonymous.get(path + 'wake', base_url=self.base, headers=modern).data, neural)
+        self.assertEqual(self.anonymous.get(path + 'stop', base_url=self.base, headers=headers).data, phrase_packet('stop'))
+
         class RevokedStream(io.BytesIO):
             def readinto(self, data):
                 clock.group_service(read_only=True).revoke(clock.auth_service().owner_id(), device)
@@ -1156,6 +1173,11 @@ class VoiceSettingsTest(unittest.TestCase):
         _, other = self.wake_clock('ee04')
         request = phrase_packet(training=True)
         path = '/api/v2/device/voice/phrases/'
+
+        legacy = self.anonymous.post(path + 'wake', data=request, headers=headers, base_url=self.base,
+                                     content_type='application/octet-stream')
+        self.assertEqual(legacy.data[:4], b'WKW1')
+        headers['X-WebClock-Phrase-Format'] = '2'
 
         def train(data, kind='wake', auth=headers, base=self.base):
             return self.anonymous.post(path + kind, data=data, headers=auth, base_url=base,
@@ -1176,8 +1198,9 @@ class VoiceSettingsTest(unittest.TestCase):
             self.assertEqual((result.status_code, result.mimetype, result.headers['Cache-Control']),
                              (200, 'application/octet-stream', 'no-store'))
             self.assertTrue(voice_phrases.valid_sample(result.data, kind))
-            self.assertEqual(result.data[2983:], packet[3976:3976 + 2560])
-            self.assertNotEqual(result.data[4:2983], packet[4:2983])
+            self.assertEqual(result.data[2983:2983 + 2560], packet[3976:3976 + 2560])
+            self.assertEqual(result.data[:4], voice_phrases.TAGS[kind] + b'2')
+            self.assertGreater(len(result.data), 2983 + 2560)
             self.assertEqual(self.anonymous.get(path + kind, base_url=self.base, headers=headers).status_code, 204)
         self.assertFalse(list(self.root.rglob('*.wav')))
         self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
@@ -1190,10 +1213,32 @@ class VoiceSettingsTest(unittest.TestCase):
         with patch.object(voice_phrases, 'train', side_effect=revoke):
             self.assertIn(train(request).status_code, (401, 403))
 
+    def test_keyword_training_holds_out_last_take_and_checks_quantized_weights(self):
+        frame = phrase_packet(training=True)[4:997]
+        varied = bytes([16]) * 32 + frame[32:]
+        reversed_word = frame[80:160] + frame[:80] + frame[160:]
+
+        def build(seventh=frame, eighth=frame):
+            takes = [f + bytes([12 + i]) * 2560 for i, f in enumerate([frame] * 6 + [seventh, eighth])]
+            return b64decode(voice_training.word_model('wake', takes, 8))
+
+        baseline = build()
+        other = build(seventh=varied)
+        self.assertEqual(baseline[:-3109], other[:-3109])
+        self.assertNotEqual(baseline[-3109:-4], other[-3109:-4])
+        self.assertEqual(baseline, build(eighth=varied))
+        with self.assertRaises(ValueError):
+            build(eighth=reversed_word)
+        self.assertTrue(voice_phrases.valid_sample(baseline, 'wake'))
+        self.assertFalse(voice_phrases.valid_sample(baseline, 'stop'))
+        for bad in (baseline[:-1], baseline + b'\0', baseline[:-5] + bytes([baseline[-5] ^ 1]) + baseline[-4:]):
+            self.assertFalse(voice_phrases.valid_sample(bad, 'wake'))
+
     def test_device_phrase_training_rechecks_admin_role_after_read_and_training(self):
         auth = clock.auth_service()
         owner = auth.create_account('second', 'another administrator password', 'admin')['owner_id']
         _, headers = self.wake_clock(owner=owner)
+        headers['X-WebClock-Phrase-Format'] = '2'
         packet = phrase_packet(training=True)
         path = '/api/v2/device/voice/phrases/wake'
         options = dict(headers=headers, content_type='application/octet-stream', data=packet, base_url=self.base)
