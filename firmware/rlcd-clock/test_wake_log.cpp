@@ -5,7 +5,43 @@ static uint8_t *allocate_pcm(size_t bytes) {
   return static_cast<uint8_t *>(std::malloc(bytes));
 }
 
+static void test_command_window() {
+  using rlcd_voice::CommandWindow;
+  constexpr size_t ms = CommandWindow::second / 1000;
+  CommandWindow delayed;
+  // Even a late refresh and residual wake-word audio must not eat the wait for speech.
+  assert(!delayed.append(200 * ms, 150 * ms, false));
+  assert(!delayed.append(1900 * ms, 0, false));
+  delayed.prompt_shown();
+  assert(!delayed.append(2000 * ms, 0, false));
+  delayed.prompt_shown();
+  assert(!delayed.append(749 * ms, 0, false));
+  assert(delayed.append(ms, 0, false));
+
+  CommandWindow late;
+  late.prompt_shown();
+  assert(!late.append(2700 * ms, 0, false));
+  assert(!late.append(300 * ms, 180 * ms, false));
+  assert(!late.append(1199 * ms, 0, false));
+  assert(late.append(ms, 0, false));
+
+  CommandWindow quick;
+  quick.prompt_shown();
+  assert(!quick.append(600 * ms, 200 * ms, false));
+  assert(!quick.append(1399 * ms, 0, false));
+  assert(quick.append(ms, 0, false));
+
+  CommandWindow stop;
+  assert(!stop.append(400 * ms, 200 * ms, true));
+  assert(!stop.append(299 * ms, 0, true));
+  assert(stop.append(ms, 0, true));
+  stop = {};
+  assert(!stop.append(2999 * ms, 200 * ms, true));
+  assert(stop.append(ms, ms, true));
+}
+
 int main() {
+  test_command_window();
   using rlcd_voice::WakeLog;
   WakeLog log;
   assert(!log.recent(0).id);

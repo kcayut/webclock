@@ -24,6 +24,7 @@
     return rlcd_tools::localized(lang, en, zh, ja);
   };
   const bool wifi_on = id(wifi_enabled);
+  const bool wifi_connected = wifi_on && id(desk_wifi).is_connected();
   const bool waiting_server_time = rlcd_tools::server_clock.waiting_for_first_sync(
       service.has_desk_time_source(), wifi_on, esp_timer_get_time() / 1000);
   const char *time_wait = waiting_server_time
@@ -84,14 +85,19 @@
   const int button_hint_step = device_settings ? 13 : 14;
   const int button_hint_height = !show_button_hints ? 0 : device_settings ? status_height :
       24 + (two_hint_rows ? button_hint_step : 0);
-  const int hint_height = voice_response ? button_hint_height + 28 : std::max(button_hint_height, voice.listening ? 28 : 0);
   const bool home_clock = rlcd_buttons::in_page(controls) && menu.page == Menu::Clock;
   const bool memo_list = tools.screen == Tools::CalendarMemos;
   const bool calendar_face = menu.page == Menu::Week &&
       (rlcd_buttons::in_page(controls) || (memo_list && controls == Context::Menu));
+  const auto memo_view = webclock::DeskAgenda::filter(prefs.reminders, prefs.calendar);
+  const bool syncing = calendar_face && memo_list && memo_view && wifi_connected && service.agenda_pending(memo_view);
+  const bool center_hint = voice.listening || (syncing && !voice_response);
+  const int hint_height = voice_response ? button_hint_height + 28 :
+      std::max(button_hint_height, syncing ? 24 + button_hint_step : voice.listening ? 28 : 0);
   const uint32_t frame_time = millis();
   auto &memo_scroll = rlcd_calendar::memo_scroll;
-  memo_scroll.begin(calendar_face && !memo_list, service.reminder_revision(), frame_time);
+  memo_scroll.begin(calendar_face && now.is_valid(), memo_list ? service.calendar_revision() : service.reminder_revision(), frame_time,
+                    memo_list ? int(tools.memo_page) : -1);
   constexpr int battery_x = 337, wifi_x = 370;
   const int status_y = hint_height + 15;
   const int header_y = hint_height + status_height;
@@ -116,13 +122,14 @@
     }
   };
   if (hint_height) it.filled_rectangle(0, 0, 400, hint_height, ink);
-  if (show_button_hints) {
-    const int left_x = voice.listening ? 80 : 100;
+  auto draw_button_hints = [&](bool can_tap_left) {
+    const int left_x = center_hint ? 80 : 100;
     const int right_x = 400 - left_x;
+    const int first_y = can_tap_left ? button_hint_top : (button_hint_height - 12) / 2;
     const char *tap = language("Tap", "短按", "短押し");
     auto hint = [&](int x, int y, const std::string &label) {
       constexpr int size = 12;
-      const auto line = rlcd_home::fit_message<size>(label, voice.listening ? 136 : 176);
+      const auto line = rlcd_home::fit_message<size>(label, center_hint ? 136 : 176);
       x -= rlcd_home::message_width<size>(line) / 2;
       rlcd_home::draw_clipped<size>(it, *id(ticker_atlas), line, x, y, paper);
     };
@@ -132,7 +139,7 @@
       it.line(156, 0, 156, guide_y, paper);
       it.line(left_x, guide_y, 156, guide_y, paper);
     }
-    if (tap_left) {
+    if (tap_left && can_tap_left) {
       const char *label = calendar_face ? (memo_list ? language("Next page", "下一頁", "次へ") :
           language("All memos", "全部備忘", "メモ一覧")) :
           controls == Context::MusePage && muse_status() == MUSE_CONFIRM
@@ -152,7 +159,7 @@
           controls == Context::StopPrompt ? language("Keep ringing", "繼續響鈴", "鳴り続ける") :
           unpair_confirmation ? language("Cancel", "取消", "キャンセル") :
           language("Back", "返回", "戻る");
-      const int y = button_hint_top + (tap_left ? button_hint_step : 0);
+      const int y = first_y + (tap_left && can_tap_left ? button_hint_step : 0);
       hint(left_x, y, std::string(language("Hold", "長按", "長押し")) + "  " + label);
     }
     if (tap_right) {
@@ -177,14 +184,17 @@
           tr(Text::Confirm);
       it.line(244, 0, 244, guide_y, paper);
       it.line(244, guide_y, right_x, guide_y, paper);
-      hint(right_x, button_hint_top, std::string(tap) + "  " + label);
+      hint(right_x, first_y, std::string(tap) + "  " + label);
     }
     if (watch_reset)
       hint(right_x, button_hint_top + button_hint_step, language("Hold  Reset", "長按  重設", "長押し  リセット"));
-  }
-  if (voice.listening || voice_response) {
+  };
+  // The memo list knows whether a next page exists only after selecting the visible rows.
+  if (show_button_hints && !(calendar_face && memo_list)) draw_button_hints(true);
+  if (center_hint || voice_response) {
     using Capture = rlcd_voice::Capture;
-    const char *status = voice.listening ? language("Listening", "聆聽中", "聴取中") : voice.feedback.data();
+    const char *status = voice.listening ? language("Listening", "聆聽中", "聴取中") :
+        voice_response ? voice.feedback.data() : language("Syncing", "同步中", "同期中");
     if (!*status) {
       status = voice.confirmation == Capture::ItemSaved ? language("Saved", "已儲存", "保存しました") :
           voice.confirmation == Capture::CommandQueued ? language("Sent", "已送出", "送信しました") :
@@ -276,7 +286,6 @@
     }
   };
   const int battery = prefs.battery ? rlcd_home::battery_bars(id(cell_voltage).state) : -1;
-  const bool wifi_connected = wifi_on && id(desk_wifi).is_connected();
   const int64_t minute_stamp = now.is_valid() ? now.timestamp - now.second : 0;
   const bool local_alarm_sounding = id(ringing) && tools.alert_page == Menu::Clock;
   const auto upcoming = [&](int64_t after) {
@@ -1837,6 +1846,7 @@
     }
     it.line(0, top, 399, top, ink);
     if (!now.is_valid()) {
+      if (memo_list && show_button_hints) draw_button_hints(false);
       body_text(200, 143, time_wait, 376, true);
       return;
     }
@@ -1851,39 +1861,33 @@
       for (const auto &message : content.messages)
         if (message.visible(prefs.reminders, prefs.calendar)) memos.push_back(&message);
 
-    const char *empty = !prefs.reminders && !prefs.calendar ? tr(Text::Hidden) :
-        language("No memos", "無備忘", "メモなし");
-    auto memo_text = [&](const auto &message) {
-      const auto time = rlcd_home::reminder_time(message.time, prefs, lang);
-      return time.empty() ? message.text : time + " " + message.text;
-    };
-
+    const char *empty = memo_view ? language("No memos", "無備忘", "メモなし") : tr(Text::Hidden);
+    auto *empty_font = memo_view ? id(calendar_label) : id(portal_url);
     if (memo_list) {
-      auto draw_memo = [&](int x, int y, int right, const std::string &value) {
-        const auto text = rlcd_home::fit_message<24>(value, right - x);
-        rlcd_home::draw_clipped(it, *id(ticker_atlas), text, x, y - 12, ink, 0, right);
+      auto draw_memo = [&](int x, int y, int right, std::string_view text, std::string_view time) {
+        if (!time.empty()) {
+          rlcd_home::draw_clipped(it, *id(ticker_atlas), time, x, y - 12, ink, 0, right);
+          x += rlcd_home::message_width(time) + rlcd_home::advance_width(' ');
+        }
+        if (x >= right) return;
+        const int offset = memo_scroll.offset(rlcd_home::message_width(text), right - x, frame_time);
+        rlcd_home::draw_clipped(it, *id(ticker_atlas), text, x - offset, y - 12, ink, 0, right, x);
       };
       const auto &agenda = content.agenda;
-      const auto view = webclock::DeskAgenda::filter(prefs.reminders, prefs.calendar);
-      // An older request can still return the same filter after reopening the calendar.
-      if (view && wifi_connected && service.agenda_pending(view)) {
-        tools.show_memo_pages(0, false);
-        body_text(200, 143, language("Syncing…", "正在同步…", "同期中…"), 376, true);
-        return;
-      }
-      const bool remote = view && agenda.view == view;
+      const bool remote = memo_view && agenda.view == memo_view && (!syncing || !agenda.rows.empty());
       // Older servers and retained displays only provide today's rows and a week of summaries.
       std::vector<const webclock::CalendarDay *> upcoming;
       if (!remote && prefs.calendar)
         for (const auto &entry : week)
           if (entry.day > today && entry.count) upcoming.push_back(&entry);
       constexpr size_t rows = webclock::DeskAgenda::page_size;
-      const size_t available = !view ? 0 : remote ? agenda.rows.size() : memos.size() + upcoming.size();
+      const size_t available = !memo_view ? 0 : remote ? agenda.rows.size() : memos.size() + upcoming.size();
       const size_t total = std::min(available, webclock::DeskAgenda::batch);
       const size_t pages = remote ? agenda.pages() : std::max(size_t{1}, (total + rows - 1) / rows);
-      tools.show_memo_pages(pages, remote);
+      tools.show_memo_pages(pages);
+      if (show_button_hints) draw_button_hints(pages > 1);
       const size_t page = tools.memo_page;
-      if (!total) it.print(200, 149, id(calendar_label), ink, TextAlign::CENTER, empty);
+      if (!total && !syncing) it.print(200, 149, empty_font, ink, TextAlign::CENTER, empty);
       const int step = std::min(32, (272 - top) / int(rows));
       for (size_t i = page * rows; i < std::min(total, (page + 1) * rows); ++i) {
         const int y = top + step / 2 + int(i % rows) * step;
@@ -1898,10 +1902,10 @@
             it.print(10, y, id(calendar_label), ink, TextAlign::CENTER_LEFT, date.c_str());
             x = 16 + status_width(date.c_str(), id(calendar_label));
           }
-          draw_memo(x, y, 389, memo_text(item));
+          draw_memo(x, y, 389, item.text, rlcd_home::reminder_time(item.time, prefs, lang));
         } else if (i < memos.size()) {
           it.filled_circle(11, y, 2, ink);
-          draw_memo(20, y, 389, memo_text(*memos[i]));
+          draw_memo(20, y, 389, memos[i]->text, rlcd_home::reminder_time(memos[i]->time, prefs, lang));
         } else {
           const auto &entry = *upcoming[i - memos.size()];
           const auto date = std::chrono::year_month_day{std::chrono::sys_days{std::chrono::days{entry.day}}};
@@ -1909,7 +1913,10 @@
                     unsigned(date.month()), unsigned(date.day()));
           const std::string extra = entry.count > 1 ? "+" + std::to_string(entry.count - 1) : "";
           const int right = 387 - (extra.empty() ? 0 : 54);
-          draw_memo(57, y, right, entry.text);
+          // Weekly summaries include the time in the text. Keep the prefix verbatim.
+          const std::string_view summary = entry.text;
+          const bool timed = summary.size() > 6 && summary[5] == ' ' && rlcd_home::reminder_hour(summary.substr(0, 5)) >= 0;
+          draw_memo(57, y, right, summary.substr(timed ? 6 : 0), summary.substr(0, timed ? 5 : 0));
           if (!extra.empty())
             it.print(389, y, id(calendar_label), ink, TextAlign::CENTER_RIGHT, extra.c_str());
         }
@@ -1956,7 +1963,7 @@
     it.print(9, top + 115, id(calendar_label), paper, TextAlign::CENTER_LEFT, language("Memos", "備忘錄", "メモ"));
     it.printf(sidebar - 9, top + 115, id(calendar_label), paper, TextAlign::CENTER_RIGHT,
               "(%u)", unsigned(memos.size()));
-    if (memos.empty()) it.print(9, top + 137, id(calendar_label), paper, TextAlign::CENTER_LEFT, empty);
+    if (memos.empty()) it.print(9, top + 137, empty_font, paper, TextAlign::CENTER_LEFT, empty);
     for (size_t i = 0; i < std::min(size_t{3}, memos.size()); ++i) {
       const int y = top + 137 + i * 22;
       it.filled_circle(10, y, 1, paper);

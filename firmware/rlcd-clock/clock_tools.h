@@ -484,11 +484,9 @@ struct Tools {
   uint32_t sync_requested = 0;
   bool sync_feedback(uint32_t now) const { return sync_requested && now - sync_requested < 2500; }
   size_t memo_page = 0, memo_pages = 0;
-  bool memo_remote = false;
 
-  void show_memo_pages(size_t pages, bool remote) {
-    if (remote != memo_remote || memo_page >= pages) memo_page = 0;
-    memo_remote = remote;
+  void show_memo_pages(size_t pages) {
+    if (memo_page >= pages) memo_page = 0;
     memo_pages = pages;
   }
   std::string remote_alarm_id;

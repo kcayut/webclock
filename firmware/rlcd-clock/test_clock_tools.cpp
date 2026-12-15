@@ -870,21 +870,51 @@ int main() {
   assert(!rlcd_calendar::almanac(2100, 1, 1).day);
   rlcd_calendar::MemoScroll memo_scroll;
   memo_scroll.begin(true, 1, 1000);
-  assert(memo_scroll.offset(64, 64, 3000) == 0 && !memo_scroll.overflow);
-  assert(memo_scroll.offset(76, 64, 1250) == 0 && memo_scroll.overflow);
+  assert(memo_scroll.offset(64, 64, 3000) == 0 && !memo_scroll.advance(3000));
+  assert(memo_scroll.offset(76, 64, 1250) == 0 && memo_scroll.advance(1250));
   assert(memo_scroll.offset(76, 64, 2250) == 3);
   assert(memo_scroll.offset(76, 64, 3000) == 12);
   assert(memo_scroll.offset(76, 64, 4000) == 0);
   memo_scroll.begin(false, 1, 4000);
-  assert(!memo_scroll.overflow);
+  assert(!memo_scroll.advance(4000));
   memo_scroll.begin(true, 1, 5000);
   assert(memo_scroll.offset(76, 64, 5000) == 0);
   memo_scroll.begin(true, 2, 8000);
   assert(memo_scroll.offset(76, 64, 8000) == 0);
+  // Both long titles move together. The shorter one waits at the end for the longer one.
+  auto draw_list = [&](uint32_t now, int short_x, int long_x) {
+    memo_scroll.begin(true, 2, now, 0);
+    assert(memo_scroll.offset(64, 64, now) == 0);
+    assert(memo_scroll.offset(76, 64, now) == short_x);
+    assert(memo_scroll.offset(124, 64, now) == long_x);
+  };
+  draw_list(10000, 0, 0);
+  assert(!memo_scroll.advance(11000) && memo_scroll.advance(11250));
+  draw_list(11250, 10, 10);
+  assert(memo_scroll.advance(11500));
+  draw_list(11500, 12, 20);
+  assert(memo_scroll.advance(12500) && !memo_scroll.advance(13250));
+  draw_list(13250, 12, 60);
+  assert(memo_scroll.advance(13500));
+  draw_list(13500, 0, 0);
+  assert(memo_scroll.advance(15000));
+  memo_scroll.begin(true, 2, 15000, 1);
+  assert(memo_scroll.offset(124, 64, 15000) == 0 && memo_scroll.advance(16500));
+  memo_scroll.begin(true, 3, 16500, 1);
+  assert(memo_scroll.offset(124, 64, 16500) == 0);
+  memo_scroll.begin(false, 3, 17500);
+  assert(!memo_scroll.advance(18000));
   assert(rlcd_home::message_width<16>("產品評審") == 64);
   assert(rlcd_home::fit_message<20>("語音回覆", 80) == "語音回覆");
   assert(rlcd_home::fit_message<20>("語音回覆", 60) == "語音…");
   DeskTicker marked;
+  DeskTicker revised;
+  revised.agenda.view = 3;
+  revised.agenda.rows.push_back({"2026-12-16", "09:00", "新備忘"});
+  assert(marked.same_messages(revised) && !(marked == revised));
+  revised.agenda = {};
+  revised.week[0] = {1, "新行程", 1};
+  assert(marked.same_messages(revised) && !(marked == revised));
   JsonDocument month;
   assert(!deserializeJson(month, R"({"events":[],"calendar_month":{"date":"2026-12-01","mask":1073741829}})"));
   const int32_t december_start = december.first.time_since_epoch().count();
@@ -916,27 +946,30 @@ int main() {
   assert(!calendar.memo_page && !calendar.memo_pages);
   sync.finished = sync.requested.load();
   assert(sync.receive() && !sync.pending(3) && !sync.receive());
-  calendar.show_memo_pages(1, false);
+  calendar.show_memo_pages(1);
   advance();
   assert(!calendar.memo_page);
-  calendar.show_memo_pages(2, false);
+  calendar.show_memo_pages(2);
   advance();
   assert(calendar.memo_page == 1);
-  calendar.show_memo_pages(8, true);
-  assert(!calendar.memo_page);
-  for (unsigned i = 1; i <= 8; ++i) {
+  calendar.show_memo_pages(8);  // The full list replaces the summary while reading page two.
+  assert(calendar.memo_page == 1);
+  for (unsigned i = 2; i <= 8; ++i) {
     advance();
-    calendar.show_memo_pages(8, true);
+    calendar.show_memo_pages(8);
     assert(calendar.memo_page == i % 8);
   }
   advance();
-  calendar.show_memo_pages(0, false);  // Reconnecting with the previous list still cached.
-  advance();
-  assert(!calendar.memo_page && !calendar.memo_pages && !calendar.memo_remote);
-  calendar.show_memo_pages(8, true);
-  advance();
+  assert(sync.select(0) && sync.select(3) && sync.pending(3));
+  calendar.show_memo_pages(8);  // The cached list stays readable during a refresh.
   assert(calendar.memo_page == 1);
-  calendar.show_memo_pages(1, true);
+  advance();
+  assert(calendar.memo_page == 2);
+  sync.finished = sync.requested.load();
+  assert(sync.receive());
+  calendar.show_memo_pages(8);
+  assert(calendar.memo_page == 2);
+  calendar.show_memo_pages(1);
   assert(!calendar.memo_page);
   assert(calendar.key(calendar_menu, Menu::Back, 0, calendar_prefs, settings) && calendar.screen == Tools::Closed);
   assert(calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs, settings) && calendar.memo_page == 0);
@@ -1043,6 +1076,9 @@ int main() {
   rlcd_home::Carousel carousel;
   deskclock::DisplayPrefs display;
   display.time_style = deskclock::DisplayPrefs::H12;
+  assert(rlcd_home::reminder_hour("00:00") == 0 && rlcd_home::reminder_hour("23:59") == 23);
+  for (const auto *bad : {"", "24:00", "13:60", "ab:cd", "12-00", "12:3", "12:34x"})
+    assert(rlcd_home::reminder_hour(bad) == -1);
   const uint32_t display_start = UINT32_MAX - 100;
   assert(carousel.update(home, 1, display, Language::TraditionalChinese, display_start));
   assert(carousel.current == 0 && carousel.time == "下午 02:30" && carousel.y == 45);

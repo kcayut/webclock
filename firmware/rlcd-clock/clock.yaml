@@ -777,8 +777,10 @@ interval:
             id(dirty) = true;
           }
           const auto &menu = deskclock::menu;
+          if (menu.page == Menu::Week && !menu.active() &&
+              (tools.screen == rlcd_tools::Tools::Closed || tools.screen == rlcd_tools::Tools::CalendarMemos) &&
+              rlcd_calendar::memo_scroll.advance(millis())) id(dirty) = true;
           if (menu.active() || tools.screen != rlcd_tools::Tools::Closed) return;
-          if (menu.page == Menu::Week && rlcd_calendar::memo_scroll.overflow) id(dirty) = true;
           const auto &service = *id(service_clock);
           if (menu.page == Menu::Clock && !deskusb::active() && !deskphone::portal.active() &&
               deskclock::manual.field == deskclock::ManualClock::Idle &&

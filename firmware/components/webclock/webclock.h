@@ -73,6 +73,7 @@ class WebClock : public Component {
     return sync_worker_ && storage_ready_ && voice_paired() && private_sync_allowed() && agenda_.pending(view);
   }
   uint32_t reminder_revision() const { return reminder_revision_; }
+  uint32_t calendar_revision() const { return calendar_revision_; }
   void enable_rlcd_display() { rlcd_display_ = true; }
   void set_desk_time_handler(void (*handler)(int64_t, uint32_t)) { desk_time_handler_ = handler; }
   bool has_desk_time_source() const { return !server_url_.empty() && (!display_token_.empty() || !control_token_.empty()); }
@@ -193,7 +194,7 @@ class WebClock : public Component {
   uint32_t mirror_generation_{0}, ticker_deadline_{0};
   bool phone_alarm_sync_{false}, remote_alarms_ready_{false}, alarm_page_dirty_{false}, rlcd_display_{false};
   bool server_ring_late_{false};
-  uint32_t reminder_revision_{0};
+  uint32_t reminder_revision_{0}, calendar_revision_{0};
   void (*desk_time_handler_)(int64_t, uint32_t) = nullptr;
   QueueHandle_t desk_out_{nullptr}, desk_in_{nullptr}, ticker_in_{nullptr};
 #endif

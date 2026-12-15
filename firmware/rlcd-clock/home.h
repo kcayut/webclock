@@ -57,12 +57,18 @@ inline int battery_bars(float volts) {
   return (volts >= 3.5f) + (volts >= 3.7f) + (volts >= 3.9f) + (volts >= 4.1f);
 }
 
+inline int reminder_hour(std::string_view value) {
+  if (value.size() != 5 || value[2] != ':') return -1;
+  for (int i : {0, 1, 3, 4}) if (value[i] < '0' || value[i] > '9') return -1;
+  const int hour = (value[0] - '0') * 10 + value[1] - '0';
+  return hour < 24 && value[3] <= '5' ? hour : -1;
+}
+
 inline std::string reminder_time(const std::string &value, const deskclock::DisplayPrefs &prefs,
                                  deskclock::Language language) {
-  if (prefs.time_style != deskclock::DisplayPrefs::H12 || value.size() != 5 || value[2] != ':') return value;
-  for (int i : {0, 1, 3, 4}) if (value[i] < '0' || value[i] > '9') return value;
-  const int hour = (value[0] - '0') * 10 + value[1] - '0';
-  if (hour > 23 || value[3] > '5') return value;
+  if (prefs.time_style != deskclock::DisplayPrefs::H12) return value;
+  const int hour = reminder_hour(value);
+  if (hour < 0) return value;
   const int display_hour = prefs.hour(hour);
   std::string time = value;
   time[0] = '0' + display_hour / 10;
@@ -172,16 +178,17 @@ inline Carousel carousel;
 
 template<int Size = tile_size, bool Bold = false, int Spacing = 0, class Display, class Atlas, class Color>
 void draw_clipped(Display &display, const Atlas &atlas, std::string_view text, int x, int y,
-                  Color ink, size_t pos = 0, int right = 388) {
+                  Color ink, size_t pos = 0, int right = 388, int left = 12) {
   while (pos < text.size() && x < right) {
     const auto code = deskclock::next_char(text, pos);
     const int width = advance_width<Size>(code);
-    if (x + width > 12) {
+    if (x + width > left) {
       const int tile = deskclock::tile_index(code);
       const int tile_x = tile % tile_columns * tile_size;
       const int tile_y = tile / tile_columns * tile_size;
+      const int first = std::max(0, left - x), end = std::min(width, right - x);
       for (int row = 0; row < Size; ++row)
-        for (int col = 0; col < width; ++col) {
+        for (int col = first; col < end; ++col) {
           if (!atlas.get_pixel(tile_x + col * tile_size / Size, tile_y + row * tile_size / Size).is_on()) continue;
           display.draw_pixel_at(x + col, y + row, ink);
           if constexpr (Bold) {

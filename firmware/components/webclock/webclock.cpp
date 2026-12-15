@@ -1137,6 +1137,14 @@ void WebClock::queue_ticker_(std::unique_ptr<DeskTicker> content, uint32_t deadl
 }
 
 void WebClock::receive_ticker_(int64_t now_ms) {
+  auto replace = [this](DeskTicker &&next) {
+    if (ticker_ == next) return;
+    // Week and agenda updates must not restart the home carousel.
+    if (!ticker_.same_messages(next)) ++reminder_revision_;
+    ++calendar_revision_;
+    ticker_ = std::move(next);
+    ticker_dirty_ = true;
+  };
   // The worker publishes completion after queuing the display, including an empty legacy response.
   if (agenda_.receive()) ticker_dirty_ = true;
   TickerUpdate incoming;
@@ -1152,25 +1160,15 @@ void WebClock::receive_ticker_(int64_t now_ms) {
     if ((ticker_retained_ && access != DeskAccess::Paused) ||
         (!ticker_retained_ && (!private_sync_allowed() || int32_t(millis() - ticker_deadline_) >= 0)))
       *content = {};
-    if (!(ticker_ == *content)) {
-      if (!ticker_.same_messages(*content)) ++reminder_revision_;
-      ticker_ = std::move(*content);
-      ticker_dirty_ = true;
-    }
+    replace(std::move(*content));
   }
   if (ticker_.has_content() && (ticker_retained_ ? access != DeskAccess::Paused :
                                 !private_sync_allowed() || int32_t(millis() - ticker_deadline_) >= 0)) {
-    if (!ticker_.messages.empty()) ++reminder_revision_;
-    ticker_ = {};
-    ticker_dirty_ = true;
+    replace({});
     broadcast_fallback_.reset();
   }
   if (broadcast_fallback_ && int32_t(millis() - ticker_deadline_) >= 0) {
-    if (!(ticker_ == *broadcast_fallback_)) {
-      if (!ticker_.same_messages(*broadcast_fallback_)) ++reminder_revision_;
-      ticker_ = std::move(*broadcast_fallback_);
-      ticker_dirty_ = true;
-    }
+    replace(std::move(*broadcast_fallback_));
     broadcast_fallback_.reset();
     ticker_checked_ms_ = -1;
   }
@@ -1178,6 +1176,7 @@ void WebClock::receive_ticker_(int64_t now_ms) {
     ticker_checked_ms_ = now_ms;
     if (expire_retained_messages(ticker_, now_ms)) {
       ++reminder_revision_;
+      ++calendar_revision_;
       ticker_dirty_ = true;
     }
   }

@@ -168,5 +168,7 @@ interval:
                      (rlcd_tools::tools.voice_diagnostics() && (current != previous || mic_running != previous_mic_running))) {
             id(dirty) = true;
           }
+          if (current.listening && (!previous.listening || current.wakes != previous.wakes))
+            rlcd_voice::capture.prompt_shown();
           previous = current;
           previous_mic_running = mic_running;

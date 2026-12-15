@@ -60,20 +60,39 @@ inline std::string lunar_label(const Almanac &date) {
 
 struct MemoScroll {
   uint32_t started{}, revision{};
-  bool visible{}, overflow{};
+  bool visible{};
+  int page{-1}, longest{}, position{};
 
-  void begin(bool showing, uint32_t next_revision, uint32_t now) {
-    if (!visible || revision != next_revision) started = now;
+  void begin(bool showing, uint32_t next_revision, uint32_t now, int next_page = -1) {
+    if (!visible || revision != next_revision || page != next_page) {
+      started = now;
+      position = 0;
+    }
     visible = showing;
     revision = next_revision;
-    overflow = false;
+    page = next_page;
+    longest = 0;
   }
 
   int offset(int text_width, int available, uint32_t now) {
     const int distance = text_width - available;
     if (distance <= 0) return 0;
-    overflow = true;
-    constexpr int pixels_per_step = 3;
+    longest = std::max(longest, distance);
+    return page < 0 ? travel(distance, 3, now) : std::min(position, distance);
+  }
+
+  bool advance(uint32_t now) {
+    if (!longest) return false;
+    if (page < 0) return true;  // The month sidebar scrolls each row independently.
+    // One pass for the entire list. Do not redraw during the pauses at either end.
+    const int next = travel(longest, 10, now);
+    if (next == position) return false;
+    position = next;
+    return true;
+  }
+
+ private:
+  int travel(int distance, int pixels_per_step, uint32_t now) const {
     constexpr int pause_steps = 4;
     const int travel_steps = (distance + pixels_per_step - 1) / pixels_per_step;
     const int step = (now - started) / 250 % (travel_steps + 2 * pause_steps);

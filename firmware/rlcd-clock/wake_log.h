@@ -96,4 +96,29 @@ class WakeLog {
   }
 };
 
+// Count post-wake PCM only. The microphone can run while the panel is still drawing.
+struct CommandWindow {
+  static constexpr size_t second = WakeLog::bytes_per_second;
+  size_t recorded{}, last_voice{}, active{}, wait_until{}, active_at_prompt{};
+
+  void prompt_shown() {
+    if (wait_until) return;
+    wait_until = recorded + second * 275 / 100;
+    active_at_prompt = active;
+  }
+
+  bool append(size_t bytes, size_t voiced, bool ringing) {
+    recorded += bytes;
+    if (voiced) {
+      last_voice = recorded;
+      active += voiced;
+    }
+    const auto quiet = recorded - last_voice;
+    if (ringing) return recorded >= 3 * second || (recorded >= second * 7 / 10 && quiet >= second * 3 / 10);
+    // A clear command after the prompt need not wait out the extra time to start speaking.
+    const bool spoken = active - active_at_prompt >= esphome::webclock::voice_min_active_bytes;
+    return wait_until && (recorded >= wait_until || spoken) && recorded >= 2 * second && quiet >= second * 12 / 10;
+  }
+};
+
 }  // namespace rlcd_voice

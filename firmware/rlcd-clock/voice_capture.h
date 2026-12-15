@@ -132,9 +132,14 @@ class Capture {
       std::memcpy(buffer_ + header_size + clip_size_, pcm, size);
       clip_size_ += size;
     });
-    recorded_ = last_voice_ = active_bytes_ = 0;
+    command_window_ = {};
     preroll_size_ = 0;
     view_.state = Recording;
+  }
+
+  void prompt_shown() {
+    std::lock_guard guard(lock_);
+    if (view_.state == Recording && !captured_sound_.active()) command_window_.prompt_shown();
   }
 
   // A personal wake during a ring only makes room to hear the stop phrase.
@@ -193,18 +198,9 @@ class Capture {
     if (!count) return;
     std::memcpy(buffer_ + header_size + clip_size_, bytes.data(), count);
     clip_size_ += count;
-    recorded_ += count;
-    if (const size_t active = esphome::webclock::voice_activity_bytes(bytes.data(), count)) {
-      last_voice_ = recorded_;
-      active_bytes_ += active;
-    }
-    const bool stop_only = captured_sound_.active();
-    const size_t minimum = stop_only ? bytes_per_second * 7 / 10 : 2 * bytes_per_second;
-    const size_t quiet = stop_only ? bytes_per_second * 3 / 10 : bytes_per_second * 12 / 10;
-    if (clip_size_ == clip_capacity || (stop_only && recorded_ >= 3 * bytes_per_second) ||
-        (recorded_ >= minimum && recorded_ - last_voice_ >= quiet)) {
-      view_.state = active_bytes_ >= esphome::webclock::voice_min_active_bytes ? Queued : Waiting;
-    }
+    const size_t active = esphome::webclock::voice_activity_bytes(bytes.data(), count);
+    if (command_window_.append(count, active, captured_sound_.active()) || clip_size_ == clip_capacity)
+      view_.state = command_window_.active >= esphome::webclock::voice_min_active_bytes ? Queued : Waiting;
   }
 
   void suspend(bool suspended) {
@@ -340,7 +336,8 @@ class Capture {
   WakeLog wake_log_;
   uint64_t wake_recording_until_ = 0;
   uint8_t *buffer_ = nullptr;
-  size_t clip_size_ = 0, recorded_ = 0, last_voice_ = 0, active_bytes_ = 0, preroll_head_ = 0, preroll_size_ = 0;
+  CommandWindow command_window_;
+  size_t clip_size_ = 0, preroll_head_ = 0, preroll_size_ = 0;
   uint64_t started_ = 0, sent_ = 0, local_stop_until_ = 0;
   bool suspended_ = false, replay_input_ = false, local_stop_pending_ = false, local_wake_only_ = false;
   bool silent_stop_ = false, personal_pause_ = false;
