@@ -1246,15 +1246,16 @@
     }
     if (tools.screen == Tools::VoicePhrase) {
       const bool train = words.action == Words::ServerRecord;
+      const rlcd_voice::PhraseResultLayout layout{settings_top};
       auto result_line = [&](int y, const std::string &text) {
         const auto value = rlcd_home::fit_message<20>(text, 376);
         rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), value, 200 - rlcd_home::message_width<20>(value) / 2, y, ink);
       };
       if (result) {
-        result_line(settings_top + 2, std::string(language("Version ", "版本　", "設定　")) + words.label.version.data());
+        result_line(layout.version(), std::string(language("Version ", "版本　", "設定　")) + words.label.version.data());
         const std::string text = words.label.text.data();
         const int width = rlcd_home::message_width<24>(text);
-        const int center = (settings_top + 218) / 2;
+        const int center = layout.center();
         if (both_saved) {
           result_line(center - 26, std::string(wake_title) + "   " + words.received_wake);
           result_line(center + 4, std::string(stop_title) + "   " + text);
@@ -1287,7 +1288,7 @@
             words.notice == Words::NoResults ? language("Apply a version with phrases", "請先在網頁套用含自訂詞的版本", "ワードを含む設定を適用") :
             words.notice == Words::TooSimilar ? language("Phrases too similar", "兩個用詞太像", "言葉が似ています") :
             language("Receive failed. Try again", "接收失敗，請重試", "受信失敗、もう一度");
-        if (result) result_line(198, status);
+        if (result) result_line(layout.status(), status);
         else line(121, status);
         if (!words.editing()) option(result ? 226 : 192, rlcd_voice::download.can_skip_conflict() ?
             language("Get stop phrase", "接收停鈴詞", "停止ワードを受信") : language("Back", "返回", "戻る"), true);
@@ -1330,7 +1331,8 @@
       const auto *play = rlcd_voice::speech.replaying() ? language("Stop playback", "停止重播", "再生停止") :
           language("Play recording", "重播錄音", "録音を再生");
       if (words.step == Words::Rejected) {
-        if (message) line(result ? 211 : 150, message);
+        if (message && result) result_line(layout.status(), message);
+        else if (message) line(150, message);
       } else if (words.step == Words::Submit) {
         line(120, message ? message : language("Send all four takes?", "將四段錄音傳到伺服器？", "4 回分の録音を送信しますか？"));
         line(161, language("Audio is discarded after training", "訓練完成後伺服器不保留錄音", "学習後にサーバーで録音を消去します"));
@@ -1343,9 +1345,9 @@
             language("Save to replace the current phrase", "儲存後將取代原本的用詞", "保存すると上書きされます") :
             language("Check the recording before saving", "請先重播確認，再儲存", "録音を確認してから保存");
         if (result) {
-          result_line(195, hint);
-          draw_option(220, 36, play, words.action == Words::Replay, nullptr, true, id(compact_label));
-          draw_option(260, 36, save_label, words.action == Words::Record, nullptr, true, id(compact_label));
+          result_line(layout.status(), hint);
+          draw_option(layout.replay(), layout.button_height, play, words.action == Words::Replay, nullptr, true, id(compact_label));
+          draw_option(layout.save(), layout.button_height, save_label, words.action == Words::Record, nullptr, true, id(compact_label));
         } else {
           line(116, hint);
           option(151, play, words.action == Words::Replay);
@@ -1421,8 +1423,11 @@
           option(209, word_training ? record : test_again, true);
         }
       }
-      if (!show_button_hints && (words.step == Words::Erase || words.step == Words::Save || words.step == Words::Submit))
-        line(279, language("Hold left to cancel", "長按左鍵取消", "左を長押しすると取り消せます"));
+      if (!show_button_hints && (words.step == Words::Erase || words.step == Words::Save || words.step == Words::Submit)) {
+        const char *cancel = language("Hold left to cancel", "長按左鍵取消", "左を長押しすると取り消せます");
+        if (!result) line(279, cancel);
+        else if (layout.show_footer(show_button_hints)) result_line(layout.footer(), cancel);
+      }
       return;
     }
     if (tools.screen == Tools::VoiceServer) {

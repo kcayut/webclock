@@ -504,8 +504,11 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 kinds = [k for k in voice_phrases.TAGS if k in profile['words']]
                 text = next((l['text'] for l in profile['lessons'] if l['id'] == kind), '')
                 if kind in kinds and text:
+                    label = f"v{profile['version']} - {profile['name']}"
+                    if len(label) > 48:
+                        label = label[:47] + '…'
                     response.headers['X-WebClock-Phrase'] = json.dumps(
-                        [profile['name'], text, kinds.index(kind) + 1, len(kinds), confirmed], ensure_ascii=True)
+                        [label, text, kinds.index(kind) + 1, len(kinds), confirmed], ensure_ascii=True)
         return response
 
     def compatible_phrase(payload):

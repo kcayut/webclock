@@ -11,7 +11,7 @@
 #plan h3 { margin: 24px 0 0; }
 #plan details { margin-top: 16px; }
 #training summary { cursor: pointer; color: var(--accent); }
-#recording, #profiles, #steps { scroll-margin-top: 84px; }
+#plan, #recording, #profiles, #steps { scroll-margin-top: 84px; }
 #steps-link { display: none; }
 #start { width: 100%; margin-bottom: 8px; }
 #notice, .utterance { background: var(--tint); color: var(--tint-ink); border-radius: 8px; padding: 16px; margin-bottom: 18px; }

@@ -75,6 +75,9 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
         training.save_progress(session['file'], state, recording)
         session.update(changes)
 
+    def valid_name(name):
+        return isinstance(name, str) and name.strip() and len(name) <= 48 and name.isprintable()
+
     def take_hash(kind, raw):
         return sha256(raw[993:] if kind in training.WORDS else raw).hexdigest()
 
@@ -85,7 +88,8 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             # Older profiles have one replay in each word packet.
             clips = {kind: [dict(id=profile['id'] + '-' + kind, ms=b64decode(raw)[996] * 32)]
                      for kind, raw in profile['words'].items()}
-        return dict(row, clips=clips, removable=bool(profile.get('clips')), checks=profile.get('checks', {}),
+        return dict(row, version=profile['version'], parent=profile.get('parent'),
+                    clips=clips, removable=bool(profile.get('clips')), checks=profile.get('checks', {}),
                     word_engine=profile.get('word_engine', 'DTW' if profile['words'] else ''))
 
     @api.get('/api/voice/training/<device>/audio/<clip_id>')
@@ -142,7 +146,8 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             if stamp != session['stamp']:
                 progress['error'] = 'training_changed'
         return jsonify(revision=revision([g.diagnostic_scope, identity, stamp, data.get('active'),
-                                          [p['id'] for p in data['profiles']], data.get('draft'), session and session['id'],
+                                          [(p['id'], bool(p.get('clips'))) for p in data['profiles']],
+                                          data.get('draft'), session and session['id'],
                                           (data.get('practice') or {}).get('clips'),
                                           (data.get('practice') or {}).get('phase')]),
                        draft=data.get('draft'), resume=resume, paused=bool(paused), error=paused['error'] if paused else '',
@@ -172,12 +177,59 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
         file, key = current(identity)
         session = get(key)
         op = value.get('op')
-        if op == 'start' and not session:
+        if op == 'reload' and not session:
+            data = training.load(file)
+            if data.get('practice'):
+                return error('different_plan')
+            if len(data['profiles']) >= 12:
+                return error('capacity')
+            profile = next((p for p in data['profiles'] if p['id'] == value.get('id')), None)
+            if not profile or not profile.get('clips'):
+                return error('no_training_audio')
+            if profile['model'] and (profile['engine'] != state['engine'] or profile['remote'] != state['remote']):
+                return error('training_changed')
+            clips = profile['clips']
+            lessons, hashes, samples = [], [], {}
+            try:
+                with upload_window():
+                    for lesson in profile['lessons']:
+                        kind = lesson['id']
+                        rows = training.accepted(clips, kind)
+                        if len(rows) < 2:
+                            return error('no_training_audio')
+                        lessons.append(dict(lesson, repeat=len(rows)))
+                        for c in rows:
+                            raw = training.read_clip(file, c)
+                            if kind in training.WORDS:
+                                voice_phrases.validate_take(raw, kind)
+                            else:
+                                parsed = training.parse(kind, c['text'])
+                                if not parsed or parsed[1] != training.parse(kind, lesson['text'])[1]:
+                                    return error('training_changed')
+                                samples.setdefault(kind, []).append(parsed[0])
+                            hashes.append(take_hash(kind, raw))
+            except (OSError, ValueError):
+                return error('no_training_audio')
+            if (target(device) != identity or current(identity) != (file, key)
+                    or view(identity).get_json()['revision'] != state['revision']):
+                return error('settings_changed')
+            # Do not write the snapshot from before the unlocked read over a new device receipt.
+            data = training.load(file)
+            data['draft'] = dict(name=profile['name'], lessons=lessons, parent=profile['version'])
+            data['practice'] = dict(training.next_step(lessons, clips, 0), clips=clips, samples=samples,
+                                    hashes=hashes, checks=profile.get('checks', {}), words={}, stamp=source()[1])
+            save_json(file, data)
+        elif op == 'start' and not session:
             name, plan = value.get('name'), value.get('lessons')
             if len(state['profiles']) >= 12 or len(sessions) >= 8:
                 return error('capacity')
-            if not isinstance(name, str) or not name.strip() or len(name) > 48 or not name.isprintable():
+            if not valid_name(name):
                 return error('invalid_request', 400)
+            data = training.load(file)
+            paused = data.get('practice')
+            parent = paused and data['draft'].get('parent')
+            base = {l['id']: l['text'] for l in data['draft']['lessons']
+                    if paused['clips'].get(l['id'])} if parent else {}
             available = {x['id'] for x in state['lessons'] if x['trainable']}
             if not isinstance(plan, list) or not 1 <= len(plan) <= len(available):
                 return error('invalid_request', 400)
@@ -189,24 +241,32 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                 available.remove(lesson)
                 count = row.get('repeat')
                 text = row.get('text')
-                if (type(count) is not int or not 2 <= count <= 8 or not isinstance(text, str)
+                kept = len(training.accepted(paused['clips'], lesson)) if lesson in base else 0
+                limit = 8 if lesson not in base or (lesson not in training.WORDS and state['remote']) else training.MAX_WORD_TAKES
+                if (type(count) is not int or not max(2, kept) <= count <= limit or not isinstance(text, str)
                         or not text.strip() or len(text) > 48 or not text.isprintable()):
                     return error('invalid_request', 400)
                 if lesson in training.WORDS:
-                    if count < 4 or any(l['text'] == text.strip() for l in lessons):
+                    if (count < 4 and lesson not in base) or any(l['text'] == text.strip() for l in lessons):
                         return error('invalid_request', 400)
                 elif not state['engine'] or text != training.LESSONS[lesson][0]:
                     return error('training_source')
                 lessons.append(dict(id=lesson, repeat=count, text=text.strip()))
-            data = training.load(file)
             draft = dict(name=name.strip(), lessons=lessons)
-            paused = data.get('practice')
             state_engine, stamp = source()
-            if paused and data['draft']['lessons'] != lessons:
+            if parent:
+                if not base.items() <= {l['id']: l['text'] for l in lessons}.items():
+                    return error('different_plan')
+                draft['parent'] = parent
+                paused.update(training.next_step(lessons, paused['clips'], 0))
+                # An edited command can already meet its new goal without another upload.
+                paused['samples'] = {k: [training.parse(k, c['text'])[0] for c in training.accepted(paused['clips'], k)]
+                                     for k in base if k not in training.WORDS}
+            elif paused and data['draft']['lessons'] != lessons:
                 return error('different_plan')
             if paused and paused['stamp'] != stamp and any(l['id'] not in training.WORDS for l in lessons):
                 return error('training_changed')
-            if data.get('draft') != draft:
+            if parent or data.get('draft') != draft:
                 data['draft'] = draft
                 save_json(file, data)
             state = paused or dict(index=0, count=0, total=sum(l['repeat'] for l in lessons),
@@ -262,6 +322,11 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
                     return error('need_takes')
                 paused = not session
                 if paused:
+                    if data['draft'].get('parent') and 'name' in value:
+                        name = value['name']
+                        if not valid_name(name):
+                            return error('invalid_request', 400)
+                        data['draft']['name'] = name.strip()
                     session = dict(progress, **data['draft'], id=uuid4().hex, file=file, ticket='', last='',
                                    engine=engine, stamp=stamp)
                     open_session(key, session)
@@ -282,6 +347,7 @@ def register_training(app, api, paired_devices, recent_recordings, recording_sco
             previous = data.pop('practice', None)
             if not previous:
                 return error('settings_changed')
+            training.finish_draft(data)
             training.retire_clips(file, data, previous['clips'])
         elif op in ('extend', 'retry') and session and not session['busy'] and value.get('id') == session['id']:
             if session['stamp'] != source()[1]:

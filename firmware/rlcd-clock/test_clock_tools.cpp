@@ -514,7 +514,31 @@ static void test_parallel_timers() {
   assert(timers.slots[1].duration(prefs) == 5 && prefs.duration() == 300);
 }
 
+static void test_phrase_result_layout() {
+  for (int hint : {0, 28, 29}) {
+    const rlcd_voice::PhraseResultLayout rows{hint + 29 + 44};
+    assert(rows.version() > hint + 29 + 41);
+    assert(rows.version() + 20 < rows.center() - 32);
+    assert(rows.center() + 12 + 20 < rows.status());
+    assert(rows.status() + 20 < rows.replay());
+    assert(rows.replay() + rows.button_height < rows.save());
+    assert(rows.save() + rows.button_height <= 298);
+    assert(rows.show_footer(hint == 29) == (hint == 0));
+    if (rows.show_footer(hint == 29)) {
+      assert(rows.save() + rows.button_height < rows.footer());
+      assert(rows.footer() + 20 <= 298);
+    }
+  }
+  for (const std::string unit : {"語", "あ", "W"}) {
+    std::string text;
+    for (int i = 0; i < 48; ++i) text += unit;
+    assert(rlcd_home::message_width<20>(rlcd_home::fit_message<20>(text, 376)) <= 376);
+    assert(rlcd_home::message_width<20>(text.substr(0, unit.size() * 16)) <= 376);
+  }
+}
+
 int main() {
+  test_phrase_result_layout();
   test_local_settings();
   test_voice_navigation();
   test_timer_buttons();

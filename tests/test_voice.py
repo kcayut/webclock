@@ -709,6 +709,7 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(self.anonymous.get(manual, headers=headers).status_code, 403)
         for version in (0, 1, 0):
             active = self.plan(device, op='activate', id=profiles[version])
+            self.assertEqual(active.status_code, 200, active.json.get('code'))
             self.assertEqual(active.json['active'], profiles[version])
             self.assertEqual(active.json['transfers'], {'wake': 'queued', 'stop': 'queued'})
             self.assertEqual(active.json['confirmed'], {})
@@ -761,14 +762,14 @@ class VoiceSettingsTest(unittest.TestCase):
         self.plan(device, op='activate', id=profiles[0])
         review = {**headers, 'X-WebClock-Training': 'review'}
         first = pull(auth=review)
-        self.assertEqual(json.loads(first.headers['X-WebClock-Phrase']), ['桌鐘 "0"', '小時鐘', 1, 2, False])
+        self.assertEqual(json.loads(first.headers['X-WebClock-Phrase']), ['v1 - 桌鐘 "0"', '小時鐘', 1, 2, False])
         # Dismissing a manual review must not bring either preview back on the home screen.
         self.assertEqual(self.anonymous.get(pending, headers=headers, base_url=self.base).status_code, 204)
         for kind in ('wake', 'stop'):
             self.assertEqual(self.anonymous.get(manual.replace('active', kind), headers=review, base_url=self.base).status_code, 204)
         self.assertEqual(self.plan(device)['confirmed'], {})
         second = pull(pull(auth=review).headers['X-WebClock-Next-Ticket'], review)
-        self.assertEqual(json.loads(second.headers['X-WebClock-Phrase']), ['桌鐘 "0"', '停下來', 2, 2, False])
+        self.assertEqual(json.loads(second.headers['X-WebClock-Phrase']), ['v1 - 桌鐘 "0"', '停下來', 2, 2, False])
         self.anonymous.get(pending, headers={**headers, 'X-WebClock-Voice-Id': first.get_etag()[0]}, base_url=self.base)
         confirmed = self.plan(device)['confirmed']
         self.assertEqual(list(confirmed), ['wake'])
@@ -790,7 +791,7 @@ class VoiceSettingsTest(unittest.TestCase):
         device, headers = self.wake_clock()
         headers['X-WebClock-Phrase-Format'] = '2'
         base = '/api/v2/device/voice/'
-        for kind in ('wake', 'stop'):
+        for number, kind in enumerate(('wake', 'stop'), 1):
             lesson = dict(id=kind, text='桌鐘', repeat=4)
             self.plan(device, op='start', name=kind, lessons=[lesson])
             packet = phrase_packet(kind, training=True)
@@ -801,7 +802,7 @@ class VoiceSettingsTest(unittest.TestCase):
             self.plan(device, op='activate', id=self.plan(device)['profiles'][0]['id'])
             background = self.anonymous.get(base + 'phrases/' + kind, base_url=self.base,
                                             headers={**headers, 'X-WebClock-Training': 'review'})
-            self.assertEqual(json.loads(background.headers['X-WebClock-Phrase']), [kind, '桌鐘', 1, 1, False])
+            self.assertEqual(json.loads(background.headers['X-WebClock-Phrase']), [f'v{number} - {kind}', '桌鐘', 1, 1, False])
             pull = self.anonymous.get(base + 'phrases/active', base_url=self.base, headers=headers)
             self.assertTrue(voice_phrases.valid_sample(pull.data, kind))
             self.assertNotIn('X-WebClock-Next-Ticket', pull.headers)
@@ -811,6 +812,126 @@ class VoiceSettingsTest(unittest.TestCase):
             self.assertEqual(list(self.plan(device)['confirmed']), [kind])
             self.plan(device, op='disable')
             self.assertEqual(self.anonymous.get(base + 'phrases/active', base_url=self.base, headers=headers).status_code, 204)
+
+    def test_reload_keeps_an_immutable_version_and_reclaims_only_unreferenced_audio(self):
+        device, headers = self.wake_clock()
+        other, _ = self.wake_clock()
+        lesson = dict(id='wake', text='小時鐘', repeat=8)
+        self.plan(device, op='start', name='original', lessons=[lesson])
+        frame = phrase_packet(training=True)[4:997]
+
+        def upload(i):
+            ticket = self.ticket(headers).json['ticket']
+            return self.submit_take(headers, ticket, frame + bytes([12+i])*2560).status_code
+
+        for i in range(8):
+            self.assertEqual(upload(i), 204)
+        file, = (self.root/'voice-training').glob('*.json')
+        old = voice_training.load(file)
+        old.pop('last_version')
+        old['profiles'][0].pop('version')
+        save_json(file, old)
+        original = self.plan(device)['profiles'][0]
+        self.assertEqual(original['version'], 1)
+        first = original['id']
+        self.assertEqual(self.plan(other, op='reload', id=first).status_code, 409)
+        self.plan(device, op='activate', id=first)
+        self.addCleanup(self.plan, device, op='disable')
+        previous = voice_training.load(file)['profiles'][0]
+        draft = self.plan(device, op='reload', id=first).json
+        self.assertTrue(draft['paused'])
+        self.assertEqual((draft['resume'], draft['draft']['parent']), (8, 1))
+        self.assertEqual(self.plan(device, op='reload', id=first).status_code, 409)
+        for change in [dict(text='不一樣'), dict(repeat=7), dict(repeat=33)]:
+            self.assertGreaterEqual(self.plan(device, op='start', name='bad',
+                                              lessons=[dict(lesson, **change)]).status_code, 400)
+        plan = dict(name='more', lessons=[dict(lesson, repeat=10)])
+        self.assertEqual(self.plan(device, op='start', **plan).json['session']['count'], 8)
+        self.assertEqual(upload(0), 422)
+        self.assertEqual(upload(8), 204)
+        session = self.plan(device)['session']
+        paused = self.plan(device, op='cancel', id=session['id']).json
+        self.assertEqual(paused['resume'], 9)
+        self.assertEqual(self.plan(device, op='start', **plan).json['session']['count'], 9)
+        self.assertEqual(upload(9), 204)
+        saved = self.plan(device)
+        second = saved['profiles'][0]
+        self.assertEqual((second['version'], second['parent'], second['checks']['wake']['count']), (2, 1, 10))
+        self.assertEqual(saved['active'], first)
+        self.assertEqual(voice_training.load(file)['profiles'][1], previous)
+        self.assertEqual(self.plan(device, op='activate', id=second['id']).json['active'], second['id'])
+        self.assertEqual(self.plan(device, op='activate', id=first).json['active'], first)
+        self.assertEqual(self.plan(device, op='delete', id=second['id']).status_code, 200)
+        self.assertEqual(len(list(self.root.rglob('*.take'))), 8)
+        self.plan(device, op='reload', id=first)
+        clip = original['clips']['wake'][0]
+        self.plan(device, op='remove_take', kind='wake', clip_id=clip['id'])
+        self.assertTrue(voice_training.read_clip(file, clip))
+        self.plan(device, op='purge', id=first)
+        self.assertFalse(voice_training.clip_path(file, clip['id']).exists())
+        self.assertEqual(len(list(self.root.rglob('*.take'))), 7)
+        third = self.plan(device, op='fit_now', name='clean').json['profiles'][0]
+        self.assertEqual((third['version'], third['parent'], third['total'], third['name']), (3, 1, 7, 'clean'))
+        self.assertEqual(self.plan(device, op='reload', id=first).json['code'], 'no_training_audio')
+        self.plan(device, op='reload', id=third['id'])
+        self.plan(device, op='discard')
+        self.assertEqual(len(list(self.root.rglob('*.take'))), 7)
+        self.plan(device, op='delete', id=third['id'])
+        self.assertFalse(list(self.root.rglob('*.take')))
+
+    @patch.object(voice, 'wyoming', return_value='幫我倒數個三分鐘')
+    def test_reload_keeps_edited_commands_and_allows_unrecorded_prompts_to_be_removed(self, stt):
+        self.post(self.admin, '/api/voice', json=self.external())
+        device, headers = self.wake_clock()
+        timer = dict(id='timer.start', text='幫我倒數個三分鐘', repeat=3)
+        self.plan(device, op='start', name='commands', lessons=[timer])
+        for i in range(3):
+            self.submit_take(headers, self.ticket(headers).json['ticket'], bytes([i+1,10])*4000)
+        profile = self.plan(device)['profiles'][0]
+        stt.reset_mock()
+        draft = self.plan(device, op='reload', id=profile['id']).json
+        self.assertEqual(draft['resume'], 3)
+        wake = dict(id='wake', text='早安', repeat=4)
+        session = self.plan(device, op='start', name='next', lessons=[timer, wake, dict(id='stop', text='停止', repeat=4)]).json['session']
+        self.plan(device, op='cancel', id=session['id'])
+        self.plan(device, op='remove_take', kind='timer.start', clip_id=draft['clips']['timer.start'][0]['id'])
+        session = self.plan(device, op='start', name='next', lessons=[dict(timer, repeat=2), wake]).json['session']
+        self.assertEqual((session['done'], session['total'], session['index']), (2, 6, 1))
+        for i in range(4):
+            packet = phrase_packet(training=True)[4:997] + bytes([12+i])*2560
+            self.assertEqual(self.submit_take(headers, self.ticket(headers).json['ticket'], packet).status_code, 204)
+        file, = (self.root/'voice-training').glob('*.json')
+        model = voice_training.load(file)['profiles'][0]['model']
+        self.assertIn('timer.start', model)
+        stt.assert_not_called()
+
+    def test_reload_rechecks_profile_after_unlocked_reads(self):
+        device, headers = self.wake_clock()
+        self.plan(device, op='start', name='stale', lessons=[dict(id='wake', text='早安', repeat=4)])
+        frame = phrase_packet(training=True)[4:997]
+        for i in range(4):
+            self.submit_take(headers, self.ticket(headers).json['ticket'], frame + bytes([12+i])*2560)
+        profile = self.plan(device)['profiles'][0]
+        read_clip = voice_training.read_clip
+        started, release = Event(), Event()
+
+        def delayed(file, clip):
+            raw = read_clip(file, clip)
+            if clip['id'] == profile['clips']['wake'][-1]['id']:
+                started.set()
+                release.wait(5)
+            return raw
+
+        with patch.object(voice_training, 'read_clip', side_effect=delayed), ThreadPoolExecutor() as worker:
+            job = worker.submit(self.plan, device, op='reload', id=profile['id'])
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(self.plan(device, op='purge', id=profile['id']).status_code, 200)
+            finally:
+                release.set()
+            self.assertEqual(job.result().status_code, 409)
+        self.assertFalse(self.plan(device)['paused'])
+        self.assertFalse(list(self.root.rglob('*.take')))
 
     def test_training_mandarin_transcription_variants(self):
         for key, heard in {

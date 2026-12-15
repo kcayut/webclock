@@ -177,7 +177,10 @@ def read_clip(file, clip):
 
 def retire_clips(file, data, clips):
     # Commit the removal and cleanup list together. Interrupted cleanup resumes on next load.
-    data['removing'] = [clip['id'] for group in clips.values() for clip in group]
+    # Derived versions share immutable takes. Unlink only after the last reference is gone.
+    retained = {c['id'] for record in [data.get('practice', {}), *data['profiles']]
+                for group in record.get('clips', {}).values() for c in group}
+    data['removing'] = [c['id'] for group in clips.values() for c in group if c['id'] not in retained]
     save_json(file, data)
     finish_removal(file, data)
 
@@ -206,6 +209,10 @@ def load(file):
     data = load_json(file, {'active': '', 'profiles': []})
     if not isinstance(data, dict) or not isinstance(data.get('profiles'), list) or not isinstance(data.get('active'), str):
         raise ValueError
+    # Older files list newest first. Persist their numbering on the next ordinary write.
+    data.setdefault('last_version', len(data['profiles']))
+    for n, profile in enumerate(reversed(data['profiles']), 1):
+        profile.setdefault('version', n)
     addition = data.pop('adding', None)
     if addition:
         path = clip_path(file, addition['id'])
@@ -242,10 +249,18 @@ def next_step(lessons, clips, index, extra=False):
                 phase='record' if pending else 'review', error='')
 
 
+def finish_draft(data):
+    draft = data['draft']
+    if draft.pop('parent', None):
+        for lesson in draft['lessons']:
+            lesson['repeat'] = min(8, max(4 if lesson['id'] in WORDS else 2, lesson['repeat']))
+
+
 def store(file, session, model):
     data = load(file)
     if len(data['profiles']) >= 12:
         raise ValueError
+    parent = data['draft'].get('parent')
     previous = data.pop('practice')
     remaining = {k: rows for k, rows in previous['clips'].items() if rows and k not in session['clips']}
     if remaining:
@@ -253,7 +268,11 @@ def store(file, session, model):
         data['draft']['lessons'] = lessons
         data['practice'] = dict(next_step(lessons, remaining, 0), stamp=previous['stamp'], clips=remaining,
                                 words={}, samples={}, checks={}, hashes=session['remaining_hashes'])
-    data['profiles'].insert(0, dict(id=session['id'], name=session['name'], created=datetime.now(timezone.utc).isoformat(),
+    else:
+        finish_draft(data)
+    data['last_version'] += 1
+    data['profiles'].insert(0, dict(id=session['id'], version=data['last_version'], parent=parent,
+                                    name=session['name'], created=datetime.now(timezone.utc).isoformat(),
                                     lessons=session['lessons'], words=session['words'], model=model,
                                     clips=session['clips'], checks=session['checks'],
                                     word_engine='MLP' if session['words'] else '',

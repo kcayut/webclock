@@ -6,6 +6,19 @@
 
 namespace rlcd_voice {
 
+// All rows share one origin, including the optional footer when the hint bar disappears.
+struct PhraseResultLayout {
+  int top;
+  int version() const { return top + 2; }
+  int center() const { return top + 58; }
+  int status() const { return top + 94; }
+  int replay() const { return top + 118; }
+  int save() const { return top + 158; }
+  int footer() const { return top + 198; }
+  bool show_footer(bool hints) const { return !hints && footer() + 20 <= 298; }
+  static constexpr int button_height = 36;
+};
+
 inline void begin_button(rlcd_buttons::Press &press, rlcd_buttons::Context controls, uint32_t now,
                          const rlcd_tools::Tools &tools, bool incoming, bool ready = false) {
   using rlcd_tools::Tools;

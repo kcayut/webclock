@@ -27,11 +27,12 @@
     function lessons(onlyChecked = true) {
         return Array.from($('plan').querySelectorAll('.take')).filter(row =>
             !onlyChecked || row.querySelector('input').checked).map(row => ({
-                id: row.dataset.id, text: row.querySelector('.word')?.value ?? row.querySelector('small').textContent,
+                id: row.dataset.id, text: row.querySelector('.word')?.value ?? row.querySelector('.example').textContent,
                 repeat: Number(row.querySelector('select')?.value || 4),
                 checked: row.querySelector('input').checked
             }));
     }
+    const inherited = () => plan.paused && plan.draft?.parent;
     function repeats(select, min, value) {
         select.replaceChildren();
         for (let i = min; i <= 8; ++i) select.add(new Option(i + ' ' + t.train_unit, i));
@@ -42,12 +43,13 @@
         const all = $('select-all');
         all.checked = selected.length === $('plan').querySelectorAll('.take').length;
         all.indeterminate = !!selected.length && !all.checked;
-        const min = selected.some(row => word(row.id)) || !selected.length ? 4 : 2;
+        const min = inherited() ? 1 : selected.some(row => word(row.id)) || !selected.length ? 4 : 2;
         if (Number($('all-reps').options[0].value) !== min) repeats($('all-reps'), min, $('all-reps').value);
         $('apply-all').disabled = !selected.length;
         const total = selected.reduce((n, row) => n + row.repeat, 0);
-        $('count').textContent = total + ' ' + t.train_unit;
-        $('start').disabled = !total || pending;
+        const remaining = inherited() ? total - plan.resume : total;
+        $('count').textContent = (inherited() ? '+' : '') + remaining + ' ' + t.train_unit;
+        $('start').disabled = !remaining || pending;
     }
     function showPlan(draft) {
         repeats($('all-reps'), 4, $('all-reps').value || 4);
@@ -55,9 +57,13 @@
             $('name').value = plan.draft?.name ?? t.train_default;
             draft = plan.draft?.lessons;
         }
-        message('resume', plan.paused && t.train_resume.replace('{count}', plan.resume));
+        const parent = inherited();
+        message('resume', plan.paused && (parent ? t.train_branch.replace('{version}', parent) :
+            t.train_resume).replace('{count}', plan.resume));
         $('discard').hidden = !plan.paused;
-        $('start').textContent = plan.paused ? t.train_continue : t.train_begin;
+        $('start').textContent = parent ? t.train_append : plan.paused ? t.train_continue : t.train_begin;
+        if (parent) $('commands').after($('paused-clips'));
+        else $('resume').after($('paused-clips'));
         showClips($('paused-clips'), {...plan, lessons: plan.draft?.lessons}, true);
         $('words').replaceChildren();
         $('commands').replaceChildren();
@@ -71,12 +77,18 @@
                 continue;
             }
             const prev = draft?.find(item => item.id === id);
+            const keep = parent && !!plan.clips?.[id]?.length;
+            const kept = plan.clips?.[id]?.filter(c => !c.issue).length || 0;
             const row = node('div'), label = node('label'), check = node('input'), title = node('span', name(id));
             row.className = 'take';
             row.dataset.id = id;
             check.type = 'checkbox';
             check.checked = draft ? !!prev && prev.checked !== false :
                 word(id) || ['timer.start', 'clock.speak_time'].includes(id);
+            if (keep) {
+                check.checked = check.disabled = true;
+                title.append(node('small', t.train_kept.replace('{count}', kept)));
+            }
             label.append(check, title);
             row.append(label);
             if (word(id)) {
@@ -86,18 +98,28 @@
                 field.value = prev?.text ?? text;
                 field.maxLength = 48;
                 field.required = true;
+                field.readOnly = !!keep;
                 field.setAttribute('aria-label', name(id));
                 row.append(field);
                 $('words').append(row);
             } else {
                 const example = node('small', text);
                 example.lang = 'zh-TW';
+                example.className = 'example';
                 title.append(example);
                 $('commands').append(row);
             }
             const reps = node('select');
             reps.setAttribute('aria-label', name(id) + ' ' + t.train_reps);
-            repeats(reps, word(id) ? 4 : 2, prev?.repeat || (word(id) ? 4 : 3));
+            if (keep) {
+                const limit = !word(id) && plan.remote ? 8 : 32;
+                reps.dataset.kept = kept;
+                for (let i = Math.max(kept, 2); i <= limit; i++)
+                    reps.add(new Option('+' + (i - kept) + ' ' + t.train_unit, i));
+                reps.value = Math.max(2, kept, prev.repeat);
+            } else {
+                repeats(reps, word(id) ? 4 : 2, prev?.repeat || (word(id) ? 4 : 3));
+            }
             row.append(reps);
             check.onchange = () => {
                 for (const input of row.querySelectorAll('select, .word')) input.disabled = !check.checked;
@@ -136,7 +158,7 @@
                 fit.type = 'button';
                 fit.className = 'primary';
                 fit.disabled = locked;
-                fit.onclick = () => update({op: 'fit_now'});
+                fit.onclick = () => update({op: 'fit_now', name: $('name').value.trim()});
                 groups.push(fit, node('p', ready.map(([k, n]) => name(k) + ' × ' + n).join(' · ')));
             }
         }
@@ -145,7 +167,7 @@
             if (!clips?.length) continue;
             const group = node('details'), check = record.checks?.[kind];
             group.className = 'training-audio';
-            group.open = editable;
+            group.open = editable && (!plan.draft?.parent || !!record.error);
             const result = resultText(check);
             group.append(node('summary', name(kind) + ' · ' + t.train_play + ' (' + clips.length + ')' +
                 (result ? ' · ' + result : '')));
@@ -236,8 +258,10 @@
         for (const p of plan.profiles) {
             const row = node('div'), info = node('div'), active = plan.active === p.id;
             row.className = 'version';
-            info.append(node('strong', p.name), node('small', new Date(p.created).toLocaleString(document.documentElement.lang)
+            const title = 'v' + p.version + ' - ' + p.name;
+            info.append(node('strong', title), node('small', new Date(p.created).toLocaleString(document.documentElement.lang)
                 + ' · ' + p.total + ' ' + t.train_unit + (p.engine ? ' · ' + p.engine : '')));
+            if (p.parent) info.append(node('small', t.train_parent.replace('{version}', p.parent)));
             const words = p.lessons.filter(l => word(l.id));
             for (const l of words) {
                 const stamp = plan.confirmed[l.id];
@@ -256,6 +280,13 @@
             }
             row.append(info);
             if (active) row.append(node('b', t.train_active));
+            if (!p.removable) info.append(node('small', t.no_training_audio));
+            else if (!plan.session && !plan.paused) {
+                const reload = node('button', t.train_reload);
+                reload.setAttribute('aria-label', t.train_reload + ' v' + p.version);
+                reload.onclick = () => update({op: 'reload', id: p.id});
+                row.append(reload);
+            }
             if (!plan.session && (!active || words.length)) {
                 const apply = node('button', active ? t.train_again : t.train_apply);
                 apply.onclick = () => update({op: 'activate', id: p.id});
@@ -265,7 +296,7 @@
                 const remove = node('button', t.train_delete);
                 remove.className = 'danger';
                 remove.onclick = () => {
-                    if (confirm(t.train_delete_q + ' ' + p.name)) update({op: 'delete', id: p.id});
+                    if (confirm(t.train_delete_q + ' ' + title)) update({op: 'delete', id: p.id});
                 };
                 row.append(remove);
             }
@@ -365,9 +396,13 @@
             const saved = action?.op === 'fit_now' ? next.profiles.length > previous.profiles.length :
                 finished && next.profiles.some(p => p.id === previous.session.id);
             if (action?.op === 'fit_now') message('notice');
-            const draft = previous && !previous.session && !saved ? lessons(false) : null;
+            const draft = previous && !previous.session && !saved && !['reload', 'discard'].includes(action?.op) ?
+                lessons(false) : null;
             render(draft);
-            if (action?.op === 'purge') {
+            if (action?.op === 'reload') {
+                $('plan').scrollIntoView({block: 'start'});
+                $('name').focus({preventScroll: true});
+            } else if (action?.op === 'purge') {
                 message('notice', t.train_purged);
                 $('profiles').prepend($('notice'));
             } else if (action?.op === 'activate' || saved || finished) {
@@ -402,13 +437,16 @@
         update(null, false, refresh);
     }
     $('select-all').onchange = () => {
-        for (const check of $('plan').querySelectorAll('.take input[type=checkbox]')) {
+        for (const check of $('plan').querySelectorAll('.take input[type=checkbox]:enabled')) {
             check.checked = $('select-all').checked;
             check.onchange();
         }
     };
     $('apply-all').onclick = () => {
-        for (const reps of $('plan').querySelectorAll('.take select:enabled')) reps.value = $('all-reps').value;
+        for (const reps of $('plan').querySelectorAll('.take select:enabled')) {
+            const target = Number(reps.dataset.kept || 0) + Number($('all-reps').value);
+            reps.value = Math.min(Number(reps.lastElementChild.value), Math.max(Number(reps.firstElementChild.value), target));
+        }
         count();
     };
     $('plan').onchange = count;
