@@ -10,7 +10,8 @@ inline bool editing(const rlcd_tools::Tools &tools) {
   return deskclock::manual.field != deskclock::ManualClock::Idle ||
          deskclock::editor.field != deskclock::Editor::Clock ||
          deskclock::ring_duration_editor.field != deskclock::RingDurationEditor::Closed ||
-         tools.screen == Tools::EditDuration || tools.screen == Tools::PickCity ||
+         tools.choosing_preset() || tools.editing_time() || tools.editing_world() ||
+         tools.screen == Tools::TimerName || tools.screen == Tools::ConfirmTimer ||
          tools.screen == Tools::VoiceMode || tools.screen == Tools::PageVisibility ||
          tools.screen == Tools::LanguageSettings;
 }
@@ -75,7 +76,8 @@ inline bool confirm_display(const deskclock::Menu &menu, const rlcd_tools::Tools
       return menu.item != Menu::Connection && menu.item != Menu::Usb && menu.item != Menu::PhonePair &&
              menu.item != Menu::Time && menu.item != Menu::Alarm && menu.item != Menu::AlarmDuration &&
              menu.item != Menu::VoiceSettings;
-    case Tools::Actions: return tools.page == Menu::World || tools.row != 1;  // Reset requires a physical key.
+    case Tools::Actions:
+      return tools.row == 0;  // Changing settings and resetting timers require a physical key.
     case Tools::AlarmActions: return tools.row == Tools::TestAlarm;
     case Tools::StatusBar:
     case Tools::PageList:

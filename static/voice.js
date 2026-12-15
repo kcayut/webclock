@@ -24,6 +24,16 @@
     let modelsDirty = false;
     let modelsSaved = false;
     const testForm = byId('voice-test');
+    const simulator = byId('voice-simulator');
+    const simText = byId('voice-input');
+    const simTarget = byId('voice-target');
+    const simSound = byId('voice-sound');
+    const simModel = byId('voice-use-model');
+    const simResult = byId('voice-sim-result');
+    let simulation = null;
+    let testClip = null;
+    let sourceMs = null;
+    let targetGeneration = 0;
     const provider = byId('voice-provider');
     const address = byId('voice-address');
     const activate = byId('voice-enable');
@@ -216,8 +226,164 @@
         byId('voice-audio-status').textContent = take ? labels[take.state] : audio?.name || '';
         transcribe.disabled = busy || !!take || !ready || !audio || testPanel.hidden || audio.wake;
         byId('voice-language').disabled = busy;
+        const hasModel = saved?.models.llm.status === 'configured';
+        if (!hasModel) simModel.checked = false;
+        simModel.disabled = !hasModel || busy;
+        simModel.parentElement.hidden = !hasModel;
+        byId('voice-sim-status').textContent = hasModel ? '' : labels.sim_no_model;
+        simText.disabled = simSound.disabled = simTarget.disabled = busy;
+        for (const button of simulator.querySelectorAll('button')) button.disabled = busy || !saved || !!take;
+        byId('voice-simulate').disabled ||= !simText.value.trim();
+        byId('voice-use-text').disabled = busy || !!take || !testClip?.text;
+        for (const button of history.querySelectorAll('button')) button.disabled = busy || !!take;
         if (!wakePanel.hidden) renderWake();
     }
+
+    function clearSimulation() {
+        simulation = null;
+        simResult.hidden = true;
+        simResult.replaceChildren();
+        byId('voice-sim-error').textContent = '';
+    }
+
+    async function loadTargets() {
+        if (testPanel.hidden || document.hidden) return;
+        const generation = ++targetGeneration;
+        try {
+            const {devices} = await request(simulator.action);
+            if (generation !== targetGeneration) return;
+            const selected = simTarget.value;
+            simTarget.replaceChildren(new Option(labels.sim_demo, ''));
+            for (const t of devices)
+                simTarget.add(new Option(t.name + ' · ' + t.id.slice(-6) + ' · ' +
+                    (t.online ? labels.sim_paired : labels.wake_offline), t.id));
+            simTarget.value = devices.some(t => t.id === selected) ? selected : '';
+            if (selected !== simTarget.value) clearSimulation();
+            byId('voice-target-error').textContent = '';
+        } catch {
+            if (generation === targetGeneration) byId('voice-target-error').textContent = labels.failed;
+        }
+    }
+
+    function useText(text, sound = '', ms = null, deviceId) {
+        if (busy || take) return;
+        clearSimulation();
+        simText.value = text;
+        sourceMs = ms;
+        simModel.checked = false;
+        simSound.value = sound;
+        if (deviceId) {
+            simTarget.value = deviceId;
+            if (!simTarget.value) simTarget.value = '';
+        }
+        render();
+        simText.focus();
+    }
+
+    function actionSummary(action, args = {}) {
+        const [tool, verb] = action.split('.');
+        const name = key => labels['sim_' + (key === 'timer' ? 'timer_tool' : key)];
+        if (action === 'display.show_page') return labels.sim_show_page.replace('{page}', name(args.page));
+        if (tool === 'timer' || tool === 'pomodoro' || tool === 'stopwatch') {
+            const duration = args.duration_seconds || 0;
+            const value = (amount, unit) => amount && new Intl.NumberFormat(document.documentElement.lang,
+                {style: 'unit', unit, unitDisplay: 'long'}).format(amount);
+            const time = [value(Math.floor(duration / 60), 'minute'), value(duration % 60, 'second')].filter(Boolean).join(' ');
+            const target = args.label ? name(args.label) : args.slot ? labels.sim_slot.replace('{n}', args.slot) :
+                args.additional ? labels.sim_extra : '';
+            const operation = time ? '' : verb === 'status' ? labels.sim_status_action : name(verb);
+            return [operation, target, !args.slot && !args.additional && name(tool), time].filter(Boolean).join(' ');
+        }
+        return name(action.replace('.', '_')) || name(verb) || action;
+    }
+
+    function details(args) {
+        const box = document.createElement('details');
+        const title = document.createElement('summary');
+        title.textContent = labels.sim_parameters;
+        const pre = document.createElement('pre');
+        pre.textContent = JSON.stringify(args, null, 2);
+        box.append(title, pre);
+        return box;
+    }
+
+    function formatTimings({stt_ms, parse_ms}) {
+        return [stt_ms != null && labels.sim_timing + ' ' + stt_ms + ' ms',
+            parse_ms != null && labels.sim_parse + ' ' + parse_ms + ' ms'].filter(Boolean).join(' · ');
+    }
+
+    function renderSimulation() {
+        if (!simulation) return;
+        const {data, target, selected} = simulation;
+        const heading = document.createElement('strong');
+        const matched = data.intent === 'call';
+        heading.textContent = matched ? actionSummary(data.action, data.arguments) :
+            labels['command_' + data.intent] || labels.failed;
+        heading.classList.toggle('error', !matched);
+        const rows = document.createElement('dl');
+        function row(label, value) {
+            const key = document.createElement('dt');
+            const content = document.createElement('dd');
+            key.textContent = label;
+            content.textContent = value;
+            rows.append(key, content);
+        }
+        row(labels.sim_target, selected ? target : labels.sim_demo);
+        row(labels.sim_normalized, data.normalized);
+        if (data.action) row(labels.sim_action, data.action);
+        if (data.schedule) {
+            const {starts_at, ends_at, due_date} = data.schedule;
+            row(labels.sim_time, [starts_at || due_date, ends_at].filter(Boolean)
+                .map(stamp => stamp.replace('T', ' ').replace(/:00\+08:00$/, '')).join(' – '));
+        }
+        row(labels.sim_status, [labels['parser_' + data.parser] || labels.sim_unmatched,
+            formatTimings({stt_ms: sourceMs, parse_ms: data.elapsed_ms})].filter(Boolean).join(' · '));
+        const note = document.createElement('p');
+        note.className = 'help';
+        note.textContent = data.capabilities === 'reported' ? labels.sim_reported :
+            selected ? labels.sim_no_report : labels.sim_example;
+        const title = document.createElement('div');
+        const badge = document.createElement('span');
+        badge.textContent = labels.sim_only;
+        title.append(heading, badge);
+        simResult.replaceChildren(title, rows);
+        if (data.arguments && Object.keys(data.arguments).length) simResult.append(details(data.arguments));
+        simResult.append(note);
+        simResult.hidden = false;
+    }
+
+    simulator.addEventListener('input', event => {
+        clearSimulation();
+        if (event.target === simText) sourceMs = null;
+        byId('voice-simulate').disabled = busy || !saved || !!take || !simText.value.trim();
+    });
+    for (const example of simulator.querySelectorAll('.voice-examples button'))
+        example.addEventListener('click', () => useText(example.textContent,
+            example.dataset.voiceText === 'sim_stop' ? 'alarm' : ''));
+    byId('voice-use-text').addEventListener('click', () => useText(testClip.text, '', testClip.elapsed_ms));
+    simulator.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (byId('voice-simulate').disabled || testPanel.hidden) return;
+        const selected = simTarget.value;
+        const target = simTarget.selectedOptions[0].textContent;
+        const requestBody = {text: simText.value, device_id: selected, sound: simSound.value, use_model: simModel.checked};
+        clearSimulation();
+        busy = true;
+        render();
+        byId('voice-sim-status').textContent = labels.sim_running;
+        try {
+            const data = await request(simulator.action, requestBody);
+            if (simTarget.value !== selected) return;
+            simulation = {data, target, selected};
+            renderSimulation();
+            simResult.scrollIntoView({block: 'nearest'});
+        } catch (error) {
+            reportError(byId('voice-sim-error'), error);
+        } finally {
+            busy = false;
+            render();
+        }
+    });
 
     function renderWake() {
         const {packet, takes, transfer} = phrase;
@@ -333,13 +499,16 @@
         const output = item.querySelector('[data-voice-command]');
         const command = clip.command;
         const saved = clip.item;
-        output.hidden = !command && !clip.intent;
+        output.hidden = !command && !clip.intent && !clip.timings;
         const state = command ? command.status : clip.intent;
         const status = state && (labels['command_' + state] || labels.failed);
         const seconds = command?.seconds;
         const when = saved?.starts_at || saved?.due_date;
         const parser = labels['parser_' + clip.parser];
-        output.textContent = [parser, command?.action, status, saved?.text, when, Number.isInteger(seconds) ? seconds + ' s' : '']
+        const action = command?.action || clip.action;
+        const hint = state === 'invalid_state' && action?.startsWith('timer.') ? labels.sim_timer_hint : '';
+        output.textContent = [parser, action && actionSummary(action, clip.arguments), action, status, saved?.text, when,
+            Number.isInteger(seconds) ? seconds + ' s' : '', formatTimings(clip.timings || {}), hint]
             .filter(Boolean).join(' · ');
     }
 
@@ -376,7 +545,20 @@
             audio.src = history.dataset.url + '/' + encodeURIComponent(clip.id);
             audio.setAttribute('aria-label', labels.history_play);
             audio.style.maxWidth = '100%';
-            item.append(heading, text, command, audio);
+            const actions = document.createElement('div');
+            actions.className = 'actions';
+            actions.append(audio);
+            if (clip.text && !clip.code) {
+                const reuse = document.createElement('button');
+                reuse.type = 'button';
+                reuse.disabled = busy || !!take;
+                reuse.textContent = labels.sim_use;
+                reuse.addEventListener('click', () => useText(clip.text, clip.sounds?.[0], clip.timings?.stt_ms, clip.device_id));
+                actions.append(reuse);
+            }
+            item.append(heading, text, command);
+            if (clip.arguments && Object.keys(clip.arguments).length) item.append(details(clip.arguments));
+            item.append(actions);
             renderCommand(item, clip);
             history.prepend(item);
         }
@@ -457,6 +639,7 @@
         clearTimeout(timer);
         configGeneration += 1;
         busy = true;
+        clearSimulation();
         result.hidden = true;
         transcript.textContent = '';
         byId('voice-test-error').textContent = '';
@@ -576,6 +759,7 @@
     function resetAudio(error, discard = false) {
         if (take) stopMic();
         take = null;
+        testClip = null;
         preview.pause();
         if (discard && audio) {
             audio = null;
@@ -687,13 +871,16 @@
         busy = true;
         render();
         result.hidden = true;
+        testClip = null;
         transcript.textContent = '';
         byId('voice-test-error').textContent = '';
         byId('voice-test-status').textContent = labels.recognizing;
         try {
             const language = byId('voice-language').value;
             const data = await request(testForm.action + '?language=' + encodeURIComponent(language), audio.wav);
+            testClip = data;
             transcript.textContent = data.text || labels.no_speech;
+            if (data.text) transcript.textContent += ' · ' + formatTimings({stt_ms: data.elapsed_ms});
             result.hidden = false;
         } catch (error) {
             reportError(byId('voice-test-error'), error);
@@ -711,7 +898,11 @@
             element.textContent = labels[element.dataset.voiceText];
         });
         render();
+        simTarget.options[0].textContent = labels.sim_demo;
+        renderSimulation();
+        history.replaceChildren();
         renderHistory();
+        loadTargets();
         if (!wakePanel.hidden) refreshDevices();
     };
     function visibilityChanged() {
@@ -727,6 +918,7 @@
         render();
         refreshDevices();
         refreshHistory();
+        loadTargets();
     }
     window.addEventListener('pagehide', () => {
         for (const key of Object.keys(phrases)) phrases[key] = {takes: []};

@@ -76,6 +76,14 @@ async page => {
         await find('transcribe').click();
         await find('result').waitFor();
         check(submissions.length === 2 && await find('history').locator('li').count() === 0, 'Tests never enter device history');
+        await find('use-text').click();
+        const text = await find('input').inputValue();
+        check(text && (await find('transcript').textContent()).startsWith(text), 'Import the transcript without its timing');
+        check(!await find('use-model').isChecked(), 'A recording must not opt into a model');
+        await find('simulate').click();
+        await find('sim-result').waitFor();
+        check((await find('sim-result').textContent()).includes('ms') && submissions.length === 2,
+            'Simulate the text without submitting any more audio');
     } finally {
         page.off('request', inspect);
         await page.evaluate(() => testMic.context.close());

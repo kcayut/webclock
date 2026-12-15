@@ -51,6 +51,7 @@ struct Preferences {
   uint16_t pages = Menu::all_pages;
   rlcd_tools::Prefs tools;
   uint8_t wake = Paired, mode = 0, idle = 30;
+  rlcd_tools::WorldClock world;
 };
 
 // The HTTP task reads a frozen snapshot. Only the main loop applies a reviewed draft.
@@ -137,11 +138,15 @@ struct Setup {
     for (int i = 0; i < Menu::configurable_pages; ++i) {
       if (checked("p" + std::to_string(i) + "=1\r\n")) draft.pages |= 1u << Menu::configurable_page(i);
     }
-    auto &cities = draft.tools.city_indices;
-    for (size_t i = 0; i < cities.size(); ++i) {
-      cities[i] = number("city" + std::to_string(i) + "=", rlcd_tools::cities.size() - 1);
-      for (size_t j = 0; j < i; ++j) if (cities[i] == cities[j]) return false;
+    auto &world = draft.world;
+    world.count = 0;
+    for (unsigned i = 0; i < world.capacity; ++i) {
+      const auto city = number("city" + std::to_string(i) + "=", world.empty);
+      if (city != world.empty && !world.set(world.count, city)) return false;
     }
+    if (!world.count) return false;
+    world.date = checked("worlddate=1\r\n");
+    world.difference = checked("worlddiff=1\r\n");
     draft.tools.duration_seconds = number("seconds=", rlcd_tools::Prefs::MaxDuration, 1);
     if (!valid || !body.empty()) return false;
     kind = Settings;
@@ -153,7 +158,7 @@ struct Setup {
     auto t = [lang](const char *en, const char *zh, const char *ja) { return localized(lang, en, zh, ja); };
     auto tr = [lang](Text key) { return deskclock::translate(lang, key); };
     std::string h;
-    h.reserve(9400);
+    h.reserve(17000);
     h += "<!doctype html><html lang=";
     h += t("en", "zh-Hant", "ja");
     h += R"HTML(><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
@@ -252,13 +257,28 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
     }
     h += "</div></details>";
     section(t("World clock and timer", "世界時鐘與倒數", "世界時計とタイマー"));
-    note(t("Select three different cities.", "請選擇三個不同的城市。", "異なる3つの都市を選んでください。"));
-    for (int slot = 0; slot < 3; ++slot) {
-      select("city" + std::to_string(slot), std::string(rlcd_tools::title(Menu::World, lang)) + " " + std::to_string(slot + 1));
-      for (size_t i = 0; i < rlcd_tools::cities.size(); ++i)
-        choice(i, current.tools.city_index(slot), rlcd_tools::cities[i].name(lang));
+    const auto &world = current.world;
+    note(t("Choose 1-6 time zones in display order. Empty slots are skipped. Four or more use two columns.",
+           "依顯示順序選 1 至 6 個不同時區。空位會略過，四個以上會分成兩欄。",
+           "異なる時間帯の都市を表示順に1～6つ選んでください。空欄は飛ばし、4つ以上は2列で表示します。"));
+    h += "<div class=grid>";
+    for (unsigned slot = 0; slot < world.capacity; ++slot) {
+      const auto selected = slot < world.count ? world.slots[slot] : world.empty;
+      select("city" + std::to_string(slot), std::string(t("City", "城市", "都市")) + " " + std::to_string(slot + 1));
+      choice(world.empty, selected, t("Empty", "不顯示", "表示しない"));
+      for (unsigned i = 0; i < world.regions.size(); ++i) {
+        h += std::string("<optgroup label=\"") + world.region_name(i, lang) + "\">";
+        for (auto city : world.regions[i]) {
+          city = world.representative(city);
+          choice(city, selected, rlcd_tools::cities[city].name(lang));
+        }
+        h += "</optgroup>";
+      }
       h += "</select></label>";
     }
+    h += "</div>";
+    toggle("worlddate", t("City date", "顯示當地日期", "現地の日付を表示"), world.date);
+    toggle("worlddiff", t("Time difference from this device", "顯示與本機的時差", "端末との時差を表示"), world.difference);
     number("seconds", t("Timer preset (seconds)", "倒數預設時間（秒）", "タイマー初期値（秒）"), current.tools.duration(), 1, rlcd_tools::Prefs::MaxDuration);
     h += "</details>";
     submit(t("Send settings to clock", "送出本機設定", "端末設定を送信"));

@@ -161,6 +161,45 @@
         </div>
         <div id="voice-panel-test" class="management-tab-panel" role="tabpanel" aria-labelledby="voice-tab-test"
              data-tab-group="voice" data-management-tab-panel="test" hidden>
+        <div class="voice-test-grid">
+        <form id="voice-simulator" class="panel" action="{{ url_for('voice.simulate') }}" method="post">
+            <h2 data-voice-text="sim_title">{{ voice_text.sim_title }}</h2>
+            <p class="help" data-voice-text="sim_hint">{{ voice_text.sim_hint }}</p>
+            <div class="field">
+                <label for="voice-input" data-voice-text="sim_input">{{ voice_text.sim_input }}</label>
+                <textarea id="voice-input" rows="2" maxlength="2000" required autocomplete="off"></textarea>
+                <div class="voice-examples">
+                    {% for key in ('sim_timer', 'sim_named', 'sim_page', 'sim_stop') %}
+                    <button type="button" data-voice-text="{{ key }}">{{ voice_text[key] }}</button>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="fields">
+                <div class="field">
+                    <label for="voice-target" data-voice-text="sim_target">{{ voice_text.sim_target }}</label>
+                    <select id="voice-target"><option value="" data-voice-text="sim_demo">{{ voice_text.sim_demo }}</option></select>
+                </div>
+                <div class="field">
+                    <label for="voice-sound" data-voice-text="sim_sound">{{ voice_text.sim_sound }}</label>
+                    <select id="voice-sound">
+                        {% for value in ('', 'alarm', 'timer', 'pomodoro', 'preview') %}
+                        {% set key = 'sim_sound_' + (value or 'none') %}
+                        <option value="{{ value }}" data-voice-text="{{ key }}">{{ voice_text[key] }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+            <p id="voice-target-error" class="error" role="alert"></p>
+            <label class="check"><input type="checkbox" id="voice-use-model" disabled autocomplete="off">
+                <span data-voice-text="sim_model">{{ voice_text.sim_model }}</span>
+            </label>
+            <div class="actions">
+                <button id="voice-simulate" type="submit" class="primary" disabled data-voice-text="sim_run">{{ voice_text.sim_run }}</button>
+                <span id="voice-sim-status" class="help" role="status"></span>
+            </div>
+            <p id="voice-sim-error" class="error" role="alert"></p>
+            <div id="voice-sim-result" aria-live="polite" hidden></div>
+        </form>
         <form id="voice-test" class="panel" action="{{ url_for('voice.transcribe') }}" method="post">
             <h2 data-voice-text="test_title">{{ voice_text.test_title }}</h2>
             <p class="help" data-voice-text="file_hint">{{ voice_text.file_hint }}</p>
@@ -191,8 +230,10 @@
             <div id="voice-result" hidden>
                 <h3 data-voice-text="transcript">{{ voice_text.transcript }}</h3>
                 <p id="voice-transcript" style="overflow-wrap:anywhere" aria-live="polite"></p>
+                <button id="voice-use-text" type="button" data-voice-text="sim_use">{{ voice_text.sim_use }}</button>
             </div>
         </form>
+        </div>
         <section id="voice-history-panel" class="panel" aria-labelledby="voice-history-title">
             <h2 id="voice-history-title" data-voice-text="history_title">{{ voice_text.history_title }}</h2>
             <p class="help" data-voice-text="history_hint">{{ voice_text.history_hint }}</p>

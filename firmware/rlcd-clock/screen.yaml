@@ -34,6 +34,9 @@
   using rlcd_buttons::Context;
   using rlcd_buttons::Gesture;
   const auto controls = rlcd_buttons::context();
+  const bool watch_page = menu.page == Menu::Stopwatch && rlcd_buttons::in_page(controls);
+  const char *watch_action = tools.stopwatch.running ? language("Pause", "暫停", "一時停止") :
+      tools.stopwatch.begun ? language("Resume", "繼續", "再開") : language("Start", "開始", "開始");
   const bool tap_left = rlcd_buttons::action(controls, Gesture::KeyTap) != Action::None;
   const bool muse_talk_hint = controls == Context::MusePage && muse_status() != MUSE_CONFIRM &&
       rlcd_muse::muse.link_prompt() == rlcd_muse::LinkPrompt::Connected;
@@ -74,7 +77,8 @@
   const bool voice_response = !voice.listening && voice.confirmation != rlcd_voice::Capture::NoConfirmation;
   const bool show_button_hints = controls == Context::PairingReview ||
       (rlcd_buttons::hints_visible && controls != Context::Unavailable && !(device_settings && voice_response));
-  const bool two_hint_rows = tap_left && hold_left;
+  const bool watch_reset = watch_page && tools.stopwatch.paused();
+  const bool two_hint_rows = (tap_left && hold_left) || watch_reset;
   // Reserve the same strip for preview and selection so the six rows stay aligned.
   const int button_hint_top = device_settings && two_hint_rows ? 3 : 8;
   const int button_hint_step = device_settings ? 13 : 14;
@@ -133,6 +137,9 @@
           language("All memos", "全部備忘", "メモ一覧")) :
           controls == Context::MusePage && muse_status() == MUSE_CONFIRM
               ? language("Confirm pairing", "確認配對", "ペアリング") :
+          rlcd_buttons::in_page(controls) && menu.page == Menu::Timer && tools.timers.count() > 1
+              ? language("Select timer", "選擇倒數", "タイマー選択") :
+          watch_page ? watch_action :
           rlcd_buttons::in_page(controls) ? language("Setup", "設定", "設定") :
           controls == Context::Adjust ? language("Adjust", "調整", "調整") :
           tools.screen == Tools::About ? language("Next code", "切換收款方式", "次のコード") :
@@ -151,13 +158,17 @@
     if (tap_right) {
       const char *label = calendar_face && memo_list ? language("Setup", "設定", "設定") :
           (controls == Context::Page || controls == Context::MusePage) ? language("Next page", "下一頁", "次へ") :
-          controls == Context::Ringing ? language("Stop alarm", "停止響鈴", "停止") :
+          controls == Context::Ringing ? language("Stop alarm", "停止", "停止") :
           controls == Context::Recording ? language("End recording", "結束錄音", "録音終了") :
           controls == Context::StopPrompt ? language("Confirm stop", "確認停止", "停止する") :
           controls == Context::MuseConfirmBack
               ? language("Remove pairing", "確認解除", "登録解除") :
           guide_action ? guide_action :
           portal_action ? portal_action :
+          tools.editing_time() ? (tools.last_digit() ? language("Save", "儲存", "保存") :
+                                                       language("Next digit", "下一位", "次へ")) :
+          tools.screen == Tools::PickPreset && tools.preset_row < (tools.page == Menu::Timer ? 2 : 3)
+              ? language("Start", "開始", "開始") :
           tools.screen == Tools::VoiceGuide ? language("Next page", "下一頁", "次へ") :
           tools.screen == Tools::About ? language("Back", "返回", "戻る") :
           (tools.screen == Tools::VoiceWake || (tools.screen == Tools::VoicePhrase && rlcd_voice::words.selectable() &&
@@ -168,6 +179,8 @@
       it.line(244, guide_y, right_x, guide_y, paper);
       hint(right_x, button_hint_top, std::string(tap) + "  " + label);
     }
+    if (watch_reset)
+      hint(right_x, button_hint_top + button_hint_step, language("Hold  Reset", "長按  重設", "長押し  リセット"));
   }
   if (voice.listening || voice_response) {
     using Capture = rlcd_voice::Capture;
@@ -405,27 +418,29 @@
     if (hour < 0) it.print(200, center_y, face, ink, TextAlign::CENTER, "--:--");
     else it.printf(200, center_y, face, ink, TextAlign::CENTER, "%02d:%02d", hour, minute);
   };
-  auto timer_face = [&](int minutes, int seconds) {
-    // A voice reply and button hints can occupy two rows over the timer.
-    const int baseline = hint_height > 28 ? 206 : 203;
-    auto *face = hint_height > 28 ? id(tool_digits) : id(digits);
-    int digit_width = 0;
-    for (char digit = '0'; digit <= '9'; ++digit)
-      digit_width = std::max(digit_width, int(face->find_glyph(digit)->advance));
-    const int colon_width = face->find_glyph(':')->advance;
-    int x = (it.get_width() - 4 * digit_width - colon_width) / 2;
-    char time[] = "00:00";
-    time[0] += minutes / 10;
-    time[1] += minutes % 10;
-    time[3] += seconds / 10;
-    time[4] += seconds % 10;
-    for (const char *value = time; *value; ++value) {
-      const auto &glyph = *face->find_glyph(*value);
-      const int cell_width = *value == ':' ? colon_width : digit_width;
-      const char character[] = {*value, '\0'};
-      it.print(x + (cell_width - glyph.width) / 2 - glyph.offset_x, baseline,
-               face, ink, TextAlign::BASELINE_LEFT, character);
-      x += cell_width;
+  // Center the actual ink in fixed cells. Hints may shrink the font, never move the columns.
+  auto fixed_digits = [&](int x, int baseline, auto *face, auto color, const char *s, int width, int colon) {
+    for (; *s; ++s) {
+      const auto &glyph = *face->find_glyph(*s);
+      const int cell = *s == ':' ? colon : width;
+      const char character[] = {*s, '\0'};
+      it.print(x + (cell - glyph.width) / 2 - glyph.offset_x, baseline, face, color, TextAlign::BASELINE_LEFT, character);
+      x += cell;
+    }
+    return x;
+  };
+  auto timer_face = [&](int minutes, int seconds, int hundredths = -1) {
+    const bool watch = hundredths >= 0;
+    const int baseline = watch && hint_height > 52 ? 226 : hint_height > 28 ? 206 : 203;
+    auto *face = watch || hint_height > 28 ? id(tool_digits) : id(digits);
+    char time[24];
+    snprintf(time, sizeof(time), "%02d:%02d", minutes, seconds);
+    const int end = watch ? fixed_digits(14, baseline, face, ink, time, 66, 34)
+                          : fixed_digits(12, baseline, face, ink, time, 84, 40);
+    if (watch) {
+      it.filled_circle(end + 6, baseline - 4, 5, ink);
+      char fraction[] = {char('0' + hundredths / 10), tools.stopwatch.running ? '\0' : char('0' + hundredths % 10), '\0'};
+      fixed_digits(end + 14, baseline, id(world_digits), ink, fraction, 30, 0);
     }
   };
   auto alarm_name = [&](std::string_view name, int center_y) {
@@ -491,10 +506,58 @@
     }
   };
 
+  using Timers = rlcd_tools::Timers;
+  using Countdown = rlcd_tools::Countdown;
+  const auto &timers = tools.timers;
+  const auto &world = id(tool_settings).world;
+  auto timer_status = [&](Countdown::Phase phase) {
+    return phase == Countdown::Running ? language("Running", "計時中", "計測中")
+        : phase == Countdown::Finished ? language("Time is up", "時間到", "時間です")
+        : phase == Countdown::Paused ? language("Paused", "已暫停", "一時停止")
+        : language("Ready", "待開始", "準備完了");
+  };
+  auto timer_list = [&](uint64_t tick, bool choosing) {
+    if (choosing) header(language("Select timer", "選擇倒數", "タイマー選択"), Menu::Timer);
+    else tool_header(Menu::Timer);
+    tools.drawn_timer_page = Menu::Timer;
+    tools.drawn_timer_seconds = *tools.timer_page_seconds(Menu::Timer, tick, tools_config);
+    const bool add = choosing && timers.vacant() != Timers::capacity;
+    int y = header_y + 45;
+    const int step = ((choosing ? 294 : 278) - y) / (timers.count() + add);
+    for (unsigned i = 0; i < Timers::capacity; ++i) {
+      const auto &slot = timers.slots[i];
+      if (!slot.used) continue;
+      const bool selected = choosing && tools.row == i;
+      const auto color = selected ? paper : ink;
+      const int center = y + step / 2;
+      if (selected) it.filled_rectangle(12, y, 376, step - 2, ink);
+      else if (choosing) it.rectangle(12, y, 376, step - 2, ink);
+      else if (y > header_y + 45) it.line(12, y, 387, y, ink);
+      it.filled_rectangle(21, center - 16, 32, 32, color);
+      it.printf(37, center - 1, id(compact_label), selected ? ink : paper, TextAlign::CENTER, "%u", i + 1);
+      const bool compact = step < 58;
+      it.print(compact ? 60 : 65, center - (compact ? 1 : 14), compact ? id(compact_title) : id(compact_label), color,
+               TextAlign::CENTER_LEFT, Timers::name(slot.label, lang));
+      const char *status = compact && lang == deskclock::Language::English && slot.clock.phase == Countdown::Finished
+          ? "Done" : timer_status(slot.clock.phase);
+      it.print(compact ? 232 : 65, center + (compact ? -1 : 11), id(compact_title), color,
+               compact ? TextAlign::CENTER_RIGHT : TextAlign::CENTER_LEFT, status);
+      const int seconds = slot.clock.seconds(tick, slot.duration(tools_config));
+      char time[24];
+      snprintf(time, sizeof(time), "%02d:%02d", seconds / 60, seconds % 60);
+      fixed_digits(239, center + 17, id(world_digits), color, time, 30, 18);
+      y += step;
+    }
+    if (add) draw_option(y, step - 2, Tools::add_label(lang), tools.row == Timers::capacity, nullptr, true);
+    if (!choosing) page_dots();
+  };
+
   if (id(ringing) || service.is_ringing()) {
     const bool timer_alarm = tools.alert_page != deskclock::Menu::Clock && id(ringing) &&
                              id(ring_start) == tools.alert_started;
-    if (timer_alarm) tool_header(tools.alert_page);
+    if (timer_alarm && tools.alert_page == Menu::Timer)
+      header(timers.title(tools.alert_slot, lang).c_str(), Menu::Timer, false, timer_status(Countdown::Finished));
+    else if (timer_alarm) tool_header(tools.alert_page);
     else header(tr(Text::AlarmRinging));
     if (stop.open) {
       text(16, 53, tr(Text::StopQuestion));
@@ -502,7 +565,7 @@
     } else {
       if (timer_alarm) timer_face(0, 0);
       else time_face(now.is_valid() ? now.hour : -1, now.minute);
-      option(timer_alarm ? 201 : 193, language("Stop alarm", "停止響鈴", "アラーム停止"), true);
+      option(timer_alarm ? 201 : 193, language("Stop alarm", "停止響鈴", "アラーム停止"), true, nullptr, 48, timer_alarm);
       if (!timer_alarm)
         alarm_name(local_alarm_sounding ? std::string_view(tr(Text::DailyAlarm)) : service.ringing_alarm_name(), 277);
     }
@@ -1229,11 +1292,138 @@
     return;
   }
   if (tools.screen != Tools::Closed && !memo_list) {
-    tool_header(tools.page);
-    if (tools.screen == rlcd_tools::Tools::PickCity) {
-      text(16, 60, tr(Text::Adjust));
-      option(110, rlcd_tools::cities[tools.selected_city].name(lang), true);
-    } else if (tools.screen == rlcd_tools::Tools::EditDuration) {
+    if (tools.screen == Tools::TimerList) {
+      timer_list(esp_timer_get_time() / 1000, true);
+      return;
+    }
+    const int grid_top = header_y + 45;
+    auto choice_cell = [&](int i, int count, const char *label, bool selected) {
+      const int step = std::min(70, (298 - grid_top) / ((count + 1) / 2));
+      const int x = 12 + 190 * (i % 2), y = grid_top + step * (i / 2);
+      if (selected) it.filled_rectangle(x, y, 186, step - 4, ink);
+      else it.rectangle(x, y, 186, step - 4, ink);
+      auto *font = status_width(label, id(compact_label)) <= 174 ? id(compact_label) : id(compact_title);
+      it.print(x + 93, y + step / 2 - 3, font, selected ? paper : ink, TextAlign::CENTER, label);
+    };
+    if (tools.page == Menu::World && (tools.screen == Tools::Actions || tools.editing_world())) {
+      const auto city_name = [&](unsigned i) { return rlcd_tools::cities[world.slots[i]].name(lang); };
+      const char *arrange = language("Cities and order", "城市與排序", "都市と並び順");
+      const char *move = language("Move to position", "移動位置", "表示位置を変更");
+      const char *remove = language("Remove city", "移除城市", "都市を削除");
+      const int count = tools.world_rows(world);
+      if (tools.screen == Tools::ConfirmCity) {
+        header(city_name(tools.world_slot), Menu::World);
+        ui_text(200, header_y + 81, language("Remove this city?", "移除此城市？", "削除しますか？"), 376, TextAlign::CENTER, ink);
+        draw_option(header_y + 122, 54, remove, true, nullptr, true);
+      } else if (tools.screen == Tools::WorldList || tools.screen == Tools::MoveCity || tools.screen == Tools::PickCity) {
+        const bool pick = tools.screen == Tools::PickCity;
+        header(pick ? world.region_name(tools.region, lang) : tools.screen == Tools::MoveCity ? move : arrange, Menu::World);
+        const auto choices = tools.city_choices(world);
+        for (int i = 0; i < count; ++i) {
+          const std::string label = pick ? rlcd_tools::cities[choices[i]].name(lang) :
+              i == world.count ? language("+ Add city", "+ 新增城市", "+ 都市を追加") :
+              std::to_string(i + 1) + "  " + city_name(i);
+          choice_cell(i, count, label.c_str(), i == tools.row);
+        }
+      } else {
+        const bool region = tools.screen == Tools::PickRegion;
+        const bool actions = tools.screen == Tools::CityActions;
+        header(region ? language("Region", "選擇地區", "地域を選択") :
+               actions ? city_name(tools.world_slot) : rlcd_tools::title(Menu::World, lang), Menu::World);
+        const char *labels[] = {arrange, language("Show date", "顯示日期", "日付を表示"),
+            language("Time difference", "顯示時差", "時差を表示")};
+        const char *city_actions[] = {language("Change city", "更換城市", "都市を変更"), move, remove};
+        const auto total = std::to_string(world.count) + " / 6";
+        const int step = std::min(62, (298 - grid_top) / count);
+        for (int i = 0; i < count; ++i) {
+          const char *label = region ? world.region_name(i, lang) : actions ? city_actions[i] : labels[i];
+          const char *state = region || actions ? nullptr : !i ? total.c_str() :
+              tr((i == 1 ? world.date : world.difference) ? Text::Enabled : Text::Disabled);
+          draw_option(grid_top + i * step, step - 3, label, tools.row == i, state, true);
+        }
+      }
+      return;
+    }
+    const auto &presets = id(tool_settings).presets;
+    const bool focus = tools.page == Menu::Pomodoro;
+    const auto target = tools.choosing_preset() || tools.editing_time() ? tools.draft_slot : timers.selected;
+    const auto &slot = timers.slots[target];
+    const char *edit_presets = language("Edit presets", "編輯常用時間", "プリセット編集");
+    const char *stages[] = {language("Focus", "專注", "集中"), language("Short", "短休", "短い休憩"),
+                            language("Long", "長休", "長い休憩")};
+    if (tools.choosing_preset()) {
+      const bool edit = tools.screen == Tools::EditPresets;
+      header(edit ? edit_presets : language("Presets", "常用時間", "プリセット"), tools.page, false,
+             focus ? language("Minutes", "分鐘", "分") :
+             slot.used ? timers.title(target, lang).c_str() : Tools::add_label(lang));
+      const int top = header_y + (focus ? 72 : 45);
+      const int count = focus ? presets.profiles.size() : presets.seconds.size();
+      const int step = (298 - top) / (edit ? count : 4);
+      if (focus)
+        for (int j = 0; j < 3; ++j)
+          it.print(144 + 96 * j, top - 16, id(compact_title), ink, TextAlign::CENTER, stages[j]);
+      for (int i = 0; i < count; ++i) {
+        const int y = top + i * step;
+        const bool selected = i == tools.preset_row;
+        const auto color = selected ? paper : ink;
+        const char *action = edit ? language("Edit", "編輯", "編集") : language("Start", "開始", "開始");
+        if (focus) {
+          draw_option(y, step - 2, action, selected, nullptr, true, id(compact_title));
+          for (int j = 0; j < 3; ++j)
+            it.printf(144 + 96 * j, y + (step - 2) / 2 - 1, step < 40 ? id(compact_label) : id(label),
+                      color, TextAlign::CENTER, "%02d", presets.profiles[i][j]);
+        } else {
+          char duration[12];
+          snprintf(duration, sizeof(duration), "%02d:%02d", presets.seconds[i] / 60, presets.seconds[i] % 60);
+          draw_option(y, step - 2, duration, selected, action, true);
+        }
+      }
+      if (!edit) {
+        if (!focus) draw_option(top + 2 * step, step - 2, language("Set manually", "手動設定", "手動設定"),
+                                tools.preset_row == 2, nullptr, true);
+        draw_option(top + 3 * step, step - 2, edit_presets, tools.preset_row == 3, nullptr, true,
+                    step < 36 ? id(compact_title) : nullptr);
+      }
+      return;
+    }
+    if (tools.screen == Tools::EditTimerPreset || tools.screen == Tools::EditFocus)
+      header((std::string(lang == deskclock::Language::English ? "Edit preset" : edit_presets) +
+              "  " + std::to_string(tools.preset_row + 1)).c_str(), tools.page);
+    else if (tools.page == Menu::Timer)
+      header(slot.used ? timers.title(target, lang).c_str() : Tools::add_label(lang), Menu::Timer, false,
+             tools.screen == Tools::TimerName ? language("Select a name", "選擇名稱", "名前を選択") : nullptr);
+    else tool_header(tools.page);
+    if (tools.screen == Tools::TimerName) {
+      constexpr unsigned names = esphome::webclock::timer_labels.size();
+      int cell = 0;
+      for (unsigned i = 0; i < names; ++i) {
+        if (!timers.label_available(i)) continue;
+        const char *name = i ? Timers::name(i, lang) : language("Number only", "只用編號", "番号のみ");
+        choice_cell(cell++, names, name, tools.draft_label == i);
+      }
+    } else if (tools.screen == Tools::ConfirmTimer) {
+      const bool remove = tools.timer_action(tools.row) == Tools::RemoveTimer;
+      ui_text(200, header_y + 82, remove ? language("Remove this timer?", "移除此組倒數？", "削除しますか？")
+                                      : language("Reset this timer?", "重設此組倒數？", "リセットしますか？"),
+              376, TextAlign::CENTER, ink);
+      draw_option(header_y + 122, 54, tools.action_label(tools.row, lang), true, nullptr, true);
+    } else if (tools.screen == Tools::EditFocus) {
+      const int top = header_y + 84;
+      for (int i = 0; i < 3; ++i) {
+        const int x = 74 + 126 * i;
+        it.print(x, top - 23, id(compact_label), ink, TextAlign::CENTER, stages[i]);
+        for (int j = 0; j < 2; ++j) {
+          const int left = x + (j ? 2 : -54);
+          const bool selected = 2 * i + j == tools.field;
+          if (selected) it.filled_rectangle(left, top, 52, 64, ink);
+          else it.rectangle(left, top, 52, 64, ink);
+          it.printf(left + 26, top + 32, id(world_digits), selected ? paper : ink, TextAlign::CENTER, "%d",
+                    j ? tools.focus_draft[i] % 10 : tools.focus_draft[i] / 10);
+        }
+      }
+      it.print(200, top + 87, id(compact_label), ink, TextAlign::CENTER,
+               language("1-99 minutes", "1-99 分鐘", "1-99 分"));
+    } else if (tools.editing_time()) {
       const int value = tools.duration_draft;
       const int numbers[] = {value / 600, value / 60 % 10, value % 60 / 10, value % 10};
       constexpr int boxes[] = {52, 122, 218, 288};
@@ -1245,10 +1435,38 @@
         it.printf(x + 30, top + 34, id(world_digits), i == tools.field ? paper : ink, TextAlign::CENTER, "%d", numbers[i]);
       }
       it.print(200, body_y(96) + 34, id(world_digits), ink, TextAlign::CENTER, ":");
-      if (!value) body_text(16, 202, language("Minimum 00:01", "最短 00:01", "最短 00:01"));
+      const int caption = body_y(96) + 93;
+      if (value) {
+        it.print(117, caption, id(compact_label), ink, TextAlign::CENTER, language("Minutes", "分鐘", "分"));
+        it.print(283, caption, id(compact_label), ink, TextAlign::CENTER, language("Seconds", "秒", "秒"));
+      } else ui_text(200, caption, language("Minimum 00:01", "最短 00:01", "最短 00:01"), 376, TextAlign::CENTER, ink);
+    } else if (tools.page == Menu::Timer || focus) {
+      const int top = header_y + 45;
+      const int step = std::min(68, int((298 - top) / tools.row_count()));
+      char duration[12];
+      const int seconds = focus ? tools.pomodoro.duration() : slot.duration(tools_config);
+      snprintf(duration, sizeof(duration), "%02d:%02d", seconds / 60, seconds % 60);
+      char summary[24];
+      const auto &m = tools.pomodoro.minutes;
+      if (focus) snprintf(summary, sizeof(summary), "%d / %d / %d", m[0], m[1], m[2]);
+      else snprintf(summary, sizeof(summary), "%02d:%02d / %02d:%02d", presets.seconds[0] / 60, presets.seconds[0] % 60,
+                    presets.seconds[1] / 60, presets.seconds[1] % 60);
+      for (unsigned i = 0; i < tools.row_count(); ++i) {
+        const char *state = nullptr;
+        if (focus) {
+          if (!i && !tools.pomodoro.countdown.active()) state = duration;
+          if (i && tools.pomodoro.ready()) state = summary;
+        } else {
+          const auto action = tools.timer_action(i);
+          if (action == Tools::SetName) state = Timers::name(slot.label, lang);
+          if (action == Tools::SetDuration) state = summary;
+          if (action == Tools::ToggleTimer && !slot.clock.active()) state = duration;
+        }
+        draw_option(top + i * step, step - 2, tools.action_label(i, lang), tools.row == i, state, true);
+      }
     } else {
       for (unsigned i = 0; i < tools.row_count(); ++i)
-        option(53 + i * 59, tools.action_label(i, tools_config, lang), tools.row == i);
+        option(53 + i * 59, tools.action_label(i, lang), tools.row == i);
     }
     return;
   }
@@ -1477,19 +1695,54 @@
   }
 
   if (menu.page == deskclock::Menu::World) {
-    tool_header(menu.page);
-    for (size_t slot = 0; slot < tools_config.city_indices.size(); ++slot) {
-      const auto &city = rlcd_tools::cities[tools_config.city_index(slot)];
-      const int y = 48 + slot * 68;
-      body_text(14, y + 16, city.name(lang), 180);
+    const bool grid = world.count >= 4;
+    const bool details = world.date || world.difference;
+    const int rows = grid ? (world.count + 1) / 2 : world.count;
+    const int top = header_y + (grid ? 1 : 44);
+    const int step = (277 - top) / std::max(1, rows);
+    if (world.count == 1) header(rlcd_tools::cities[world.slots[0]].name(lang), Menu::World);
+    else if (!grid) tool_header(menu.page);
+    else it.line(200, top + 3, 200, 274, ink);
+    const int home_minutes = ESPTime::timezone_offset() / 60;
+    for (unsigned slot = 0; slot < world.count; ++slot) {
+      const auto &city = rlcd_tools::cities[world.slots[slot]];
+      const int row = grid ? slot / 2 : slot;
+      const int y = top + row * step + step / 2;
+      const int x = grid ? 103 + (slot % 2) * 194 : 200;
+      char time[16] = "--:--", info[32] = "";
       if (now.is_valid()) {
-        auto local = ESPTime::from_epoch_utc(now.timestamp + city.utc_offset(now.timestamp) * 3600);
-        it.printf(14, body_y(y + 44), id(reading), ink, TextAlign::CENTER_LEFT, "%02d/%02d", local.month, local.day_of_month);
-        it.printf(384, body_y(y + 24), id(world_digits), ink, TextAlign::CENTER_RIGHT, "%02d:%02d", local.hour, local.minute);
-      } else {
-        it.print(384, body_y(y + 24), id(world_digits), ink, TextAlign::CENTER_RIGHT, "--:--");
+        const int minutes = city.utc_minutes(now.timestamp);
+        const auto local = ESPTime::from_epoch_utc(now.timestamp + minutes * 60);
+        snprintf(time, sizeof(time), "%02d:%02d", local.hour, local.minute);
+        if (world.date) snprintf(info, sizeof(info), "%02d/%02d", local.month, local.day_of_month);
+        if (world.difference) {
+          const int delta = minutes - home_minutes;
+          const size_t used = strlen(info);
+          snprintf(info + used, sizeof(info) - used, "%s%c%02d:%02d", used ? "   " : "",
+                   delta < 0 ? '-' : '+', abs(delta) / 60, abs(delta) % 60);
+        }
       }
-      if (slot + 1 < tools_config.city_indices.size()) it.line(12, body_y(y + 60), 387, body_y(y + 60), ink);
+      if (row && (!grid || slot % 2 == 0)) it.line(12, top + row * step, 387, top + row * step, ink);
+      if (world.count == 1) {
+        fixed_digits(12, y + (details ? 32 : 49), id(digits), ink, time, 84, 40);
+        if (*info) it.print(x, y + 53, id(compact_label), ink, TextAlign::CENTER, info);
+      } else if (grid) {
+        const bool small = step < 80 && details;
+        const int center = y + (details ? 1 : 12);
+        const int above = !details ? 20 : std::clamp(step / 2 - 10, 24, 39);
+        auto *name_font = step >= 95 ? id(compact_label) : small && step < 70 ? id(portal_url) : id(compact_title);
+        it.print(x, y - above, name_font, ink, TextAlign::CENTER, city.name(lang));
+        if (small && !now.is_valid()) it.print(x, center, id(compact_label), ink, TextAlign::CENTER, time);
+        else if (small) fixed_digits(x - 55, center + 13, id(calendar_time), ink, time, 24, 14);
+        else fixed_digits(x - 69, center + 17, id(world_digits), ink, time, 30, 18);
+        if (*info) it.print(x, y + std::min(step / 2 - (small ? 11 : 13), 39), small ? id(portal_url) : id(compact_title),
+                            ink, TextAlign::CENTER, info);
+      } else {
+        auto *font = step >= 60 && status_width(city.name(lang), id(label)) <= 216 ? id(label) : id(compact_label);
+        it.print(14, y - (details ? 12 : 0), font, ink, TextAlign::CENTER_LEFT, city.name(lang));
+        if (*info) it.print(14, y + 13, id(compact_title), ink, TextAlign::CENTER_LEFT, info);
+        fixed_digits(245, y + 17, id(world_digits), ink, time, 30, 18);
+      }
     }
     page_dots();
     return;
@@ -1497,31 +1750,37 @@
 
   const uint64_t tick = esp_timer_get_time() / 1000;
   if (const auto shown = tools.timer_page_seconds(menu.page, tick, tools_config)) {
-    tool_header(menu.page);
+    if (menu.page == Menu::Timer && timers.count() > 1) {
+      timer_list(tick, false);
+      return;
+    }
+    const auto &slot = timers.slots[timers.selected];
     const bool stopwatch = menu.page == deskclock::Menu::Stopwatch;
-    const bool pomodoro = menu.page == deskclock::Menu::Pomodoro;
-    const auto &countdown = pomodoro ? tools.pomodoro.countdown : tools.timer;
-    const uint64_t elapsed = tools.stopwatch.elapsed(tick);
     const uint64_t seconds = *shown;
+    if (menu.page == Menu::Timer && (slot.label || timers.selected))
+      header(timers.title(timers.selected, lang).c_str(), Menu::Timer);
+    else if (stopwatch && seconds >= 3600)
+      header(rlcd_tools::title(menu.page, lang), menu.page, false, (std::to_string(seconds / 3600) + " h").c_str());
+    else tool_header(menu.page);
+    const bool pomodoro = menu.page == deskclock::Menu::Pomodoro;
+    const auto &countdown = pomodoro ? tools.pomodoro.countdown : slot.clock;
+    const uint64_t elapsed = tools.stopwatch.elapsed(tick);
     tools.drawn_timer_page = menu.page;
     tools.drawn_timer_seconds = seconds;
     const bool running = tools.timer_page_running(menu.page);
-    const bool paused = stopwatch ? elapsed > 0 : countdown.phase == rlcd_tools::Countdown::Paused;
-    const bool finished = !stopwatch && countdown.phase == rlcd_tools::Countdown::Finished;
-    timer_face((stopwatch ? seconds % 3600 : seconds) / 60, seconds % 60);
+    if (stopwatch) tools.drawn_stopwatch_at = tick;
+    timer_face((stopwatch ? seconds % 3600 : seconds) / 60, seconds % 60,
+               stopwatch ? int(elapsed / 10 % 100) : -1);
     if (pomodoro) {
       const std::string stage = std::string(tools.pomodoro.stage_name(lang)) + "  " +
           std::to_string(tools.pomodoro.round) + "/" + std::to_string(rlcd_tools::Pomodoro::Rounds);
       ui_text(200, 223, stage.c_str(), 376, TextAlign::CENTER, ink);
-    } else if (stopwatch && seconds >= 3600)
-      it.printf(200, 223, id(label), ink, TextAlign::CENTER, "%llu h", static_cast<unsigned long long>(seconds / 3600));
-    else if (stopwatch && !running && elapsed)
-      it.printf(200, 223, id(label), ink, TextAlign::CENTER, ".%02d", int(elapsed / 10 % 100));
-    const std::string status = running ? language("Running", "計時中", "計測中")
-        : finished ? language("Time is up", "時間到", "時間です")
-        : paused ? language("Paused", "已暫停", "一時停止")
-        : language("Ready", "待開始", "準備完了");
-    ui_text(200, 256, status.c_str(), 376, TextAlign::CENTER, ink);
+    } else if (stopwatch && !show_button_hints)
+      it.print(200, 224, id(compact_title), ink, TextAlign::CENTER,
+               (std::string(language("Left", "左鍵", "左ボタン")) + "  " + watch_action).c_str());
+    const auto phase = !stopwatch ? countdown.phase : running ? Countdown::Running :
+        tools.stopwatch.begun ? Countdown::Paused : Countdown::Ready;
+    ui_text(200, 256, timer_status(phase), 376, TextAlign::CENTER, ink);
     page_dots();
     return;
   }

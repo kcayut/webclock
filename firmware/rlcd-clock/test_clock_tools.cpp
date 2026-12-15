@@ -18,24 +18,32 @@ static void test_local_settings() {
   web.minutes = 5;
   const std::string session = "session=" + std::to_string(web.session) + "\r\n";
   const auto settings = session + "group=settings\r\nwake=1\r\nmode=2\r\nidle=15\r\nlang=2\r\n"
-      "time=1\r\ndate=4\r\nwifi=1\r\nmemos=1\r\np7=1\r\ncity0=2\r\ncity1=0\r\ncity2=5\r\nseconds=5999\r\n";
+      "time=1\r\ndate=4\r\nwifi=1\r\nmemos=1\r\np7=1\r\ncity0=2\r\ncity1=0\r\ncity2=5\r\ncity3=255\r\ncity4=255\r\ncity5=255\r\nworlddate=1\r\nseconds=5999\r\n";
   assert(web.decode(settings) && web.kind == Setup::Settings);
   const auto &p = web.draft;
   assert(p.wake == Local && p.mode == 2 && p.idle == 15 && p.language == Language::Japanese);
   assert(p.display.time_style == DisplayPrefs::H12 && p.display.date_style == DisplayPrefs::YearDate);
   assert(!p.display.battery && !p.environment && p.wifi_icon && p.display.reminders && !p.display.alarms);
   assert(p.pages == ((1u << Menu::Settings) | (1u << Menu::Muse)));
-  assert(p.tools.city_index(0) == 2 && p.tools.duration() == 5999);
+  assert(p.world.slots[0] == 2 && p.world.count == 3 && p.world.date && !p.world.difference && p.tools.duration() == 5999);
   assert(web.current.wake == Paired && web.current.pages == Menu::all_pages && web.alarm == 420);
-  for (const auto &[before, after] : std::array<std::pair<std::string, std::string>, 11>{{
+  for (const auto &[before, after] : std::array<std::pair<std::string, std::string>, 12>{{
       {session, "session=12\r\n"}, {"idle=15", "idle=16"}, {"mode=2", "mode=99"}, {"wake=1", "wake=3"},
       {"lang=2", "lang=-1"}, {"wifi=1", "wifi=1\r\nwifi=1"}, {"city1=0", "city1=99999"},
-      {"seconds=5999", "seconds=6000"}, {"p7=1", "p8=1"}, {"memos=1", "unpair=1"}, {"city2=5", "city2=2"}}}) {
+      {"seconds=5999", "seconds=6000"}, {"p7=1", "p8=1"}, {"memos=1", "unpair=1"}, {"city2=5", "city2=2"}, {"city3=255", "city3=1"}}}) {
     auto bad = settings;
     bad.replace(bad.find(before), before.size(), after);
     assert(!web.decode(bad) && web.kind == Setup::None);
   }
   assert(!web.decode(settings + "group=alarm\r\n") && !web.decode(settings + '\0'));
+  auto world_form = settings.substr(0, settings.find("city0="));
+  for (unsigned i = 0; i < 6; ++i) world_form += "city" + std::to_string(i) + "=255\r\n";
+  world_form += "worlddiff=1\r\nseconds=300\r\n";
+  assert(!web.decode(world_form));
+  world_form.replace(world_form.find("city5=255"), 9, "city5=11");
+  assert(web.decode(world_form) && web.draft.world.count == 1 && web.draft.world.slots[0] == 11);
+  assert(web.draft.world.difference && !web.draft.world.date);
+  assert(web.html().find("name=city5") != std::string::npos);
   const auto alarm = session + "group=alarm\r\nenabled=1\r\nhour=7\r\nminute=30\r\nring=";
   assert(web.html().find("value=alarm>") != std::string::npos);
   assert(web.html().find("停鈴詞") != std::string::npos);
@@ -58,8 +66,8 @@ static void test_local_settings() {
   tools.stopwatch.toggle(20);
   assert(tools.has_timer_progress());
   tools.stopwatch = {};
-  tools.timer.toggle(0, 1);
-  assert(tools.has_timer_progress() && tools.timer.finish(1000) && !tools.has_timer_progress());
+  tools.timers.slots[0].clock.toggle(0, 1);
+  assert(tools.has_timer_progress() && tools.timers.slots[0].clock.finish(1000) && !tools.has_timer_progress());
   tools.pomodoro.stage = rlcd_tools::Pomodoro::ShortBreak;
   web.can_restart = !tools.has_timer_progress();
   assert(!web.can_restart && !web.decode(submit + token + "\r\n") && !web.token[0]);
@@ -92,7 +100,10 @@ static void test_voice_navigation() {
   tools.screen = Tools::CalendarMemos;
   assert(apply(next) && menu.page == Menu::Timer && !menu.active() && tools.screen == Tools::Closed);
   menu.open();
-  for (auto edit : {Tools::PickCity, Tools::EditDuration, Tools::PageVisibility, Tools::LanguageSettings,
+  for (auto edit : {Tools::PickCity, Tools::EditDuration, Tools::TimerName, Tools::ConfirmTimer,
+                    Tools::PickPreset, Tools::EditPresets, Tools::EditTimerPreset, Tools::EditFocus,
+                    Tools::WorldList, Tools::CityActions, Tools::PickRegion, Tools::MoveCity, Tools::ConfirmCity,
+                    Tools::PageVisibility, Tools::LanguageSettings,
                     Tools::VoiceMode, Tools::AlarmPreview}) {
     tools.screen = edit;
     assert(!rlcd_voice::confirm_display(menu, tools));
@@ -112,7 +123,7 @@ static void test_voice_navigation() {
   menu.page = Menu::Settings;
   tools.screen = Tools::VoiceHistory;
   assert(apply(start) && menu.page == Menu::Timer && !menu.active() && tools.screen == Tools::Closed);
-  assert(tools.timer.seconds(2000, prefs.duration()) == 29);
+  assert(tools.timers.slots[0].clock.seconds(2000, prefs.duration()) == 29);
   assert(apply(calendar) && !apply(start) && menu.page == Menu::Week);
   for (auto page : {VoicePage::Pomodoro, VoicePage::World, VoicePage::Stopwatch}) {
     assert(apply({.tool = VoiceTool::Display, .verb = VoiceVerb::ShowPage, .page = page}));
@@ -129,9 +140,326 @@ static void test_voice_navigation() {
   assert(apply(calendar) && apply(next) && menu.page == Menu::Settings && !menu.page_visible(Menu::Week));
 }
 
+static void test_timer_buttons() {
+  using namespace rlcd_tools;
+  Menu menu;
+  menu.pages_enabled = true;
+  menu.page = Menu::Timer;
+  Prefs prefs;
+  ToolSettings settings;
+  prefs.duration_seconds = 60;
+  Tools tools;
+  auto &timers = tools.timers;
+  auto &first = timers.slots[0];
+  auto &second = timers.slots[1];
+  const auto press = [&](Menu::Key key) { assert(tools.key(menu, key, 100, prefs, settings)); };
+  const auto select = [&](int n) {
+    for (int i = 0; i < n; ++i) press(Menu::Select);
+    press(Menu::Confirm);
+  };
+  select(0);
+  select(3);
+  assert(tools.screen == Tools::TimerName);
+  select(1);
+  assert(first.label == 1 && tools.row == 0);
+  select(0);
+  assert(first.clock.phase == Countdown::Running);
+  select(0);
+  select(2);
+  assert(tools.screen == Tools::PickPreset && !second.used);
+  press(Menu::Back);
+  assert(timers.count() == 1 && tools.screen == Tools::Actions);
+  select(2);
+  select(2);
+  assert(tools.screen == Tools::EditDuration && !second.used);
+  for (int i = 0; i < 3; ++i) press(Menu::Confirm);
+  select(1);
+  assert(tools.screen == Tools::Actions && tools.row == 0 && timers.selected == 1);
+  assert(prefs.duration() == 60 && second.duration(prefs) == 61);
+  select(2);
+  select(1);
+  assert(second.label == 2 && !timers.label_available(1));
+  select(0);
+  assert(first.clock.active() && second.clock.active());
+  select(0);
+  assert(tools.screen == Tools::TimerList && tools.row == 1);
+  select(1);
+  assert(tools.screen == Tools::PickPreset && tools.draft_slot == 2);
+  press(Menu::Back);
+  assert(tools.screen == Tools::TimerList && timers.count() == 2);
+  select(1);
+  assert(timers.selected == 0 && tools.screen == Tools::Actions);
+  select(1);
+  assert(tools.screen == Tools::ConfirmTimer && first.clock.active());
+  press(Menu::Back);
+  assert(tools.screen == Tools::Actions && first.clock.active());
+  select(2);
+  assert(tools.screen == Tools::ConfirmTimer && !rlcd_voice::confirm_display(menu, tools));
+  press(Menu::Confirm);
+  assert(!first.used && timers.selected == 1 && timers.count() == 1);
+  assert(tools.timer_page_seconds(Menu::Timer, 1100, prefs) == 60);
+  assert(second.clock.active() && timers.title(1, Language::English) == "2  Tea");
+}
+
+static void test_world_clock() {
+  using namespace rlcd_tools;
+  using namespace std::chrono;
+  Prefs prefs;
+  ToolSettings settings;
+  auto &world = settings.world;
+  world.restore(prefs);
+  assert(world.count == 3 && world.slots[0] == 1 && world.slots[1] == 4 && world.slots[2] == 6);
+  WorldClock legacy;
+  Prefs old;
+  old.city_indices = {2, 1, 3};
+  legacy.restore(old);
+  assert(legacy.count == 2 && legacy.slots[0] == 2 && legacy.slots[1] == 3);
+  assert(legacy.representative(0) == 3 && legacy.representative(1) == 2);
+  assert(legacy.representative(4) == 4);
+  assert(!legacy.set(2, 0) && !legacy.set(2, 1) && !legacy.set(2, 99));
+  legacy.slots.fill(WorldClock::empty);
+  legacy.restore(prefs);
+  assert(legacy.slots[0] == 1 && legacy.count == 3);
+  std::array<bool, cities.size()> used{};
+  for (const auto &region : world.regions) {
+    for (auto city : region) {
+      assert(city < cities.size() && !used[city]);
+      for (unsigned j = 0; j < used.size(); ++j)
+        assert(!used[j] || cities[city].standard_minutes != cities[j].standard_minutes ||
+               cities[city].season != cities[j].season);
+      used[city] = true;
+    }
+  }
+  const auto winter = sys_days{2026y/January/10}.time_since_epoch() / 1s;
+  const auto summer = sys_days{2026y/July/10}.time_since_epoch() / 1s;
+  assert(cities[10].utc_minutes(winter) == 330 && cities[11].utc_minutes(summer) == 345);
+  assert(cities[22].utc_minutes(winter) == 660 && cities[22].utc_minutes(summer) == 600);
+  assert(cities[23].utc_minutes(winter) == 630 && cities[23].utc_minutes(summer) == 570);
+  assert(cities[24].utc_minutes(winter) == 780 && cities[24].utc_minutes(summer) == 720);
+
+  Tools tools;
+  Menu menu;
+  menu.page = Menu::World;
+  const auto press = [&](Menu::Key key) { assert(tools.key(menu, key, 0, prefs, settings)); };
+  const auto select = [&](int n = 0) {
+    while (n-- > 0) press(Menu::Select);
+    press(Menu::Confirm);
+  };
+  select(); select(1); select(1);
+  assert(!world.date && world.difference);
+  select(1); select(3); select();
+  assert(tools.screen == Tools::PickCity && tools.world_rows(world) == 5);
+  select();
+  assert(world.slots[3] == 0 && world.count == 4 && tools.screen == Tools::WorldList);
+  select(1); select(3); select(2);
+  select(1); select(); select(2);
+  assert(world.count == 6 && world.slots[4] == 22 && world.slots[5] == 11);
+  assert(tools.world_rows(world) == 6 && !world.set(6, 8));
+  select(); select(1); select(1);
+  assert(world.slots[0] == 11 && world.slots[1] == 1 && world.slots[5] == 22);
+  select(); select(2);
+  assert(tools.screen == Tools::ConfirmCity && !rlcd_voice::confirm_display(menu, tools));
+  press(Menu::Back);
+  assert(world.count == 6 && tools.screen == Tools::CityActions);
+  select(); select();
+  assert(world.count == 5 && world.slots[0] == 1 && tools.screen == Tools::WorldList);
+  select(); select(); select(1); select();
+  assert(world.slots[0] == 5 && tools.screen == Tools::WorldList);
+  for (unsigned i = 0; i < 6; ++i) world.remove(0);
+  assert(world.count == 1 && world.slots[0] == 22);
+  select();
+  assert(tools.world_rows(world) == 1);
+}
+
+static void test_stopwatch_key() {
+  using namespace rlcd_tools;
+  using namespace rlcd_buttons;
+  Tools tools;
+  StopwatchKey key;
+  const uint64_t base = UINT32_MAX - 20;
+  // An entire 40 ms tap can fall between display updates. Bounce must not toggle twice.
+  for (unsigned ms = 0; ms <= 250; ms += 5) {
+    const bool down = ms == 5 || (ms >= 20 && ms < 60) || (ms >= 135 && ms < 190);
+    key.sample(down, base + ms);
+  }
+  assert(key.count == 2 && key.presses[0] == base + 20 && key.presses[1] == base + 135);
+  tools.stopwatch.toggle(key.presses[0]);
+  tools.drawn_stopwatch_at = base;
+  assert(!tools.stopwatch_refresh(base + 249, false) && tools.stopwatch_refresh(base + 250, false));
+  tools.stopwatch_reset_prompt();
+  assert(tools.screen == Tools::Closed);
+  tools.stopwatch.toggle(key.presses[1]);
+  assert(tools.stopwatch.paused() && tools.stopwatch.elapsed(base + 10000) == 115);
+  assert(!tools.stopwatch_refresh(base + 800, false) && tools.stopwatch_refresh(base + 800, true));
+  Press right;
+  const uint32_t held = UINT32_MAX - 20;
+  right.begin(false, held, Context::Page);
+  assert(!right.reset_requested(held + 800, Context::Page));
+  right.reset_on_hold = true;
+  assert(!right.reset_requested(held + 649, Context::Page) && !right.reset_requested(held + 700, Context::Ringing));
+  assert(right.reset_requested(held + 650, Context::Page));
+  Menu menu;
+  menu.page = Menu::Stopwatch;
+  Prefs prefs;
+  ToolSettings settings;
+  tools.stopwatch_reset_prompt();
+  assert(tools.screen == Tools::Actions && tools.row == 1 && !rlcd_voice::confirm_display(menu, tools));
+  assert(tools.key(menu, Menu::Back, base + 810, prefs, settings) && tools.stopwatch.saved == 115);
+  tools.stopwatch.toggle(base + 900);
+  tools.stopwatch.toggle(base + 3600985);
+  assert(tools.stopwatch.saved == 3600200);
+  tools.stopwatch_reset_prompt();
+  assert(tools.key(menu, Menu::Confirm, base + 3602000, prefs, settings) && !tools.stopwatch.begun);
+  tools.stopwatch.toggle(base + 3601990);
+  assert(!tools.stopwatch.begun);
+  tools.stopwatch.toggle(base + 3602020);
+  tools.stopwatch.toggle(base + 3602010);
+  assert(tools.stopwatch.running && tools.stopwatch.elapsed(base + 3602010) == 0);
+  assert(tools.stopwatch.elapsed(base + 3602070) == 50);
+}
+
+static void test_presets() {
+  using namespace rlcd_tools;
+  using namespace esphome::webclock;
+  Menu menu;
+  menu.pages_enabled = true;
+  menu.page = Menu::Timer;
+  Tools tools;
+  Prefs prefs;
+  ToolSettings settings;
+  auto &presets = settings.presets;
+  presets.seconds = {0, 6000};
+  presets.profiles[0][0] = 0;
+  presets.profiles[1][2] = 100;
+  presets.selected = 255;
+  presets.validate();
+  assert(presets.seconds == TimerPresets{}.seconds && presets.selected == 0);
+  assert(presets.profiles == TimerPresets{}.profiles);
+  uint64_t now = 100;
+  const auto press = [&](Menu::Key key) { assert(tools.key(menu, key, now, prefs, settings)); };
+  const auto select = [&](int n = 0) {
+    while (n-- > 0) press(Menu::Select);
+    press(Menu::Confirm);
+  };
+  select(); select(1); select();
+  const auto &slots = tools.timers.slots;
+  assert(slots[0].clock.seconds(now, 0) == 270 && prefs.duration() == 300);
+  now += 1000;
+  select(); select(2); select(1);
+  assert(slots[0].clock.seconds(now, 0) == 269 && slots[1].clock.seconds(now, 0) == 750);
+  select(); select(1); select(3); select();  // Edit the first preset while adding a third timer.
+  assert(tools.screen == Tools::EditTimerPreset && tools.duration_draft == 270);
+  press(Menu::Select); press(Menu::Back);
+  assert(presets.seconds[0] == 270 && tools.screen == Tools::EditPresets);
+  select(); select(); select(); select(); select(1);
+  assert(tools.screen == Tools::PickPreset && presets.seconds[0] == 271 && !slots[2].used);
+  assert(slots[0].preset == 270 && slots[1].preset == 750 && prefs.duration() == 300);
+  select();
+  assert(slots[2].clock.seconds(now, 0) == 271 && tools.timers.count() == 3);
+  assert(tools.finish_timers(now + 269000) && tools.take_alert(false) == Menu::Timer);
+  assert(tools.alert_slot == 0 && slots[1].clock.active() && slots[2].clock.active());
+
+  menu.page = Menu::Pomodoro;
+  select(); select(1); select(3); select(1);
+  assert(tools.screen == Tools::EditFocus && tools.focus_draft == presets.profiles[1]);
+  select(1); press(Menu::Back);
+  assert(presets.profiles[1][0] == 15 && tools.screen == Tools::EditPresets);
+  select(); select(9); select(5);
+  assert(tools.field == 1 && !tools.focus_draft[0]);  // 00 minutes cannot be saved.
+  select(1); select(); select(1); select(9);
+  assert(presets.profiles[1][0] == 15 && tools.field == 5);
+  select(1);
+  assert((presets.profiles[1] == TimerPresets::Minutes{1, 4, 1}));
+  assert(tools.screen == Tools::PickPreset && tools.preset_row == 1 && presets.selected == 0);
+  select();
+  auto &pomodoro = tools.pomodoro;
+  assert(presets.selected == 1 && pomodoro.countdown.seconds(now, 0) == 60);
+  for (int round = 1; round <= Pomodoro::Rounds; ++round) {
+    assert(pomodoro.round == round && pomodoro.stage == Pomodoro::Focus);
+    if (round > 1) { select(); select(); }
+    now += 60000;
+    assert(pomodoro.finish(now) && !pomodoro.ready());
+    select(); select();
+    const int rest = round == Pomodoro::Rounds ? 60 : 240;
+    assert(pomodoro.countdown.seconds(now, 0) == rest);
+    now += rest * 1000;
+    assert(pomodoro.finish(now));
+  }
+  assert(pomodoro.ready() && pomodoro.duration() == 60);
+  select(); select(); select(); select(1);
+  assert(pomodoro.ready() && pomodoro.duration() == 60);
+  Tools reboot;
+  presets.validate();
+  reboot.pomodoro.minutes = presets.profiles[presets.selected];
+  assert(reboot.voice_action({.tool = VoiceTool::Pomodoro, .verb = VoiceVerb::Start}, now, prefs).seconds == 60);
+  assert(reboot.voice_action({.tool = VoiceTool::Pomodoro, .verb = VoiceVerb::Reset}, now, prefs).seconds == 60);
+  assert(reboot.pomodoro.ready() && presets.seconds[0] == 271);
+}
+
+static void test_parallel_timers() {
+  using namespace rlcd_tools;
+  using namespace esphome::webclock;
+  Tools tools;
+  Prefs prefs;
+  auto &timers = tools.timers;
+  const auto voice = [&](VoiceVerb verb, uint64_t now, uint16_t seconds, uint8_t slot, uint8_t label, bool more = false) {
+    return tools.voice_action({.tool=VoiceTool::Timer, .verb=verb, .seconds=seconds, .slot=slot, .label=label,
+                               .additional=more}, now, prefs).status == VoiceStatus::Applied;
+  };
+  assert(voice(VoiceVerb::Start, 0, 2, 0, 1));
+  assert(!voice(VoiceVerb::Start, 0, 3, 0, 1));
+  assert(voice(VoiceVerb::Start, 0, 3, 0, 3));
+  assert(!voice(VoiceVerb::Pause, 500, 0, 0, 0));
+  assert(!voice(VoiceVerb::Reset, 500, 0, 0, 0));
+  assert(!voice(VoiceVerb::Reset, 500, 0, 0, 4));
+  assert(voice(VoiceVerb::Pause, 500, 0, 1, 0));
+  assert(voice(VoiceVerb::Resume, 1500, 0, 0, 1));
+  assert(!voice(VoiceVerb::Start, 1501, 2, 0, 0));
+  assert(voice(VoiceVerb::Start, 2000, 1, 0, 0, true));
+  assert(!voice(VoiceVerb::Start, 2000, 4, 0, 0, true));
+  assert(!voice(VoiceVerb::Start, 2000, 1, 4, 0));
+  assert(!voice(VoiceVerb::Start, 2000, 1, 2, 1));
+  assert(timers.count() == 3 && timers.next_row(2) == 0);
+  for (const auto &s : timers.slots) assert(s.clock.left(2800) == 200);
+  tools.pomodoro.countdown.toggle(2000, 1);
+  tools.page = Menu::Timer;
+  tools.screen = Tools::ConfirmTimer;
+  assert(!tools.finish_timers(2999));
+  assert(tools.finish_timers(3400) && tools.screen == Tools::Closed);
+  assert(!tools.finish_timers(4000));
+  bool sounding = true;
+  tools.alert_page = tools.take_alert(false);
+  assert(tools.alert_page == Menu::Timer && tools.alert_slot == 0);
+  tools.alert_started = 4000;
+  tools.sync_alert(sounding, 4000, 0, false);
+  assert(tools.alert_page == Menu::Timer && sounding);
+  tools.sync_alert(sounding, 4000, 1, false);  // A daily alarm took over in the same tick.
+  assert(tools.alert_page == Menu::Clock && sounding);
+  tools.alert_page = tools.take_alert(false);
+  assert(tools.alert_page == Menu::Timer && tools.alert_slot == 0);
+  tools.sync_alert(sounding, 4000, 0, true);  // A server alarm interrupts only the prompt.
+  assert(tools.alert_page == Menu::Clock && !sounding);
+  for (unsigned i = 0; i < 3; ++i) {
+    assert(tools.take_alert(true) == Menu::Clock);
+    assert(tools.take_alert(false) == Menu::Timer && tools.alert_slot == i);
+  }
+  assert(tools.take_alert(false) == Menu::Pomodoro && tools.take_alert(false) == Menu::Clock);
+  assert(voice(VoiceVerb::Start, 5000, 3, 2, 0));
+  assert(voice(VoiceVerb::Reset, 6000, 0, 0, 3));
+  assert(timers.slots[1].clock.phase == Countdown::Ready && timers.slots[0].clock.phase == Countdown::Finished);
+  assert(voice(VoiceVerb::Start, 6001, 3, 0, 0, true) == false);
+  assert(voice(VoiceVerb::Start, 6002, 5, 0, 3));
+  assert(timers.slots[1].duration(prefs) == 5 && prefs.duration() == 300);
+}
+
 int main() {
   test_local_settings();
   test_voice_navigation();
+  test_timer_buttons();
+  test_world_clock();
+  test_stopwatch_key();
+  test_presets();
+  test_parallel_timers();
   using namespace rlcd_tools;
   using namespace std::chrono;
   using esphome::webclock::DeskTicker;
@@ -507,14 +835,15 @@ int main() {
   assert(marked.calendar_marked(december_start, 8));
   Tools calendar;
   Prefs calendar_prefs;
+  ToolSettings settings;
   Menu calendar_menu;
   calendar_menu.pages_enabled = true;
   calendar_menu.page = Menu::Week;
-  assert(calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs) && calendar.screen == Tools::CalendarMemos);
-  assert(calendar.key(calendar_menu, Menu::Select, 0, calendar_prefs) && calendar.memo_page == 1);
-  assert(calendar.key(calendar_menu, Menu::Back, 0, calendar_prefs) && calendar.screen == Tools::Closed);
-  assert(calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs) && calendar.memo_page == 0);
-  assert(!calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs) && calendar.screen == Tools::Closed);
+  assert(calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs, settings) && calendar.screen == Tools::CalendarMemos);
+  assert(calendar.key(calendar_menu, Menu::Select, 0, calendar_prefs, settings) && calendar.memo_page == 1);
+  assert(calendar.key(calendar_menu, Menu::Back, 0, calendar_prefs, settings) && calendar.screen == Tools::Closed);
+  assert(calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs, settings) && calendar.memo_page == 0);
+  assert(!calendar.key(calendar_menu, Menu::Confirm, 0, calendar_prefs, settings) && calendar.screen == Tools::Closed);
   static_assert(action(Context::Page, Gesture::KeyTap) == Action::Confirm);
   static_assert(action(Context::Page, Gesture::BootTap) == Action::Select);
   static_assert(action(Context::Page, Gesture::KeyHold) == Action::None);
@@ -658,31 +987,32 @@ int main() {
   const auto utc = [](sys_seconds time) { return time.time_since_epoch().count(); };
   const auto ny_spring = sys_days{2026y / March / 8} + 7h;
   const auto ny_fall = sys_days{2026y / November / 1} + 6h;
-  assert(cities[6].utc_offset(utc(ny_spring - 1s)) == -5);
-  assert(cities[6].utc_offset(utc(ny_spring)) == -4);
-  assert(cities[6].utc_offset(utc(ny_fall - 1s)) == -4);
-  assert(cities[6].utc_offset(utc(ny_fall)) == -5);
+  assert(cities[6].utc_minutes(utc(ny_spring - 1s)) == -300);
+  assert(cities[6].utc_minutes(utc(ny_spring)) == -240);
+  assert(cities[6].utc_minutes(utc(ny_fall - 1s)) == -240);
+  assert(cities[6].utc_minutes(utc(ny_fall)) == -300);
   const auto paris_spring = sys_days{2026y / March / 29} + 1h;
   const auto paris_fall = sys_days{2026y / October / 25} + 1h;
-  assert(cities[5].utc_offset(utc(paris_spring - 1s)) == 1);
-  assert(cities[5].utc_offset(utc(paris_spring)) == 2);
-  assert(cities[5].utc_offset(utc(paris_fall - 1s)) == 2);
-  assert(cities[5].utc_offset(utc(paris_fall)) == 1);
-  assert(cities[0].utc_offset(utc(ny_spring)) == 8 && cities[1].utc_offset(utc(ny_fall)) == 9);
+  assert(cities[5].utc_minutes(utc(paris_spring - 1s)) == 60);
+  assert(cities[5].utc_minutes(utc(paris_spring)) == 120);
+  assert(cities[5].utc_minutes(utc(paris_fall - 1s)) == 120);
+  assert(cities[5].utc_minutes(utc(paris_fall)) == 60);
+  assert(cities[0].utc_minutes(utc(ny_spring)) == 480 && cities[1].utc_minutes(utc(ny_fall)) == 540);
 
   Menu menu;
   menu.pages_enabled = true;
   Tools tools;
   Prefs prefs;
   uint64_t tick = UINT32_MAX - 500;
-  const auto press = [&](Menu::Key key) { return tools.key(menu, key, tick, prefs); };
+  const auto press = [&](Menu::Key key) { return tools.key(menu, key, tick, prefs, settings); };
   menu.page = Menu::World;
   assert(!press(Menu::Select));
   assert(press(Menu::Confirm) && tools.screen == Tools::Actions);
-  assert(press(Menu::Confirm) && tools.selected_city == 1);
-  assert(press(Menu::Select) && tools.selected_city == 2);
-  assert(press(Menu::Back) && prefs.city_index(0) == 1);
-  assert(press(Menu::Confirm) && press(Menu::Select) && press(Menu::Confirm) && prefs.city_index(0) == 2);
+  settings.world.restore(prefs);
+  assert(press(Menu::Confirm) && tools.screen == Tools::WorldList);
+  assert(press(Menu::Select) && tools.row == 1);
+  assert(press(Menu::Back) && settings.world.slots[0] == 1);
+  assert(press(Menu::Select) && press(Menu::Confirm) && !settings.world.date);
   assert(press(Menu::Back) && tools.screen == Tools::Closed);
 
   menu.page = Menu::Stopwatch;
@@ -705,36 +1035,38 @@ int main() {
   menu.page = Menu::Timer;
   prefs.duration_seconds = 10;
   assert(press(Menu::Confirm) && tools.page == Menu::Timer);
+  assert(press(Menu::Select) && press(Menu::Confirm) && tools.screen == Tools::PickPreset);
   assert(press(Menu::Select) && press(Menu::Select) && press(Menu::Confirm) && tools.screen == Tools::EditDuration);
   assert(press(Menu::Confirm) && press(Menu::Confirm) && press(Menu::Confirm));
   assert(press(Menu::Select) && press(Menu::Confirm) && prefs.duration() == 11);
-  assert(press(Menu::Confirm) && tools.timer.phase == Countdown::Running);
+  assert(press(Menu::Confirm) && tools.timers.slots[0].clock.phase == Countdown::Running);
   assert(!menu.active() && menu.page == Menu::Timer);
   assert(tools.timer_page_seconds(menu.page, tick + 999, prefs) == 11);
   assert(tools.timer_page_seconds(menu.page, tick + 1000, prefs) == 10);
   tick += 1550;
-  assert(tools.timer.seconds(tick, prefs.duration()) == 10);
-  assert(press(Menu::Confirm) && tools.row_count() == 2 && press(Menu::Confirm));
-  assert(tools.timer.phase == Countdown::Paused && tools.timer.left(tick) == 9450);
+  assert(tools.timers.slots[0].clock.seconds(tick, prefs.duration()) == 10);
+  assert(press(Menu::Confirm) && tools.row_count() == 4 && press(Menu::Confirm));
+  assert(tools.timers.slots[0].clock.phase == Countdown::Paused && tools.timers.slots[0].clock.left(tick) == 9450);
   tick += 60000;
-  assert(!tools.timer.finish(tick) && tools.timer.left(tick) == 9450);
+  assert(!tools.timers.slots[0].clock.finish(tick) && tools.timers.slots[0].clock.left(tick) == 9450);
   menu.close();
   menu.page = Menu::Timer;
   assert(press(Menu::Confirm) && press(Menu::Confirm));
   menu.page = Menu::Week;
   assert(!tools.timer_page_seconds(menu.page, tick, prefs));
   tick += 9449;
-  assert(!tools.timer.finish(tick) && tools.timer.seconds(tick, prefs.duration()) == 1);
-  assert(tools.timer.finish(tick + 1) && !tools.timer.finish(tick + 5000));
-  assert(tools.timer.phase == Countdown::Finished && tools.timer.seconds(tick + 5000, prefs.duration()) == 0);
+  assert(!tools.timers.slots[0].clock.finish(tick) && tools.timers.slots[0].clock.seconds(tick, prefs.duration()) == 1);
+  assert(tools.timers.slots[0].clock.finish(tick + 1) && !tools.timers.slots[0].clock.finish(tick + 5000));
+  assert(tools.timers.slots[0].clock.phase == Countdown::Finished && tools.timers.slots[0].clock.seconds(tick + 5000, prefs.duration()) == 0);
 
   menu.page = Menu::Timer;
   prefs.duration_seconds = 1;
-  assert(press(Menu::Confirm) && press(Menu::Select) && press(Menu::Select) && press(Menu::Confirm));
+  assert(press(Menu::Confirm) && press(Menu::Select) && press(Menu::Confirm));
+  assert(press(Menu::Select) && press(Menu::Select) && press(Menu::Confirm));
   assert(press(Menu::Confirm) && press(Menu::Confirm) && press(Menu::Confirm));
   for (int i = 0; i < 9; ++i) assert(press(Menu::Select));
   assert(tools.duration_draft == 0 && press(Menu::Confirm) && tools.screen == Tools::EditDuration);
-  assert(prefs.duration() == 1 && press(Menu::Back) && press(Menu::Back));
+  assert(prefs.duration() == 1 && press(Menu::Back) && press(Menu::Back) && press(Menu::Back));
 
   using LinkAction = Tools::LinkAction;
   Tools guide;
@@ -803,9 +1135,9 @@ int main() {
   menu.close();
   menu.page = Menu::Pomodoro;
   assert(press(Menu::Confirm) && tools.row_count() == 2);
-  assert(std::string(tools.action_label(0, prefs, Language::English)) == "Start focus");
+  assert(std::string(tools.action_label(0, Language::English)) == "Start focus");
   assert(press(Menu::Confirm) && tools.pomodoro.countdown.phase == Countdown::Running);
-  assert(tools.timer.phase == Countdown::Finished && prefs.duration() == 1);
+  assert(tools.timers.slots[0].clock.phase == Countdown::Finished && prefs.duration() == 1);
   const auto start = tick;
   tick += 1000;
   assert(press(Menu::Confirm) && press(Menu::Confirm));
@@ -819,7 +1151,7 @@ int main() {
   assert(!tools.pomodoro.finish(tick + 1000));
   assert(tools.pomodoro.stage == Pomodoro::ShortBreak && tools.pomodoro.round == 1);
   menu.page = Menu::Pomodoro;
-  assert(press(Menu::Confirm) && std::string(tools.action_label(0, prefs, Language::English)) == "Start break");
+  assert(press(Menu::Confirm) && std::string(tools.action_label(0, Language::English)) == "Start break");
   assert(press(Menu::Confirm));
   tick += 300000;
   assert(tools.pomodoro.finish(tick) && tools.pomodoro.round == 2);
@@ -843,7 +1175,7 @@ int main() {
   assert(!tools.pomodoro.finish(tick + 1500000));
 
   Tools simultaneous;
-  simultaneous.timer.toggle(0, 1);
+  simultaneous.timers.slots[0].clock.toggle(0, 1);
   simultaneous.pomodoro.countdown.toggle(0, 1);
   assert(simultaneous.finish_timers(1000));
   assert(simultaneous.take_alert(false) == Menu::Timer);
@@ -854,7 +1186,7 @@ int main() {
 
   Tools staggered;
   staggered.pomodoro.countdown.toggle(0, 1);
-  staggered.timer.toggle(0, 2);
+  staggered.timers.slots[0].clock.toggle(0, 2);
   assert(staggered.finish_timers(1000));
   assert(staggered.take_alert(true) == Menu::Clock);
   assert(staggered.finish_timers(2000));
@@ -867,7 +1199,7 @@ int main() {
   static int alarm = 375;
   static bool can_save_alarm = false;
   const auto alarm_key = [&](Menu::Key key) {
-    return tools.key(menu, key, tick, prefs, [] {
+    return tools.key(menu, key, tick, prefs, settings, [] {
       if (!can_save_alarm) return false;
       alarm = (alarm + 1440) % 2880;
       return true;
@@ -890,8 +1222,8 @@ int main() {
   assert(press(Menu::Confirm) && tools.finish_preview(tick, true) && tools.screen == Tools::AlarmActions);
 
   assert(press(Menu::Confirm));
-  tools.timer = {};
-  tools.timer.toggle(tick, 1);
+  tools.timers.slots[0].clock = {};
+  tools.timers.slots[0].clock.toggle(tick, 1);
   assert(tools.finish_timers(tick + 1000));
   assert(tools.take_alert(false) == Menu::Timer);
   assert(tools.finish_preview(tick + 1000, true));

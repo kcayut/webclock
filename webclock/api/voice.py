@@ -13,7 +13,7 @@ from flask import Blueprint, Response, abort, g, jsonify, render_template, reque
 from requests import RequestException
 
 from webclock.csrf import same_origin
-from webclock.services import voice, voice_actions, voice_phrases, voice_providers, voice_tts
+from webclock.services import voice, voice_actions, voice_items, voice_phrases, voice_providers, voice_tts
 from webclock.services.device_access_service import AccessError
 from webclock.services.schedule_service import TAIPEI
 from webclock.services.storage import load_json, revision, save_json, storage_lock
@@ -33,6 +33,16 @@ class FeedbackReceipt:
     time_text: str = ''
     generating: bool = False
     response: dict | None = None
+
+
+@dataclass(eq=False)
+class Recording:
+    scope: tuple
+    metadata: dict
+    wav: bytes
+    identity_revision: str
+    receipt: FeedbackReceipt | None
+    manifest: str | None
 
 
 _FEEDBACK_LABELS = {
@@ -147,7 +157,8 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         handlers['clock.speak_time'] = speak_time
         return handlers.get(action, run_local)()
 
-    def resolve_action(text, actions, sources, can_stop, started, spoken_at, verify_current, llm):
+    def resolve_action(text, actions, sources, can_stop, started, spoken_at, verify_current, llm, device,
+                       *, allow_model=True):
         if can_stop:
             matched, command = voice_actions.stop_phrase(text, sources)
             if matched:
@@ -159,9 +170,12 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             return decision, 'fixed'
         if time.monotonic() - started >= 8:
             return {'kind': 'expired'}, None
-        model_actions = voice_actions.model_catalogue(text, actions, other_names(g.device_identity) if other_names else ())
+        names = other_names(device) if device is not None and other_names else ()
+        model_actions = voice_actions.model_catalogue(text, actions, names)
         if not model_actions:
             return {'kind': 'unsupported'}, None
+        if not allow_model:
+            return {'kind': 'needs_model'}, None
         verify_current()
         with upload_window():
             try:
@@ -178,7 +192,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
 
     def recent_recordings():
         scope = recording_scope()
-        return [clip for clip in reversed(recordings) if clip[0] == scope]
+        return [clip for clip in reversed(recordings) if clip.scope == scope]
 
     def authorize_owner():
         if g.deployment_mode == 'managed' and not auth().is_admin(owner()):
@@ -259,9 +273,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
     def status():
         return jsonify(snapshot())
 
-    def phrase_targets(kind, device_id=None):
-        if kind not in voice_phrases.TAGS:
-            abort(404)
+    def paired_devices(device_id=None):
         access = groups()
         for row in access.list_devices(owner()):
             if row.get('device_type') != 'rlcd' or (device_id and row['id'] != device_id):
@@ -270,6 +282,91 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 identity = access.management_identity(owner(), row['id'])
             except AccessError:
                 continue
+            yield row, identity
+
+    @api.get('/api/voice/simulate')
+    def simulation_devices():
+        return jsonify(devices=[dict(id=row['id'], name=row['name'] or row['id'], online=row['online'])
+                                for row, _ in paired_devices()])
+
+    @api.post('/api/voice/simulate')
+    def simulate():
+        """Resolve a transcript without dispatch, synthesis, receipts or device history."""
+        if not request.is_json or not request.content_length or request.content_length > 16384:
+            return error('invalid_request', 400)
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or set(data) - {'text', 'device_id', 'sound', 'use_model'}:
+            return error('invalid_request', 400)
+        text, device_id = data.get('text'), data.get('device_id', '')
+        use_model, sound = data.get('use_model', False), data.get('sound', '')
+        if (not isinstance(text, str) or not text.strip() or len(text) > 2000
+                or not isinstance(device_id, str) or len(device_id) > 128 or not isinstance(use_model, bool)
+                or sound not in ('', 'alarm', 'timer', 'pomodoro', 'preview')
+                or any(0xd800 <= ord(c) <= 0xdfff or c == '\0' for c in text)):
+            return error('invalid_request', 400)
+        stamp = settings_stamp()
+        config = settings()
+        if request.headers.get('X-Voice-Revision') != settings_revision(config, stamp[1]):
+            return error('settings_changed', 409)
+        identity = report = None
+        if device_id:
+            target = next(paired_devices(device_id), None)
+            if not target:
+                return error('command_target_unavailable', 409)
+            _, identity = target
+            # Use only the most recent report from this pairing and owner, never a browser-supplied manifest.
+            report = next((clip for clip in recent_recordings() if clip.metadata['device_id'] == device_id
+                           and clip.identity_revision == identity['identity_revision']), None)
+
+        def verify():
+            authorize()
+            if settings_stamp() != stamp or settings() != config:
+                raise VoiceSettingsChanged
+            if device_id and not any(current == identity for _, current in paired_devices(device_id)):
+                abort(403)
+
+        if report and report.manifest is None:
+            verify()
+            return jsonify(intent='transcript_only', capabilities='reported', text=text, parser=None,
+                           normalized=voice_actions.normalized_phrase(voice_actions.command_text(text)), elapsed_ms=0)
+        actions, can_stop = voice_actions.catalogue(report.manifest) if report else voice_actions.rlcd_catalogue()
+        llm = model_settings(config).get('llm') if use_model else None
+        verify()
+        started = time.monotonic()
+        now = datetime.now(TAIPEI)
+        decision, parser = resolve_action(text, actions, {sound} if sound else set(), can_stop, started, now,
+                                          verify, llm, identity, allow_model=use_model)
+        verify()
+        kind = decision['kind'] if decision else 'ringing' if sound else 'unsupported'
+        if report and kind in ('unsupported', 'ringing'):
+            if not can_stop and voice_actions.stop_phrase(text, {sound} if sound else set())[0]:
+                kind = 'not_advertised'
+            elif not sound:
+                known = voice_actions.basic_decision(text, voice_actions.rlcd_catalogue()[0])
+                if known and known['kind'] == 'call' and (known['action'] not in actions or
+                        known['arguments'].keys() - actions[known['action']]['parameters'].keys()):
+                    kind = 'not_advertised'
+        if kind == 'stop':
+            decision = decision['command']
+            kind = 'call' if decision else 'no_sound'
+        result = dict(text=text, normalized=voice_actions.normalized_phrase(voice_actions.command_text(text)),
+                      parser=parser, capabilities='reported' if report else 'example',
+                      elapsed_ms=round((time.monotonic() - started) * 1000))
+        if kind == 'call':
+            result.update(action=decision['action'], arguments=decision['arguments'])
+            if decision['action'] in voice_actions.ITEM_ACTIONS:
+                try:
+                    result['schedule'] = voice_items.preview_schedule(decision['action'], decision['arguments'], text, now)
+                except ValueError:
+                    kind = 'clarify'
+            if result['elapsed_ms'] >= (6000 if sound else 12000):
+                kind = 'expired'
+        return jsonify(intent=kind, **result)
+
+    def phrase_targets(kind, device_id=None):
+        if kind not in voice_phrases.TAGS:
+            abort(404)
+        for row, identity in paired_devices(device_id):
             yield dict(id=row['id'], name=row['name'] or row['id'], online=row['online'],
                        revision=revision([g.diagnostic_scope, identity, kind]))
 
@@ -397,16 +494,28 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
         save_json(settings_path(), config)
         return jsonify(snapshot())
 
+    def visible_recordings():
+        revisions = {}
+        for clip in recent_recordings():
+            device_id = clip.metadata['device_id']
+            if device_id not in revisions:
+                try:
+                    revisions[device_id] = groups().management_identity(owner(), device_id)['identity_revision']
+                except AccessError:
+                    revisions[device_id] = None
+            if revisions[device_id] == clip.identity_revision:
+                yield clip
+
     @api.get('/api/voice/recordings')
     def history():
-        return jsonify(recordings=[metadata for _, metadata, _, _, _ in recent_recordings()])
+        return jsonify(recordings=[clip.metadata for clip in visible_recordings()])
 
     @api.get('/api/voice/recordings/<clip_id>')
     def playback(clip_id):
-        for _, metadata, wav, _, _ in recent_recordings():
-            if metadata['id'] == clip_id:
-                response = Response(wav, mimetype='audio/wav', headers={'X-Content-Type-Options': 'nosniff'})
-                return response.make_conditional(request, accept_ranges=True, complete_length=len(wav))
+        for clip in visible_recordings():
+            if clip.metadata['id'] == clip_id:
+                response = Response(clip.wav, mimetype='audio/wav', headers={'X-Content-Type-Options': 'nosniff'})
+                return response.make_conditional(request, accept_ranges=True, complete_length=len(clip.wav))
         abort(404)
 
     @api.post('/api/voice')
@@ -562,12 +671,15 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             text = text[:2000]
             clip_id = uuid4().hex
             outcome = {}
-            parser = None
+            parser = decision = None
+            parsed_at = time.monotonic()
+            timings = {'stt_ms': round((parsed_at - started) * 1000)}
             if manifest is not None and too_long:
                 outcome = {'intent': 'unsupported'}
             elif manifest is not None and text and not failure:
                 decision, parser = resolve_action(text, actions, sources, can_stop, started, spoken_at,
-                                                  verify_current, models.get('llm'))
+                                                  verify_current, models.get('llm'), device)
+                timings['parse_ms'] = round((time.monotonic() - parsed_at) * 1000)
                 if decision is not None:
                     kind = decision['kind']
                     if kind == 'stop':
@@ -585,7 +697,12 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             if command and time.monotonic() - started >= (6 if sources else 12):
                 command, intent = None, 'expired'
             metadata = dict(id=clip_id, device_id=device['device_id'], device_name=device_name,
-                            received_at=received, duration_ms=len(pcm) // 32, text=text, code=failure)
+                            received_at=received, duration_ms=len(pcm) // 32, text=text, code=failure, timings=timings)
+            if decision and decision['kind'] == 'call':
+                metadata['action'] = decision['action']
+                metadata['arguments'] = decision['arguments']
+            if sources:
+                metadata['sounds'] = sorted(sources)
             if command:
                 command.update(id=clip_id, voice_id=turn_id, version=1)
                 metadata['command'] = {'action': command['action'], 'status': 'pending'}
@@ -601,7 +718,7 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 receipt = FeedbackReceipt(device['identity_revision'], language_out, initial_settings_stamp,
                                           time.monotonic() + 30, answer or '')
                 feedback_id = clip_id
-            recordings.append((recording_scope(), metadata, recording, device['identity_revision'], receipt))
+            recordings.append(Recording(recording_scope(), metadata, recording, device['identity_revision'], receipt, manifest))
         if failure:
             return error(failure, 502)
         result = dict(text=text, elapsed_ms=round((time.monotonic() - started) * 1000), provider=provider)
@@ -653,9 +770,10 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
                 or 'phase' in value and value['phase'] not in ('ready', 'running', 'paused', 'finished')):
             return error('invalid_result', 400)
         device = g.device_identity
-        for _, metadata, _, identity_revision, _ in recent_recordings():
+        for clip in recent_recordings():
+            metadata = clip.metadata
             command = metadata.get('command')
-            if (metadata['id'] == value['id'] and command and identity_revision == device['identity_revision']
+            if (metadata['id'] == value['id'] and command and clip.identity_revision == device['identity_revision']
                     and metadata['device_id'] == device['device_id']):
                 result = {key: val for key, val in value.items() if key != 'id'}
                 if command['status'] == 'pending':
@@ -671,10 +789,10 @@ def register_voice(app, auth, context, upload_window, owner_directory, providers
             return '', 204
         if not voice_actions.VOICE_ID.fullmatch(clip_id):
             return error('not_found', 404)
-        record = next((row for row in recent_recordings() if row[1]['id'] == clip_id), None)
+        record = next((clip for clip in recent_recordings() if clip.metadata['id'] == clip_id), None)
         if record is None:
             return error('not_found', 404)
-        _, metadata, _, _, receipt = record
+        metadata, receipt = record.metadata, record.receipt
         device = g.device_identity
         if (receipt is None or metadata['device_id'] != device['device_id']
                 or receipt.revision != device['identity_revision']):

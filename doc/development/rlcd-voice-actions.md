@@ -6,11 +6,11 @@
 
 | 能力 | 現有韌體行為 | 建議的語音操作 |
 | --- | --- | --- |
-| 倒數 | 一組倒數，可開始、暫停、繼續、重設。預設 5 分鐘，可儲存的設定範圍為 1–5,999 秒。到期會響。離線與翻頁時繼續，重開機回到待開始。 | 提供 `timer.start`、`timer.pause`、`timer.resume`、`timer.reset`、`timer.status`。單次口令的時間只套用這一次，保留桌鐘儲存的預設。 |
-| 番茄鐘 | 專注 25 分鐘，前三輪之後各休息 5 分鐘，第四輪後休息 15 分鐘。完成時提示並推進至下一階段，需手動開始下一段。重設回第一輪。 | 第一階段提供 `pomodoro.start`、`pomodoro.pause`、`pomodoro.resume`、`pomodoro.reset`、`pomodoro.status`。開始目前階段，不接受自訂分鐘數。 |
-| 碼表 | 一組碼表，可開始、暫停、繼續、重設。離線與翻頁時繼續，重開機歸零。 | 第一階段提供 `stopwatch.start`、`stopwatch.pause`、`stopwatch.resume`、`stopwatch.reset`、`stopwatch.status`。 |
+| 倒數 | 最多三組，每組 1–5,999 秒。離線與翻頁時繼續計時。重開機保留兩筆常用時間（預設 04:30、12:30）和第 1 組手動設定的時間（預設 5 分鐘）。 | 提供 `timer.start`、`timer.pause`、`timer.resume`、`timer.reset`、`timer.status`。另回報 `timer.multi@1` 的裝置可用編號或名稱指定一組。 |
+| 番茄鐘 | 可記住三組專注、短休與長休時間，各 1–99 分鐘。前三輪接短休，第四輪接長休。完成時提示並等待開始下一段。重設回第一輪。 | 提供 `pomodoro.start`、`pomodoro.pause`、`pomodoro.resume`、`pomodoro.reset`、`pomodoro.status`。語音沿用裝置選定的時間。 |
+| 碼表 | 左鍵直接開始、暫停或繼續，暫停後可重設。離線與翻頁時繼續，重開機歸零。 | 提供 `stopwatch.start`、`stopwatch.pause`、`stopwatch.resume`、`stopwatch.reset`、`stopwatch.status`。 |
 | 鬧鐘與提示聲 | 本機每日鬧鐘及 Server 派送鬧鐘。另有倒數及番茄鐘到期聲、試響、microSD `alarm.wav` 與內建鈴聲。 | `sound.stop` 停本次，`alarm.create` 新增收音桌鐘的 Server 排程。 |
-| 時鐘與世界時間 | 本機時間、日期、星期、RTC、手動校時、網路或 Server 校時。世界時鐘從九個城市選三個。 | `clock.speak_time` 用桌鐘目前介面語言播報台北時間。城市選擇與校時維持既有操作。 |
+| 時鐘與世界時間 | 本機時間、日期、星期、RTC、手動校時、網路或 Server 校時。世界時鐘可選 1–6 個不同時區的城市，調整順序、日期及時差顯示。 | `clock.speak_time` 用裝置目前介面語言播報台北時間。城市選擇與校時維持既有操作。 |
 | 行事曆與提醒 | 本機月曆與繁中農曆、節氣。配對後同步行事曆、備忘與提醒輪播。 | `calendar.create` 新增本機 WebClock 行程，`reminder.create` 新增桌鐘提醒。 |
 | 溫濕度、電量與連線 | 有溫度、濕度、電池電壓估算和 Wi-Fi 狀態。 | 後續可加 `environment.status`，回傳量測時間與尚無讀值的狀態。 |
 | 螢幕、設定與語音 | 400 × 300 單色畫面，有頁面與狀態列設定、三種介面語言、Wi-Fi 設定、配對、Hey Jarvis 與語音測試頁。 | `display.next` 跳過隱藏頁。`display.show_page` 可暫時開啟指定頁，不寫入顯示偏好。`display.confirm` 限一般操作，配對與編輯草稿須按實體鍵確認。 |
@@ -28,10 +28,18 @@
 能力回報示例，清單節錄。
 
 ```text
-X-WebClock-Actions: 1 timer.start@1,pomodoro.status@1,stopwatch.pause@1,sound.stop@1
+X-WebClock-Actions: 1 timer.start@1,timer.pause@1,timer.multi@1,pomodoro.status@1,stopwatch.pause@1,sound.stop@1
 X-WebClock-Voice-Id: 69e3281731e14367bc511a126c455500
 X-WebClock-Sound: alarm,timer
 ```
+
+### 多組倒數
+
+- `timer.multi@1` 是能力標記。裝置須同時回報對應的 `timer.*@1` 動作。只用固定口令取出目標，模型不能選組或增加參數。舊版收到指定組別的要求時，伺服器會拒絕該要求。
+- `slot` 是 1–3 的整數。`label` 限 `noodles`、`tea`、`laundry`、`oven`、`nap`。`additional: true` 只適用於有明確秒數的 `timer.start`。三種指定方式互斥。
+- 「泡麵倒數三分鐘」給 `{"label":"noodles","duration_seconds":180}`。「暫停第二組倒數」給 `{"slot":2}`。「再倒數三分鐘」給 `{"additional":true,"duration_seconds":180}`。
+- 多組並存時，暫停、繼續、重設、查詢都要指定一組。沒有指定的計時要求若與執行中或暫停中的原始時長相同，須明說「再倒數」。不同時長可開新組。沒有空位時保留所有現有倒數。
+- 只有裝置知道目前的組別與計時狀態。同時到期時依組號提示，再處理番茄鐘。排程鬧鐘會優先響鈴，結束後接回被中斷的計時提示。
 
 ## LLM 如何解析與執行
 
@@ -74,6 +82,15 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 在「模型設定」按「編輯 JSON」。編輯器會帶入表單選擇，可直接修改，或按「匯入 JSON 檔」讀取 UTF-8 檔案（上限 8 KB）。選檔後仍可修改，按「上傳並儲存 JSON」才會取代這個帳號的模型選擇。兩種下載範例都可直接匯入。請勿貼上金鑰。網頁只接受內建服務的預設金鑰變數名，儲存時會省略此欄位。若其他頁面先儲存，按「讀取最新設定」可保留草稿和試聽，核對新設定後再手動送出。
 
 「測試與錄音」可用麥克風錄音或選擇瀏覽器可解碼的音檔，最多 30 秒、8 MB。麥克風需要 HTTPS 或 localhost。可先在瀏覽器試聽，按「開始辨識」時才會以 16 kHz、16-bit、單聲道 PCM WAV 送到 `POST /api/voice/test`。轉錄使用目前啟用的服務，雲端服務也會收到音檔。測試不派送指令，也不加入桌鐘的錄音歷史。
+
+#### 指令模擬器
+
+在「語音設定 → 測試與錄音」直接輸入文字，或從辨識結果、裝置錄音帶入。預設只查表。管理者勾選允許 LLM 後，只有查表未命中且符合限制的文字才會交給已設定的模型。模擬不傳送裝置指令、不產生語音回覆、不寫入排程或裝置錄音歷史。
+
+- `GET /api/voice/simulate` 列出目前帳號可管理的已配對 RLCD。模擬和錄音播放均會核對有效配對。
+- `POST /api/voice/simulate` 需要同源管理權限、CSRF token 和 `X-Voice-Revision`。例如 `{"text":"暫停第二組倒數","device_id":"","sound":"","use_model":false}`。選填的 `sound` 可為空字串、`alarm`、`timer`、`pomodoro` 或 `preview`。
+- 指定裝置時會使用記憶體中最近一次錄音回報的能力。未回報過或未選裝置時標示 `example`，僅供預覽。舊裝置只傳錄音時回 `transcript_only`。預覽成功不表示實機目前可以執行。
+- 結果提供原文、查表文字、解析方式、耗時、動作與參數。排程時間以台北時間預覽。錄音紀錄另列轉錄耗時與裝置執行回報。伺服器重啟或清除錄音後，能力紀錄也會清除。
 
 #### 進階伺服器設定
 
@@ -130,9 +147,9 @@ Server 以收到錄音時的台北時間為基準。未指定日期或早晚的�
 
 | 動作範例 | 提供給模型的資訊及桌鐘的執行規則 |
 | --- | --- |
-| `timer.start` | `duration_seconds` 可省略，若提供須是 1–5,999 的整數。省略時用桌鐘已存的預設值。「幫我倒數三分半」給 `210`。只從待開始或已結束狀態開始，已運行或暫停時保留原倒數並回報。 |
-| `timer.pause`／`timer.resume`／`timer.reset` | 無參數。暫停保留剩餘秒數，繼續從暫停值運行，重設回到待開始。開始、暫停與繼續有明確前置狀態，重送不會把暫停切回運行。桌鐘收到指令時若已到期，先以到期狀態處理。 |
-| `pomodoro.start`／`pomodoro.status` | 無參數。開始目前待啟動階段。「番茄鐘到哪了」查詢 `phase`、`stage`、`round`、`remaining_seconds`。明確要求「做一個二十分鐘番茄鐘」時說明固定時段，讓使用者決定是否改用一般倒數。 |
+| `timer.start` | `duration_seconds` 可省略，若提供須是 1–5,999 的整數。省略時用該組預設時間。「幫我倒數三分半」給 `210`。只從待開始或已結束狀態開始，已運行或暫停的組別不會被覆蓋。 |
+| `timer.pause`／`timer.resume`／`timer.reset`／`timer.status` | 可依[多組倒數](#多組倒數)指定目標。暫停保留剩餘秒數，繼續從暫停值運行，重設回到待開始。重送暫停不會切回運行。查詢回傳該組目前狀態與秒數。 |
+| `pomodoro.start`／`pomodoro.status` | 無參數。依裝置的常用時間開始目前待啟動階段。「番茄鐘到哪了」查詢 `phase`、`stage`、`round`、`remaining_seconds`。帶分鐘數的番茄鐘指令不執行。請先在裝置的「番茄鐘 → 常用時間」設定各階段分鐘數。 |
 | `stopwatch.pause`／`stopwatch.status` | 無參數。暫停保留讀數，查詢回 `phase` 與 `elapsed_ms`。只說「暫停一下」且沒有明確對象時，請使用者說出要暫停的計時工具。 |
 | `sound.stop` | 交由固定詞處理。無聲響時回報沒有聲音可停，維持原設定。 |
 

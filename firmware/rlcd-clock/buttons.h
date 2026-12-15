@@ -1,6 +1,12 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#ifdef ESP_PLATFORM
+#include <driver/gpio.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#endif
 
 namespace rlcd_buttons {
 enum class Context {
@@ -40,14 +46,19 @@ struct Press {
   static constexpr uint32_t hold_ms = 650;
   bool down = false;
   bool armed = false;
+  bool reset_on_hold = false;
   uint32_t started = 0;
   Context context_at_press = Context::Unavailable;
 
   void begin(bool visible, uint32_t now, Context context = Context::Unavailable) {
     down = true;
+    reset_on_hold = false;
     armed = visible || context == Context::PairingReview || context == Context::Recording || context == Context::VoiceGuide;
     started = now;
     context_at_press = context;
+  }
+  bool reset_requested(uint32_t now, Context context) const {
+    return down && reset_on_hold && context == context_at_press && now - started >= hold_ms;
   }
   Gesture release(uint32_t now, bool boot, Context context = Context::Unavailable, bool keep_back = false) {
     if (!down) return Gesture::None;
@@ -68,6 +79,70 @@ struct Press {
     return held ? Gesture::KeyHold : Gesture::KeyTap;
   }
 };
+
+// Keep the leading edge through debounce, even if a whole tap occurs during an SPI frame.
+struct StopwatchKey {
+  bool raw = false, stable = false;
+  uint64_t changed = 0;
+  std::array<uint64_t, 4> presses{};
+  unsigned count = 0;
+
+  void sample(bool down, uint64_t now) {
+    if (down != raw) { raw = down; changed = now; }
+    if (raw == stable || now - changed < 25) return;
+    stable = raw;
+    if (stable && count < presses.size()) presses[count++] = changed;
+  }
+};
+
+#ifdef ESP_PLATFORM
+class StopwatchInput {
+ public:
+  bool active() const { return running_; }
+
+  StopwatchKey read(bool visible) {
+    if (visible != visible_) {
+      visible_ = visible;
+      if (!visible) {
+        if (running_) esp_timer_stop(timer_);
+        running_ = false;
+        return {};
+      }
+      if (!timer_) {
+        const esp_timer_create_args_t config{.callback = sample_, .arg = this, .dispatch_method = ESP_TIMER_TASK,
+                                             .name = "stopwatch_key", .skip_unhandled_events = false};
+        if (esp_timer_create(&config, &timer_) != ESP_OK) return {};
+      }
+      portENTER_CRITICAL(&lock_);
+      key_ = {};
+      key_.raw = key_.stable = pressed_();  // Ignore a hold carried in from another page.
+      portEXIT_CRITICAL(&lock_);
+      running_ = esp_timer_start_periodic(timer_, 5000) == ESP_OK;
+    }
+    if (!running_) return {};
+    portENTER_CRITICAL(&lock_);
+    const auto result = key_;
+    key_.count = 0;
+    portEXIT_CRITICAL(&lock_);
+    return result;
+  }
+
+ private:
+  static bool pressed_() { return !gpio_get_level(GPIO_NUM_18); }
+  static void sample_(void *arg) {
+    auto &self = *static_cast<StopwatchInput *>(arg);
+    portENTER_CRITICAL(&self.lock_);
+    self.key_.sample(pressed_(), esp_timer_get_time() / 1000);
+    portEXIT_CRITICAL(&self.lock_);
+  }
+  esp_timer_handle_t timer_ = nullptr;
+  portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
+  StopwatchKey key_;
+  bool visible_ = false, running_ = false;
+};
+
+inline StopwatchInput stopwatch_input;
+#endif
 
 inline bool hints_visible = false;
 inline Press key_press, boot_press;

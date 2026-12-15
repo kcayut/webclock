@@ -9,8 +9,8 @@ from . import voice_providers, voice_time
 
 
 TOOLS = {
-    'timer': 'Single countdown (倒數計時). Finishing plays a prompt.',
-    'pomodoro': 'Pomodoro (番茄鐘). Starts the current stage: 25 minutes focus, 5 short break or 15 long break.',
+    'timer': 'Countdown (倒數計時). Finishing plays a prompt.',
+    'pomodoro': 'Pomodoro (番茄鐘). Use the current focus or break duration set on the device. No voice duration override.',
     'stopwatch': 'Stopwatch (碼表). Measures elapsed time.',
 }
 OPERATIONS = {
@@ -21,6 +21,16 @@ OPERATIONS = {
     'status': 'Read the phase and current count. Pomodoro also returns the stage and round.',
 }
 DURATION = {'type': 'integer', 'minimum': 1, 'maximum': 5999}
+TIMER_LABELS = {
+    'noodles': ('泡麵', '泡面', 'noodle', 'noodles', 'ラーメン'),
+    'tea': ('泡茶', 'tea', 'お茶'),
+    'laundry': ('洗衣', 'laundry', '洗濯'),
+    'oven': ('烤箱', 'oven', 'オーブン'),
+    'nap': ('午睡', 'nap', '昼寝'),
+}
+_TIMER_NAMES = {word: name for name, words in TIMER_LABELS.items() for word in words}
+_TIMER_NAME = '|'.join(_TIMER_NAMES)
+_SLOT = r'[123一二三]'
 TIME = {'type': 'object', 'properties': {
     'hour': {'type': 'integer', 'minimum': 0, 'maximum': 23},
     'minute': {'type': 'integer', 'minimum': 0, 'maximum': 59},
@@ -141,8 +151,20 @@ def catalogue(manifest):
             if action == 'timer.start':
                 parameters = {'duration_seconds': dict(DURATION, description='Optional seconds. Three and a half '
                                   'minutes is 210. Omit for this clock default.')}
+            if tool == 'timer' and 'timer.multi@1' in offered:
+                parameters.update(slot={'type': 'integer', 'minimum': 1, 'maximum': 3},
+                                  label={'enum': list(TIMER_LABELS)})
+                if operation == 'start':
+                    parameters['additional'] = {'type': 'boolean'}
             actions[action] = {'description': f'{description} {behavior}', 'parameters': parameters}
     return actions, 'sound.stop@1' in offered
+
+
+def rlcd_catalogue():
+    """Preview with this version's capabilities when no device has reported its own."""
+    names = [*ITEM_ACTIONS, *LOCAL_ACTIONS, 'sound.stop', 'timer.multi']
+    names.extend(f'{tool}.{verb}' for tool in TOOLS for verb in OPERATIONS)
+    return catalogue('1 ' + ','.join(f'{name}@1' for name in names))
 
 
 def sound_context(value):
@@ -238,7 +260,15 @@ def model_catalogue(text, actions, other_names):
         name = 'clock.speak_time'
     else:
         name = families[0] + '.create'
-    return {name: actions[name]} if name in actions else {}
+    if name not in actions:
+        return {}
+    if families[0] == 'timer':
+        # Target selection is literal-only. A model must never drop or invent a target.
+        if not voice_time.unnamed_timer_request(normalized_phrase(command_text(text))):
+            return {}
+        fields = {k: v for k, v in actions[name]['parameters'].items() if k == 'duration_seconds'}
+        return {name: dict(actions[name], parameters=fields)}
+    return {name: actions[name]}
 
 
 def stop_phrase(text, sources):
@@ -252,9 +282,56 @@ def stop_phrase(text, sources):
     return True, None
 
 
-def basic_decision(text, actions):
+def command_text(text):
     text = _WAKE_PREFIX.sub('', text)
-    text = re.sub(r'^\s*(?:在|用)[這这][台臺](?:桌[鐘钟中]|[時时][鐘钟]|[裝装]置)\s*', '', text)
+    return re.sub(r'^\s*(?:在|用)[這这][台臺](?:桌[鐘钟中]|[時时][鐘钟]|[裝装]置)\s*', '', text)
+
+
+def targeted_timer(phrase):
+    """Match an entire single-target request, then reuse the ordinary duration parser."""
+    if not phrase.isascii() and not re.search(r'\d\s+\d', phrase):
+        phrase = ''.join(phrase.split())
+    zh = re.fullmatch(rf'[請请]?(?:[幫帮]我)?(開始|开始|設定|设定|暫停|暂停|繼續|继续|取消|重設|重设|查詢|查询)?'
+                      rf'({_TIMER_NAME}|第{_SLOT}[組组]|再(?:[開开]?一[組组個个])?)'
+                      r'(?:倒[數数](?:[計计][時时])?|[計计][時时]器)(.*)', phrase)
+    en = re.fullmatch(rf'(?:please )?(start|set|pause|resume|cancel|reset|status) (?:a |the )?'
+                      rf'(?:({_TIMER_NAME}|another) timer|timer ([123]))(?: for (.+))?', phrase)
+    ja = re.fullmatch(rf'({_TIMER_NAME}|{_SLOT}番)のタイマーを(?:(.+)に)?'
+                      r'(セットして|開始して|一時停止して|再開して|リセットして|状況を教えて)(?:ください)?', phrase)
+    if zh:
+        verb, target, duration = zh.groups()
+        operation = next((op for op, words in VERB_ZH.items() if verb in words),
+                         'reset' if verb == '取消' else 'start')
+        request = '倒數' + duration
+    elif en:
+        verb, label, number, duration = en.groups()
+        target = label or number
+        operation = {'set': 'start', 'cancel': 'reset'}.get(verb, verb)
+        request = 'start timer for ' + (duration or '')
+    elif ja:
+        target, duration, verb = ja.groups()
+        operation = next((op for op, word in VERB_JA.items() if verb == word), 'start')
+        request = (duration or '') + 'のタイマーをセットして'
+    else:
+        return None
+    if target in _TIMER_NAMES:
+        args = {'label': _TIMER_NAMES[target]}
+    elif target.startswith('再') or target == 'another':
+        args = {'additional': True}
+    else:
+        args = {'slot': int(target.strip('第組组番').translate(str.maketrans('一二三', '123')))}
+    if duration:
+        if operation != 'start' or (seconds := voice_time.literal_timer(request)) is None:
+            return None
+        args['duration_seconds'] = seconds
+    elif ('additional' in args or (zh and verb in (None, '設定', '设定')) or
+          (en and verb == 'set') or (ja and verb == 'セットして')):
+        return None
+    return 'timer.' + operation, args
+
+
+def basic_decision(text, actions):
+    text = command_text(text)
     phrase = normalized_phrase(text)
     action, arguments = FIXED_COMMANDS.get(phrase, (None, None))
     # Restrict Whisper homophones to complete page requests. Do not rewrite a reminder or model prompt.
@@ -272,6 +349,10 @@ def basic_decision(text, actions):
                 action, arguments = 'alarm.create', alarm
             elif (seconds := voice_time.literal_timer(phrase)) is not None:
                 action, arguments = 'timer.start', {'duration_seconds': seconds}
+            elif target := targeted_timer(phrase):
+                action, arguments = target
+                if 'slot' not in actions.get(action, {}).get('parameters', {}):
+                    return {'kind': 'unsupported'}
         except voice_time.VoiceTimeError:
             return {'kind': 'clarify'}
     if not action:
@@ -312,6 +393,8 @@ def parse_model_decision(value, actions):
     action, arguments = value['action'], value['arguments']
     if not isinstance(action, str) or action not in actions or not isinstance(arguments, dict):
         raise ValueError('Unsupported action')
+    if action.startswith('timer.') and set(arguments) - {'duration_seconds'}:
+        raise ValueError('Timer target requires an exact request')
     if not valid_parameters(arguments, actions[action]['parameters'], actions[action].get('required', ())):
         raise ValueError('Invalid action arguments')
     return value

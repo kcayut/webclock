@@ -58,6 +58,55 @@ def _save_voice_reminder(directory, records, key, target_id, title, due_date, sa
     return note['id']
 
 
+def recurrence_for(action, arguments, transcript):
+    recurrence = repeat_rule(arguments, transcript)
+    if recurrence and action != 'alarm.create':
+        raise VoiceTimeError('Only alarms support repeating voice schedules')
+    return recurrence
+
+
+def reminder_date(spec, now):
+    if {'hour', 'minute', 'period', 'offset_minutes'} & spec.keys():
+        return resolve_time(spec, now).strftime('%Y-%m-%d %H:%M')
+    return resolve_date(spec, now).isoformat()
+
+
+def calendar_span(arguments, now):
+    spec = arguments.get('time', {})
+    end_spec = arguments.get('end')
+    duration = arguments.get('duration_minutes')
+    all_day = arguments.get('all_day', False)
+    if duration is not None and (end_spec is not None or all_day):
+        raise VoiceTimeError('Choose an end time or duration')
+    try:
+        if all_day:
+            start = resolve_date(spec, now)
+            end = resolve_date(end_spec, now) if end_spec is not None else start + timedelta(days=1)
+        else:
+            start = resolve_time(spec, now)
+            if end_spec is not None:
+                # With no stated date, resolve the end clock relative to the event start.
+                end = resolve_time(end_spec, now if {'date', 'day', 'weekday'} & end_spec.keys() else start)
+            else:
+                end = start + timedelta(minutes=60 if duration is None else duration)
+    except OverflowError as error:
+        raise VoiceTimeError('The event exceeds the supported date range') from error
+    if end <= start:
+        raise VoiceTimeError('The event end must be after its start')
+    return start, end
+
+
+def preview_schedule(action, arguments, transcript, now):
+    recurrence = recurrence_for(action, arguments, transcript)
+    spec = arguments.get('time', {})
+    if action == 'reminder.create':
+        return dict(due_date=reminder_date(spec, now))
+    if action == 'alarm.create':
+        return dict(starts_at=resolve_time(spec, now, repeat=recurrence).isoformat(), repeat=recurrence)
+    start, end = calendar_span(arguments, now)
+    return dict(starts_at=start.isoformat(), ends_at=end.isoformat())
+
+
 def execute_item(action, arguments, transcript, device, turn_id, now, language, *,
                  directory, access, holidays, save_reminder, calendar_available):
     if 'target' in arguments:
@@ -67,17 +116,12 @@ def execute_item(action, arguments, transcript, device, turn_id, now, language, 
     targets = dict(group_ids=[], device_ids=[target_id])
     title = arguments.get('title', '').strip()
     spec = arguments.get('time', {})
-    recurrence = repeat_rule(arguments, transcript)
-    if recurrence and action != 'alarm.create':
-        raise VoiceTimeError('Only alarms support repeating voice schedules')
+    recurrence = recurrence_for(action, arguments, transcript)
     request_scope = VOICE_CREATOR_PREFIX + device['device_id']
     request_key = revision([device['owner_id'], request_scope, turn_id])
     reminder_requests = read_reminder_requests(directory)
     if action == 'reminder.create':
-        if {'hour', 'minute', 'period', 'offset_minutes'} & spec.keys():
-            due_date = resolve_time(spec, now).strftime('%Y-%m-%d %H:%M')
-        else:
-            due_date = resolve_date(spec, now).isoformat()
+        due_date = reminder_date(spec, now)
         if not title:
             raise VoiceItemError('invalid_request')
         item_id = _save_voice_reminder(directory, reminder_requests, request_key, target_id, title, due_date, save_reminder)
@@ -105,26 +149,8 @@ def execute_item(action, arguments, transcript, device, turn_id, now, language, 
         raise VoiceItemError('unsupported_action')
     if not calendar_available:
         raise VoiceItemError('calendar_source_conflict')
-    end_spec = arguments.get('end')
-    duration = arguments.get('duration_minutes')
+    start, end = calendar_span(arguments, now)
     all_day = arguments.get('all_day', False)
-    if duration is not None and (end_spec is not None or all_day):
-        raise VoiceTimeError('Choose an end time or duration')
-    try:
-        if all_day:
-            start = resolve_date(spec, now)
-            end = resolve_date(end_spec, now) if end_spec is not None else start + timedelta(days=1)
-        else:
-            start = resolve_time(spec, now)
-            if end_spec is not None:
-                # With no stated date, resolve the end clock relative to the event start.
-                end = resolve_time(end_spec, now if {'date', 'day', 'weekday'} & end_spec.keys() else start)
-            else:
-                end = start + timedelta(minutes=60 if duration is None else duration)
-    except OverflowError as error:
-        raise VoiceTimeError('The event exceeds the supported date range') from error
-    if end <= start:
-        raise VoiceTimeError('The event end must be after its start')
     event = dict(title=title, start=start.isoformat(), end=end.isoformat(), all_day=all_day)
     if all_day:
         event['display_window'] = dict(mode='relative', before_minutes=0, end='event_end')

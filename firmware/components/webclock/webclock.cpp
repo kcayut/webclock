@@ -509,11 +509,32 @@ VoiceReply decode_voice_reply(const Response &response, std::string_view voice_i
     const auto target = std::find(voice_pages.begin(), voice_pages.end(), page);
     if (arguments.size() != 1 || target == voice_pages.end()) return reply;
     command.page = static_cast<VoicePage>(target - voice_pages.begin());
-  } else if (remote || arguments.size()) {
+  } else if (command.tool == VoiceTool::Timer) {
+    const bool start = command.verb == VoiceVerb::Start;
     const auto seconds = arguments["duration_seconds"];
-    if (command.tool != VoiceTool::Timer || command.verb != VoiceVerb::Start || arguments.size() != 1 ||
-        !seconds.is<int>() || seconds.as<int>() < 1 || seconds.as<int>() > voice_timer_max_seconds) return reply;
-    command.seconds = seconds.as<uint16_t>();
+    if (!seconds.isNull()) {
+      if (!start || !seconds.is<int>() || seconds.as<int>() < 1 || seconds.as<int>() > voice_timer_max_seconds)
+        return reply;
+      command.seconds = seconds.as<uint16_t>();
+    }
+    if (remote && (!command.seconds || arguments.size() != 1)) return reply;
+    if (!arguments["slot"].isNull()) {
+      const auto slot = arguments["slot"];
+      if (!slot.is<uint8_t>() || !slot.as<uint8_t>() || slot.as<uint8_t>() > timer_slots) return reply;
+      command.slot = slot.as<uint8_t>();
+    } else if (!arguments["label"].isNull()) {
+      const auto label = voice_string(arguments["label"]);
+      const auto it = std::find(timer_labels.begin() + 1, timer_labels.end(), label);
+      if (it == timer_labels.end()) return reply;
+      command.label = it - timer_labels.begin();
+    } else if (!arguments["additional"].isNull()) {
+      if (!command.seconds || !arguments["additional"].is<bool>() || !arguments["additional"].as<bool>()) return reply;
+      command.additional = true;
+    }
+    if (arguments.size() != size_t(command.seconds != 0) + (command.slot || command.label || command.additional))
+      return reply;
+  } else if (arguments.size()) {
+    return reply;
   }
   std::copy(id.begin(), id.end(), command.id.begin());
   reply.command = command;

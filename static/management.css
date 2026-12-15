@@ -158,6 +158,30 @@ p { margin: 8px 0; }
 #voice-record[aria-pressed="true"] { color: var(--danger); border-color: currentColor; }
 #voice-preview { display: block; width: 100%; margin-bottom: 16px; }
 #voice-test .field { margin-top: 16px; }
+.voice-test-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 0 18px; align-items: start; }
+.voice-test-grid .error:empty, .voice-test-grid p:empty { display: none; }
+#voice-simulator .fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
+#voice-simulator .check { margin-top: 12px; }
+#voice-input { resize: vertical; display: block; }
+.voice-examples { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.voice-examples button { min-height: 36px; padding: 5px 10px; font-weight: 500; font-size: 14px; color: var(--tint-ink); background: var(--tint); border-color: transparent; }
+.voice-examples button:hover { border-color: var(--accent); }
+#voice-sim-result { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 16px; overflow-wrap: anywhere; }
+#voice-sim-result > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#voice-sim-result > div span { border-radius: 5px; padding: 3px 7px; font-size: 13px; background: var(--tint); color: var(--tint-ink); }
+#voice-sim-result strong { margin: 0; font-size: 18px; }
+#voice-sim-result strong:not(.error) { color: var(--tint-ink); }
+#voice-sim-result dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin: 10px 0; font-size: 14px; }
+#voice-sim-result dt { color: var(--muted); }
+#voice-sim-result dd { margin: 0; min-width: 0; }
+#voice-sim-result pre, #voice-history pre { font: 14px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
+#voice-sim-result summary, #voice-history summary { cursor: pointer; color: var(--accent); }
+#voice-history { padding: 0; list-style: none; }
+#voice-history li { display: grid; gap: 8px; border-top: 1px solid var(--line); padding: 16px 0; overflow-wrap: anywhere; }
+#voice-history p { margin: 0; }
+#voice-history audio { width: min(100%, 360px); }
+#voice-history .actions { margin-top: 0; }
+@media (max-width: 1040px) { .voice-test-grid { grid-template-columns: minmax(0, 1fr); } }
 #voice-phrase-kind { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 #voice-phrase-kind button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 #voice-wake-steps { display: grid; grid-template-columns: repeat(4, 1fr); padding: 0; gap: 6px; list-style: none; }

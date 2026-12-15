@@ -57,6 +57,8 @@ struct VoiceCommand {
   VoiceSound sound{};
   uint16_t seconds{0};
   VoicePage page{};
+  uint8_t slot{0}, label{0};  // 1-based. Zero leaves the target unspecified.
+  bool additional{false};
 };
 
 struct FreeVoicePcm { void operator()(uint8_t *data) const { std::free(data); } };
@@ -99,6 +101,8 @@ inline constexpr std::array<std::string_view, 6> voice_sounds{"all", "alarm", "t
 inline constexpr std::array<std::string_view, 9> voice_pages{
     "clock", "world", "alarm", "calendar", "timer", "pomodoro", "stopwatch", "voice", "settings"};
 inline constexpr uint16_t voice_timer_max_seconds = 5999;
+inline constexpr uint8_t timer_slots = 3;
+inline constexpr std::array<std::string_view, 6> timer_labels{"", "noodles", "tea", "laundry", "oven", "nap"};
 inline constexpr size_t voice_pcm_max_bytes = 128'000;
 inline constexpr char remote_voice_manifest[] = "1 timer.start@1";
 
@@ -158,7 +162,7 @@ inline std::string voice_manifest() {
       value += "@1";
     }
   }
-  value += ",alarm.create@1,calendar.create@1,reminder.create@1,feedback.show@1";
+  value += ",timer.multi@1,alarm.create@1,calendar.create@1,reminder.create@1,feedback.show@1";
   return value;
 }
 

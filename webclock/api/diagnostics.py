@@ -25,7 +25,7 @@ ROUTINE_WRITES = frozenset((
     '/api/v1/device/status', '/api/v2/device/status', '/api/v1/schedules/preview',
     '/api/v2/device/join/prepare', '/api/v2/device/token/prepare',
     '/api/backup/complete/preview', '/api/backup/complete/export', '/api/mode/preview',
-    '/api/updates/check', '/api/management/language',
+    '/api/updates/check', '/api/management/language', '/api/voice/simulate',
 ))
 IDEMPOTENT_CREATES = frozenset(('/api/v1/control/schedules', '/api/v1/control/events',
                                '/api/v2/device/join', '/api/v2/device/token/join'))

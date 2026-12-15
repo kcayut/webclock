@@ -92,6 +92,21 @@ Pair your device with WebClock over HTTPS and enable transcription on the server
 
 You can also say “Next page”. Opening a hidden page by name leaves it hidden in the page list. Finish any edits, recording or pairing and dismiss ringing alerts before switching pages.
 
+### Using the buttons
+
+- **Timer** — When the timer is ready, select **Choose time**. Press the right button on **04:30** or **12:30** to start. Use **Edit presets** to change either time.
+- **Pomodoro** — Before the first round, open **Presets** to set up three combinations of focus, short break and long break times. Voice commands use the last combination you chose.
+- **Stopwatch** — Press the left button to start, pause or resume. To reset while paused, hold the right button, release it and press it again.
+- **World clock** — Use **Cities and order** to arrange up to six cities in different time zones. You can show the date and time difference independently.
+
+### Multiple timers and command previews
+
+- Run up to three timers. On the timer page, press the left button and select **+ Add timer**. Use the number alone or pick Noodles, Tea, Laundry, Oven or Nap.
+- Try “Start a tea timer for 3 minutes” and “Start a laundry timer for 10 minutes”. Say “Start another timer for 3 minutes” to add one of the same length.
+- With multiple timers, specify a name or number. Try “Pause timer 2” or “Resume the laundry timer”. “Cancel the laundry timer” resets it and keeps the name.
+- Open **Voice settings → Test and recordings → Command simulator**. Type a phrase or record or upload audio, transcribe it and select **Use in simulator**.
+- Choose a device and sound context, then select **Simulate**. Previews cannot control a device or save a schedule. Only eligible phrases that miss the fixed list can go to the LLM, and only if you select the checkbox.
+
 Changing the device language keeps the selected model. For Wyoming, set `language` to `device` in the transcription settings to follow the device language.
 
 ## Calendars and text reminders

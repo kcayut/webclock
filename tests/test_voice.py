@@ -74,6 +74,93 @@ class VoiceSettingsTest(unittest.TestCase):
         return self.post(self.admin, '/api/voice/test?language=zh', data=recording,
                          content_type='audio/wav', headers={'X-Voice-Revision': revision(config or self.external())})
 
+    def simulate(self, text, **options):
+        current = self.admin.get('/api/voice', base_url=self.base).json
+        return self.post(self.admin, '/api/voice/simulate', json=dict(text=text, **options),
+                         headers={'X-Voice-Revision': current['revision']})
+
+    @patch.object(clock.diagnostics, 'history')
+    @patch.object(voice_tts, 'synthesize')
+    @patch.object(voice_actions, 'model_decision')
+    def test_simulation_is_read_only_even_without_speech_service(self, model, tts, history):
+        files = {path: path.read_bytes() for path in self.root.rglob('*.json')}
+        for phrase, action, arguments in (
+                ('Hey Jebus,倒數計時三秒', 'timer.start', {'duration_seconds': 3}),
+                ('切換到月曆', 'display.show_page', {'page': 'calendar'}),
+                ('現在幾點', 'clock.speak_time', {}),
+                ('ポモドーロを開始して', 'pomodoro.start', {})):
+            data = self.simulate(phrase).json
+            self.assertEqual((data['intent'], data['parser'], data['action'], data['arguments']),
+                             ('call', 'fixed', action, arguments))
+            self.assertEqual(data['capabilities'], 'example')
+            self.assertGreaterEqual(data['elapsed_ms'], 0)
+            self.assertNotIn('command', data)
+        self.assertEqual(self.simulate('Hey Jebus,倒數計時三秒').json['normalized'], '倒數計時三秒')
+        alarm = self.simulate('明天早上七點半叫我起床').json
+        self.assertEqual(alarm['action'], 'alarm.create')
+        self.assertTrue(alarm['schedule']['starts_at'].endswith('T07:30:00+08:00'))
+        self.assertEqual(self.simulate('停止').json['intent'], 'no_sound')
+        self.assertEqual(self.simulate('停止', sound='timer').json['action'], 'sound.stop')
+        self.assertEqual(self.simulate('倒數三秒', sound='alarm').json['intent'], 'ringing')
+        self.assertEqual(self.simulate('不要倒數三秒').json['intent'], 'unsupported')
+        self.assertEqual(self.simulate('請幫我開始一輪專注').json['intent'], 'needs_model')
+        model.assert_not_called()
+        tts.assert_not_called()
+        history.record.assert_not_called()
+        self.assertEqual(files, {path: path.read_bytes() for path in self.root.rglob('*.json')})
+        self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+
+    @patch.object(voice_actions, 'model_decision')
+    def test_simulator_rejects_foreign_targets_and_untrusted_fields(self, model):
+        path = '/api/voice/simulate'
+        for client, code in ((self.member, 403), (self.anonymous, 401)):
+            self.assertEqual(client.get(path, base_url=self.base).status_code, code)
+            self.assertEqual(self.post(client, path, json={'text': 'test'}).status_code, code)
+        self.assertEqual(self.admin.post(path, base_url=self.base, json={'text': 'test'}).status_code, 403)
+        self.assertEqual(self.post(self.admin, path, json={'text': 'test'}).status_code, 409)
+        for text in ('  ', 'x' * 2001, [], None):
+            self.assertEqual(self.simulate(text).status_code, 400)
+        for options in ({'execute': True}, {'manifest': '1 timer.start@1'}, {'use_model': 1}, {'sound': 'all'}):
+            self.assertEqual(self.simulate('倒數三秒', **options).status_code, 400)
+        auth = clock.auth_service()
+        owner = auth.create_account('other', 'another administrator password', 'admin')['owner_id']
+        other, _ = self.wake_clock(owner=owner)
+        self.assertEqual(self.admin.get(path, base_url=self.base).json['devices'], [])
+        self.assertEqual(self.simulate('請幫我開始一輪專注', device_id=other, use_model=True).status_code, 409)
+        model.assert_not_called()
+
+    @patch.object(voice, 'wyoming', return_value='倒數三秒')
+    def test_simulation_uses_paired_manifest_and_rechecks_access(self, stt):
+        self.post(self.admin, '/api/voice', json=self.external())
+        device, headers = self.wake_clock()
+        self.assertEqual(self.simulate('倒數三秒', device_id=device).json['capabilities'], 'example')
+        transcript = self.anonymous.post('/api/v2/device/voice', data=wav(), content_type='audio/wav',
+                                         base_url=self.base, headers=headers)
+        self.assertEqual(transcript.json['text'], '倒數三秒')
+        self.assertEqual(self.simulate('泡茶倒數三分鐘', device_id=device).json['intent'], 'transcript_only')
+        token = headers['Authorization'].split()[1]
+        response = self.device_voice(token, 'timer.start@1,pomodoro.start@1', 321)
+        command = response.json['command']
+        self.assertEqual(self.simulate('倒數三秒', device_id=device).json['capabilities'], 'reported')
+        self.assertEqual(self.simulate('開啟月曆', device_id=device).json['intent'], 'not_advertised')
+        self.assertEqual(self.simulate('泡茶倒數三分鐘', device_id=device).json['intent'], 'not_advertised')
+        clip = self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'][0]
+        self.assertEqual(clip['arguments'], command['arguments'])
+        self.assertEqual(set(clip['timings']), {'stt_ms', 'parse_ms'})
+        self.assertNotIn('manifest', clip)
+        self.assertEqual(self.anonymous.get('/api/v2/device/voice/pending?phrases=1',
+                                          base_url=self.base, headers=headers).status_code, 204)
+
+        def revoke(*args, **kwargs):
+            clock.group_service(read_only=True).revoke(clock.auth_service().owner_id(), device)
+            return dict(kind='call', action='pomodoro.start', arguments={})
+
+        with patch.object(voice_actions, 'model_decision', side_effect=revoke):
+            self.assertEqual(self.simulate('請幫我開始一輪專注', device_id=device, use_model=True).status_code, 403)
+        self.assertEqual(self.simulate('倒數三秒', device_id=device).status_code, 409)
+        self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+        self.assertEqual(self.admin.get('/api/voice/recordings/' + clip['id'], base_url=self.base).status_code, 404)
+
     @patch.object(voice, 'wyoming')
     def test_admin_and_csrf_required_before_connecting(self, backend):
         for client, code in ((self.member, 403), (self.anonymous, 401)):
@@ -1168,6 +1255,50 @@ class VoiceSettingsTest(unittest.TestCase):
                                                         content_type='audio/wav', headers=headers)
                 self.assertEqual((response.status_code, response.json['code']), (401, 'device_authentication_required'))
         self.assertEqual(self.admin.get('/api/voice/recordings', base_url=self.base).json['recordings'], [])
+
+    @patch.object(voice_actions, 'model_decision', side_effect=AssertionError('unexpected LLM'))
+    @patch.object(voice, 'wyoming')
+    def test_named_timers_are_exact_and_capability_gated(self, stt, model):
+        self.post(self.admin, '/api/voice', json=self.external())
+        _, token = self.pair(clock.auth_service().owner_id())
+        single = ','.join(f'timer.{verb}@1' for verb in voice_actions.OPERATIONS)
+        multi = single + ',timer.multi@1'
+        legacy, _ = voice_actions.catalogue('1 ' + single)
+        for turn, (text, verb, args) in enumerate((
+            ('Hey Jarvis，泡麵倒數三分鐘', 'start', {'label': 'noodles', 'duration_seconds': 180}),
+            ('洗衣倒數計時十分鐘', 'start', {'label': 'laundry', 'duration_seconds': 600}),
+            ('請再開一組倒數三十秒', 'start', {'additional': True, 'duration_seconds': 30}),
+            ('第二組倒數五分鐘', 'start', {'slot': 2, 'duration_seconds': 300}),
+            ('暫停第二組倒數', 'pause', {'slot': 2}),
+            ('繼續洗衣倒數', 'resume', {'label': 'laundry'}),
+            ('取消洗衣計時器', 'reset', {'label': 'laundry'}),
+            ('查詢第３組倒數', 'status', {'slot': 3}),
+            ('start a tea timer for 2 minutes', 'start', {'label': 'tea', 'duration_seconds': 120}),
+            ('pause timer 2', 'pause', {'slot': 2}),
+            ('cancel the nap timer', 'reset', {'label': 'nap'}),
+            ('オーブンのタイマーを15分にセットして', 'start', {'label': 'oven', 'duration_seconds': 900}),
+            ('2番のタイマーを一時停止してください', 'pause', {'slot': 2}),
+        ), 1):
+            with self.subTest(text=text):
+                result = self.simulate(text).json
+                self.assertEqual((result['action'], result['arguments']), ('timer.' + verb, args))
+                self.assertEqual(voice_actions.basic_decision(text, legacy), {'kind': 'unsupported'})
+                if turn == 1:
+                    stt.return_value = text
+                    command = self.device_voice(token, multi, turn).json['command']
+                    self.assertEqual((command['action'], command['arguments']), (result['action'], args))
+                    self.assertEqual(self.device_voice(token, single, 100 + turn).json['intent'], 'unsupported')
+        for text in ('不要暫停第二組倒數', '暫停第4組倒數', '取消所有倒數', '洗衣倒數三秒再暫停泡茶倒數',
+                     '暫停咖啡倒數', '暫停「泡麵」倒數', 'start the second timer for 3 minutes',
+                     'start timer #2 for 3 minutes', 'pause timer two', 'pause the "coffee" timer',
+                     'start a pasta timer for 3 minutes', 'start a "tea" timer for 3 minutes',
+                     '暫停第一組倒數嗎？', '泡茶倒數100分鐘', '烤箱倒數零秒', '幫臥室的裝置開始洗衣倒數'):
+            with self.subTest(text=text):
+                self.assertNotEqual(self.simulate(text, use_model=True).json['intent'], 'call')
+        actions, _ = voice_actions.catalogue('1 ' + multi)
+        with self.assertRaises(ValueError):
+            voice_actions.parse_model_decision(dict(kind='call', action='timer.pause', arguments={'slot': 2}), actions)
+        self.assertEqual(voice_actions.model_catalogue('請幫我暫停一下倒數', actions, ())['timer.pause']['parameters'], {})
 
     @patch.object(voice_actions, 'model_decision', side_effect=AssertionError('unexpected LLM'))
     @patch.object(voice, 'wyoming')

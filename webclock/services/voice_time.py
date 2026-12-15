@@ -311,6 +311,7 @@ def literal_timer(text):
     text = _compact(text)
     # Whisper can merge 時三 into 十三. Never infer a duration from the incomplete 計時 prefix.
     if (re.search(rf'倒[數数]?[計计](?={_DURATION}|$)', text)
+            or re.fullmatch(rf'{_PREFACE}{_TIMER_VERB}?{_COUNTDOWN}[{_DIGIT}]?[百千][{_DIGIT}零〇十百]*分[鐘钟]?', text)
             or re.match(rf'{_PREFACE}{_TIMER_VERB}一[個个]半分', text)):
         raise VoiceTimeError('Ambiguous countdown duration')
     if '倒數' in text or '倒数' in text:
@@ -427,14 +428,35 @@ _DURATION_HINT = re.compile(r'小[時时]|[零〇一二三四五六七八九十�
                             r'\b(?:seconds?|minutes?|hours?)\b')
 
 
-def spoken_duration(transcript):
-    """Verify a single duration in a non-literal request."""
+def _duration_text(transcript):
     text = _spoken_text(transcript)
     text = re.sub(r'([0-9]+) and a half minutes?\b', r'\1 minutes 30 seconds', text)
     text = re.sub(r'(\d+) hours?(?: and)?\b', r'\1小時', text)
     text = re.sub(r'(\d+) minutes?(?: and)?\b', r'\1分', text)
     text = re.sub(r'(\d+) seconds?\b', r'\1秒', text)
-    text = re.sub(r'(?<=[時分])\s+(?=\d)', '', text)
+    return re.sub(r'(?<=[時分])\s+(?=\d)', '', text)
+
+
+def unnamed_timer_request(text):
+    """A model can parse a duration, but cannot decide which timer a word refers to."""
+    if without_quoted_text(text) != text:
+        return False
+    # Leave only the words around any spoken duration. Its value is checked separately.
+    words = re.sub(_DURATION + r'[鐘钟]?', ' ', _duration_text(text))
+    words = ' '.join(words.split())
+    return bool(re.fullmatch(
+        r'(?:please )?(?:i (?:want|need) to )?(?:start|set|begin|pause|hold|resume|continue|check|show)'
+        r' (?:a |the |my )?(?:timer|countdown)(?: for| status)?(?: please)?', words)
+        or re.fullmatch(rf'{_PREFACE}(?:我)?(?:想要|需要|開始|开始|[啟启][動动]|[設设][定置]|[暫暂]停|'
+                        rf'[繼继][續续]|[恢回][復复]|查[詢询])(?:一下)?(?:一[個个])?的?'
+                        rf'(?:{_COUNTDOWN}|[計计][時时]器?)(?:一下|的?[狀状][態态])?', words.replace(' ', ''))
+        or re.fullmatch(r'の?タイマー(?:を|の)(?:セット|スタート|一時停止|再開|状況を教えて)(?:して)?(?:ください)?',
+                        words.replace(' ', '')))
+
+
+def spoken_duration(transcript):
+    """Verify a single duration in a non-literal request."""
+    text = _duration_text(transcript)
     matches = list(re.finditer(_DURATION, text))
     if not matches and not _DURATION_HINT.search(text) and not re.search(r'\d|半', text):
         return None
