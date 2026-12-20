@@ -4,9 +4,20 @@
 
 ## 目前狀態
 
-- **[v1.9.7 已公開發布](https://github.com/kcayut/webclock/releases/tag/v1.9.7)**。前一個公開正式版為 1.9.6。升級前請完整備份伺服器，並查看[本版發行紀錄](releases/v1.9.7.md)中的資料回退與 RLCD 分割表說明。
+- **[v1.9.8 已公開發布](https://github.com/kcayut/webclock/releases/tag/v1.9.8)**。前一個公開正式版為 1.9.7。升級前請完整備份伺服器，並查看[本版發行紀錄](releases/v1.9.8.md)中的資料回退、RLCD 分割表與 Docker 更新器說明。
 - Server、Docker、HA App、HACS 整合與卡片統一版號；HA App 仍標示 `experimental`。
 - HA OS 商店／HACS 實際更新、完整備份搬家、主機斷電／重開機、實體 ARM、舊 iPad、音訊及長時間運行仍需實機驗收；詳見[更新驗證紀錄](acceptance/docker-ha-update-acceptance.md)。
+
+<a id="release-1-9-8"></a>
+## 1.9.8 發行驗證（2026-12-21）
+
+- GitHub 與 Gitea 的 `v1.9.8` 均指向 `1bc6cf6712c53cac2ced4a30d410bf7be27e9c23`。[發行 CI](https://github.com/kcayut/webclock/actions/runs/50655832270) 七項工作通過。CI 的 23 項 Home Assistant 測試通過，830 項 Server 測試略過 5 項。本機在隔離副本分批執行，補跑 HTTPS、TLS、升級與 MCP 測試後，830 項均通過。
+- [八份公開檔案](https://github.com/kcayut/webclock/releases/tag/v1.9.8)均可匿名下載，與本機產物逐位元組相符。`SHA256SUMS` 五筆校驗通過。Server、離線時鐘和配對工具分別有 284、18、3 個檔案。公開 Server 套件啟動及重啟後可讀取原測試排程，檔案內容未變。
+- 已用標籤內的裝置公鑰驗證 RLCD 更新清單，最新版下載入口回傳相同清單。通用映像為 4,902,880 位元組，SHA-256 為 `7967c6cb52fbfb04fc1dd5424c48934bbeffed309bfe2a75bb57420d73fa1243`，需要每槽 6 MiB。
+- 匿名驗證 Server 與 HA App 的 `linux/amd64`、`linux/arm64` 映像，架構、版本及提交均相符。Server 索引摘要為 `sha256:87d36c1959cebe93d664977753e988316cdd597799c42214be58745bd50a7889`，App 為 `sha256:098a66adf479e9471a00af1ade90f6bfeba52584a82a81919d79704085340e9d`。
+- [公開版 systemd 與 Docker 全新安裝](https://github.com/kcayut/webclock/actions/runs/50657074767)、[Docker 由 1.9.7 升級至 1.9.8](https://github.com/kcayut/webclock/actions/runs/50657071328)及 [Linux 升級、備份、還原與故障復原演練](https://github.com/kcayut/webclock/actions/runs/50655728978)均通過。
+- 本機通過韌體主機測試及 40 項韌體 Python 測試。400 × 300 模擬畫面已檢查繁中、英文、日文的六款小助理選單、提示列、長回覆和錯誤畫面。實機使用相同韌體原始碼的本機 OTA 版，確認穩定開機、預設 A、游動與文字正常。曾記錄 SPI 錯誤，後續 125 秒未重現，成因待查。公開通用映像尚未另行刷入實機。
+- 已知限制包括手機刪除鬧鐘後重用同一編號可能沿用專屬鈴聲，請在桌鐘「鬧鐘清單」核對。GitHub 限流時網頁可能只顯示一般錯誤，可從[宿主機日誌](operations/update-operations.md#docker-升級停在-checking)查看重試期限。
 
 <a id="release-1-9-7"></a>
 ## 1.9.7 發行驗證（2026-12-20）
