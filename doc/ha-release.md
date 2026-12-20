@@ -4,9 +4,19 @@
 
 ## 目前狀態
 
-- **[v1.9.6 已公開發布](https://github.com/kcayut/webclock/releases/tag/v1.9.6)**。前一個公開正式版為 1.9.4。[本版發行紀錄](releases/v1.9.6.md)
+- **[v1.9.7 已公開發布](https://github.com/kcayut/webclock/releases/tag/v1.9.7)**。前一個公開正式版為 1.9.6。升級前請完整備份伺服器，並查看[本版發行紀錄](releases/v1.9.7.md)中的資料回退與 RLCD 分割表說明。
 - Server、Docker、HA App、HACS 整合與卡片統一版號；HA App 仍標示 `experimental`。
 - HA OS 商店／HACS 實際更新、完整備份搬家、主機斷電／重開機、實體 ARM、舊 iPad、音訊及長時間運行仍需實機驗收；詳見[更新驗證紀錄](acceptance/docker-ha-update-acceptance.md)。
+
+<a id="release-1-9-7"></a>
+## 1.9.7 發行驗證（2026-12-20）
+
+- GitHub 與 Gitea 的 `v1.9.7` 均指向 `5a2d4507c5b6cbf81b9a39bc672f688e454b850a`。[發行 CI](https://github.com/kcayut/webclock/actions/runs/50605511087) 的七項工作均通過，涵蓋 Home Assistant 整合與卡片、systemd 安裝、雙架構 App 及 Server 的建置與測試。CI 的 814 項 Server 測試略過 5 項，隔離本機環境已執行全部 814 項並通過。
+- [正式版八份檔案](https://github.com/kcayut/webclock/releases/tag/v1.9.7) 均可匿名下載，與本機產物逐位元組相符。`SHA256SUMS` 的五筆校驗通過。Server、離線時鐘和配對工具分別有 283、18、3 個檔案。以公開 Server 壓縮檔啟動及重啟後，既有測試排程可讀，檔案內容未變。
+- 已用標籤內的裝置公鑰驗證 RLCD 更新清單簽章，並確認最新版下載入口回傳相同清單。1.9.7 通用映像為 4,235,264 位元組，SHA-256 為 `a5f793ceb914f0bed2d8cc04dc8f13fc43e7b90dbf9286d6f37ea9313b381fbf`。舊版 4 MiB 雙槽須先透過 USB 遷移至 6 MiB 雙槽。
+- 匿名讀取 Server 與 HA App 的 `linux/amd64`、`linux/arm64` 映像，四組平台、版本和提交標記均相符。Server 映像索引摘要為 `sha256:c4686fa95d48cf520085fc4ae74d96f5e87e5ca7f600c56b707e11ac354cd348`，App 為 `sha256:20d5b828c8a8451e9e5d38dc577623354fc93e24e5d342f660f6d2914baf09d5`。
+- [公開版 systemd 與 Docker 全新安裝](https://github.com/kcayut/webclock/actions/runs/50606544994)及 [Linux 升級、備份、還原與故障復原演練](https://github.com/kcayut/webclock/actions/runs/50605588296)通過。[Docker 1.9.6 升級至 1.9.7](https://github.com/kcayut/webclock/actions/runs/50606527701) 的[首次檢查](https://github.com/kcayut/webclock/actions/runs/50606527701/job/156152983762)回報 `preflight_failed`，日誌不足以判定原因。[僅重跑失敗工作](https://github.com/kcayut/webclock/actions/runs/50606527701/job/156153386578)後，升級、資料保存、離線診斷與重啟檢查均通過。
+- 本機通過韌體主機測試、35 項韌體 Python 測試、49 項手機共用邏輯測試，以及 iOS 和 Android 配對協定測試。實機 BLE 編輯、HA 收到響鈴事件及家電聯動仍待驗收。
 
 <a id="release-1-9-6"></a>
 ## 1.9.6 發行驗證（2026-12-15）
