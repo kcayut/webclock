@@ -27,14 +27,16 @@ int time_width(const Font &face, const char *time) {
 
 template<class Display, class Font, class Color>
 void draw_time(Display &display, const Font &face, const char *time, int x, int top, int height, Color ink,
-               int width = 0) {
+               int width = 0, int hidden = -1) {
   const auto &zero = *face.find_glyph('0');
   constexpr int scale_unit = 256;
   const int horizontal_scale = width ? width * scale_unit / time_width(face, time) : scale_unit;
   int pen_x = 0;
   for (auto c = time; *c; ++c) {
     const auto &glyph = *face.find_glyph(*c);
-    for (int row = 0; row < glyph.height; ++row) {
+    const int index = c - time;
+    const bool hide = hidden == index || (hidden == 5 && index < 2);
+    for (int row = 0; !hide && row < glyph.height; ++row) {
       const int source_y = glyph.offset_y - zero.offset_y + row;
       const int y = source_y * height / zero.height;
       const int rows = (source_y + 1) * height / zero.height - y;
@@ -50,6 +52,95 @@ void draw_time(Display &display, const Font &face, const char *time, int x, int 
     pen_x += glyph.advance;
   }
 }
+
+// Keep these separate from the original six-byte DisplayPrefs in flash.
+struct FacePrefs {
+  enum Motion : uint8_t { Auto, Scroll, Pages };
+  uint8_t sizes = 0, alarm = 1, motion = Auto;
+  bool date_first = false, memos = true;
+
+  bool pages(bool idle) const { return motion == Pages || (idle && motion == Auto); }
+  int alarm_height(int header, bool message, bool both_rows) const {
+    const int preferred = alarm == 3 ? 43 : alarm == 2 ? 32 : 21;
+    // Even with a voice strip, keep the smaller clock row readable.
+    const int limit = std::max(21, (225 - header - 22) * 3 / 13);
+    return message && both_rows ? std::min(preferred, limit) : preferred;
+  }
+  bool can_rest(bool moving) const { return !memos || motion != Scroll || !moving; }
+  void change(deskclock::Menu::Option option, uint8_t &balanced) {
+    using Menu = deskclock::Menu;
+    switch (option) {
+      case Menu::Order: date_first = !date_first; break;
+      case Menu::Sizes: sizes = (sizes + 1) % 3; break;
+      case Menu::AlarmSize: alarm = (alarm + 1) % 4; break;
+      case Menu::HomeMemos: memos = !memos; break;
+      case Menu::Motion: motion = (motion + 1) % 3; break;
+      case Menu::Power: balanced = !balanced; break;
+      default: break;
+    }
+  }
+};
+
+struct Layout {
+  struct Row { int top{}, height{}; int center() const { return top + height / 2; } };
+  Row time, date, status;
+  Layout(const FacePrefs &p, int header, bool clock, bool caption, bool message, int status_height) {
+    const int top = header + 5;
+    const int bottom = message ? 225 : 279;
+    status = {bottom - status_height, status_height};
+    const int space = status.top - top - 4;
+    if (!clock || !caption) {
+      if (clock) time = {top, space};
+      if (caption) date = {top, space};
+      return;
+    }
+    // The extra 54 pixels with no ticker go equally to both rows.
+    const int available = space - 7;
+    const int extra = message ? 0 : 27;
+    const int small = (available - 2 * extra) * 30 / 100 + extra;
+    time.height = p.sizes == 0 ? available - small : p.sizes == 1 ? small : available / 2;
+    date.height = available - time.height;
+    time.top = p.date_first ? top + date.height + 7 : top;
+    date.top = p.date_first ? top : top + time.height + 7;
+  }
+};
+
+// Measure the ink, including English descenders. Both runs share the same
+// row and width budget even for a full year and a holiday background.
+struct Run {
+  int width{}, top{1000}, bottom{};
+  int height() const { return std::max(1, bottom - top); }
+  template<class Font>
+  Run(const Font &face, std::string_view s) {
+    for (size_t i = 0; i < s.size();) {
+      const auto &g = *face.find_glyph(deskclock::next_char(s, i));
+      width += g.advance;
+      top = std::min(top, int(g.offset_y));
+      bottom = std::max(bottom, int(g.offset_y + g.height));
+    }
+  }
+
+  template<class Display, class Font, class Color>
+  void draw(Display &d, const Font &face, std::string_view s, int x, int center, int w, int h, Color ink) const {
+    int pen = 0;
+    for (size_t i = 0; i < s.size();) {
+      const auto &g = *face.find_glyph(deskclock::next_char(s, i));
+      for (int r = 0; r < g.height; ++r) {
+        const int sy = g.offset_y - top + r;
+        const int y = sy * h / height(), rows = (sy + 1) * h / height() - y;
+        if (!rows) continue;
+        for (int c = 0; c < g.width; ++c) {
+          const int bit = r * g.width + c;
+          if (!(g.data[bit / 8] & (0x80 >> (bit % 8)))) continue;
+          const int sx = pen + g.offset_x + c;
+          for (int col = sx * w / width; col < (sx + 1) * w / width; ++col)
+            if (col >= 0 && col < w) d.vertical_line(x + col, center - h / 2 + y, rows, ink);
+        }
+      }
+      pen += g.advance;
+    }
+  }
+};
 
 inline int battery_bars(float volts) {
   if (!(volts >= 2.5f && volts <= 4.35f)) return -1;
@@ -197,9 +288,9 @@ struct Carousel {
 
   template<class Data>
   bool update(const Data &data, uint32_t next_revision, const deskclock::DisplayPrefs &prefs,
-              deskclock::Language language, uint32_t now, bool idle = false) {
+              deskclock::Language language, uint32_t now, bool idle = false, bool enabled = true) {
     const unsigned selection = unsigned(prefs.reminders) | (unsigned(prefs.calendar) << 1) |
-                               (unsigned(prefs.time_style) << 2) | (unsigned(language) << 4);
+                               (unsigned(prefs.time_style) << 2) | (unsigned(language) << 4) | (unsigned(!enabled) << 6);
     const bool reset = next_revision != revision || selection != preferences || paged != idle;
     paged = idle;
     if (reset) {
@@ -207,7 +298,7 @@ struct Carousel {
       preferences = selection;
       visible.clear();
       for (size_t i = 0; i < data.messages.size(); ++i)
-        if (data.messages[i].visible(prefs.reminders, prefs.calendar)) visible.push_back(i);
+        if (enabled && data.messages[i].visible(prefs.reminders, prefs.calendar)) visible.push_back(i);
       current = 0;
       started = now;
     }
@@ -272,7 +363,7 @@ void draw_message(Display &it, const Atlas &atlas, const Carousel &carousel, std
                   Color ink, Color paper) {
   int x = 12 + carousel.x;
   const int y = 234 + carousel.y;
-  it.start_clipping(12, 225, 388, 272);
+  it.start_clipping(12, 225, 388, 264);
   if (!carousel.time.empty()) {
     const int w = message_width(carousel.time);
     it.filled_rectangle(x, y - 3, w + 12, 30, ink);

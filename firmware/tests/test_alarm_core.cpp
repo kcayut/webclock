@@ -223,7 +223,9 @@ int main() {
   assert(active.name(snapshot.schedules) == "Morning" && active.name({}).empty());
   assert(active.name({dated}).empty());
   assert(active.expire(start + 59999) == 100 && active.ringing());
+  assert(active.audible_id() == "short");
   assert(active.expire(start + 60000) == 25 && active.ringing());
+  assert(active.audible_id() == "long");
   assert(active.name(snapshot.schedules) == "Breakfast");
   assert(active.expire(start + 599999) == 25 && active.ringing());
   assert(active.expire(start + 600000) == 0 && !active.ringing());

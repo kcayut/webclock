@@ -48,12 +48,14 @@ struct DeviceForm {
   bool (*read)(std::string_view);
   bool (*apply)();
   void (*clear)();
+  bool (*upload)(httpd_req_t *, std::string_view) = nullptr;
+  int (*writing)() = nullptr;
 };
 
 class Portal {
  public:
   enum Stage { Closed, Waiting, Closing, Review, UnpairConfirm, UnpairLocalConfirm, Connecting, Result,
-               WifiApply, WifiConnecting, WifiResult, BleWaiting, BleResult };
+               WifiApply, WifiConnecting, WifiResult, BleWaiting, BleResult, Writing };
   enum class PairingMode { Either, App, Manual };
   static constexpr char ssid[] = "WebClock-Pair";
   static constexpr char host[] = "192.168.4.1";
@@ -402,6 +404,10 @@ class Portal {
   bool confirm(WebClock &clock) {
     if (stage == Review && setting_device()) {
       result = int32_t(millis() - deadline_) < 0 && form_.apply() ? PhonePairState::Saved : PhonePairState::Storage;
+      if (result == PhonePairState::Saved && form_.writing && form_.writing()) {
+        stage = Writing;
+        return true;
+      }
       form_.clear();
       stage = WifiResult;
     } else if (stage == Review) {
@@ -421,7 +427,7 @@ class Portal {
 
   void close() {
     if (stage == Closing) { after_close_ = Closed; pairing_ = {}; return; }
-    if (stage == Connecting || (stage == Result && restart_pending())) return;
+    if (stage == Writing || stage == Connecting || (stage == Result && restart_pending())) return;
     if (stage == Waiting) {
       auto open = Submission::Open;
       if (!submission_.compare_exchange_strong(open, Submission::Closed) && open == Submission::Sending) {
@@ -446,6 +452,14 @@ class Portal {
   }
 
   bool tick(WebClock &clock, uint32_t now) {
+    if (stage == Writing) {
+      const int state = form_.writing();
+      if (state == 1) return false;
+      result = state == 2 ? PhonePairState::Saved : PhonePairState::Storage;
+      form_.clear();
+      stage = WifiResult;
+      return true;
+    }
     if (stage == Closed && wifi_) {
       clear_wifi_();
       return true;
@@ -624,6 +638,7 @@ class Portal {
   const char *status(deskclock::Language lang) const {
     if (setting_device()) {
       if (stage == Closing) return text(lang, "Closing Wi-Fi", "正在關閉 Wi-Fi", "Wi-Fi を終了中");
+      if (stage == Writing) return text(lang, "Saving WAV...", "正在儲存 WAV", "WAV 保存中");
       if (stage == Review) return text(lang, "Save on this clock?", "儲存到本機？", "端末に保存？");
       return result == PhonePairState::Saved ? text(lang, "Saved", "已儲存", "保存しました") :
           text(lang, "Could not save. Try again.", "無法儲存 請重試", "保存できません。再試行してください");
@@ -924,7 +939,7 @@ class Portal {
   }
 
   static esp_err_t acknowledge_(httpd_req_t *req, Portal &portal, const Message &message, const char *status,
-                                std::string_view fields = {}) {
+                                std::string_view fields = {}, bool upload = false) {
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_type(req, "text/plain; charset=UTF-8");
     auto open = Submission::Open;
@@ -933,7 +948,7 @@ class Portal {
       return httpd_resp_sendstr(req, "Setup is closed or a request is already being applied.");
     }
     if (portal.setting_device()) {
-      if (!portal.form_.read(fields)) {
+      if (!(upload ? portal.form_.upload(req, fields) : portal.form_.read(fields))) {
         portal.submission_ = Submission::Open;
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, text(portal.language_, "Invalid settings. Reopen the page and try again.",
@@ -999,8 +1014,17 @@ class Portal {
     auto &portal = *static_cast<Portal *>(req->user_ctx);
     const auto origin = std::string("http://") + portal.address_;
     if (!portal.active_station_(httpd_req_to_sockfd(req)) ||
-        !header_(req, "Host", portal.address_) || !header_(req, "Origin", origin.c_str()) ||
-        !header_(req, "Content-Type", "text/plain")) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
+        !header_(req, "Host", portal.address_) || !header_(req, "Origin", origin.c_str()))
+      return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
+    if (portal.setting_device() && portal.form_.upload) {
+      char type[128]{};
+      constexpr std::string_view prefix = "multipart/form-data; boundary=";
+      if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) == ESP_OK &&
+          std::string_view(type).starts_with(prefix))
+        return acknowledge_(req, portal, {}, text(portal.language_, "Confirm WAV on clock.",
+            "請在桌鐘確認匯入鈴聲。", "時計で音声を確認してください。"), std::string_view(type).substr(prefix.size()), true);
+    }
+    if (!header_(req, "Content-Type", "text/plain")) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
     char data[640];
     if (!req->content_len || req->content_len >= sizeof(data))
       return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing details");

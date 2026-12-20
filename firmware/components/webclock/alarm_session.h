@@ -150,7 +150,20 @@ struct AlarmCoordinator {
     failure = FireResult::None;
     return result;
   }
+  AlarmSession last_snoozed;
+  AlarmSession cancel_snoozes() {
+    snooze = {};
+    local_sessions = {};
+    auto prior = std::move(last_snoozed);
+    last_snoozed = {};
+    if (!prior.id.empty()) {
+      ++prior.sequence;
+      prior.changed = 0;
+    }
+    return prior;
+  }
   void clear_scope() {
+    last_snoozed = {};
     snooze.remote.clear();
     snooze.daily_session = {};
     local_sessions = {};
@@ -161,6 +174,7 @@ struct AlarmCoordinator {
     session.active = active;
   }
   const char *observe(AlarmSources sources, uint32_t tick) {
+    if (sources.active()) last_snoozed = {};
     const auto event = session.observe(sources.active(), cancelled, tick);
     cancelled = false;
     return event;
@@ -168,6 +182,7 @@ struct AlarmCoordinator {
   void defer(ActiveAlarms &remote, const DeskAlarm *daily, uint32_t limit,
              uint32_t tick, uint8_t minutes, uint8_t local_mask) {
     if (!DeskSnooze::valid(minutes)) return;
+    last_snoozed = session;
     snooze.defer(remote, daily, limit, tick, minutes, session);
     for (size_t i = 0; i < local_sessions.size(); ++i)
       if (local_mask & (1u << i)) local_sessions[i] = session;

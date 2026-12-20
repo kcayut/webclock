@@ -1125,13 +1125,71 @@ bool WebClock::save_alarm_mute_(const char *key, bool muted) {
   return !desk_save_error_;
 }
 
+void WebClock::cancel_snoozes() {
+  auto deferred = alarm_.cancel_snoozes();
+  if (!deferred.id.empty()) record_observation_("alarm_cancelled", 0, &deferred);
+#ifdef USE_WEBCLOCK_MUSE
+  for (auto &v : local_alarms.rings.voices) v.delay = 0;
+#endif
+  alarm_page_dirty_ = true;
+}
+
+#ifdef USE_WEBCLOCK_MUSE
+bool WebClock::adjust_slot(unsigned slot, uint32_t rev, int minute, bool enabled) {
+  desk_save_error_ = !local_alarms.adjust(slot, rev, minute, enabled);
+  if (desk_save_error_) return false;
+  alarm_page_dirty_ = true;
+  if (private_sync_allowed() && voice_paired()) request_sync(DeskRequest::Local);
+  return true;
+}
+
+// Keep device sound overrides outside the shared two-tone phone protocol.
+// Schedule keys are scoped to the paired server, never to list position.
+uint8_t WebClock::tone(const std::string &key) const {
+  // An untouched phone alarm retains its short beep. An explicit zero
+  // chooses the clock default, even if the phone originally chose a beep.
+  const bool slot = key.size() == 2 && key[0] == 's' && key[1] >= '0' && size_t(key[1] - '0') < local::COUNT;
+  const uint8_t fallback = slot && local_alarms.book().slots[key[1] - '0'].value.tone ? 3 : 0;
+  uint8_t value = fallback;
+  nvs_handle_t handle;
+  if (nvs_open_from_partition("webclock", "rlcd_tones", NVS_READONLY, &handle) == ESP_OK) {
+    const auto name = key.starts_with("r:") ? fingerprint(alarm_pref_scope_, key).substr(0, 15) : key;
+    if (nvs_get_u8(handle, name.c_str(), &value) != ESP_OK || value > 6) value = fallback;
+    nvs_close(handle);
+  }
+  return !value && key == "default" ? 1 : value;
+}
+
+bool WebClock::set_tone(const std::string &key, uint8_t value) {
+  if (key.empty() || value > 6 || (key.starts_with("r:") && !private_sync_allowed())) return false;
+  nvs_handle_t handle;
+  auto err = nvs_open_from_partition("webclock", "rlcd_tones", NVS_READWRITE, &handle);
+  if (err == ESP_OK) {
+    const auto name = key.starts_with("r:") ? fingerprint(alarm_pref_scope_, key).substr(0, 15) : key;
+    err = nvs_set_u8(handle, name.c_str(), value);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+  }
+  desk_save_error_ = err != ESP_OK;
+  return !desk_save_error_;
+}
+
+uint8_t WebClock::playback_tone(bool daily, bool timer) const {
+  if (timer && !is_ringing()) return 1;
+  std::string key = "daily";
+  if (!daily && local_ringing_()) key = "s" + std::to_string(local_alarms.rings.first);
+  else if (!daily && !audible_schedule().empty()) key = "r:" + std::string(audible_schedule());
+  const auto selected = tone(key);
+  return selected ? selected : tone("default");
+}
+#endif
+
 bool WebClock::set_alarms_muted(bool muted) {
   if (!save_alarm_mute_("all", muted)) return false;
   alarms_muted_ = muted;
   if (muted) {
     alarm_.cancelled = true;
-    alarm_.snooze = {};
-    alarm_.local_sessions = {};
+    cancel_snoozes();
 #ifdef USE_WEBCLOCK_MUSE
     local_alarms.rings.voices = {};
 #endif
@@ -1653,16 +1711,17 @@ void WebClock::report_retention_() {
   }
 }
 
-void WebClock::record_observation_(const char *event, uint8_t minutes) {
+void WebClock::record_observation_(const char *event, uint8_t minutes, AlarmSession *deferred) {
+  auto &session = deferred ? *deferred : alarm_.session;
   const uint32_t tick = millis();
   if (!rlcd_display_ || !has_phone_alarms() || !private_sync_allowed() || !snapshot_ ||
-      snapshot_->event_scope.empty() || !alarm_lease_.active(tick) || alarm_.session.id.empty()) return;
+      snapshot_->event_scope.empty() || !alarm_lease_.active(tick) || session.id.empty()) return;
   const auto stamp = alarm_lease_.server_ms + uint32_t(tick - alarm_lease_.received);
-  if (!alarm_.session.changed) alarm_.session.changed = stamp;
+  if (!session.changed) session.changed = stamp;
   {
     std::lock_guard guard(observation_lock_);
-    observation_ = {snapshot_->event_scope, alarm_.session.id, alarm_.session.sequence, tick, stamp,
-                    alarm_.session.changed, event, minutes};
+    observation_ = {snapshot_->event_scope, session.id, session.sequence, tick, stamp,
+                    session.changed, event, minutes};
   }
   if (sync_worker_) xTaskNotifyGive(sync_worker_);
 }

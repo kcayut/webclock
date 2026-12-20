@@ -50,7 +50,7 @@ struct Menu {
   static constexpr int configurable_pages = page_order.size() - 1;
   static constexpr Page configurable_page(int row) { return page_order[row]; }
   enum Key { Select, Confirm, Back };
-  enum Option { UiLanguage, TimeFormat, DateFormat, AlarmStatus, Reminders, Calendar, Battery };
+  enum Option { UiLanguage, TimeFormat, DateFormat, AlarmStatus, Reminders, Calendar, Battery, Order, Sizes, AlarmSize, HomeMemos, Motion, Power };
 
   Screen screen = Home;
   Item item = Time;
@@ -63,7 +63,7 @@ struct Menu {
   bool (*tool_key)(Key) = nullptr;
   Screen preferences_parent = List;
   static constexpr Item rlcd_items[] = {StatusBar, PageVisibility, VoiceSettings, Connection, LanguageSelection, CheckUpdate, About};
-  static constexpr Option rlcd_options[] = {TimeFormat, DateFormat};
+  static constexpr Option rlcd_options[] = {TimeFormat, DateFormat, Order, Sizes, AlarmSize, HomeMemos, Motion, Power};
 
   bool active() const { return screen != Home; }
   bool handle_tool(Key key) const { return tool_key && tool_key(key); }
@@ -141,6 +141,7 @@ struct Menu {
       return entry <= UnpairServer ? translate(language, items[entry]) : "";
     }
     row = preference(row);
+    if (row > Battery) return {};
     static constexpr Text options[] = {Text::Language, Text::Time, Text::Date, Text::AlarmStatus,
                                        Text::Reminders, Text::Calendar, Text::Battery};
     std::string label = std::string(translate(language, options[row])) + "  ";
@@ -168,6 +169,7 @@ struct Menu {
       case Reminders: value = p.reminders ? Text::Shown : Text::Hidden; break;
       case Calendar: value = p.calendar ? Text::Shown : Text::Hidden; break;
       case Battery: value = p.battery ? Text::Shown : Text::Hidden; break;
+      default: break;
     }
     return label + translate(language, value);
   }
@@ -184,6 +186,7 @@ struct Menu {
       case Reminders: p.reminders = !p.reminders; break;
       case Calendar: p.calendar = !p.calendar; break;
       case Battery: p.battery = !p.battery; break;
+      default: break;
     }
   }
 

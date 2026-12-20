@@ -1,0 +1,160 @@
+#pragma once
+#include "clock_tools.h"
+
+namespace rlcd_tools {
+
+struct AlarmItem {
+  std::string key;
+  std::string_view name;
+  int minute;
+  bool enabled;
+  int slot = -1;
+  uint32_t revision = 0;
+  bool locked = false;
+
+  bool daily() const { return key == "daily"; }
+  bool assigned() const { return slot < 0 && !daily(); }
+
+  template<class Service>
+  static std::vector<AlarmItem> list(const Service &service, int saved, Language lang) {
+    std::vector<AlarmItem> result;
+    result.push_back({"daily", deskclock::translate(lang, deskclock::Text::DailyAlarm), saved % 1440, saved >= 1440});
+    int index = 0;
+    for (const auto &slot : service.local_alarms.book().slots) {
+      const auto &v = slot.value;
+      if (!v.empty()) result.push_back({"s" + std::to_string(index), v.name, v.minute, v.enabled,
+                                        index, slot.rev, slot.conflict});
+      ++index;
+    }
+    for (const auto &row : service.remote_alarms()) {
+      const bool audible = row.enabled && !row.silent && row.volume;
+      result.push_back({"r:" + row.id, row.name, row.minute_of_day, audible && !row.muted_on_device,
+                        -1, 0, !audible || !service.private_sync_allowed()});
+    }
+    return result;
+  }
+};
+
+inline const char *tone_label(Language lang, int value) {
+  switch (value) {
+    case 1: return "alarm.wav";
+    case 2: return localized(lang, "Chime", "內建鈴聲", "チャイム");
+    case 3: return localized(lang, "Beep", "短音", "短音");
+    case 4: return "WAV 1";
+    case 5: return "WAV 2";
+    case 6: return "WAV 3";
+    default: return localized(lang, "Default", "跟隨預設", "既定");
+  }
+}
+
+struct AlarmMenu {
+  std::string selected = "daily";
+  deskclock::Editor slot_editor;
+  uint32_t slot_rev{};
+  uint8_t preview_tone = 1;
+  bool blink_off = false;
+  uint32_t blink_start = 0;
+  int last_digit = -1;
+
+  bool blink(uint32_t now, int digit, bool key) {
+    if (key || digit != last_digit) blink_start = now;
+    last_digit = digit;
+    const bool off = digit > 0 && (now - blink_start) % 1200 >= 1050;
+    if (off == blink_off) return false;
+    blink_off = off;
+    return true;
+  }
+
+  size_t index(const std::vector<AlarmItem> &rows) const {
+    return std::find_if(rows.begin(), rows.end(), [&](const auto &item) { return item.key == selected; }) - rows.begin();
+  }
+
+  static bool any_enabled(const std::vector<AlarmItem> &rows) {
+    return std::any_of(rows.begin(), rows.end(), [](const auto &item) { return item.enabled; });
+  }
+
+  template<class Service, class Save, class Upload>
+  void key(Tools &tools, Menu::Key key, Service &service, const std::vector<AlarmItem> &rows,
+           int skip, int minute, int duration, uint64_t now, Save save, Upload upload) {
+    service.clear_desk_save_error();
+    auto &screen = tools.screen;
+    auto &row = tools.row;
+    const auto i = index(rows);
+    if (screen == Tools::AlarmActions) {
+      const bool snoozing = service.next_snooze(1, uint32_t(now), 1) != 0;
+      if (key == Menu::Back) screen = Tools::Closed;
+      else if (key == Menu::Select) row = (row + 1) % (snoozing ? 4 : 3);
+      else if (row == Tools::ToggleAlarm) {
+        if (service.alarms_muted()) service.set_alarms_muted(false);
+        else if (any_enabled(rows)) service.set_alarms_muted(true);
+        else save(rows.front().minute + 1440);
+      } else if (row == Tools::ListEntry) {
+        selected = "daily";
+        screen = Tools::AlarmList;
+      } else if (row == Tools::SoundEntry) {
+        screen = Tools::AlarmSound;
+        row = 0;
+      } else {
+        if (snoozing) service.cancel_snoozes();
+        row = 0;
+      }
+      return;
+    }
+    if (screen == Tools::AlarmList) {
+      if (key == Menu::Back) { screen = Tools::AlarmActions; row = Tools::ListEntry; }
+      else if (key == Menu::Select || i == rows.size()) selected = rows[i == rows.size() ? 0 : (i + 1) % rows.size()].key;
+      else { screen = Tools::AlarmDetail; row = 0; }
+      return;
+    }
+    const bool defaults = screen == Tools::AlarmSound;
+    if (!defaults && i == rows.size()) { screen = Tools::AlarmList; selected = "daily"; return; }
+    if (screen == Tools::SlotTime) {
+      const auto &item = rows[i];
+      if (key == Menu::Back || item.slot < 0) { screen = Tools::AlarmDetail; return; }
+      if (key == Menu::Select) slot_editor.select();
+      else if (slot_editor.field == deskclock::Editor::Units) {
+        if (service.adjust_slot(item.slot, slot_rev, slot_editor.draft % 1440, item.enabled)) screen = Tools::AlarmDetail;
+      } else slot_editor.field = deskclock::Editor::Field(slot_editor.field + 1);
+      return;
+    }
+    if (key == Menu::Back) {
+      screen = defaults ? Tools::AlarmActions : Tools::AlarmList;
+      row = defaults ? Tools::SoundEntry : Tools::ListEntry;
+      return;
+    }
+    if (key == Menu::Select) { row = (row + 1) % 4; return; }
+    const auto &item = rows[defaults ? 0 : i];
+    const std::string target = defaults ? "default" : selected;
+    if (row == (defaults ? 0 : 2)) {
+      if (!defaults && item.assigned() && !service.private_sync_allowed()) return;
+      auto next = (service.tone(target) + 1) % 7;
+      service.set_tone(target, defaults && !next ? 1 : next);
+    } else if (row == (defaults ? 1 : 3)) {
+      preview_tone = service.tone(target);
+      if (!preview_tone) preview_tone = service.tone("default");
+      tools.preview_parent = screen;
+      tools.preview_started = now;
+      screen = Tools::AlarmPreview;
+    } else if (defaults) {
+      if (row == 2) deskclock::ring_duration_editor = {deskclock::RingDurationEditor::Tens, duration};
+      else upload();
+    } else if (!row && !item.locked) {
+      if (item.daily()) save(item.minute + (item.enabled ? 0 : 1440));
+      else if (item.slot >= 0) service.adjust_slot(item.slot, item.revision, item.minute, !item.enabled);
+      else service.toggle_remote_alarm(item.key.substr(2));
+    } else if (row == 1 && !item.locked) {
+      if (item.daily()) {
+        auto &edit = deskclock::editor;
+        edit.begin(item.minute + (item.enabled ? 1440 : 0), skip, minute);
+        if (!item.enabled) edit.field = deskclock::Editor::Hour;
+      } else if (item.slot >= 0) {
+        slot_rev = item.revision;
+        slot_editor.begin(item.minute + (item.enabled ? 1440 : 0), 0, 0);
+        slot_editor.field = deskclock::Editor::Hour;
+        screen = Tools::SlotTime;
+      }
+    }
+  }
+};
+inline AlarmMenu alarms;
+}  // namespace rlcd_tools

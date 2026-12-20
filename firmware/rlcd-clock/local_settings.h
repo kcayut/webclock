@@ -61,11 +61,12 @@ struct Preferences {
   rlcd_tools::WorldClock world;
   bool chime = true;
   rlcd_tools::PowerPrefs power{};
+  rlcd_home::FacePrefs face{};
 };
 
 // The HTTP task reads a frozen snapshot. Only the main loop applies a reviewed draft.
 struct Setup {
-  enum Kind { None, Settings, Alarm, Token };
+  enum Kind { None, Settings, Alarm, Token, Sound };
   Preferences current, draft;
   bool paired = false, token_set = false, muse_linked = false, can_restart = true;
   int alarm = 0, minutes = 0;
@@ -140,6 +141,13 @@ struct Setup {
     auto &d = draft.display;
     d.time_style = DisplayPrefs::TimeStyle(number("time=", DisplayPrefs::HideTime));
     d.date_style = DisplayPrefs::DateStyle(number("date=", DisplayPrefs::WeekdayOnly));
+    if (body.starts_with("order=")) {
+      draft.face.date_first = number("order=", 1);
+      draft.face.sizes = number("sizes=", 2);
+      draft.face.alarm = number("nextalarm=", 3);
+      draft.face.memos = number("ticker=", 1);
+      draft.face.motion = number("motion=", 2);
+    }
     auto checked = [&](std::string_view entry) {
       if (!body.starts_with(entry)) return false;
       body.remove_prefix(entry.size());
@@ -217,6 +225,16 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
     note(t("This clock only. Confirm on the clock after sending. The hotspot closes on submission or after 5 minutes.",
            "只設定這台桌鐘。送出後，請在桌鐘確認。熱點會在送出或 5 分鐘後關閉。",
            "ここでの設定はこの時計にだけ反映されます。送信後は時計で内容をご確認ください。設定用の Wi-Fi は送信時に切れます。送信しない場合も 5 分で切れます。"));
+    section(t("Alarm sound · microSD", "鬧鐘鈴聲 · microSD", "アラーム音 · microSD"), true);
+    note(t("Mono 16 kHz 16-bit PCM WAV, up to 60 s. Confirm replacement on the clock, then select this sound in Alarms.",
+           "請插入 microSD，選擇 16 kHz、16 位元單聲道 PCM WAV，最長 60 秒。桌鐘確認覆寫後，再到鬧鐘選用。",
+           "microSD を挿入し、16 kHz、16 bit モノラル PCM WAV（最長60秒）を選択。時計で上書きを確認してからアラーム音を選んでください。"));
+    h += "<form action=/device method=post enctype=multipart/form-data>";
+    select("slot" + std::to_string(session), t("Replace slot", "覆寫位置", "保存先"));
+    for (int i = 1; i <= 3; ++i) choice(i, 1, "WAV " + std::to_string(i));
+    h += "</select></label><input required type=file name=wav accept='.wav,audio/wav'>";
+    submit(t("Send sound only", "只傳送鈴聲", "音声を送信"));
+    h += "</details>";
     form("settings");
     section(t("Voice", "語音設定", "音声設定"), true);
     select("wake", t("Wake and send", "喚醒與傳送", "起動と送信"));
@@ -229,18 +247,18 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
     note(t("Close setup and record the wake and stop phrases separately in Voice settings on the clock. When an alert rings, say the stop phrase alone or after the wake phrase. See Voice commands for examples.",
            "關閉設定後，到桌鐘「語音設定」分別錄製喚醒詞和停鈴詞。響鈴時可直接說停鈴詞，或先說喚醒詞再說停鈴詞。想試試其他指令，請看「指令說明」。",
            "設定を閉じたら、時計の「音声設定」で起動ワードと停止ワードを別々に録音してください。音が鳴ったら、停止ワードだけでも、起動ワードに続けて言っても止められます。ほかの例は「声のかけ方」をご覧ください。"));
-    note(t("Local mode keeps wake recordings in RAM and supports Stop during alarms. Sending requires WebClock HTTPS pairing. Enable voice to use Muse push-to-talk.",
-           "本機模式只在記憶體保留喚醒錄音，響鈴時可喚醒後說 Stop。傳送錄音須先配對 WebClock HTTPS。啟用語音後可使用 Muse 長按說話。",
-           "「端末のみ」では、呼びかけたときの音声は時計のメモリにだけ残ります。アラームが鳴ったら、起動ワードに続けて「Stop」と言ってみてください。音声を送信するには HTTPS で WebClock とペアリングしてください。音声を有効にすると Muse の長押し操作が使えます。"));
+    note(t("Local mode keeps wake recordings in RAM and supports Stop during alarms. Sending requires WebClock HTTPS pairing. Hold the left button on Muse to use temporary voice input.",
+           "本機模式只在記憶體保留喚醒錄音，響鈴時可喚醒後說 Stop。傳送錄音須先配對 WebClock HTTPS。在 Muse 頁長按左鍵可暫時開啟收音。",
+           "「端末のみ」では、呼びかけたときの音声は時計のメモリにだけ残ります。アラームが鳴ったら、起動ワードに続けて「Stop」と言ってみてください。音声を送信するには HTTPS で WebClock とペアリングしてください。Muse は左長押しで一時的に話せます。"));
     h += "</details>";
     section(t("Power and server sync", "電源與伺服器同步", "電源とサーバー同期"), true);
     select("balanced", t("Power mode", "電源模式", "電源モード"));
     choice(0, current.power.balanced, t("Full", "完整", "通常"));
     choice(1, current.power.balanced, t("Balanced", "平衡", "バランス"));
     h += "</select></label>";
-    note(t("Both power modes listen for wake words when voice is enabled. Disable voice to save battery and turn off spoken alarm stops and Muse input.",
-           "語音開啟時，兩種電源模式待機都能喚醒。停用語音可省電，也會關閉語音停鈴和 Muse 收音。",
-           "音声が有効なら、どちらの電源モードでも待機中に呼びかけられます。音声をオフにすると節電でき、音声でのアラーム停止と Muse の音声入力も無効になります。"));
+    note(t("Both power modes listen for wake words when voice is enabled. Disable voice to save battery and turn off spoken alarm stops.",
+           "語音開啟時，兩種電源模式待機都能喚醒。停用語音可省電，也會關閉語音停鈴。",
+           "音声が有効なら、どちらの電源モードでも待機中に呼びかけられます。音声をオフにすると節電でき、音声でのアラーム停止も無効になります。"));
     auto sync_options = [&](const char *name, const char *title, int seconds) {
       select(name, title);
       for (auto period : rlcd_tools::PowerPrefs::intervals)
@@ -282,6 +300,31 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
     choice(DisplayPrefs::YearDate, d.date_style, "Y/M/D");
     choice(DisplayPrefs::WeekdayOnly, d.date_style, weekday);
     choice(DisplayPrefs::HideDate, d.date_style, tr(Text::Hidden));
+    h += "</select></label>";
+    const auto &face = current.face;
+    select("order", t("Top row", "上排顯示", "上段"));
+    choice(0, face.date_first, tr(Text::Time));
+    choice(1, face.date_first, tr(Text::Date));
+    h += "</select></label>";
+    select("sizes", t("Time / date size", "時間 / 日期大小", "時刻 / 日付の大きさ"));
+    choice(0, face.sizes, t("Large / small", "大 / 小", "大 / 小"));
+    choice(1, face.sizes, t("Small / large", "小 / 大", "小 / 大"));
+    choice(2, face.sizes, t("Both medium", "中 / 中", "中 / 中"));
+    h += "</select></label>";
+    select("nextalarm", t("Next alarm time", "下次鬧鐘時間", "次のアラーム時刻"));
+    choice(0, face.alarm, tr(Text::Hidden));
+    choice(1, face.alarm, t("Small", "小", "小"));
+    choice(2, face.alarm, t("Medium", "中", "中"));
+    choice(3, face.alarm, t("Large", "大", "大"));
+    h += "</select></label>";
+    select("ticker", t("Memos on clock face", "時鐘頁備忘", "時計のメモ"));
+    choice(0, face.memos, tr(Text::Hidden));
+    choice(1, face.memos, tr(Text::Shown));
+    h += "</select></label>";
+    select("motion", t("Memo motion", "備忘切換", "メモ切替"));
+    choice(0, face.motion, t("Auto", "自動", "自動"));
+    choice(1, face.motion, t("Scroll", "連續跑馬", "スクロール"));
+    choice(2, face.motion, t("By line", "逐行切換", "行ごと"));
     h += "</select></label><div class=grid>";
     toggle("battery", tr(Text::Battery), d.battery);
     toggle("wifi", t("Wi-Fi icon", "Wi-Fi 圖示", "Wi-Fi アイコン"), current.wifi_icon);

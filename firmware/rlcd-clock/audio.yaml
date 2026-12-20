@@ -48,6 +48,8 @@ microphone:
     duplex_id: rlcd_alarm_i2s
     on_data:
       - lambda: |-
+          rlcd_muse::muse.mic(x);
+          if (id(rlcd_alarm_i2s).manual_only()) return;
           if (rlcd_voice::training.recording()) rlcd_voice::training.feed(x.data(), x.size());
           const uint64_t now = esp_timer_get_time() / 1000;
           const auto *input = &x;
@@ -59,7 +61,6 @@ microphone:
           }
           rlcd_voice::capture.data(*input);
           rlcd_voice::words.detector.mic(input->data(), input->size(), now, id(rlcd_voice_mic).speaker_audible());
-          rlcd_muse::muse.mic(x);
 
 micro_wake_word:
   id: rlcd_wake_word
@@ -142,8 +143,26 @@ script:
               // Late alarms use the built-in tone immediately, without waiting for the card.
               const bool immediate = (service.ring_volume() > 0 && service.server_ring_late()) ||
                   (id(ringing) && rlcd_tools::tools.alert_page == deskclock::Menu::Clock && id(wall).now().second >= 55);
-              return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview, immediate,
-                                              !id(ringing) && service.short_local_tone());
+              // Resolve NVS preferences once per source change, never per 20 ms audio frame.
+              static uint8_t tone = 1;
+              static uint32_t last_daily = 0, last_server = 0;
+              static int last_source = -1, last_slot = -1;
+              static std::string last_id;
+              const auto schedule = service.audible_schedule();
+              const auto slot = service.local_alarms.rings.first;
+              const bool timer = id(ringing) && rlcd_tools::tools.alert_page != deskclock::Menu::Clock;
+              const int source = level <= 0 ? 0 : preview ? 1 : timer ? 2 : id(ringing) ? 3 : 4;
+              if (preview) tone = rlcd_tools::alarms.preview_tone;
+              else if (level > 0 && (source != last_source || last_daily != id(ring_start) ||
+                                     last_server != service.server_ring_start() || last_id != schedule || last_slot != slot))
+                tone = service.playback_tone(id(ringing) && !timer, timer);
+              if (last_id != schedule) last_id = schedule;
+              last_slot = slot;
+              last_source = source;
+              last_daily = id(ring_start);
+              last_server = service.server_ring_start();
+              return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview,
+                                              immediate, tone);
           then:
             - delay: 20ms
 

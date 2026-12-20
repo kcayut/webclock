@@ -261,6 +261,18 @@ static void round_trip() {
 }
 
 int main(int argc, char **) {
+  Book updated;
+  assert(!updated.adjust(0, 0, 430, false));
+  assert(edit(updated, work, 0) == "ok");
+  assert(!updated.adjust(0, 0, 430, false));
+  assert(updated.adjust(0, 1, 420, true) && updated.slots[0].rev == 1);
+  assert(updated.adjust(0, 1, 430, false));
+  auto &slot = updated.slots[0];
+  assert(slot.pending && slot.rev == 2 && slot.value.minute == 430 && !slot.value.enabled);
+  assert(slot.value.name == work.name && slot.value.days == work.days);
+  assert(!updated.adjust(0, 2, 1440, false));
+  slot.conflict = true;
+  assert(!updated.adjust(0, 2, 435, true));
   if (argc > 1) { round_trip(); return 0; }
   test_values();
   test_sync();

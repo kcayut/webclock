@@ -56,6 +56,7 @@ class DuplexAudio final : public Component {
   void set_microphone(RlcdMicrophone *microphone) { this->microphone_ = microphone; }
   // Push-to-talk can use the mic without loading wake-word inference.
   void manual_input(bool enabled) { manual_input_.store(enabled); }
+  bool manual_only() const { return manual_input_.load() && !listening_.load(); }
   bool wants_input() const { return listening_.load() || manual_input_.load(); }
   void set_codecs(i2c::I2CDevice *adc, i2c::I2CDevice *dac) {
     this->adc_ = adc;

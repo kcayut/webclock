@@ -1,6 +1,9 @@
 #include "alarm_wav.h"
 
 #include <cassert>
+#include <cstdlib>
+#include <unistd.h>
+#include <filesystem>
 #include <string>
 
 namespace {
@@ -51,6 +54,37 @@ int main() {
   const std::string pcm = chunk("data", "abcd");
   const std::string good = wave(format() + pcm);
   check(good, 4, 'a');
+  const std::string header = "--Web123\r\nContent-Disposition: form-data; name=\"slot42\"\r\n\r\n2"
+      "\r\n--Web123\r\nContent-Disposition: form-data; name=\"wav\"; filename=\"../../x\""
+      "\r\nContent-Type: audio/wav\r\n\r\n";
+  const std::string suffix = "\r\n--Web123--\r\n";
+  auto form = header + good + suffix;
+  rlcd_audio::Upload upload;
+  assert(upload.parse(form, "Web123", 42) && upload.slot == 2 && upload.wav == good);
+  char folder[] = "/tmp/wc-tone-XXXXXX";
+  assert(mkdtemp(folder));
+  const std::string path = std::string(folder) + "/TONE2";
+  assert(upload.store(folder));
+  assert(rlcd_audio::Upload::play_path(folder, 2) == path + ".WAV");
+  std::filesystem::rename(path + ".WAV", path + ".BAK");
+  std::filesystem::copy_file(path + ".BAK", path + ".TMP");
+  assert(rlcd_audio::Upload::play_path(folder, 2) == path + ".BAK");
+  assert(upload.store(folder));
+  assert(!std::filesystem::exists(path + ".BAK") && !std::filesystem::exists(path + ".TMP"));
+  rlcd_audio::Upload corrupt{2, "broken"};
+  assert(!corrupt.store(folder) && std::filesystem::file_size(path + ".WAV") == good.size());
+  std::filesystem::remove(path + ".WAV");
+  std::filesystem::remove(folder);
+  const auto too_long = wave(format() + chunk("data", std::string(rlcd_audio::MAX_PCM_BYTES + 2, 's')));
+  assert(!upload.parse(header + too_long + suffix, "Web123", 42));
+  assert(!upload.parse(form, "Web123", 43));
+  assert(!upload.parse(form, "Web124", 42));
+  assert(!upload.parse(header + wave(format(1, 2) + pcm) + suffix, "Web123", 42));
+  assert(!upload.parse(header + good + "extra" + suffix, "Web123", 42));
+  assert(!upload.parse(header + good.substr(0, good.size() - 1) + suffix, "Web123", 42));
+  assert(!upload.parse(header + std::string(rlcd_audio::Upload::limit, 'a') + suffix, "Web123", 42));
+  form[form.find("\r\n2\r\n") + 2] = '4';
+  assert(!upload.parse(form, "Web123", 42));
   check(wave(format() + chunk("LIST", "odd") + pcm), 4, 'a');
   const uint32_t short_bytes = 2 * rlcd_audio::SAMPLE_RATE * sizeof(int16_t);
   check(wave(format() + chunk("data", std::string(short_bytes, 's'))), short_bytes, 's');

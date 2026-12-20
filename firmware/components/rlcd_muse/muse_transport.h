@@ -24,7 +24,7 @@ typedef enum {
   MUSE_CALL_IDLE, MUSE_CALL_STARTING, MUSE_CALL_CONNECTING, MUSE_CALL_LIVE,
   MUSE_CALL_ENDED, MUSE_CALL_FAILED, MUSE_CALL_SETUP,
 } muse_call_t;
-enum { MUSE_CAPTION_LINES = 2, MUSE_CAPTION_BYTES = 160, MUSE_CAPTION_WIDTH = 253, MUSE_CAPTION_FONT = 23 };
+enum { MUSE_CAPTION_LINES = 2, MUSE_CAPTION_BYTES = 160, MUSE_CAPTION_WIDTH = 287, MUSE_CAPTION_FONT = 22 };
 typedef int (*muse_caption_width_t)(void *ctx, const char *text, int len);
 
 static inline bool muse_valid_token(const char *value) {
