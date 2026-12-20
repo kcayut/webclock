@@ -21,11 +21,13 @@ struct PhraseResultLayout {
 
 inline void begin_button(rlcd_buttons::Press &press, rlcd_buttons::Context controls, uint32_t now,
                          const rlcd_tools::Tools &tools, uint32_t review, uint32_t sent, bool ready = false) {
-  // Only result screens require the exact options to have reached the
-  // panel. A long press on a stale result must also just reveal the hints.
+  // A hidden alarm menu still allows a navigation hold. Leave the press
+  // unarmed so revealing the hints cannot also confirm or change a setting.
   if (rlcd_display::needs_receipt(controls, review) &&
       (!rlcd_buttons::hints_visible || sent != rlcd_display::hint_id(controls, review))) {
     press = {};
+    if (!rlcd_buttons::hints_visible && rlcd_display::alarm_menu_review(tools))
+      press.begin(false, now, controls, review);
     return;
   }
   press.begin(rlcd_buttons::hints_visible || tools.voice_keys_ready() || ready, now, controls, review);

@@ -51,13 +51,16 @@ constexpr bool device_settings(Context controls, bool settings, bool pairing) {
   return settings && !pairing && controls != Context::Ringing && !alarm_hints(controls);
 }
 
-// The training menu and the result picker can share the same Context.
-// Carry the actual step and selection through the SPI completion receipt.
+constexpr bool alarm_menu_review(const Tools &tools) {
+  return tools.screen == Tools::AlarmList || tools.screen == Tools::AlarmDetail ||
+         tools.screen == Tools::AlarmDelete || tools.screen == Tools::AlarmActions || tools.screen == Tools::AlarmSound;
+}
+
+// Different screens can share a Context. Carry the step and selection
+// through the SPI completion receipt.
 inline uint32_t review_id(const Tools &tools, bool incoming, uint8_t step = 0, uint8_t selection = 0) {
   // A queued list redraw must not turn a second tap into a toggle or deletion.
-  if (tools.screen == Tools::AlarmList || tools.screen == Tools::AlarmDetail ||
-      tools.screen == Tools::AlarmDelete || tools.screen == Tools::AlarmActions)
-    return 0x800000u | (tools.alarm_view & 0x7fffffu);
+  if (alarm_menu_review(tools)) return 0x800000u | (tools.alarm_view & 0x7fffffu);
   if (tools.screen == Tools::VoiceTrainingMenu && tools.row == Tools::ReceiveTrainingEntry) return 1;
   if (tools.screen != Tools::VoicePhrase || !incoming) return 0;
   return 2u | (uint32_t(step) << 2) | (uint32_t(selection) << 10);

@@ -2180,6 +2180,25 @@ int main() {
   };
   assert(daily_alarm_value(-1, 375) == 375 && daily_alarm_value(-1, -1) == 420);
   assert(press(Menu::Confirm) && tools.screen == Tools::AlarmActions && tools.row == Tools::ToggleAlarm);
+  // A server-only schedule disappears before the button is released. Never
+  // change a displayed "pause all" into a write enabling the daily alarm.
+  items.push_back({"r:once", "Shared", 420, true});
+  assert(alarm_menu.reconcile(tools, items, false, service.muted));
+  const auto before_sync = rlcd_display::review_id(tools, false);
+  items.pop_back();
+  alarm_key(Menu::Confirm);
+  assert(!service.muted && !items[0].enabled && tools.alarm_changed);
+  assert(rlcd_display::review_id(tools, false) != before_sync);
+  // A redraw can detect the change before release too, even when the row
+  // index stays the same. The old frame receipt can no longer authorize it.
+  const auto before_mute = rlcd_display::review_id(tools, false);
+  service.muted = true;
+  assert(!alarm_menu.reconcile(tools, items, false, service.muted));
+  assert(alarm_menu.master == AlarmMenu::Master::Resume);
+  assert(before_mute != rlcd_display::review_id(tools, false));
+  service.muted = false;
+  assert(!alarm_menu.reconcile(tools, items, false, service.muted));
+  assert(alarm_menu.reconcile(tools, items, false, service.muted));
   alarm_key(Menu::Confirm);
   assert(items[0].enabled && tools.screen == Tools::AlarmActions);
   alarm_key(Menu::Confirm);
@@ -2201,6 +2220,7 @@ int main() {
   alarm_key(Menu::Select);
   alarm_key(Menu::Confirm);
   assert(tools.screen == Tools::AlarmSound);
+  assert(rlcd_display::review_id(tools, false) != 0);
   alarm_key(Menu::Confirm);
   assert(service.default_tone == 1);  // The default itself cannot inherit.
   alarm_key(Menu::Confirm);
@@ -2286,6 +2306,18 @@ int main() {
   tools.screen = Tools::AlarmList;
   alarm_menu.select(items[1]);
   const auto list_review = rlcd_display::review_id(tools, false);
+  {
+    using namespace rlcd_buttons;
+    Press back;
+    for (bool hold : {false, true}) {
+      hints_visible = false;
+      rlcd_voice::begin_button(back, Context::Menu, 0, tools, list_review, uint32_t(Context::Unavailable));
+      hints_visible = true;
+      auto gesture = rlcd_voice::release_button(back, hold ? 720 : 130, false, Context::Menu, false, list_review,
+                                               rlcd_display::hint_id(Context::Menu, list_review));
+      assert(gesture == (hold ? Gesture::KeyHold : Gesture::None));
+    }
+  }
   phone({});
   phone(old);
   alarm_key(Menu::Confirm);
@@ -2294,7 +2326,7 @@ int main() {
   alarm_menu.select(items[1]);
   alarm_key(Menu::Confirm);
   phone({});
-  assert(!alarm_menu.reconcile(tools, items, false));
+  assert(!alarm_menu.reconcile(tools, items, false, service.muted));
   assert(tools.screen == Tools::AlarmList && tools.alarm_changed && alarm_menu.selected == "daily");
   phone(old);
   alarm_key(Menu::Select);

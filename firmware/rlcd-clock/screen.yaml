@@ -23,7 +23,7 @@
   std::vector<rlcd_tools::AlarmItem> alarm_rows;
   if (rlcd_tools::AlarmMenu::active(tools.screen)) {
     alarm_rows = rlcd_tools::AlarmItem::list(service, saved_alarm, lang);
-    alarms.reconcile(tools, alarm_rows, service.next_snooze(1, millis(), 1) != 0);
+    alarms.reconcile(tools, alarm_rows, service.next_snooze(1, millis(), 1) != 0, service.alarms_muted());
   }
   const bool slot_time = tools.screen == Tools::SlotTime;
   const auto &editor = slot_time ? alarms.slot_editor : deskclock::editor;

@@ -26,10 +26,10 @@
     const char *note = muted ? language("All alarms paused", "鬧鐘已全部暫停", "全アラーム停止中") : nullptr;
     if (tools.screen == Tools::AlarmActions) {
       header(tr(Text::Alarm), Menu::NextAlarms);
-      const bool enabled = rlcd_tools::AlarmMenu::any_enabled(rows);
-      entry(0, muted ? language("Resume alarms", "恢復鬧鐘", "アラーム再開") :
-               enabled ? language("Pause all alarms", "暫停全部鬧鐘", "全アラーム停止") :
-                         language("Enable daily alarm", "啟用每日鬧鐘", "毎日アラームをオン"));
+      using Master = rlcd_tools::AlarmMenu::Master;
+      entry(0, alarms.master == Master::Resume ? language("Resume alarms", "恢復鬧鐘", "アラーム再開") :
+               alarms.master == Master::Pause ? language("Pause all alarms", "暫停全部鬧鐘", "全アラーム停止") :
+                                                language("Enable daily alarm", "啟用每日鬧鐘", "毎日アラームをオン"));
       entry(1, list_title);
       entry(2, sounds);
       const auto snooze = service.next_snooze(now.timestamp, frame_time, 1);

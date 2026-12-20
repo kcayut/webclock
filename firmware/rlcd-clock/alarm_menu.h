@@ -87,6 +87,8 @@ void draw_alarm_row(Display &display, const Font &font, const Font &small, const
 }
 
 struct AlarmMenu {
+  enum class Master { Unset, EnableDaily, Pause, Resume };
+  Master master = Master::Unset;
   std::string selected = "daily";
   deskclock::Editor slot_editor;
   uint32_t slot_rev{};
@@ -123,11 +125,17 @@ struct AlarmMenu {
 
   // Check both when rendering and before dispatching a key. A new alarm can
   // occupy the same slot while a frame or a button press is in flight.
-  bool reconcile(Tools &tools, const std::vector<AlarmItem> &rows, bool snoozing) {
+  bool reconcile(Tools &tools, const std::vector<AlarmItem> &rows, bool snoozing, bool muted) {
     if (tools.screen == Tools::AlarmActions) {
-      if (tools.row != Tools::CancelSnooze || snoozing) return true;
+      // Sync can change the meaning of the first row without changing the
+      // cursor. Bind the action to the same frame as the displayed label.
+      const auto previous = master;
+      master = muted ? Master::Resume : any_enabled(rows) ? Master::Pause : Master::EnableDaily;
+      const bool changed = tools.row == Tools::ToggleAlarm && previous != Master::Unset && previous != master;
+      if (!changed && (tools.row != Tools::CancelSnooze || snoozing)) return true;
       tools.row = Tools::ToggleAlarm;
     } else {
+      master = Master::Unset;
       if (!active(tools.screen) || tools.screen == Tools::AlarmSound) return true;
       const auto i = index(rows);
       if (i < rows.size()) {
@@ -156,17 +164,19 @@ struct AlarmMenu {
     auto &screen = tools.screen;
     auto &row = tools.row;
     const bool snoozing = service.next_snooze(1, uint32_t(now), 1) != 0;
-    if (!reconcile(tools, rows, snoozing)) return;
+    if (!reconcile(tools, rows, snoozing, service.alarms_muted())) return;
     ++tools.alarm_view;
     tools.alarm_changed = false;
     const auto i = index(rows);
     if (screen == Tools::AlarmActions) {
+      const auto action = master;
+      master = Master::Unset;  // The next frame reflects our own action.
       if (key == Menu::Back) screen = Tools::Closed;
       else if (key == Menu::Select) row = (row + 1) % (snoozing ? 4 : 3);
       else if (row == Tools::ToggleAlarm) {
-        if (service.alarms_muted()) service.set_alarms_muted(false);
-        else if (any_enabled(rows)) service.set_alarms_muted(true);
-        else save(rows.front().minute + 1440);
+        if (action == Master::Resume) service.set_alarms_muted(false);
+        else if (action == Master::Pause) service.set_alarms_muted(true);
+        else if (action == Master::EnableDaily) save(rows.front().minute + 1440);
       } else if (row == Tools::ListEntry) {
         selected = "daily";
         screen = Tools::AlarmList;
