@@ -35,6 +35,28 @@ class LinkPrompt {
   uint32_t offline_at_ = 0;
 };
 
+// Only undo a connection started for this page. USB/phone setup owns the radio while active.
+class PageWifi {
+ public:
+  enum Action { Keep, Start, Stop };
+  Action update(bool requested, bool enabled, bool disabled, bool setup) {
+    if (enabled) temporary_ = false;
+    if (setup) return Keep;
+    if (requested && disabled && !temporary_) {
+      temporary_ = !enabled;
+      return Start;
+    }
+    if (!requested && temporary_) {
+      temporary_ = false;
+      if (!disabled) return Stop;
+    }
+    return Keep;
+  }
+
+ private:
+  bool temporary_ = false;
+};
+
 class IdleReturn {
  public:
   static constexpr std::array<uint8_t, 6> choices{1, 5, 15, 30, 60, 0};
@@ -67,55 +89,118 @@ struct Console {
   }
 };
 
+// The rabbit keeps its feet just above the key prompt. Only its ears and
+// apron stretch when a hint or voice strip changes the available height.
 template<class Display, class Color, class Face>
-void draw_avatar(Display &display, int x, int y, Face face, unsigned frame, Color ink, Color paper) {
-  // Keep the rapid changes small enough to read on the reflective panel.
-  if (face == Face::Listening || face == Face::Thinking) y -= frame == 1 || frame == 2 ? 3 : 0;
-  // Tall capsule with a visor, antenna and three animated level lights.
-  display.filled_rectangle(x - 1, y - 35, 3, 12, ink);
-  display.filled_circle(x, y - 36, 4, ink);
+void draw_avatar(Display &display, int x, int top, Face face, unsigned frame, Color ink, Color paper) {
+  constexpr int bottom = 239;
+  const int y = (top + bottom) / 2 - 3;
+  const bool listening = face == Face::Listening, thinking = face == Face::Thinking;
+  const bool beat = frame == 1 || frame == 2;
+  auto oval = [&](int cx, int cy, int rx, int ry, Color color, int lean = 0) {
+    for (int v = -ry; v <= ry; ++v) {
+      int w = rx;
+      // Sample at the inner pixel edge so the tips of long ears stay rounded.
+      const int edge = std::max(0, 2 * std::abs(v) - 1);
+      while (4 * w * w * ry * ry > rx * rx * (4 * ry * ry - edge * edge)) --w;
+      display.filled_rectangle(cx - w - v * lean / ry, cy + v, 2 * w + 1, 1, color);
+    }
+  };
+  auto puff = [&](int cx, int cy, int rx, int ry) {
+    oval(cx, cy, rx, ry, ink);
+    oval(cx, cy, rx - 2, ry - 2, paper);
+  };
+  // Soft ears, one cocked towards the speaker.
+  for (int side : {-1, 1}) {
+    const int tip = top + 1 + (side < 0 ? (listening && beat ? 0 : 6) : 0);
+    const int length = (y - 7 - tip) / 2;
+    const int lean = side * (side < 0 ? 6 : 3);
+    const int cx = x + side * 14 + lean, cy = tip + length;
+    oval(cx, cy, 10, length, ink, lean);
+    oval(cx, cy, 7, length - 3, paper, lean);
+    oval(cx, cy + 2, 3, length - 7, ink, lean - side);
+  }
+  const int chest = y + 12, middle = (chest + bottom - 6) / 2;
+  const int body = middle - chest;
+  puff(x, middle, 22, body);
+  if (body >= 28) {
+    for (int side : {-1, 1}) puff(x + side * 7, y + 22, 8, 7);
+    display.filled_circle(x, y + 25, 3, ink);
+    for (int i : {-1, 0, 1}) puff(x + i * 11, bottom - 18, 7, 6);
+    oval(x, bottom - 22, 17, 6, paper);
+  }
+  for (int side : {-1, 1}) {
+    puff(x + side * 12, bottom - 7, 11, 7);
+    for (int toe : {-2, 2}) display.filled_rectangle(x + side * 13 + toe, bottom - 5, 1, 3, ink);
+  }
+  const int heart = (y + 22 + bottom - 12) / 2;
+  const int r = std::min(8, (bottom - 12 - y - 22) / 3);
+  for (int side : {-1, 1}) {
+    display.filled_circle(x + side * (r - 1), heart - r / 2, r, ink);
+    puff(x + side * 17, heart + (listening && beat ? -3 : 0), 8, 8);
+  }
+  for (int i = 0; i < 2 * r - 1; ++i) {
+    const int w = 2 * r - 2 - i;
+    display.filled_rectangle(x - w, heart - r / 2 + i, 2 * w + 1, 1, ink);
+  }
+  display.filled_circle(x - r, heart - r + 1, 1, paper);
+  // Round cheeks and a little blossom at the base of the ear.
   for (int inset : {0, 3}) {
     const auto color = inset ? paper : ink;
-    const int radius = 22 - inset;
-    display.filled_circle(x, y - 5, radius, color);
-    display.filled_circle(x, y + 32, radius, color);
-    display.filled_rectangle(x - radius, y - 5, radius * 2 + 1, 38, color);
+    oval(x, y, 31 - inset, 24 - inset, color);
+    oval(x, y + 6, 33 - inset, 18 - inset, color);
   }
-  display.filled_rectangle(x - 19, y + 18, 39, 3, ink);
-  for (int i = -1; i <= 1; ++i) {
-    const int height = face == Face::Speaking || face == Face::Listening ?
-        5 + ((int(frame) + i + 1) % 4) * 4 : 5;
-    display.filled_rectangle(x + i * 9 - 2, y + 34 - height / 2, 5, height, ink);
+  for (int side : {-1, 1}) {
+    display.filled_circle(x + 22 + side * 5, y - 18, 4, ink);
+    display.filled_circle(x + 22, y - 18 + side * 5, 4, ink);
   }
+  display.filled_circle(x + 22, y - 18, 4, ink);
+  display.filled_circle(x + 22, y - 18, 2, paper);
 
-  const int gaze = face == Face::Thinking ? int(frame / 2) * 4 - 2 : 0;
-  for (int eye : {-9, 9}) {
-    const int pupil = x + eye + gaze;
-    if (face == Face::Idle && frame)
-      display.filled_rectangle(pupil - 4, y - 6, 9, 3, ink);
-    else
-      display.filled_circle(pupil, y - 5, face == Face::Listening ? 5 : 4, ink);
-    display.filled_rectangle(x + eye + (eye < 0 ? -6 : 2), y + 5, 5, 2, ink);
+  for (int side : {-1, 1}) {
+    const int eye = x + side * 13 + (thinking ? (beat ? 2 : -2) : 0);
+    const int level = y + (thinking ? -3 : 0);
+    if (face == Face::Idle && frame) {
+      oval(eye, level, 6, 3, ink);
+      oval(eye, level - 2, 6, 3, paper);
+    } else {
+      oval(eye, level, listening ? 7 : 6, 8, ink);
+      display.filled_circle(eye - 2, level - 3, 2, paper);
+      display.filled_circle(eye + 2, level + 3, 1, paper);
+    }
+    for (int i : {-4, 0, 4}) {
+      int cheek = x + side * 19 + i;
+      display.line(cheek - 1, y + 13, cheek + 1, y + 9, ink);
+    }
+    if (face == Face::Error) {
+      for (int i = 0; i < 2; ++i)
+        display.line(eye - 4, y - 13 - side + i, eye + 4, y - 13 + side + i, ink);
+    }
   }
-  if (face == Face::Speaking) {
-    const int radius = frame == 1 ? 7 : frame == 3 ? 3 : 5;
-    display.filled_circle(x, y + 9, radius, ink);
-  } else if (face == Face::Listening) {
-    display.circle(x, y + 10, 4, ink);
-    const int pulse = 4 + int(frame) * 3;
-    display.filled_rectangle(x - 30, y - pulse / 2, 3, pulse, ink);
-    display.filled_rectangle(x + 28, y - pulse / 2, 3, pulse, ink);
-  } else if (face == Face::Thinking) {
-    for (unsigned i = 0; i < 3; ++i)
-      display.filled_circle(x + 10 + 8 * i, y - 28 - (i == frame ? 3 : 0), i == frame ? 3 : 2, ink);
-    display.filled_circle(x + 1, y + 10, 3, ink);
+  if (face == Face::Speaking || listening || thinking) {
+    const int h = face == Face::Speaking ? (beat ? 6 : 4) : 3;
+    oval(x, y + 10, h - 1, h, ink);
+    if (face == Face::Speaking) oval(x, y + 10 + h / 2, h - 3, 1, paper);
   } else if (face == Face::Error) {
-    display.line(x - 5, y + 13, x, y + 8, ink);
-    display.line(x, y + 8, x + 5, y + 13, ink);
+    oval(x, y + 12, 5, 4, ink);
+    oval(x, y + 15, 6, 4, paper);
   } else {
-    display.line(x - 6, y + 8, x - 2, y + 12, ink);
-    display.line(x - 2, y + 12, x + 2, y + 12, ink);
-    display.line(x + 2, y + 12, x + 6, y + 8, ink);
+    for (int side : {-1, 1}) {
+      oval(x + side * 3, y + 8, 4, 4, ink);
+      oval(x + side * 3, y + 6, 3, 4, paper);
+    }
+    oval(x, y + 6, 2, 1, ink);
+  }
+  if (thinking) {
+    for (int i = 0; i < 3; ++i)
+      display.filled_circle(x - 8 + 8 * i, y - 32 - (i == int(frame) ? 3 : 0), i == int(frame) ? 3 : 2, ink);
+  }
+  if (listening) {
+    for (int side : {-1, 1})
+      for (int i : {0, 1}) {
+        const int h = 3 + 2 * ((int(frame) + 2 * i) % 4);
+        display.filled_rectangle(x + side * (36 + i * 4) - 1, y - h, 3, h * 2 + 1, ink);
+      }
   }
 }
 

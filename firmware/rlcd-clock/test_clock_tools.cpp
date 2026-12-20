@@ -1041,9 +1041,11 @@ static void test_face_layout() {
   assert(window.elapsed(true, 600000, 5));
   assert(!window.elapsed(true, 600000, 0));
   struct Bounds {
-    int top;
+    int top, bottom = 0;
     void filled_rectangle(int x, int y, int w, int h, int) {
-      assert(x >= 0 && x + w <= rlcd_muse::ReplyView::left && y >= top && y + h <= 246);
+      assert(w > 0 && h > 0);
+      assert(x >= 0 && x + w <= rlcd_muse::ReplyView::left && y >= top && y + h <= 240);
+      bottom = std::max(bottom, y + h);
     }
     void filled_circle(int x, int y, int r, int c) { filled_rectangle(x-r, y-r, 2*r+1, 2*r+1, c); }
     void circle(int x, int y, int r, int c) { filled_circle(x, y, r, c); }
@@ -1053,11 +1055,21 @@ static void test_face_layout() {
     }
   };
   enum class Face { Idle, Listening, Speaking, Thinking, Error };
-  for (int hint : {0, 24, 38, 52, 66}) {
-    Bounds bounds{hint + 71};
+  for (int hint : {0, 24, 28, 38, 52, 66}) {
     for (auto face : {Face::Idle, Face::Listening, Face::Speaking, Face::Thinking, Face::Error})
-      for (unsigned frame = 0; frame < 4; ++frame)
-        rlcd_muse::draw_avatar(bounds, 45, rlcd_muse::ReplyView::top(hint) + 42, face, frame, 1, 0);
+      for (unsigned frame = 0; frame < 4; ++frame) {
+        Bounds bounds{rlcd_muse::ReplyView::top(hint)};
+        rlcd_muse::draw_avatar(bounds, 45, bounds.top, face, frame, 1, 0);
+        assert(bounds.bottom == 240);
+      }
+  }
+  for (int hint : {0, 24, 28, 38, 52, 66}) {
+    const int top = rlcd_muse::ReplyView::top(hint);
+    const int step = std::min(31, (277 - top) / 6);
+    assert(step - 3 > 16 && top + 5 * step + 16 <= 277);
+    for (auto label : {"BLE on, waiting for phone", "BLE pairing GATT failed (12345)",
+                       "4294967s  Refresh HTTP 401", "4294967s  BLE pairing init failed (-1)"})
+      assert(rlcd_home::message_width<16>(label) <= 360);
   }
   rlcd_muse::Console console;
   for (int i = 0; i <= 5; ++i) console.add(i * 1000, "Text ready");
@@ -1174,6 +1186,18 @@ int main() {
   assert(hidden_key.release(250, false, Context::Ringing) == Gesture::None);
   hidden_key.begin(false, 0, Context::Menu);
   assert(hidden_key.release(700, true, Context::Menu) == Gesture::None);
+  using Radio = rlcd_muse::PageWifi;
+  Radio radio;
+  assert(radio.update(true, false, true, true) == Radio::Keep);    // provisioning
+  assert(radio.update(true, false, true, false) == Radio::Start);
+  assert(radio.update(true, false, false, false) == Radio::Keep);
+  assert(radio.update(false, false, false, true) == Radio::Keep);
+  assert(radio.update(false, false, false, false) == Radio::Stop);
+  assert(radio.update(false, false, false, false) == Radio::Keep);
+  assert(radio.update(true, false, true, false) == Radio::Start);
+  assert(radio.update(false, true, false, false) == Radio::Keep); // now enabled globally
+  assert(radio.update(true, true, false, false) == Radio::Keep);
+  assert(radio.update(false, true, false, false) == Radio::Keep);
   rlcd_muse::IdleReturn auto_return;
   assert(!auto_return.elapsed(true, 0, 30));
   assert(!auto_return.elapsed(true, 1799999, 30));

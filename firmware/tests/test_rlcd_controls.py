@@ -50,6 +50,8 @@ class DisplayControlsTest(unittest.TestCase):
         tiles = [chr(c) for low, high in ranges for c in range(int(low, 16), int(high, 16) + 1)]
         source = SCREEN.split('auto draw_button_hints =', 1)[1].split('constexpr int voice_size', 1)[0]
         captions = re.findall(r'language\("([^"]*)", "([^"]*)", "([^"]*)"\)', source)
+        muse = SCREEN.split('if (muse.screen == Muse::Token)')[1].split('const auto &reply = muse.reply_view();')[0]
+        captions += re.findall(r'language\("([^"]*)", "([^"]*)", "([^"]*)"\)', muse)
         characters = set(''.join(''.join(group) for group in captions)) - {' '}
         with Image.open(RLCD / 'ticker-native.png') as atlas:
             self.assertEqual(atlas.width, 24 * 128)
@@ -58,6 +60,46 @@ class DisplayControlsTest(unittest.TestCase):
                 row, column = divmod(tiles.index(char), 128)
                 tile = atlas.crop((column * 24, row * 24, (column + 1) * 24, (row + 1) * 24))
                 self.assertGreater(len(tile.getcolors()), 1, char)
+
+    def test_muse_pairing_steps(self):
+        source = SCREEN.split('// Keep the next physical action')[1].split('const auto face = muse.face();')[0]
+        widths = [int(n) for n in re.findall(r'\d+', (RLCD / 'ticker_metrics.h').read_text().split('widths[] = {')[1])]
+        def measure(text, size):
+            return sum((widths[ord(ch) - 32] * size + 23) // 24 if ' ' <= ch <= '~' else size for ch in text)
+
+        for label in ('短按左鍵  配對手機', '短按左鍵  確認配對', '2  裝置 > 新增裝置'):
+            self.assertIn(label, source)
+        for line in source.splitlines():
+            if 'language(' not in line:
+                continue
+            size = re.search(r'operator\(\)<(\d+)>', line)
+            for text in re.findall(r'"([^"]+)"', line):
+                self.assertLessEqual(measure(text, int(size[1]) if size else 22), 360 if size else 342, text)
+        for hints in (0, 24, 28, 38, 52, 66):
+            top = 80 + hints
+            step = min(44, (272 - top) // 4)
+            self.assertGreater(step, 24)
+            self.assertLess(top + step + 4 + 38, top + 3 * step)
+            self.assertLessEqual(top + 3 * step + 20, 272)
+            self.assertGreaterEqual((276 - (hints + 29 + 46)) // 5 - 2, 23)
+
+    def test_muse_connection_messages(self):
+        source = SCREEN.split('const auto face = muse.face();')[1].split('} else if (muse.live_pending()')[0]
+        widths = [int(n) for n in re.findall(r'\d+', (RLCD / 'ticker_metrics.h').read_text().split('widths[] = {')[1])]
+        def measure(text, size):
+            return sum((widths[ord(ch) - 32] * size + 23) // 24 if ' ' <= ch <= '~' else size for ch in text)
+
+        self.assertNotIn('解除', source)
+        self.assertNotIn('Remove', source)
+        self.assertIn('MUSE_LOOKUP_REVOKED', source)
+        self.assertIn('MUSE_LOOKUP_DENIED', source)
+        for field, labels in re.findall(r'(title|detail|prompt) = language\(([^;]+)\);', source):
+            size, limit = {'title': (22, 384 - 91), 'detail': (18, 384 - 91), 'prompt': (12, 88 - 3)}[field]
+            for text in re.findall(r'"([^"]+)"', labels):
+                self.assertLessEqual(measure(text, size), limit, text)
+        for label, state in (('Return to clock', 'Clock hidden'), ('閒置回時鐘', '時鐘頁已隱藏'),
+                             ('無操作で時計へ', '時計非表示')):
+            self.assertLess(24 + measure(label, 23) + 10, 378 - measure(state, 18))
 
     def test_memo_hints_and_feedback(self):
         self.assertLess(SCREEN.index('list.measure('), SCREEN.index('frame.hide_left_tap ='))

@@ -155,6 +155,7 @@ esphome:
                   case rlcd_muse::Muse::Settings:
                   case rlcd_muse::Muse::Modes:
                   case rlcd_muse::Muse::Pairing: return Context::MuseMenu;
+                  case rlcd_muse::Muse::Replace:
                   case rlcd_muse::Muse::Forget: return Context::MuseConfirmBack;
                   case rlcd_muse::Muse::Debug:
                   case rlcd_muse::Muse::PairState:
@@ -226,8 +227,10 @@ esphome:
                 .stopwatch = menu.page == Menu::Stopwatch && rlcd_buttons::in_page(controls),
                 .paused = tools.stopwatch.paused(),
                 .muse_talk = controls == Context::MusePage &&
-                             muse_status() != MUSE_CONFIRM &&
-                             rlcd_muse::muse.link_prompt() == rlcd_muse::LinkPrompt::Connected,
+                             !rlcd_muse::Muse::pairing(muse_status()) &&
+                             (muse_status() == MUSE_UNPAIRED ||
+                              rlcd_muse::muse.text_status() == MUSE_TEXT_UNAVAILABLE ||
+                              rlcd_muse::muse.link_prompt() == rlcd_muse::LinkPrompt::Connected),
                 .word_training = training,
                 .wake = listening ? wake : 0,
                 .review = rlcd_display::selected_review(controls, tools, words),
@@ -246,9 +249,15 @@ esphome:
                     muse.close_token();
                     id(wifi_setup).enable_loop();
                   }
-                } else if (muse.screen == Muse::Forget) {
-                  if (key == Menu::Confirm) muse_forget();
-                  if (key != Menu::Select) muse.open_menu(Muse::Pairing, 1);
+                } else if (muse.screen == Muse::Forget || muse.screen == Muse::Replace) {
+                  const bool replace = muse.screen == Muse::Replace;
+                  if (key == Menu::Confirm) {
+                    muse.forget_failed = !muse_forget() && muse_paired();
+                    if (!muse.forget_failed) {
+                      muse.screen = Muse::Home;
+                      if (replace) muse_pair();
+                    }
+                  } else if (key == Menu::Back) muse.open_menu(replace ? Muse::Settings : Muse::Pairing, 1);
                 } else if (muse.screen == Muse::Debug) {
                   if (key == Menu::Back) muse.open_menu(Muse::Settings, 3);
                 } else if (muse.screen == Muse::PairState) {
@@ -256,7 +265,7 @@ esphome:
                 } else if (const auto rows = Muse::rows(muse.screen, muse_paired()); !rows.empty()) {
                   if (key == Menu::Back) {
                     if (muse.screen == Muse::Settings) muse.screen = Muse::Home;
-                    else muse.open_menu(Muse::Settings, muse.screen == Muse::Pairing ? 1 : 0);
+                    else muse.open_menu(Muse::Settings, muse.screen == Muse::Pairing ? 4 : 0);
                   } else if (key == Menu::Select) {
                     muse.row = (muse.row + 1) % rows.size();
                   } else {
@@ -266,7 +275,8 @@ esphome:
                       case Muse::PairMenu: muse.open_menu(Muse::Pairing); break;
                       case Muse::DebugMenu: muse.open_menu(Muse::Debug); break;
                       case Muse::IdleMenu:
-                        id(muse_idle_minutes) = rlcd_muse::IdleReturn::next_minutes(id(muse_idle_minutes));
+                        if (menu.page_visible(Menu::Clock))
+                          id(muse_idle_minutes) = rlcd_muse::IdleReturn::next_minutes(id(muse_idle_minutes));
                         break;
                       case Muse::TextVoice:
                       case Muse::BluetoothVoice:
@@ -282,24 +292,24 @@ esphome:
                         muse.open_token(millis());
                         break;
                       case Muse::PairPhone:
-                        if (muse_status() == MUSE_NO_TOKEN) muse.row = rows.size() - 1;
-                        else if (!muse_paired() && muse_status() != MUSE_ERROR) {
+                        if (muse_status() == MUSE_NO_TOKEN) muse.open_menu(Muse::Pairing, 2);
+                        else if (muse_status() == MUSE_ERROR) id(restart_when_quiet).execute();
+                        else if (muse_paired()) {
+                          muse.forget_failed = false;
+                          muse.open_menu(Muse::Replace);
+                        } else {
                           muse_pair();
                           muse.screen = Muse::Home;
                         }
                         break;
                       case Muse::ForgetPhone:
-                        if (muse.text_mode()) {
-                          muse.choose_mode(Muse::BluetoothVoice, millis());
-                          id(muse_mode) = muse.preference();
-                          muse_page(true);
-                        }
+                        muse.forget_failed = false;
                         muse.open_menu(Muse::Forget);
                         break;
                     }
                   }
                 } else if (key == Menu::Confirm) {
-                  muse.open_menu(Muse::Settings);
+                  muse.open_menu(Muse::Settings, muse_paired() ? 0 : 1);
                 } else {
                   return false;
                 }
@@ -578,16 +588,18 @@ esphome:
             id(service_clock).enable_phone_alarm_sync();
     - priority: 199
       then:
-        - lambda: if (id(wifi_enabled)) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
+        # WebClock opens NVS at priority 200. Prepare BLE before starting Wi-Fi.
+        - lambda: |-
+            rlcd_muse::muse.setup();
+            id(service_clock).local_alarms.start_radio();
+            rlcd_muse::muse.set_preference(id(muse_mode));
+            if (id(wifi_enabled)) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
     - priority: -100
       then:
         - lambda: |-
             if (!rlcd_power::keys.setup()) ESP_LOGW("rlcd_power", "Key wake unavailable, keeping 16 ms loop");
             rlcd_power::idle.last_active = millis();
             id(cell_voltage).update();
-            rlcd_muse::muse.setup();
-            id(service_clock).local_alarms.start_radio();
-            rlcd_muse::muse.set_preference(id(muse_mode));
             // Only the health check below may confirm a trial image.
             id(boot_guard).disable_loop();
             rlcd_update::updater.boot();
@@ -717,8 +729,13 @@ esphome:
               id(restart_when_quiet).execute();
             }
           }
-          // Keep the transport up while on Muse. The microphone is independent of the connection.
-          const bool manual_mic = muse_page_open && muse_paired() && muse.needs_input();
+          // Text chat can borrow saved Wi-Fi without changing the user's sync or power settings.
+          const auto radio = muse.page_wifi.update(muse.wants_wifi(muse_page_open), id(wifi_enabled),
+                                                   id(desk_wifi).is_disabled(), blocked);
+          if (radio == rlcd_muse::PageWifi::Start) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
+          if (radio == rlcd_muse::PageWifi::Stop) id(desk_wifi).disable();
+          // Warm up the audio input on entry. Muse::mic only forwards samples during a held turn.
+          const bool manual_mic = muse_page_open && muse_paired() && muse.screen == Muse::Home;
           id(rlcd_alarm_i2s).manual_input(manual_mic);
           const bool muse_audio_ready = !id(rlcd_alarm_i2s).is_failed() &&
               id(rlcd_voice_mic).is_running() &&
@@ -732,7 +749,7 @@ esphome:
             muse_banner = rlcd_display::capture(state.listening,
                 state.confirmation != rlcd_voice::Capture::NoConfirmation, state.wakes).height(false);
           }
-          if (muse.tick(muse_page_open, muse_audio_ready, connected, millis(),
+          if (muse.tick(muse_page_open, muse_audio_ready, id(desk_wifi).is_connected(), millis(),
                         muse_banner, caption_width)) id(dirty) = true;
           if (muse.reply_queued() && !id(mix_audio).is_running()) id(mix_audio).execute();
           if (rlcd_voice::speech.active() && (sound.active() || blocked)) id(mix_audio).execute();
@@ -804,7 +821,7 @@ esphome:
               return {VoiceStatus::Applied};
             }
             if (rlcd_voice::words.editing() || rlcd_voice::capture.view(now).listening ||
-                (menu.page == Menu::Muse && (muse.busy_for_idle_return() || muse.screen == Muse::Forget)))
+                (menu.page == Menu::Muse && (muse.busy_for_idle_return() || muse.screen == Muse::Forget || muse.screen == Muse::Replace)))
               return {VoiceStatus::InvalidState};
             const auto result = rlcd_voice::page_action(menu, tools, command, now, id(tool_prefs));
             if (result.status == VoiceStatus::Applied) {

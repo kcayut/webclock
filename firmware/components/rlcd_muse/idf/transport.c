@@ -53,11 +53,14 @@ static char sdk_token[MGLS_SDK_TOKEN_MAX + 1];
 static muse_speaker_t write_speaker;
 static SemaphoreHandle_t store_mutex;
 static uint8_t proof[MG_TOKEN_PROOF_KEY_LEN];
-static atomic_bool page_on, paired, failed, storage_fault, confirm_armed, reset_requested;
+static atomic_bool page_on, paired, storage_fault, confirm_armed, reset_requested;
+static _Atomic(const char *) ble_error;
+static atomic_int ble_error_code;
 static atomic_bool registering, confirm_requested, forget_requested, local_forget_requested, host_ready;
 static atomic_uint pair_until, assistant_state;
 static atomic_uchar volume_percent = 50;
-static atomic_bool text_network;
+static atomic_bool text_network, phone_updated;
+static atomic_uint lookup_result;
 static atomic_uint text_generation, chat_generation;
 static bool text_started;
 static char *text_snapshot;
@@ -70,6 +73,8 @@ static uint16_t connection = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t link_tx;
 static bool link_subscribed, advertising_pairing, provisioned;
 static uint32_t disconnect_after_forget;
+static atomic_uint radio_state;
+muse_radio_t muse_radio(void) { return atomic_load(&radio_state); }
 
 // The shared NimBLE event wakes the host on a page transition or a WebClock transaction.
 extern bool webclock_ble_register(void);
@@ -84,7 +89,28 @@ static void log_heap(const char *stage) {
            (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
 }
 
+static void ble_failed(const char *stage, int code) {
+  atomic_store(&ble_error_code, code);
+  atomic_store(&ble_error, stage);
+  ESP_LOGE("rlcd_muse", "%s (code %d, internal free %u, largest DMA %u)", stage, code,
+           (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+}
+
+int muse_ble_error_code(void) { return atomic_load(&ble_error_code); }
+
+const char *muse_ble_failure(void) {
+  const char *reason = atomic_load(&ble_error);
+  return reason ? reason : "Pairing storage error";
+}
+
 static uint32_t now_ms(void) { return esp_timer_get_time() / 1000; }
+
+unsigned muse_pair_seconds(void) {
+  const uint32_t until = atomic_load(&pair_until);
+  const int32_t remaining = (int32_t)(until - now_ms());
+  return until && remaining > 0 ? ((unsigned) remaining + 999) / 1000 : 0;
+}
 
 static bool pairing_open(void) {
   const uint32_t until = atomic_load(&pair_until);
@@ -154,6 +180,7 @@ static int commit(void *ctx, const mgls_credentials_t *credentials) {
   if (ok) {
     memcpy(proof, record->key, sizeof(proof));
     atomic_store(&paired, true);
+    atomic_store(&lookup_result, MUSE_LOOKUP_OK);
     atomic_store(&storage_fault, false);
   }
   xSemaphoreGive(store_mutex);
@@ -193,13 +220,12 @@ static bool get_credentials(mg_session_creds_t *out) {
   muse_credentials_t *record = allocate_credentials();
   if (!record) return false;
   xSemaphoreTake(store_mutex, portMAX_DELAY);
+  _Static_assert(sizeof(out->node_id) >= MGLS_ID_MAX + 1, "Node ID must fit the session");
   const bool ok = atomic_load(&paired) && !atomic_load(&storage_fault) && !pairing_open() &&
-                  read_credentials(record) == ESP_OK;
+                  read_credentials(record) == ESP_OK &&
+                  mgls_stored_node_id(&link_config, record->flags, out->node_id) > 0;
   xSemaphoreGive(store_mutex);
   if (ok) {
-    char node[MGLS_ID_MAX + 1];
-    mgls_stored_node_id(&link_config, record->flags, node);
-    strcpy(out->node_id, node);
     memcpy(out->access_token, record->access, sizeof(record->access));
     memcpy(out->refresh_token, record->refresh, sizeof(record->refresh));
     memcpy(out->proof_k, record->key, sizeof(record->key));
@@ -226,6 +252,7 @@ static bool refresh_credentials(const char *access, const char *refresh, uint64_
     memcpy(record->refresh, refresh, r);
     record->expires = expiry;
     ok = save_credentials(record) == ESP_OK;
+    if (ok) atomic_store(&phone_updated, true);
   }
   xSemaphoreGive(store_mutex);
   wipe(record, sizeof(*record));
@@ -306,15 +333,18 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
     case BLE_GAP_EVENT_CONNECT:
       if (event->connect.status == 0) {
         connection = event->connect.conn_handle;
+        atomic_store(&radio_state, MUSE_RADIO_LINK);
         mgls_connected(&link_setup, now_ms());
       }
       webclock_ble_wake();
       break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
+      atomic_store(&radio_state, MUSE_RADIO_IDLE);
       webclock_ble_wake();
       break;
     case BLE_GAP_EVENT_DISCONNECT:
       connection = BLE_HS_CONN_HANDLE_NONE;
+      atomic_store(&radio_state, MUSE_RADIO_IDLE);
       link_subscribed = false;
       atomic_store(&assistant_state, 0);
       mgls_disconnected(&link_setup);
@@ -339,6 +369,7 @@ static bool advertise(void) {
     if (!visible) setup_disconnect(NULL);
     return false;
   }
+  if (!visible) atomic_store(&radio_state, MUSE_RADIO_IDLE);
   if (webclock_ble_poll(!visible)) return false;
   if (ble_gap_adv_active()) {
     if (visible && advertising_pairing == pairing) return false;
@@ -358,6 +389,7 @@ static bool advertise(void) {
   if (ble_gap_adv_rsp_set_fields(&response) != 0) return true;
   const struct ble_gap_adv_params parameters = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
   if (ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &parameters, gap_event, NULL) != 0) return true;
+  atomic_store(&radio_state, MUSE_RADIO_ADVERTISING);
   advertising_pairing = pairing;
   return false;
 }
@@ -366,8 +398,9 @@ static void host_poll(struct ble_npl_event *event) {
   const bool app_forget = atomic_exchange(&forget_requested, false);
   const bool local_forget = atomic_exchange(&local_forget_requested, false);
   if (app_forget || local_forget) {
-    atomic_store(&pair_until, 0);
-    const bool ok = erase(NULL) == 0;
+    // A local re-pair may have already opened a fresh pairing window.
+    if (!local_forget) atomic_store(&pair_until, 0);
+    const bool ok = local_forget || erase(NULL) == 0;
     if (app_forget) mg_ble_proof_clear_done(ok);
     if (ok) disconnect_after_forget = now_ms() + 300;
   }
@@ -402,6 +435,7 @@ static void host_poll(struct ble_npl_event *event) {
     atomic_store(&registering, false);
   }
   const bool retry = advertise();
+  if (retry) atomic_store(&radio_state, MUSE_RADIO_RETRY);
   // Keep Muse's active cadence. In standby, sleep until an action or WebClock's next deadline.
   uint32_t delay = webclock_ble_poll_delay();
   if (pairing_open() || connection != BLE_HS_CONN_HANDLE_NONE) delay = 25;
@@ -415,10 +449,11 @@ static void host_poll(struct ble_npl_event *event) {
 }
 
 static void synced(void) {
-  if (ble_hs_util_ensure_addr(0) != 0) {
-    atomic_store(&failed, true);
-    return;
-  }
+  const int rc = ble_hs_util_ensure_addr(0);
+  if (rc) return ble_failed("BLE address failed", rc);
+  // A later successful host sync supersedes an address failure.
+  atomic_store(&ble_error_code, 0);
+  atomic_store(&ble_error, NULL);
   if (!atomic_load(&host_ready)) {
     ble_npl_callout_init(&poll_event, nimble_port_get_dflt_eventq(), host_poll, NULL);
     atomic_store(&host_ready, true);
@@ -515,6 +550,8 @@ bool muse_save_token(const char *value) {
   return rc == ESP_OK;
 }
 
+static void start(void);
+
 void muse_init(muse_speaker_t speaker) {
   nvs_handle_t handle;
   if (store_open(&handle, NVS_READONLY) == ESP_OK) {
@@ -524,9 +561,14 @@ void muse_init(muse_speaker_t speaker) {
     nvs_close(handle);
   }
   write_speaker = speaker;
-  if (esp_read_mac(public_mac, ESP_MAC_BT) != ESP_OK ||
-      mgls_format_name(device_name, sizeof(device_name), "RLCD", public_mac) == 0)
-    atomic_store(&failed, true);
+  const esp_err_t rc = esp_read_mac(public_mac, ESP_MAC_BT);
+  if (rc != ESP_OK || mgls_format_name(device_name, sizeof(device_name), "RLCD", public_mac) == 0) {
+    ble_failed("BLE identity failed", rc);
+    return;
+  }
+  // Reserve the shared controller before Wi-Fi and TLS fragment the internal DMA heap.
+  // Muse advertising still requires the Muse page and pairing or a saved owner.
+  if (sdk_token[0] && !started) start();
 }
 
 static void start(void) {
@@ -541,7 +583,7 @@ static void start(void) {
   muse_credentials_t *record = allocate_credentials();
   if (!store_mutex || !record) {
     free(record);
-    atomic_store(&failed, true);
+    ble_failed("BLE memory low", ESP_ERR_NO_MEM);
     return;
   }
   esp_err_t rc = read_credentials(record);
@@ -555,16 +597,15 @@ static void start(void) {
   free(record);
   vm_api_set_sdk_token(sdk_token);
 
-  if (nimble_port_init() != ESP_OK) {
-    atomic_store(&failed, true);
-    return;
-  }
+  // Wi-Fi needs the paired node identity even if the BLE controller cannot start.
   link_config = (mgls_config_t){
     .bd_addr = public_mac, .firmware_version = esp_app_get_description()->version, .mgcommands = 1,
     .borrow = borrow, .release = release, .notify = notify, .disconnect = setup_disconnect,
     .random = random_bytes, .commit = commit, .erase = erase, .sdk_token = token,
     .event = setup_event, .set_up = setup_set_up, .may_prompt = may_prompt,
   };
+  rc = nimble_port_init();
+  if (rc != ESP_OK) return ble_failed("BLE init failed", rc);
   const mg_ble_platform_t platform = {
     .model = model, .proof_key = proof_key, .set_up = sdk_set_up, .proof_clear = proof_clear,
     .speaker_write = speaker_write, .assistant_state = assistant,
@@ -591,12 +632,15 @@ static void start(void) {
     if (count == 3) break;
     gadget_services[count++] = *services;
   }
-  if (count != 3 || mgls_init(&link_setup, &link_config) != MGLS_OK ||
-      ble_gatts_count_cfg(gadget_services) != 0 || ble_gatts_add_svcs(gadget_services) != 0 ||
-      ble_gatts_count_cfg(link_services) != 0 || ble_gatts_add_svcs(link_services) != 0) {
-    atomic_store(&failed, true);
-    return;
-  }
+  if (count != 3) return ble_failed("BLE service missing", (int) count);
+  int result = mgls_init(&link_setup, &link_config);
+  if (result != MGLS_OK) return ble_failed("BLE pairing init failed", result);
+  result = ble_gatts_count_cfg(gadget_services);
+  if (!result) result = ble_gatts_add_svcs(gadget_services);
+  if (result) return ble_failed("BLE gadget GATT failed", result);
+  result = ble_gatts_count_cfg(link_services);
+  if (!result) result = ble_gatts_add_svcs(link_services);
+  if (result) return ble_failed("BLE pairing GATT failed", result);
   if (!webclock_ble_register()) ESP_LOGW("muse", "WebClock BLE setup unavailable");
   mg_ble_configure_host();
   ble_hs_cfg.sync_cb = synced;
@@ -606,13 +650,13 @@ static void start(void) {
 bool webclock_ble_use_muse(void) {
   // Without a token, leave Muse dormant until its normal post-setup reboot.
   if (!sdk_token[0]) return false;
-  if (!started && !atomic_load(&failed)) start();
+  if (!started && !atomic_load(&ble_error)) start();
   return true;
 }
 
 void muse_page(bool active) {
   if (atomic_exchange(&page_on, active) == active) return;
-  if (active && !started && !atomic_load(&failed) && sdk_token[0]) start();
+  if (active && !started && !atomic_load(&ble_error) && sdk_token[0]) start();
   if (!active) {
     muse_call_end();
     atomic_store(&pair_until, 0);
@@ -623,7 +667,7 @@ void muse_page(bool active) {
 }
 
 void muse_pair(void) {
-  if (started && !sdk_set_up() && atomic_load(&page_on) && !atomic_load(&failed)) {
+  if (started && !sdk_set_up() && atomic_load(&page_on) && !atomic_load(&ble_error)) {
     atomic_store(&confirm_requested, false);
     atomic_store(&pair_until, now_ms() + PAIR_MS);
     atomic_store(&reset_requested, true);
@@ -637,12 +681,20 @@ void muse_confirm(void) {
     webclock_ble_wake();
   }
 }
-void muse_forget(void) {
-  if (atomic_load(&host_ready) && atomic_load(&page_on)) {
+bool muse_forget(void) {
+  // A confirmed local removal must also work with a missing phone or a failed BLE host.
+  // Commit first, then let the NimBLE task tear down its own session.
+  if (!atomic_load(&page_on) || !store_mutex || !muse_paired() || erase(NULL) != 0) return false;
+  atomic_store(&pair_until, 0);
+  atomic_store(&lookup_result, MUSE_LOOKUP_OK);
+  if (atomic_load(&host_ready)) {
     atomic_store(&local_forget_requested, true);
     webclock_ble_wake();
   }
+  return true;
 }
+
+bool muse_ble_ready(void) { return atomic_load(&host_ready); }
 bool muse_paired(void) { return atomic_load(&paired); }
 const char *muse_name(void) { return device_name; }
 muse_assistant_t muse_assistant(void) { return atomic_load(&assistant_state); }
@@ -718,7 +770,7 @@ bool muse_captions(muse_caption_width_t width, uint32_t *version,
 
 muse_status_t muse_status(void) {
   if (!sdk_token[0]) return MUSE_NO_TOKEN;
-  if (atomic_load(&failed)) return MUSE_ERROR;
+  if (atomic_load(&ble_error)) return MUSE_ERROR;
   if (!atomic_load(&page_on)) return MUSE_OFF;
   if (!atomic_load(&host_ready)) return MUSE_CONNECTING;
   if (atomic_load(&confirm_armed) && pairing_open()) return MUSE_CONFIRM;
@@ -797,7 +849,10 @@ typedef struct {
   size_t id_cap, name_cap;
   char *token;
   unsigned generation;
+  muse_lookup_t result;
 } text_lookup_t;
+
+muse_lookup_t muse_text_lookup(void) { return atomic_load(&lookup_result); }
 
 static bool text_request_active(const text_lookup_t *request) {
   return muse_wifi_connected() && request->generation == atomic_load(&text_generation);
@@ -807,12 +862,17 @@ static bool text_request_active(const text_lookup_t *request) {
 static void text_lookup(void *arg) {
   text_lookup_t *request = arg;
   mg_session_creds_t *snapshot = heap_caps_calloc(1, sizeof(*snapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  request->result = snapshot ? MUSE_LOOKUP_CREDENTIALS : MUSE_LOOKUP_MEMORY;
   if (snapshot && text_request_active(request) && get_credentials(snapshot) && text_request_active(request)) {
     vm_info_t vms[VM_API_MAX_VMS];
     int count = vm_api_fetch_vms(snapshot->access_token, vms, VM_API_MAX_VMS);
     if (count == VM_API_ERR_AUTH && text_request_active(request)) {
       vm_device_tokens_t tokens = {0};
-      if (vm_api_refresh_device_token(NULL, snapshot->refresh_token, snapshot->node_id, &tokens, NULL) == 0) {
+      const int rc = vm_api_refresh_device_token(NULL, snapshot->refresh_token, snapshot->node_id, &tokens, NULL);
+      // Only a 401 from the refresh endpoint means revocation. Never erase pairing on HTTP errors.
+      request->result = rc == VM_API_ERR_REVOKED ? MUSE_LOOKUP_REVOKED :
+                        rc == VM_API_ERR_AUTH ? MUSE_LOOKUP_DENIED : MUSE_LOOKUP_REFRESH;
+      if (rc == 0) {
         muse_credentials_t *record = allocate_credentials();
         bool saved = false;
         if (record && strlen(tokens.access_token) < sizeof(record->access) &&
@@ -831,13 +891,20 @@ static void text_lookup(void *arg) {
         }
         if (record) wipe(record, sizeof(*record));
         free(record);
-        if (saved && text_request_active(request)) count = vm_api_fetch_vms(tokens.access_token, vms, VM_API_MAX_VMS);
+        request->result = MUSE_LOOKUP_SAVE;
+        if (saved && text_request_active(request)) {
+          count = vm_api_fetch_vms(tokens.access_token, vms, VM_API_MAX_VMS);
+          request->result = MUSE_LOOKUP_AUTH;
+        }
       }
       if (tokens.access_token) wipe(tokens.access_token, strlen(tokens.access_token));
       if (tokens.refresh_token) wipe(tokens.refresh_token, strlen(tokens.refresh_token));
       vm_device_tokens_free(&tokens);
     }
+    if (count == VM_API_ERR_FAILED) request->result = MUSE_LOOKUP_API;
+    if (count == 0) request->result = MUSE_LOOKUP_EMPTY;
     if (count > 0) {
+      request->result = MUSE_LOOKUP_TARGET;
       const vm_info_t *target = vm_find_default(vms, count);
       if (request->wanted[0]) {
         target = NULL;
@@ -853,6 +920,7 @@ static void text_lookup(void *arg) {
         strlcpy(request->name, target->vm_name ? target->vm_name : "", request->name_cap);
         strlcpy(chat_node, snapshot->node_id, sizeof(chat_node));
         request->token = strdup(token);
+        request->result = request->token ? MUSE_LOOKUP_OK : MUSE_LOOKUP_MEMORY;
       }
       vm_list_free(vms, count);
     }
@@ -868,14 +936,19 @@ bool muse_link_hatch_vm(const char *wanted, char *id, size_t id_cap, char *name,
   static const char muse_host[] = "hatch.metaaivm.com";
   *token = NULL;
   if (!muse_wifi_connected() || host_cap < sizeof(muse_host)) return false;
+  // The SDK retries in the background. Don't keep presenting a revoked refresh token.
+  const bool updated = atomic_exchange(&phone_updated, false);
+  if (muse_text_lookup() == MUSE_LOOKUP_REVOKED && !updated) return false;
   text_lookup_t request = {
-    .done = xSemaphoreCreateBinary(), .wanted = wanted, .id = id, .name = name,
+    .result = MUSE_LOOKUP_MEMORY, .done = xSemaphoreCreateBinary(), .wanted = wanted, .id = id, .name = name,
     .id_cap = id_cap, .name_cap = name_cap, .generation = atomic_load(&text_generation),
   };
-  if (!request.done) return false;
-  if (xTaskCreate(text_lookup, "muse_vm", 8192, &request, 4, NULL) == pdPASS)
-    xSemaphoreTake(request.done, portMAX_DELAY);
-  vSemaphoreDelete(request.done);
+  if (request.done) {
+    if (xTaskCreate(text_lookup, "muse_vm", 8192, &request, 4, NULL) == pdPASS)
+      xSemaphoreTake(request.done, portMAX_DELAY);
+    vSemaphoreDelete(request.done);
+  }
+  if (text_request_active(&request)) atomic_store(&lookup_result, request.result);
   if (!request.token) return false;
   if (!text_request_active(&request)) {
     wipe(request.token, strlen(request.token));
@@ -897,6 +970,8 @@ void muse_text_network(bool available) {
     muse_review_forget();
     if (text_snapshot) wipe(text_snapshot, MUSE_REVIEW_CAP);
   } else {
+    atomic_store(&lookup_result, MUSE_LOOKUP_OK);
+    atomic_store(&phone_updated, false);
     atomic_store(&text_network, true);
   }
   if (available && !text_started) {
@@ -914,8 +989,12 @@ void muse_text_heartbeat(bool user_retry) {
   muse_hatch_status_t status;
   muse_hatch_status(&status);
   // The SDK pings active sockets and backs off failures, but parks a deliberately idle-closed session.
-  if (status.state == MUSE_HATCH_UNTESTED || (user_retry && status.state == MUSE_HATCH_UNREACHABLE))
+  if (status.state == MUSE_HATCH_UNTESTED ||
+      (status.state == MUSE_HATCH_UNREACHABLE && (atomic_load(&phone_updated) || user_retry))) {
+    atomic_store(&phone_updated, false);
+    atomic_store(&lookup_result, MUSE_LOOKUP_OK);
     muse_hatch_test();
+  }
 }
 
 // Export categories only. SDK messages may contain endpoint or account details.
@@ -933,7 +1012,21 @@ const char *muse_text_failure(void) {
   if (strstr(s, "clock") || strstr(s, "time")) return "Time check failed";
   if (strstr(s, "HTTP")) return "Service HTTP error";
   if (strstr(s, "handshake")) return "Session setup failed";
-  if (strstr(s, "reach")) return "Service unreachable";
+  if (strstr(s, "reach")) {
+    switch (muse_text_lookup()) {
+      case MUSE_LOOKUP_MEMORY: return "Lookup memory low";
+      case MUSE_LOOKUP_CREDENTIALS: return "Pairing read failed";
+      case MUSE_LOOKUP_API: return "VM lookup failed";
+      case MUSE_LOOKUP_AUTH: return "New access rejected";
+      case MUSE_LOOKUP_REVOKED: return "Refresh HTTP 401";
+      case MUSE_LOOKUP_DENIED: return "Refresh HTTP 403";
+      case MUSE_LOOKUP_REFRESH: return "Refresh failed";
+      case MUSE_LOOKUP_SAVE: return "Refresh save failed";
+      case MUSE_LOOKUP_EMPTY: return "No Muse VM";
+      case MUSE_LOOKUP_TARGET: return "VM not configured";
+      default: return "Chat TLS failed";
+    }
+  }
   if (strstr(s, "Socket")) return "Socket error";
   if (strstr(s, "Subscribe")) return "Subscription failed";
   return "Muse session failed";

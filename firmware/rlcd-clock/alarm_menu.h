@@ -1,5 +1,6 @@
 #pragma once
 #include "clock_tools.h"
+#include "home.h"
 
 namespace rlcd_tools {
 
@@ -50,6 +51,38 @@ inline const char *tone_label(Language lang, int value) {
     case 6: return "WAV 3";
     default: return localized(lang, "Default", "跟隨預設", "既定");
   }
+}
+
+// Reserve the status and time first. The name (including the add action) gets the rest.
+template<int Size, class Display, class Font, class Atlas, class Color>
+void draw_alarm_row(Display &display, const Font &font, const Font &small, const Atlas &atlas,
+                    const std::string &name, std::string_view time, std::string_view state,
+                    int y, int height, Color color) {
+  const int center = y + height / 2;
+  int right = 372;
+  auto trailing = [&](const auto &face, std::string_view value) {
+    if (value.empty()) return;
+    const rlcd_home::Run run(face, value);
+    right -= run.width;
+    run.draw(display, face, value, right, center, run.width, std::min(run.height(), height - 2), color);
+    right -= 12;
+  };
+  trailing(small, state);
+  trailing(font, time);
+  constexpr int left = 28;
+  bool native = true;
+  for (size_t pos = 0; pos < name.size() && native;)
+    native = font.find_glyph(deskclock::next_char(name, pos)) != nullptr;
+  if (native) {
+    const rlcd_home::Run run(font, name);
+    if (run.width <= right - left && run.height() <= height - 2) {
+      run.draw(display, font, name, left, center, run.width, run.height(), color);
+      return;
+    }
+  }
+  // User-defined names can contain glyphs outside the menu font subset.
+  const auto label = rlcd_home::fit_message<Size>(name, right - left);
+  rlcd_home::draw_clipped<Size, true>(display, atlas, label, left, center - Size / 2, color, 0, right, left);
 }
 
 struct AlarmMenu {

@@ -19,18 +19,20 @@ namespace rlcd_muse {
 
 class Muse {
  public:
-  enum Screen { Home, Settings, Modes, Pairing, PairState, Forget, Token, Debug };
+  enum Screen { Home, Settings, Modes, Pairing, PairState, Forget, Replace, Token, Debug };
   enum Row { ModeMenu, PairMenu, TextVoice, BluetoothVoice, LiveVoice, PairStatus, PairPhone, ForgetPhone, SetToken, IdleMenu, DebugMenu };
   enum Face { Idle, Listening, Thinking, Speaking, Error };
   Screen screen = Home;
   size_t row = 0;
+  bool forget_failed = false;
   IdleReturn idle_return;
+  PageWifi page_wifi;
   Console console;
   static constexpr uint32_t hold_ms = 350;
   static constexpr uint32_t max_talk_ms = 30000;
 
   static std::span<const Row> rows(Screen screen, bool paired) {
-    static constexpr Row settings[] = {ModeMenu, PairMenu, IdleMenu, DebugMenu};
+    static constexpr Row settings[] = {ModeMenu, PairPhone, IdleMenu, DebugMenu, PairMenu};
     static constexpr Row modes[] = {TextVoice, BluetoothVoice, LiveVoice};
     static constexpr Row pair[] = {PairStatus, PairPhone, SetToken};
     static constexpr Row unpair[] = {PairStatus, ForgetPhone, SetToken};
@@ -56,9 +58,10 @@ class Muse {
 
   void key_down(uint32_t now, bool hints_visible) {
     pressed_ = true;
-    key_armed_ = hints_visible;
+    press_status_ = muse_status();
+    key_armed_ = hints_visible || press_status_ == MUSE_UNPAIRED ||
+        press_status_ == MUSE_CONFIRM || text_status_ == MUSE_TEXT_UNAVAILABLE;
     held_ = pending_hold_ = false;
-    confirm_ = muse_status() == MUSE_CONFIRM;
     pressed_at_ = now;
   }
 
@@ -67,7 +70,11 @@ class Muse {
   void key_hold(uint32_t now) {
     if (screen != Home || !pressed_ || held_ || now - pressed_at_ < hold_ms) return;
     held_ = true;
-    if (confirm_ || muse_status() == MUSE_CONFIRM) return;
+    if (press_status_ == MUSE_UNPAIRED || pairing(press_status_) || pairing(muse_status())) return;
+    if (text_mode() && text_status_ == MUSE_TEXT_UNAVAILABLE) {
+      muse_text_heartbeat(true);
+      return;
+    }
     if (hold_ready_) {
       begin_talk(now);
     } else if (muse_paired() && !playing_) {
@@ -80,13 +87,20 @@ class Muse {
   bool key_up(uint32_t now) {
     if (!pressed_) return false;
     pressed_ = pending_hold_ = false;
-    if (held_) {
+    const auto status = muse_status();
+    if (held_ || now - pressed_at_ >= hold_ms) {
       if (talking_) finish_capture(true, now, mic_ended_.exchange(false));
-    } else if (key_armed_ && now - pressed_at_ < hold_ms) {
-      if (confirm_) muse_confirm();
-      else return muse_status() != MUSE_CONFIRM;
+      return press_status_ == MUSE_UNPAIRED && status == MUSE_UNPAIRED;
     }
+    if (!key_armed_) return false;
+    if (press_status_ == MUSE_UNPAIRED && status == MUSE_UNPAIRED) muse_pair();
+    else if (press_status_ == MUSE_CONFIRM && status == MUSE_CONFIRM) muse_confirm();
+    else return !pairing(status) && !pairing(press_status_) && press_status_ != MUSE_UNPAIRED;
     return false;
+  }
+
+  static bool pairing(muse_status_t status) {
+    return status == MUSE_PAIRING || status == MUSE_CONFIRM || status == MUSE_REGISTERING;
   }
 
   bool tick(bool on_page, bool audio_ready, bool wifi, uint32_t now, int banner_height,
@@ -98,9 +112,9 @@ class Muse {
       text_failed_ = false;
       if (screen != Token) screen = Home;
     }
-    muse_page(on_page && screen != Token && !text_mode());
-    const bool text_online = text_mode() && wifi && muse_paired();
-    const bool text_open = text_online && on_page && screen != Token && screen != Forget;
+    // The paired phone can deliver updated credentials over BLE even during Wi-Fi chat.
+    muse_page(on_page && screen != Token);
+    const bool text_open = wants_wifi(on_page) && wifi;
     if (talking_ && talk_over_wifi_ && !text_open) mic_on_.store(false);
     muse_text_network(text_open);
     if (text_open && !talking_ && !waiting() && now - heartbeat_at_ >= 5000) {
@@ -112,9 +126,26 @@ class Muse {
       console.add(now, event);
       ESP_LOGI("muse", "%s", event);
     };
+    const auto status = muse_status();
+    if (!ble_started_ && muse_ble_ready()) {
+      ble_started_ = true;
+      log("BLE host ready");
+    }
     const bool wifi_changed = wifi_seen_ != wifi;
+    const auto issue = text_status == MUSE_TEXT_UNAVAILABLE ? muse_text_lookup() : MUSE_LOOKUP_OK;
+    const bool issue_changed = issue != issue_;
+    issue_ = issue;
+    const auto radio = muse_radio();
+    const auto seconds = status == MUSE_PAIRING ? muse_pair_seconds() : 0;
+    const bool radio_changed = radio != radio_;
+    const bool countdown_changed = seconds != pair_seconds_;
+    if (on_page && (!was_open_ || status != ble_status_ || radio_changed))
+      log(ble_summary(status).c_str());
+    ble_status_ = status;
+    radio_ = radio;
+    pair_seconds_ = seconds;
     if (on_page && (!was_open_ || wifi_changed)) log(wifi ? "Wi-Fi connected" : "Wi-Fi offline");
-    if (text_status != text_status_ || (on_page && !was_open_ && text_mode())) {
+    if (text_status != text_status_ || issue_changed || (on_page && !was_open_ && text_mode())) {
       const char *events[] = {"Text off", "Text connecting", "Text ready", "Text unavailable"};
       log(events[text_status]);
       if (text_status == MUSE_TEXT_UNAVAILABLE) log(muse_text_failure());
@@ -122,7 +153,6 @@ class Muse {
     wifi_seen_ = wifi;
     was_open_ = on_page;
     text_status_ = text_status;
-    const auto status = muse_status();
     if (live_request_ && on_page && screen == Home &&
         (status == MUSE_READY || int32_t(now - live_request_) >= 0)) {
       live_request_ = 0;
@@ -140,11 +170,9 @@ class Muse {
       if (!live) caption_logged_ = false;
     }
     const bool can_play = on_page && audio_ready && screen == Home &&
-        (text_mode() ? text_online : muse_voice_connected());
+        (text_mode() ? text_open : muse_voice_connected());
     const bool talk_ready = text_mode() ? text_status_ == MUSE_TEXT_READY :
         status == MUSE_READY && (!live_mode() || live);
-    if (on_page && !text_mode() && transport_ready_ != talk_ready)
-      log(talk_ready ? "Bluetooth ready" : "Bluetooth not ready");
     transport_ready_ = talk_ready;
     hold_ready_ = can_play && talk_ready && !playing_;
     if (pending_hold_) {
@@ -194,7 +222,7 @@ class Muse {
     }
     const int offset = on_page && screen == Home
         ? reply_view_.offset(now, ReplyView::viewport(banner_height)) : 0;
-    const bool changed = (on_page && wifi_changed) || state != displayed_ || captions_changed || text_changed || offset != reply_scroll_;
+    const bool changed = (on_page && (wifi_changed || issue_changed || radio_changed || countdown_changed)) || state != displayed_ || captions_changed || text_changed || offset != reply_scroll_;
     reply_scroll_ = offset;
     displayed_ = state;
     return changed;
@@ -210,7 +238,35 @@ class Muse {
     xSemaphoreGive(mic_lock_);
   }
 
-  bool needs_input() const { return screen == Home && (pressed_ || talking_ || waiting() || playing_ || call_active()); }
+  // Keep radio state separate from the rolling events. HTTP retries must not hide a BLE failure.
+  static std::string ble_summary(muse_status_t status) {
+    switch (status) {
+      case MUSE_ERROR: {
+        const int code = muse_ble_error_code();
+        return std::string(muse_ble_failure()) + (code ? " (" + std::to_string(code) + ")" : "");
+      }
+      case MUSE_NO_TOKEN: return "BLE setup required";
+      case MUSE_OFF: return "Muse BLE off";
+      case MUSE_UNPAIRED: return "BLE on, not paired";
+      case MUSE_PAIRING:
+        switch (muse_radio()) {
+          case MUSE_RADIO_ADVERTISING: return "BLE pairing advertised";
+          case MUSE_RADIO_LINK: return "BLE phone linked";
+          case MUSE_RADIO_RETRY: return "BLE advertising failed";
+          default: return "BLE pairing starting";
+        }
+      case MUSE_CONFIRM: return "BLE awaiting approval";
+      case MUSE_REGISTERING: return "BLE registering";
+      case MUSE_DISCONNECTED:
+        if (muse_radio() == MUSE_RADIO_RETRY) return "BLE advertising failed";
+        return muse_radio() == MUSE_RADIO_ADVERTISING ? "BLE waiting for phone" : "BLE on";
+      case MUSE_CONNECTING: return muse_ble_ready() ? "BLE phone connecting" : "BLE starting";
+      case MUSE_READY: return "BLE phone ready";
+    }
+    return "BLE status unknown";
+  }
+  bool wants_wifi(bool on_page) const { return on_page && text_mode() && screen != Token && screen != Forget && screen != Replace && !pairing(muse_status()); }
+  muse_lookup_t issue() const { return issue_; }
   muse_text_status_t text_status() const { return text_status_; }
   bool talking() const { return talking_; }
   bool playing() const { return playing_; }
@@ -239,7 +295,9 @@ class Muse {
   Face face() const {
     if (talking_) return Listening;
     if (playing_) return Speaking;
-    if (text_mode() ? text_failed_ : muse_assistant() == MUSE_ASSISTANT_ERROR) return Error;
+    if (text_mode() ? (text_failed_ || text_status_ == MUSE_TEXT_UNAVAILABLE) :
+        (muse_assistant() == MUSE_ASSISTANT_ERROR || call() == MUSE_CALL_FAILED || call() == MUSE_CALL_SETUP))
+      return Error;
     return waiting() ? Thinking : Idle;
   }
   unsigned frame() const { return frame_; }
@@ -495,11 +553,15 @@ class Muse {
   uint32_t last_audio_ = 0, token_until_ = 0;
   uint32_t caption_version_ = UINT32_MAX;
   char captions_[MUSE_CAPTION_LINES][MUSE_CAPTION_BYTES]{};
-  bool caption_logged_ = false;
+  bool caption_logged_ = false, ble_started_ = false;
   Row mode_ = BluetoothVoice;
   uint32_t live_request_ = 0;
   bool hold_ready_ = false, text_failed_ = false, talk_over_wifi_ = false;
   muse_text_status_t text_status_ = MUSE_TEXT_OFF;
+  muse_lookup_t issue_ = MUSE_LOOKUP_OK;
+  muse_status_t ble_status_ = MUSE_OFF;
+  muse_radio_t radio_ = MUSE_RADIO_IDLE;
+  unsigned pair_seconds_ = 0;
   LinkPrompt link_prompt_;
   uint32_t heartbeat_at_ = 0;
   bool transport_ready_ = false;
@@ -512,7 +574,8 @@ class Muse {
   std::atomic<uint32_t> generation_{0}, reply_frames_{0};
   std::atomic<bool> mic_on_{false}, reply_on_{false}, mic_ended_{false};
   bool pending_hold_ = false, wifi_seen_ = false, was_open_ = false;
-  bool pressed_ = false, key_armed_ = false, held_ = false, confirm_ = false, talking_ = false, playing_ = false;
+  muse_status_t press_status_ = MUSE_OFF;
+  bool pressed_ = false, key_armed_ = false, held_ = false, talking_ = false, playing_ = false;
   char token_[108]{};
   size_t token_size_ = 0;
   bool discard_token_ = false;

@@ -281,7 +281,11 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
     select("idle", t("Return to clock when idle", "閒置返回時鐘", "時計に戻るまでの時間"));
     for (auto n : rlcd_muse::IdleReturn::choices)
       choice(n, current.idle, n ? std::to_string(n) + " " + tr(Text::MinutesUnit) : tr(Text::Disabled));
-    h += "</select></label></details>";
+    h += "</select></label>";
+    note(t("The timer starts after your last action or reply. It pauses during calls. Off keeps Muse open.",
+           "最後一次操作或回覆結束後開始計時，通話中會暫停。選擇關閉就會停留在 Muse 頁。",
+           "最後の操作や応答の終了後に計時し、通話中は一時停止します。オフにすると Muse 画面のままです。"));
+    h += "</details>";
     section(tr(Text::Display));
     select("lang", tr(Text::Language));
     for (int i = 0; i < 3; ++i) choice(i, int(lang), deskclock::language_name(Language(i)));

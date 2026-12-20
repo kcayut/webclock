@@ -54,7 +54,8 @@
     const int32_t day = month.first.time_since_epoch().count() + now.day_of_month - 1;
     list.measure(content, day, prefs.reminders, prefs.calendar, service.retention_paused(), memo_list, syncing);
   }
-  frame.hide_left_tap = calendar_face && memo_list && list.pages <= 1;
+  frame.hide_left_tap = (calendar_face && memo_list && list.pages <= 1) ||
+      (controls == Context::MusePage && (muse_status() == MUSE_PAIRING || muse_status() == MUSE_REGISTERING));
   const bool watch_page = frame.stopwatch;
   const char *watch_action = tools.stopwatch.running ? language("Pause", "暫停", "一時停止") :
       tools.stopwatch.begun ? language("Resume", "繼續", "再開") : language("Start", "開始", "開始");
@@ -170,6 +171,8 @@
           controls == Context::Snooze ? language("Minutes", "調整分鐘", "分を変更") :
           calendar_face ? (memo_list ? language("Next page", "下一頁", "次へ") :
           language("All memos", "全部備忘", "メモ一覧")) :
+          controls == Context::MusePage && muse_status() == MUSE_UNPAIRED
+              ? language("Pair phone", "配對手機", "スマホと登録") :
           controls == Context::MusePage && muse_status() == MUSE_CONFIRM
               ? language("Confirm pairing", "確認配對", "ペアリング") :
           rlcd_buttons::in_page(controls) && menu.page == Menu::Timer && tools.timers.count() > 1
@@ -182,7 +185,11 @@
       hint(left_x, button_hint_top, std::string(tap) + "  " + label);
     }
     if (hold_left) {
-      const char *label = muse_talk_hint ? language("Talk", "說話", "話す") :
+      const char *label = muse_talk_hint && muse_status() == MUSE_UNPAIRED ?
+          language("Muse menu", "Muse 選單", "Muse メニュー") :
+          muse_talk_hint && rlcd_muse::muse.text_status() == MUSE_TEXT_UNAVAILABLE ?
+          language("Retry", "重試", "再試行") :
+          muse_talk_hint ? language("Talk", "說話", "話す") :
           controls == Context::Settings ? language("Exit setup", "退出設定", "設定終了") :
           controls == Context::StopPrompt ? language("Keep ringing", "繼續響鈴", "鳴り続ける") :
           controls == Context::Snooze ? language("Back", "返回", "戻る") :
@@ -204,6 +211,8 @@
           tools.screen == Tools::VoicePhrase && rlcd_voice::words.action == rlcd_voice::PersonalWords::Test &&
               rlcd_voice::words.step == rlcd_voice::PersonalWords::Next ? test_again :
           controls == Context::Recording ? language("End recording", "結束錄音", "録音終了") :
+          controls == Context::MuseConfirmBack && rlcd_muse::muse.screen == rlcd_muse::Muse::Replace
+              ? language("Pair again", "重新配對", "再ペアリング") :
           controls == Context::MuseConfirmBack
               ? language("Remove pairing", "確認解除", "登録解除") :
           guide_action ? guide_action :
@@ -980,22 +989,25 @@
         const auto &row = rows[i];
         const int y = top + int(i - first) * step;
         const auto color = i == selected ? paper : ink;
-        if (row.vacant) {
-          const auto number = std::to_string(row.slot + 1) + "/8";
-          draw_option(y, step - 2, row.name.data(), i == selected, number.c_str(), true);
-          continue;
+        const int height = step - 2;
+        if (i == selected) it.filled_rectangle(12, y, 376, height, ink);
+        else it.rectangle(12, y, 376, height, ink);
+        const auto prefix = !row.vacant && row.slot >= 0 ? std::to_string(row.slot + 1) + "  " : std::string{};
+        const auto name = prefix + (row.name.empty() ? tr(Text::Alarm) : std::string(row.name));
+        const std::string state = row.vacant ? std::to_string(row.slot + 1) + "/8" :
+            row.locked ? locked : tr(row.enabled ? Text::Enabled : Text::Disabled);
+        std::string display_time;
+        if (!row.vacant) {
+          char time[16];
+          snprintf(time, sizeof(time), "%02d:%02d", row.minute / 60, row.minute % 60);
+          display_time = rlcd_home::reminder_time(time, prefs, lang);
         }
-        const auto state = row.locked ? locked : tr(row.enabled ? Text::Enabled : Text::Disabled);
-        draw_option(y, step - 2, "", i == selected, state, true);
-        char time[16];
-        snprintf(time, sizeof(time), "%02d:%02d", row.minute / 60, row.minute % 60);
-        const auto display_time = rlcd_home::reminder_time(time, prefs, lang);
-        const int right = 360 - status_width(state, id(compact_title));
-        const int width = right - status_width(display_time.c_str(), id(compact_title)) - 38;
-        const auto prefix = row.slot >= 0 ? std::to_string(row.slot + 1) + "  " : std::string{};
-        const auto name = rlcd_home::fit_message<20>(prefix + (row.name.empty() ? tr(Text::Alarm) : std::string(row.name)), width);
-        rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), name, 28, y + step / 2 - 11, color);
-        it.print(right, y + step / 2 - 2, id(compact_title), color, TextAlign::CENTER_RIGHT, display_time.c_str());
+        auto render = [&]<int Size>(const auto &face) {
+          rlcd_tools::draw_alarm_row<Size>(it, *face, *id(compact_title), *id(ticker_atlas),
+                                            name, display_time, state, y, height, color);
+        };
+        if (height >= 32) render.operator()<30>(id(label));
+        else render.operator()<24>(id(compact_label));
         if (i == selected && row.assigned() && !service.remote_alarms_ready())
           note = language("Schedule unavailable", "排程暫時無法使用", "予定は現在無効です");
       }
@@ -1930,20 +1942,30 @@
       line.operator()<18>(view_top + 75, "firmware/setup/muse_token.py");
       return;
     }
-    if (muse.screen == Muse::Forget) {
-      line.operator()<24>(view_top, language("Remove Muse pairing?", "解除 Muse 配對？", "Muse のペアリングを解除？"));
-      line.operator()<20>(view_top + 49, language("Remove the gadget in Muse too.", "也請到 Muse App 移除這台裝置。", "Muse アプリからも端末を削除。"));
+    if (muse.screen == Muse::Forget || muse.screen == Muse::Replace) {
+      const bool replace = muse.screen == Muse::Replace;
+      line.operator()<24>(view_top, replace ?
+          language("Pair a phone again?", "要重新配對手機嗎？", "スマホと再ペアリング？") :
+          language("Remove Muse pairing?", "解除 Muse 配對？", "Muse のペアリングを解除？"));
+      line.operator()<20>(view_top + 49, muse.forget_failed ?
+          language("Could not save. Retry.", "儲存失敗，請重試。", "保存失敗。再試行してください。") :
+          replace ? language("Replaces the old pairing.", "確認後會清除舊配對並開始搜尋。", "古い登録を削除して開始します。") :
+          language("Also remove it in Muse.", "也請到 Muse App 移除這台裝置。", "Muse アプリからも端末を削除。"));
       return;
     }
     const bool paired = muse_paired();
-    const auto pairing_label = language("Pairing", "配對", "ペアリング");
-    const auto pairing_status = paired ? language("Paired", "已配對", "登録済み") :
+    const auto pairing_label = language("Device details", "裝置與配對管理", "端末管理");
+    const bool rejected = paired && muse_text_lookup() == MUSE_LOOKUP_REVOKED;
+    const auto pairing_status = rejected ? language("Expired", "授權失效", "認証失効") :
+        paired ? language("Paired", "已配對", "登録済み") :
         language("Not paired", "尚未配對", "未登録");
     if (muse.screen == Muse::Debug) {
       right_label(language("Console", "連線紀錄", "接続ログ"));
-      const int step = std::min(31, (277 - view_top) / 5);
+      const int step = std::min(31, (277 - view_top) / 6);
+      line.operator()<16>(view_top, Muse::ble_summary(status).c_str());
+      it.line(24, view_top + step - 3, 382, view_top + step - 3, ink);
       for (size_t i = 0; i < muse.console.lines.size(); ++i)
-        line.operator()<16>(view_top + i * step, muse.console.lines[i].c_str());
+        line.operator()<16>(view_top + (i + 1) * step, muse.console.lines[i].c_str());
       return;
     }
     if (muse.screen == Muse::PairState) {
@@ -1954,6 +1976,7 @@
     }
     if (const auto rows = Muse::rows(muse.screen, paired); !rows.empty()) {
       const auto mode_label = language("Mode", "模式", "モード");
+      if (muse.screen == Muse::Settings) right_label(language("Muse menu", "Muse 選單", "Muse メニュー"));
       if (muse.screen == Muse::Modes) right_label(mode_label);
       if (muse.screen == Muse::Pairing) right_label(pairing_label);
       auto row_label = [&](Muse::Row item) -> const char * {
@@ -1961,13 +1984,18 @@
           case Muse::ModeMenu: return mode_label;
           case Muse::DebugMenu: return language("Console log", "連線紀錄", "接続ログ");
           case Muse::PairMenu: return pairing_label;
-          case Muse::IdleMenu: return language("Idle return", "閒置返回", "無操作で戻る");
+          case Muse::IdleMenu: return language("Return to clock", "閒置回時鐘", "無操作で時計へ");
           case Muse::TextVoice: return language("Text reply", "文字回覆", "文字応答");
           case Muse::BluetoothVoice: return language("Bluetooth voice", "藍牙語音", "Bluetooth 音声");
           case Muse::LiveVoice: return language("Live voice", "即時語音", "音声通話");
           case Muse::PairStatus: return language("Pairing status", "配對狀態", "登録状態");
-          case Muse::PairPhone: return language("Pair Muse", "Muse 配對", "Muse をペアリング");
-          case Muse::ForgetPhone: return language("Remove Muse pairing", "解除 Muse 配對", "Muse のペアリングを解除");
+          case Muse::PairPhone: return status == MUSE_ERROR ?
+              language("Restart clock", "重新啟動桌鐘", "時計を再起動") :
+              paired ? language("Pair phone again", "重新配對手機", "スマホと再ペアリング") :
+                       language("Pair phone", "配對手機", "スマホとペアリング");
+          case Muse::ForgetPhone: return rejected ?
+              language("Remove old pairing", "解除舊配對", "古いペアリングを解除") :
+              language("Remove Muse pairing", "解除 Muse 配對", "Muse のペアリングを解除");
           case Muse::SetToken: return language("Set SDK token via USB", "透過 USB 設定 SDK token", "USB で SDK token を設定");
         }
         return "";
@@ -1980,27 +2008,63 @@
         const bool selected = muse.row == i;
         const auto color = selected ? paper : ink;
         if (selected) it.filled_rectangle(12, y, 376, height - 2, ink);
-        const auto label = rlcd_home::fit_message<size>(row_label(rows[i]), 330);
-        rlcd_home::draw_clipped<size, true>(it, atlas, label, 24, y + (height - size - 2) / 2,
-                                           color, 0, 354);
         if (muse.screen == Muse::Modes && rows[i] == muse.mode())
           it.filled_circle(373, y + (height - 2) / 2, 4, color);
         const char *state = nullptr;
         std::string idle_state;
-        if (rows[i] == Muse::PairStatus) state = pairing_status;
+        if (rows[i] == Muse::PairStatus || (muse.screen == Muse::Settings && rows[i] == Muse::PairPhone))
+          state = pairing_status;
         if (rows[i] == Muse::IdleMenu) {
           const auto minutes = id(muse_idle_minutes);
-          idle_state = minutes ? std::to_string(minutes) + language(" min", " 分鐘", " 分") :
+          idle_state = !menu.page_visible(Menu::Clock) ? language("Clock hidden", "時鐘頁已隱藏", "時計非表示") :
+              minutes ? std::to_string(minutes) + language(" min", " 分鐘", " 分") :
               language("Off", "關閉", "オフ");
           state = idle_state.c_str();
         }
+        constexpr int status_size = 18;
+        const int x = state ? 378 - rlcd_home::message_width<status_size>(state) : 366;
+        const auto label = rlcd_home::fit_message<size>(row_label(rows[i]), x - 36);
+        rlcd_home::draw_clipped<size, true>(it, atlas, label, 24, y + (height - size - 2) / 2,
+                                           color, 0, x - 12);
         if (state) {
-          constexpr int status_size = 18;
-          const int x = 378 - rlcd_home::message_width<status_size>(state);
           rlcd_home::draw_clipped<status_size, true>(it, atlas, state, x,
                                                      y + (height - status_size - 2) / 2, color);
         }
       }
+      return;
+    }
+
+    // Keep the next physical action visible even after the timed key strip closes.
+    if (status == MUSE_UNPAIRED || Muse::pairing(status)) {
+      auto action = [&](int y, const char *text) {
+        it.filled_rectangle(22, y, 356, 38, ink);
+        const auto label = rlcd_home::fit_message<22>(text, 342);
+        const int x = 200 - rlcd_home::message_width<22>(label) / 2;
+        rlcd_home::draw_clipped<22, true>(it, atlas, label, x, y + 8, paper, 0, 374, 26);
+      };
+      const int step = std::min(44, (272 - view_top) / 4);
+      if (status == MUSE_UNPAIRED) {
+        right_label(language("Phone", "手機配對", "スマホ登録"));
+        line.operator()<24>(view_top, language("No phone paired", "尚未配對手機", "スマホ未登録"));
+        action(view_top + step + 4, language("Tap left to pair phone", "短按左鍵  配對手機", "左を押してスマホと登録"));
+        line.operator()<18>(view_top + 3 * step, language("Hold left for Muse menu", "長按左鍵開啟 Muse 選單", "左長押しで Muse メニュー"));
+      } else if (status == MUSE_PAIRING) {
+        const auto timer = std::to_string(muse_pair_seconds()) + language(" s", " 秒", " 秒");
+        right_label(timer.c_str());
+        line.operator()<22>(view_top, language("1  Open Muse on phone", "1  在手機開啟 Muse App", "1  スマホで Muse を開く"));
+        line.operator()<20>(view_top + step, language("2  Devices > Add device", "2  裝置 > 新增裝置", "2  端末 > 端末を追加"));
+        line.operator()<18>(view_top + 2 * step, language("3  Select this clock", "3  選擇這台桌鐘", "3  この時計を選択"));
+        line.operator()<20>(view_top + 3 * step, muse_name());
+      } else if (status == MUSE_CONFIRM) {
+        right_label(language("Pair phone", "配對手機", "スマホ登録"));
+        line.operator()<22>(view_top, language("Is this your phone?", "這是你的手機嗎？", "自分のスマホですか？"));
+        action(view_top + step + 4, language("Tap left to confirm", "短按左鍵  確認配對", "左を押して登録を確認"));
+        line.operator()<18>(view_top + 3 * step, language("Only confirm your request.", "請只確認自己發起的配對。", "自分の操作だけ許可してください。"));
+      } else {
+        line.operator()<24>(view_top, language("Pairing phone...", "正在配對手機", "スマホを登録中"));
+        line.operator()<18>(view_top + step, language("Keep Muse open on your phone.", "請保持手機的 Muse App 開啟。", "Muse アプリを開いたままに。"));
+      }
+      page_dots();
       return;
     }
 
@@ -2021,16 +2085,27 @@
     right_label(mode);
 
     if (muse.text_mode()) {
-      if (!wifi_connected) {
+      if (!id(desk_wifi).is_connected()) {
         title = language("Wi-Fi disconnected", "Wi-Fi 未連線", "Wi-Fi 未接続");
         detail = language("Check clock Wi-Fi.", "請確認桌鐘的 Wi-Fi 連線。", "時計の Wi-Fi 接続を確認。");
       } else if (muse.text_status() == MUSE_TEXT_CONNECTING) {
         title = language("Connecting to Muse", "正在連線 Muse", "Muse に接続中");
         prompt = nullptr;
       } else if (muse.text_status() != MUSE_TEXT_READY) {
-        title = language("Muse unavailable", "Muse 連線失敗", "Muse 接続失敗");
         prompt = language("Hold to retry", "長按重試", "長押し再試行");
-        detail = language("See Settings > Console log", "請查看設定中的連線紀錄", "設定の接続ログを確認");
+        if (muse.issue() == MUSE_LOOKUP_REVOKED) {
+          title = language("Check Muse sign-in", "請確認 Muse 登入狀態", "Muse のログインを確認");
+          detail = language("Open Muse on your phone.", "請開啟手機的 Muse App", "スマホで Muse を開く");
+        } else if (muse.issue() == MUSE_LOOKUP_DENIED || muse.issue() == MUSE_LOOKUP_AUTH) {
+          title = language("Access denied", "Muse 拒絕存取", "アクセス拒否");
+          detail = language("Check account in Muse.", "請到 Muse App 確認帳號", "Muse でアカウント確認");
+        } else if (muse.issue() == MUSE_LOOKUP_EMPTY || muse.issue() == MUSE_LOOKUP_TARGET) {
+          title = language("No Muse assistant", "找不到 Muse 助理", "Muse 未設定");
+          detail = language("Check setup in Muse.", "請到 Muse App 確認設定", "Muse で設定を確認");
+        } else {
+          title = language("Muse unavailable", "Muse 連線失敗", "Muse 接続失敗");
+          detail = language("Muse menu > Console log", "Muse 選單 > 連線紀錄", "Muse メニュー > 接続ログ");
+        }
       } else if (face == Muse::Error) {
         title = language("Muse reply unavailable", "桌鐘未收到回覆", "時計に応答が届きません");
       }
@@ -2052,20 +2127,10 @@
           detail = language("Use a browser or USB.", "請用瀏覽器設定桌鐘或用 USB 寫入。", "Web または USB で設定。");
           break;
         case MUSE_UNPAIRED:
-          title = language("Phone not paired", "尚未配對手機", "スマホ未登録");
-          detail = language("Open settings to start pairing.", "進入設定並開始藍牙配對。", "設定からペアリングを開始。");
-          break;
         case MUSE_PAIRING:
-          title = language("Bluetooth pairing", "等待藍牙配對", "ペアリング待ち");
-          detail = language("Muse app > Devices > Add device", "Muse App → 裝置 → 新增裝置", "Muse アプリ → 端末 → 端末を追加");
-          break;
         case MUSE_CONFIRM:
-          title = language("Confirm on this clock", "請在桌鐘確認配對", "時計でペアリングを確定");
-          break;
         case MUSE_REGISTERING:
-          title = language("Registering with Muse", "正在註冊 Muse", "Muse に登録中");
-          detail = language("Finish setup in the Muse app.", "請在 Muse App 完成設定。", "Muse アプリで設定を完了。");
-          break;
+          break;  // Dedicated pairing instructions above.
         case MUSE_READY:
           if (face == Muse::Error)
             title = language("Muse reply unavailable", "桌鐘未收到回覆", "時計に応答が届きません");
@@ -2083,16 +2148,20 @@
     }
 
     const auto &reply = muse.reply_view();
-    const bool has_reply = muse.text_mode() && !reply.empty();
+    const bool has_reply = muse.text_mode() && !title && !reply.empty();
     const bool has_caption = live && muse.caption(0)[0];
     const bool avatar = muse.text_mode() || (muse_paired() && status >= MUSE_DISCONNECTED && status != MUSE_ERROR);
     if (avatar) {
-      rlcd_muse::draw_avatar(it, 45, view_top + 42, face, muse.frame(), ink, paper);
+      rlcd_muse::draw_avatar(it, 45, view_top, face, muse.frame(), ink, paper);
       if (prompt) {
-        constexpr int left = 3, right = 88, size = 13;
-        const auto text = rlcd_home::fit_message<size>(prompt, right - left);
-        const int x = (left + right - rlcd_home::message_width<size>(text)) / 2;
-        rlcd_home::draw_clipped<size, true>(it, atlas, text, x, 246, ink, 0, right, left);
+        constexpr int left = 3, right = 88;
+        auto caption = [&]<int Size>() {
+          const auto text = rlcd_home::fit_message<Size>(prompt, right - left);
+          const int x = (left + right - rlcd_home::message_width<Size>(text)) / 2;
+          rlcd_home::draw_clipped<Size, true>(it, atlas, text, x, 246, ink, 0, right, left);
+        };
+        if (rlcd_home::message_width<13>(prompt) <= right - left) caption.operator()<13>();
+        else caption.operator()<12>();
       }
     }
     if (has_reply) {
@@ -2104,8 +2173,8 @@
       const int x = avatar ? rlcd_muse::ReplyView::left : 24;
       if (title) line.operator()<22>(view_top + 14, title, x);
       if (detail) line.operator()<18>(view_top + 53, detail, x);
-      if (status == MUSE_PAIRING || status == MUSE_REGISTERING)
-        line.operator()<18>(view_top + 91, muse_name());
+      if (muse.text_mode() && muse.text_status() == MUSE_TEXT_UNAVAILABLE)
+        line.operator()<16>(view_top + 84, language("Tap left for Muse menu", "短按左鍵開啟 Muse 選單", "左を押して Muse メニュー"), x);
     }
     page_dots();
     return;

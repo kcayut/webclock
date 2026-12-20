@@ -42,9 +42,15 @@ void muse_init(muse_speaker_t speaker);
 bool muse_save_token(const char *value);
 void muse_page(bool active);
 void muse_pair(void);
+unsigned muse_pair_seconds(void);
+typedef enum { MUSE_RADIO_IDLE, MUSE_RADIO_ADVERTISING, MUSE_RADIO_LINK, MUSE_RADIO_RETRY } muse_radio_t;
+muse_radio_t muse_radio(void);
 void muse_confirm(void);
-void muse_forget(void);
+bool muse_forget(void);
+bool muse_ble_ready(void);
 muse_status_t muse_status(void);
+const char *muse_ble_failure(void);
+int muse_ble_error_code(void);
 bool muse_paired(void);
 const char *muse_name(void);
 muse_assistant_t muse_assistant(void);
@@ -61,6 +67,12 @@ bool muse_captions(muse_caption_width_t width, uint32_t *version,
 
 typedef enum { MUSE_TEXT_NONE, MUSE_TEXT_REPLY, MUSE_TEXT_DONE, MUSE_TEXT_ERROR } muse_text_event_t;
 typedef enum { MUSE_TEXT_OFF, MUSE_TEXT_CONNECTING, MUSE_TEXT_READY, MUSE_TEXT_UNAVAILABLE } muse_text_status_t;
+typedef enum {
+  MUSE_LOOKUP_OK, MUSE_LOOKUP_MEMORY, MUSE_LOOKUP_CREDENTIALS, MUSE_LOOKUP_API,
+  MUSE_LOOKUP_AUTH, MUSE_LOOKUP_REVOKED, MUSE_LOOKUP_DENIED, MUSE_LOOKUP_REFRESH,
+  MUSE_LOOKUP_SAVE, MUSE_LOOKUP_EMPTY, MUSE_LOOKUP_TARGET,
+} muse_lookup_t;
+muse_lookup_t muse_text_lookup(void);
 void muse_text_network(bool available);
 void muse_text_heartbeat(bool user_retry);
 const char *muse_text_failure(void);

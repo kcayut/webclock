@@ -65,6 +65,32 @@ class AlarmScreenTest(unittest.TestCase):
                 if state:
                     self.assertLessEqual(fonts[20].getbbox(state)[3] - fonts[20].getbbox(state)[1], height - 2)
 
+    def test_alarm_list_columns(self):
+        screen = (RLCD / 'screen.yaml').read_text()
+        self.assertIn('if (height >= 32) render.operator()<30>(id(label))', screen)
+        self.assertIn('else render.operator()<24>(id(compact_label))', screen)
+        fonts = {size: ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), size)
+                 for size in (20, 24, 30)}
+
+        def width(text, size):
+            self.assertFalse(set(text) - set(LABELS))
+            return sum(round(fonts[size].getlength(ch)) for ch in text)
+
+        for hints in (0, 24, 28, 38, 52, 66):
+            height = (258 - (29 + hints + 45)) // 4 - 2
+            size = 30 if height >= 32 else 24
+            for add, states, period in (
+                    ('+ Add alarm', ('On', 'Off', 'Read only'), '11:59 PM'),
+                    ('+ 新增鬧鐘', ('已啟用', '已停用', '唯讀'), '下午 11:59'),
+                    ('+ アラーム追加', ('有効', '無効', '読取専用'), '午後 11:59')):
+                self.assertLessEqual(width(add, size) + 12 + width('8/8', 20), 344)
+                self.assertLessEqual(size, height - 2)
+                for state in states:
+                    for time in ('23:59', period):
+                        remaining = 344 - width(state, 20) - width(time, size) - 24
+                        # Reserve the slot number, one CJK character and ellipsis.
+                        self.assertGreaterEqual(remaining, size * 3 + 4, (state, time, size))
+
     def test_native_rows(self):
         screen = (RLCD / 'screen.yaml').read_text()
         self.assertIn('draw_option(158, 52, label.c_str()', screen)
