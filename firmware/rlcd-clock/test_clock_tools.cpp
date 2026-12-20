@@ -5,6 +5,8 @@
 #include "clock_tools.h"
 #include "desk_sync.h"
 #include "home.h"
+#include "idle_power.h"
+#include "../components/rlcd_panel/panel_mode.h"
 #include "local_settings.h"
 #include "muse_ui.h"
 #include "voice_ui.h"
@@ -674,7 +676,141 @@ static void test_phrase_result_layout() {
   }
 }
 
+static void test_idle_power() {
+  rlcd_power::Idle power;
+  const uint32_t start = UINT32_MAX - 100;
+  assert(power.update(start, true, true) == 16);
+  assert(power.update(start + 4999, true, false) == 16);
+  assert(power.update(start + 5000, true, false) == 50);
+  assert(power.update(start + 29999, true, false) == 50 && !power.paged);
+  assert(power.update(start + 30000, true, false) == 100 && power.paged);
+  assert(power.update(start + 31000, true, true) == 16 && !power.paged);
+  assert(power.update(start + 61000, true, false) == 100 && power.paged);
+  assert(power.update(start + 62000, false, false) == 16 && !power.paged);
+  assert(power.update(start + 99000, false, false) == 16);
+
+  using esphome::rlcd_panel::PanelMode;
+  struct Driver {
+    std::string commands;
+    void restore_voltages() { commands += 'V'; }
+    void low_power_mode() { commands += 'L'; }
+    void high_power_mode() { commands += 'H'; }
+  };
+  for (bool interrupt : {false, true}) {
+    Driver driver;
+    PanelMode mode;
+    mode.tick(driver, false, start);
+    assert(!mode.switching() && driver.commands.empty());
+    mode.tick(driver, true, start);
+    mode.tick(driver, !interrupt, start + 19);
+    assert(mode.switching() && driver.commands == "V");
+    mode.tick(driver, !interrupt, start + 20);
+    mode.tick(driver, !interrupt, start + 119);
+    assert(mode.switching() && driver.commands == "VL");
+    mode.tick(driver, !interrupt, start + 120);
+    if (!interrupt) {
+      assert(mode.phase == PanelMode::Low);
+      mode.tick(driver, true, start + 3120);
+      assert(!mode.switching() && driver.commands == "VL");
+    }
+    const auto wake = start + (interrupt ? 120 : 3220);
+    mode.tick(driver, false, wake);
+    mode.tick(driver, false, wake + 299);
+    assert(mode.switching() && driver.commands == "VLH");
+    mode.tick(driver, false, wake + 300);
+    mode.tick(driver, false, wake + 319);
+    assert(mode.switching() && driver.commands == "VLHV");
+    mode.tick(driver, false, wake + 320);
+    assert(!mode.switching() && mode.phase == PanelMode::High);
+  }
+}
+
+// Make every pixel of every glyph visible to exercise worst-case native bounds.
+struct SolidAtlas {
+  bool is_on() const { return true; }
+  SolidAtlas get_pixel(int, int) const { return {}; }
+};
+
+struct IdleRow {
+  int badge_right = 0, last = 0;
+  void start_clipping(int l, int t, int r, int b) {
+    assert(l == 12 && t == 225 && r == 388 && b == 272);
+  }
+  void filled_rectangle(int x, int y, int w, int h, bool) {
+    assert(x >= 12 && x + w <= 388 && y >= 225 && y + h <= 272);
+    badge_right = x + w;
+  }
+  void draw_pixel_at(int x, int y, bool ink) {
+    assert(x >= 12 && x < 388 && y >= 225 && y < 272);
+    if (ink) {
+      assert(x >= badge_right);
+      last = std::max(last, x);
+    } else assert(x < badge_right);
+  }
+  void end_clipping() {}
+};
+
+static void test_idle_ticker() {
+  using namespace esphome::webclock;
+  using namespace rlcd_home;
+  using deskclock::Language;
+  deskclock::DisplayPrefs prefs;
+  prefs.time_style = deskclock::DisplayPrefs::H12;
+  const uint32_t start = UINT32_MAX - 100;
+  for (auto lang : {Language::TraditionalChinese, Language::English, Language::Japanese}) {
+    DeskTicker data;
+    data.transition = DeskTicker::Up;
+    data.message_seconds = 10;
+    data.messages.push_back({DeskMessage::Reminder, "23:59", "OK"});
+    Carousel c;
+    assert(c.update(data, 1, prefs, lang, start));
+    assert(c.y == 45);
+    assert(c.update(data, 1, prefs, lang, start, true));
+    assert(c.y == 0 && c.line("OK") == "OK");
+    assert(!c.update(data, 1, prefs, lang, start + 60000, true));
+    DeskTicker full_row;
+    full_row.messages.push_back({DeskMessage::Reminder, "", "一二三四五六七八九十甲乙    "});
+    Carousel exact;
+    assert(exact.update(full_row, 1, prefs, lang, start, true));
+    assert(exact.text_width == 360 && !exact.update(full_row, 1, prefs, lang, start + 3000, true));
+    for (const char *sample : {"很長的行事曆提醒測試", "This is a long alarm message. ",
+                               "明日は予定があります。", "WWWWWWWWWWWWWWWWWWWW"}) {
+      std::string text;
+      while (text.size() + std::string_view(sample).size() <= 2042) text += sample;
+      data.messages[0].text = text;
+      data.messages.resize(1);
+      data.messages.push_back({DeskMessage::Reminder, "", "next"});
+      uint32_t now = start;
+      Carousel pages;
+      std::string reconstructed;
+      do {
+        assert(pages.update(data, 2, prefs, lang, now, true));
+        if (pages.current != 0) break;
+        const auto piece = pages.line(text);
+        assert(!piece.empty() && !pages.time.empty());
+        assert((static_cast<uint8_t>(piece.front()) & 0xc0) != 0x80);
+        assert(piece.front() != ' ' && piece.back() != ' ');
+        reconstructed.append(text, pages.first, pages.end - pages.first);
+        const int width = message_width(pages.time) + 24 + message_width<30>(piece);
+        assert(width == pages.text_width && 12 + pages.x + width <= 388 && pages.x >= 0 && pages.y == 0);
+        IdleRow row;
+        draw_message(row, SolidAtlas{}, pages, text, true, false);
+        assert(row.last == 12 + pages.x + width - 1);
+        assert(!pages.update(data, 2, prefs, lang, now + 2999, true));
+        now += 3000;
+      } while (reconstructed.size() <= text.size());
+      assert(reconstructed == text && pages.current == 1 && pages.line("next") == "next");
+      assert(pages.update(data, 2, prefs, lang, now + 3000, true) && pages.first == 0);
+      assert(pages.update(data, 2, prefs, lang, now + 6000, true) && pages.first > 0);
+      assert(pages.update(data, 2, prefs, lang, now + 6001) && pages.line(text) == text && pages.y == 45);
+      assert(pages.update(DeskTicker{}, 3, prefs, lang, now + 7000, true) && pages.visible.empty());
+    }
+  }
+}
+
 int main() {
+  test_idle_power();
+  test_idle_ticker();
   using deskclock::Language;
   for (auto lang : {Language::English, Language::TraditionalChinese, Language::Japanese}) {
     const std::string settings = rlcd_tools::title(deskclock::Menu::Settings, lang);

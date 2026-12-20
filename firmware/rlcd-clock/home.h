@@ -129,13 +129,75 @@ struct Carousel {
   std::string time;
   int x{0}, y{0};
   int text_width{0};
+  bool paged{false};
+  size_t first{0}, end{0};
+
+  std::string_view line(std::string_view text) const {
+    if (!paged) return text;
+    auto part = text.substr(first, end - first);
+    while (!part.empty() && part.back() == ' ') part.remove_suffix(1);
+    return part;
+  }
+
+  template<class Data>
+  bool page(const Data &data, const deskclock::DisplayPrefs &prefs, deskclock::Language language,
+            uint32_t now, bool reset) {
+    if (reset) {
+      first = 0;
+    } else {
+      if (now - started < 3000) return false;
+      if (end < data.messages[visible[current]].text.size()) {
+        first = end;
+      } else {
+        if (visible.size() == 1 && first == 0) return false;
+        current = (current + 1) % visible.size();
+        first = 0;
+      }
+    }
+    const auto &event = data.messages[visible[current]];
+    const std::string_view text = event.text;
+    time = reminder_time(event.time, prefs, language);
+    int badge = time.empty() ? 0 : message_width(time) + 24;
+    if (badge > width - font_size) {
+      time.clear();
+      badge = 0;
+    }
+    // Use the exact same advances as draw_clipped. Break English at spaces
+    // when possible, and allow CJK and long unbroken words to fill the row.
+    size_t word = first;
+    bool previous_ascii = false;
+    int used = badge;
+    end = first;
+    while (end < text.size()) {
+      size_t next = end;
+      const auto code = deskclock::next_char(text, next);
+      const bool ascii = code > ' ' && code < 127;
+      used += advance_width<font_size>(code);
+      if (used > width) {
+        if (word > first && ascii && previous_ascii) end = word;
+        break;
+      }
+      if (!ascii) word = next;
+      previous_ascii = ascii;
+      end = next;
+    }
+    // Keep separators with the preceding page, but exclude them from
+    // centering. A space immediately after a full row must not get a page.
+    while (end < text.size() && text[end] == ' ') ++end;
+    text_width = badge + message_width<font_size>(line(text));
+    x = (width - text_width) / 2;
+    y = 0;
+    started = now;
+    return true;
+  }
 
   template<class Data>
   bool update(const Data &data, uint32_t next_revision, const deskclock::DisplayPrefs &prefs,
-              deskclock::Language language, uint32_t now) {
+              deskclock::Language language, uint32_t now, bool idle = false) {
     const unsigned selection = unsigned(prefs.reminders) | (unsigned(prefs.calendar) << 1) |
                                (unsigned(prefs.time_style) << 2) | (unsigned(language) << 4);
-    const bool reset = next_revision != revision || selection != preferences;
+    const bool reset = next_revision != revision || selection != preferences || paged != idle;
+    paged = idle;
     if (reset) {
       revision = next_revision;
       preferences = selection;
@@ -146,6 +208,7 @@ struct Carousel {
       started = now;
     }
     if (visible.empty()) return reset;
+    if (paged) return page(data, prefs, language, now, reset);
     const bool advance = !reset && now - started >= duration && (visible.size() > 1 || text_width > width);
     if (advance) {
       current = (current + 1) % visible.size();
@@ -198,6 +261,23 @@ void draw_clipped(Display &display, const Atlas &atlas, std::string_view text, i
     }
     x += width + Spacing;
   }
+}
+
+template<class Display, class Atlas, class Color>
+void draw_message(Display &it, const Atlas &atlas, const Carousel &carousel, std::string_view text,
+                  Color ink, Color paper) {
+  int x = 12 + carousel.x;
+  const int y = 234 + carousel.y;
+  it.start_clipping(12, 225, 388, 272);
+  if (!carousel.time.empty()) {
+    const int w = message_width(carousel.time);
+    it.filled_rectangle(x, y - 3, w + 12, 30, ink);
+    draw_clipped(it, atlas, carousel.time, x + 6, y, paper);
+    x += w + 24;
+  }
+  constexpr int size = Carousel::font_size;
+  draw_clipped<size, true>(it, atlas, carousel.line(text), x, y + (tile_size - size) / 2, ink);
+  it.end_clipping();
 }
 
 }  // namespace rlcd_home

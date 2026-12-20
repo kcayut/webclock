@@ -156,7 +156,7 @@ firmware/.venv/bin/python tools/build_rlcd_update.py --output "$HOME/rlcd-$(cat 
 
 ## 維護與移植
 
-兩板共用 `core/desk.yaml` 的排程、按鍵、RTC、配對、離線同步。RLCD 使用自己的 [400 × 300 版面](screen.yaml)，EE04 使用 `views/classic-frame.yaml`。兩者共用按需重繪與跑馬燈。每款板在自己的 `clock.yaml` 指定顯示驅動、字級與三鍵接腳；音訊 package 提供 `mix_audio`，依本機響鈴狀態及服務端音量控制輸出。EE04 使用蜂鳴器，本板使用喇叭。RLCD 的 [分割表](partitions.csv) 提供兩個 4 MiB OTA 槽，保留原來的 NVS 位址。EE04 繼續使用共用分割表。
+兩板共用 `core/desk.yaml` 的排程、按鍵、RTC、配對、離線同步。RLCD 使用自己的 [400 × 300 版面](screen.yaml)，EE04 使用 `views/classic-frame.yaml`。兩者共用按需重繪。RLCD 的[首頁訊息](home.h)在平衡模式閒置時改為分頁。[閒置策略](idle_power.h)讓主迴圈從 16 ms 放慢到 50 ms、100 ms，保留 ESP-IDF 80～240 MHz 動態調頻。[面板驅動](../components/rlcd_panel/)依照 [ST7305 §7.11](https://files.waveshare.com/wiki/common/ST_7305_V0_2.pdf#page=53) 切換功耗，低功耗時只寫顯示記憶體。每款板在自己的 `clock.yaml` 指定顯示驅動、字級與三鍵接腳；音訊 package 提供 `mix_audio`，依本機響鈴狀態及服務端音量控制輸出。EE04 使用蜂鳴器，本板使用喇叭。RLCD 的 [分割表](partitions.csv) 提供兩個 4 MiB OTA 槽，保留原來的 NVS 位址。EE04 繼續使用共用分割表。
 
 若螢幕畫面上下顛倒，可將本板 `clock.yaml` 的 `display.rotation` 由 `0°` 改為 `180°`。
 

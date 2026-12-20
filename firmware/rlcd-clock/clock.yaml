@@ -64,6 +64,8 @@ esphome:
     - firmware_release.h
     - firmware_update.h
     - home.h
+    - idle_power.h
+    - wake_keys.h
     - ticker_metrics.h
     - voice_ui.h
     - muse.h
@@ -558,6 +560,8 @@ esphome:
     - priority: -100
       then:
         - lambda: |-
+            if (!rlcd_power::keys.setup()) ESP_LOGW("rlcd_power", "Key wake unavailable, keeping 16 ms loop");
+            rlcd_power::idle.last_active = millis();
             rlcd_muse::muse.setup();
             rlcd_muse::muse.set_preference(id(muse_mode));
             // Only the health check below may confirm a trial image.
@@ -826,6 +830,20 @@ esphome:
               if (rlcd_voice::speech.begin(std::move(pcm), started, *id(rlcd_alarm_speaker), false)) id(mix_audio).execute();
             }
           }
+          // Only a quiet clock face may slow down. Background sync and
+          // minute changes do not restart the user interaction timeout.
+          const bool quiet_home = menu.page == Menu::Clock && muse_available &&
+              rlcd_buttons::in_page(rlcd_buttons::context()) && !rlcd_voice::speech.active() &&
+              !voice.listening && voice.state != Capture::Queued && voice.state != Capture::Sending &&
+              voice.confirmation == Capture::NoConfirmation && !words.editing();
+          auto &power = rlcd_power::idle;
+          const bool paged = power.paged;
+          const bool key = rlcd_power::keys.active();
+          const auto cadence = power.update(millis(), id(power_prefs).balanced, key || !quiet_home);
+          const bool wake_ready = rlcd_power::keys.arm(cadence > 16);
+          const bool switching = id(panel).set_idle(power.paged);
+          App.set_loop_interval(wake_ready && !switching ? cadence : 16);
+          if (paged != power.paged) id(dirty) = true;
           if (alert == Menu::Clock) {
             const auto page = deskclock::menu.page;
             const auto seconds = tools.timer_page_seconds(page, now, id(tool_prefs));
@@ -950,8 +968,10 @@ interval:
               rlcd_calendar::memo_scroll.advance(millis())) id(dirty) = true;
           if (menu.active() || tools.screen != rlcd_tools::Tools::Closed) return;
           const auto &service = *id(service_clock);
+          // The save error replaces the entire reminder row.
+          if (service.desk_save_error()) return;
           static uint32_t last_carousel = 0;
-          if (id(power_prefs).balanced && millis() - last_carousel < 500 &&
+          if (id(power_prefs).balanced && !rlcd_power::idle.paged && millis() - last_carousel < 500 &&
               rlcd_home::carousel.revision == service.reminder_revision()) return;
           last_carousel = millis();
           if (menu.page == Menu::Clock && !deskusb::active() && !deskphone::portal.active() &&
@@ -959,7 +979,7 @@ interval:
               deskclock::editor.field == deskclock::Editor::Clock &&
               !id(ringing) && !service.is_ringing() &&
               rlcd_home::carousel.update(service.desk_content(), service.reminder_revision(),
-                                         id(display_options), id(ui_language), millis())) id(dirty) = true;
+                                         id(display_options), id(ui_language), millis(), rlcd_power::idle.paged)) id(dirty) = true;
 
 external_components:
   - source: github://kylehase/ESPHome-ST7305-RLCD@5a3e9456c94e2eb85280c24e6c2e18b1f7e03406
@@ -968,7 +988,7 @@ external_components:
   - source:
       type: local
       path: ../components
-    components: [rlcd_muse]
+    components: [rlcd_muse, rlcd_panel]
 
 rlcd_muse:
 
@@ -981,14 +1001,19 @@ spi:
   clk_pin: GPIO11
   mosi_pin: GPIO12
 binary_sensor:
+  # wake_keys.h owns the interrupts, including light-sleep wake.
   - id: !extend select_key
+    use_interrupt: false
     pin: {number: GPIO1, mode: INPUT_PULLUP, inverted: true}
   - id: !extend ok_key
+    use_interrupt: false
     pin: {number: GPIO2, mode: INPUT_PULLUP, inverted: true}
   - id: !extend cancel_key
+    use_interrupt: false
     pin: {number: GPIO17, mode: INPUT_PULLUP, inverted: true}
   - platform: gpio
     id: onboard_key
+    use_interrupt: false
     internal: true
     pin: {number: GPIO18, mode: INPUT_PULLUP, inverted: true}
     filters: [{delayed_on_off: 25ms}]
@@ -1025,6 +1050,7 @@ binary_sensor:
           }
   - platform: gpio
     id: onboard_boot
+    use_interrupt: false
     internal: true
     # GPIO0 is sampled independently by the ESP32 ROM at power-on.
     pin: {number: GPIO0, mode: INPUT_PULLUP, inverted: true, ignore_strapping_warning: true}
@@ -1222,7 +1248,7 @@ sensor:
     on_value:
       - lambda: id(dirty) = true;
 display:
-  - platform: st7305_rlcd
+  - platform: rlcd_panel
     id: panel
     model: WAVESHARE_400X300
     cs_pin: GPIO40

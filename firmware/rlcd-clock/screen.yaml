@@ -2345,8 +2345,8 @@
   if (!home_clock) return;
   const auto &content = service.desk_content();
   auto &carousel = rlcd_home::carousel;
-  carousel.update(content, service.reminder_revision(), prefs, lang, millis());
   const bool save_error = service.desk_save_error();
+  if (!save_error) carousel.update(content, service.reminder_revision(), prefs, lang, millis(), rlcd_power::idle.paged);
   const bool show_message = !save_error && !carousel.visible.empty();
   const bool show_time = prefs.time_style != deskclock::DisplayPrefs::HideTime;
   const bool show_date = prefs.rlcd_show_date() || prefs.rlcd_show_weekday();
@@ -2447,18 +2447,7 @@
              show_alarm ? TextAlign::CENTER_LEFT : TextAlign::CENTER, tr(Text::AlarmNotSaved));
   } else if (show_message) {
     const auto &message = content.messages[carousel.visible[carousel.current]];
-    int x = 12 + carousel.x;
-    const int y = 234 + carousel.y;
-    it.start_clipping(12, 225, 388, 272);
-    if (!carousel.time.empty()) {
-      const int w = rlcd_home::message_width(carousel.time);
-      it.filled_rectangle(x, y - 3, w + 12, 30, ink);
-      rlcd_home::draw_clipped(it, *id(ticker_atlas), carousel.time, x + 6, y, paper);
-      x += w + 24;
-    }
-    constexpr int size = rlcd_home::Carousel::font_size;
-    rlcd_home::draw_clipped<size, true>(it, *id(ticker_atlas), message.text, x, y + (rlcd_home::tile_size - size) / 2, ink);
-    it.end_clipping();
+    rlcd_home::draw_message(it, *id(ticker_atlas), carousel, message.text, ink, paper);
     it.printf(388, 277, id(reading), ink, TextAlign::CENTER_RIGHT, "%u / %u",
               unsigned(carousel.current + 1), unsigned(carousel.visible.size()));
   }
