@@ -20,9 +20,10 @@ struct Idle {
 inline Idle idle;
 
 // The main loop already wakes for keys, timers and alarm playback. While the
-// face is quiet, share that wake instead of scheduling four independent timers.
+// face is quiet, share that wake for desk, status and display work.
 struct Background {
   bool paused{false};
+  bool voice_paused{false};
   uint32_t last_check{0};
   int64_t last_minute{0};
 
@@ -44,6 +45,20 @@ struct Background {
     if (pause) (pollers.stop_poller(), ...);
     else (pollers.start_poller(), ...);
     return true;
+  }
+
+  template<class Poller>
+  void schedule_voice(bool enabled, bool mic_busy, Poller &voice) {
+    // Let the final stop complete. A hot microphone still needs the detector
+    // and command queue serviced even when all three display jobs are paused.
+    const bool pause = paused && !enabled && !mic_busy;
+    if (voice_paused == pause) return;
+    voice_paused = pause;
+    if (pause) voice.stop_poller();
+    else {
+      voice.start_poller();
+      voice.update();
+    }
   }
 };
 

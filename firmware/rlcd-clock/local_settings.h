@@ -17,6 +17,9 @@ using deskclock::Text;
 using rlcd_tools::localized;
 
 enum Wake : uint8_t { Off, Local, Paired };
+// Power saving changes screen and polling cadence, never microphone consent.
+inline bool voice_enabled(uint8_t mode) { return mode == Local || mode == Paired; }
+inline bool voice_online(uint8_t mode, bool connected) { return mode == Paired && connected; }
 inline void voice_mode_key(rlcd_tools::Tools &tools, Menu::Key key, uint8_t &mode) {
   if (key == Menu::Select) {
     tools.field = (tools.field + 1) % (Paired + 1);
@@ -235,9 +238,9 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
     choice(0, current.power.balanced, t("Full", "完整", "通常"));
     choice(1, current.power.balanced, t("Balanced", "平衡", "バランス"));
     h += "</select></label>";
-    note(t("Switch manually. Balanced pauses wake words while idle. Voice off also disables spoken alarm stops and Muse input.",
-           "手動切換。平衡模式待機時不聽喚醒詞。停用語音會一併關閉語音停鈴和 Muse 收音。",
-           "手動で切り替えます。バランスでは待機中の呼びかけを停止します。音声をオフにすると音声でのアラーム停止と Muse の音声入力も無効になります。"));
+    note(t("Both power modes listen for wake words when voice is enabled. Disable voice to save battery and turn off spoken alarm stops and Muse input.",
+           "語音開啟時，兩種電源模式待機都能喚醒。停用語音可省電，也會關閉語音停鈴和 Muse 收音。",
+           "音声が有効なら、どちらの電源モードでも待機中に呼びかけられます。音声をオフにすると節電でき、音声でのアラーム停止と Muse の音声入力も無効になります。"));
     auto sync_options = [&](const char *name, const char *title, int seconds) {
       select(name, title);
       for (auto period : rlcd_tools::PowerPrefs::intervals)

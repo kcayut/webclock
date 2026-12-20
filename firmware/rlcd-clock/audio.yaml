@@ -75,10 +75,7 @@ micro_wake_word:
   stop_after_detection: false
   on_wake_word_detected:
     - lambda: |-
-        if (id(power_prefs).balanced && !id(ringing) && !id(service_clock).is_ringing() &&
-            rlcd_tools::tools.screen != rlcd_tools::Tools::AlarmPreview &&
-            rlcd_tools::tools.screen != rlcd_tools::Tools::VoicePhrase) return;
-        if (id(wake_mode) == rlcd_settings::Off || deskusb::active() || deskphone::portal.active()) return;
+        if (!rlcd_settings::voice_enabled(id(wake_mode)) || deskusb::active() || deskphone::portal.active()) return;
         if (rlcd_tools::tools.screen == rlcd_tools::Tools::VoiceTraining &&
             !id(ringing) && !id(service_clock).is_ringing()) return;
         if (rlcd_voice::words.editing() && !id(ringing) && !id(service_clock).is_ringing()) {
@@ -98,7 +95,7 @@ micro_wake_word:
           if (rlcd_voice::speech.active())
             rlcd_voice::speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
           const auto timestamp = id(wall).now();
-          rlcd_voice::capture.wake(!id(power_prefs).balanced && id(wake_mode) == rlcd_settings::Paired && id(wifi_enabled) && id(desk_wifi).is_connected(), now,
+          rlcd_voice::capture.wake(rlcd_settings::voice_online(id(wake_mode), id(wifi_enabled) && id(desk_wifi).is_connected()), now,
                                   timestamp.is_valid() ? timestamp.timestamp : 0);
           id(rlcd_alarm_speaker).set_paused(rlcd_voice::capture.view(now).pause_alarm);
         }
@@ -159,7 +156,7 @@ interval:
               rlcd_tools::tools.screen == rlcd_tools::Tools::AlarmPreview;
           const bool blocked = deskusb::active() || deskphone::portal.active() || id(rlcd_alarm_i2s).is_failed() ||
               (!sounding && rlcd_tools::tools.screen == rlcd_tools::Tools::Firmware);
-          const bool disabled = id(wake_mode) == rlcd_settings::Off;
+          const bool disabled = !rlcd_settings::voice_enabled(id(wake_mode));
           const uint64_t now = esp_timer_get_time() / 1000;
           const bool learning = (rlcd_voice::words.editing() && !sounding) ||
               rlcd_voice::words.trial_active(now);
@@ -171,17 +168,15 @@ interval:
             id(dirty) = false;
             id(panel).update();
           }
-          const bool phrase = rlcd_tools::tools.screen == rlcd_tools::Tools::VoicePhrase;
-          const bool listen = id(power_prefs).listen(!disabled, sounding, practice || phrase);
-          rlcd_voice::capture.suspend(blocked || !listen || learning || (practice && !sounding));
-          const bool pause = blocked || !listen;
+          const bool pause = blocked || disabled;
+          rlcd_voice::capture.suspend(pause || learning || (practice && !sounding));
           if (pause && id(rlcd_wake_word).is_running()) id(rlcd_wake_word).stop();
           if (!pause && !id(rlcd_wake_word).is_running() && !id(rlcd_wake_word).is_failed())
             id(rlcd_wake_word).start();
           const bool stop_enabled = !blocked && !disabled && sounding;
           if (stop_enabled && !id(rlcd_stop_word).is_enabled()) id(rlcd_stop_word).enable();
           if (!stop_enabled && id(rlcd_stop_word).is_enabled()) id(rlcd_stop_word).disable();
-          rlcd_voice::capture.send(!id(power_prefs).balanced && id(wake_mode) == rlcd_settings::Paired && id(wifi_enabled) && id(desk_wifi).is_connected(), now,
+          rlcd_voice::capture.send(rlcd_settings::voice_online(id(wake_mode), id(wifi_enabled) && id(desk_wifi).is_connected()), now,
                                  rlcd_tools::localized(id(ui_language), "en", "zh", "ja"),
                                  rlcd_voice::words.detector.checking_stop());
           static rlcd_voice::Capture::View previous;

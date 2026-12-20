@@ -28,7 +28,7 @@ afconvert -f WAVE -d LEI16@16000 -c 1 "music.wav" alarm.wav
 
 主迴圈依收音、播放及排空狀態控制 I²S。麥克風需要 TX 提供共享時鐘。只播放時關閉 RX 並讓 ES7210 待機。最後一次播放停止後先等 128 毫秒排空，再於沒有收音要求時關閉 TX、讓 ES8311 類比電路待機，並鎖住 GPIO16 的輸出電位。板上 AV3V3 仍有供電。喚醒時先解除 GPIO16 保持，再恢復通道和音訊晶片。參考 [ES7210 電源序列](https://github.com/espressif/esp-audio-dev/blob/main/esp_codec_dev/device/es7210/es7210.c)、[ES8311 電源暫存器](https://github.com/espressif/esp-adf/blob/release/v2.x/components/esp_codec_dev/device/es8311/es8311.c)及 [GPIO 保持](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/gpio.html)。
 
-實機請在電池端量測，移除 USB，固定路由器、訊號、畫面與伺服器資料。比較完整、平衡與停用語音，確認待機時 GPIO9、GPIO45、GPIO16 無脈衝，GPIO46 保持低電位。連續切換後再測鬧鐘首音、語音停鈴、按鍵停鈴、Muse 長按、訓練及重新上電。確認語音停用時即使開啟 Muse 也沒有收音。另測無網路與同步失敗，檢查本機鬧鐘、遠端租約及重連後的更新。
+實機請在電池端量測，移除 USB，固定路由器、訊號、畫面與伺服器資料。完整與平衡模式都要測試。啟用語音時，確認待機超過 30 秒後仍能用內建和自訂喚醒詞叫醒桌鐘。「本機」不得傳送錄音，「配對後傳送」應能在連線時執行指令。停用語音且沒有播放時，確認 GPIO9、GPIO45、GPIO16 無脈衝，GPIO46 保持低電位。連續切換後再測鬧鐘首音、語音停鈴、按鍵停鈴、Muse 長按、訓練及重新上電。確認語音停用時即使開啟 Muse 也沒有收音。另測無網路與同步失敗，檢查本機鬧鐘、遠端租約及重連後的更新。
 
 評估 Wi-Fi 斷線時，先量測連線閒置與關閉 Wi-Fi 的平均電流差 ΔI，再把一次重新連線、取得 IP、TLS 與同步消耗的電量扣除維持連線時相同同步的電量，得到額外電量 ΔQ。以相同時間窗和電池端量測，ΔQ 用 mA·s，ΔI 用 mA。若 ΔI 大於零，週期長於 ΔQ / ΔI 秒才有節電空間。應比較多次重連，含弱訊號與重試。未量測前維持連線。
 

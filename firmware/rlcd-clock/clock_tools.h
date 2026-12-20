@@ -465,9 +465,6 @@ struct PowerPrefs {
     auto it = std::find(intervals.begin(), intervals.end(), seconds());
     s = ++it == intervals.end() ? intervals.front() : *it;
   }
-  bool listen(bool enabled, bool sounding, bool training) const {
-    return enabled && (!balanced || sounding || training);
-  }
 };
 
 struct ServerClock {

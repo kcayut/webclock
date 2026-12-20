@@ -678,7 +678,8 @@ static void test_phrase_result_layout() {
 
 static void test_background_checks() {
   struct Poller {
-    unsigned starts = 0, stops = 0;
+    unsigned starts = 0, stops = 0, updates = 0;
+    void update() { ++updates; }
     uint32_t period = 60000;
     void start_poller() { ++starts; }
     void stop_poller() { ++stops; }
@@ -688,10 +689,28 @@ static void test_background_checks() {
   rlcd_power::Background tasks;
   const uint32_t start = UINT32_MAX - 500;
   auto pause = [&](bool value, uint32_t tick, int64_t minute) {
-    return tasks.set_paused(value, tick, minute, desk, status, display, voice);
+    return tasks.set_paused(value, tick, minute, desk, status, display);
   };
   assert(!pause(false, start, 23) && !tasks.due(start, 23));
   assert(pause(true, start, 23));
+  // Idle screen while listening, including paired operation with no Wi-Fi.
+  for (auto mode : {rlcd_settings::Local, rlcd_settings::Paired}) {
+    assert(rlcd_settings::voice_enabled(mode));
+    assert(!rlcd_settings::voice_online(mode, false));
+    assert(rlcd_settings::voice_online(mode, true) == (mode == rlcd_settings::Paired));
+    tasks.schedule_voice(rlcd_settings::voice_enabled(mode), true, voice);
+    tasks.schedule_voice(rlcd_settings::voice_enabled(mode), false, voice);
+    assert(tasks.paused && !tasks.voice_paused && !voice.stops);
+  }
+  assert(!rlcd_settings::voice_enabled(rlcd_settings::Off));
+  assert(!rlcd_settings::voice_online(rlcd_settings::Off, true));
+  tasks.schedule_voice(false, true, voice);
+  assert(!tasks.voice_paused);  // stopping
+  tasks.schedule_voice(false, false, voice);
+  tasks.schedule_voice(false, false, voice);
+  assert(tasks.voice_paused && voice.stops == 1);
+  tasks.schedule_voice(true, false, voice);
+  assert(tasks.paused && !tasks.voice_paused && voice.updates == 1);
   unsigned checks = 0;
   for (uint32_t ms = 100; ms <= 10000; ms += 100) {
     if (tasks.due(start + ms, 23)) ++checks;
@@ -1452,19 +1471,17 @@ int main() {
   press_state.begin(true, UINT32_MAX - 400);
   assert(press_state.release(400, false) == Gesture::KeyHold);
   PowerPrefs power;
-  assert(power.seconds() == 30 && power.listen(true, false, false));
+  assert(power.seconds() == 30);
   power.cycle();
   assert(power.seconds() == 45);
   power.balanced = true;
-  assert(power.seconds() == 120 && !power.listen(true, false, false));
-  assert(power.listen(true, true, false) && power.listen(true, false, true));
-  assert(!power.listen(false, true, true));
+  assert(power.seconds() == 120);
   power.cycle();
   assert(power.seconds() == 180);
   power.cycle();
   assert(power.seconds() == 30);
   power.balanced = false;
-  assert(power.seconds() == 45 && !power.listen(false, true, false));
+  assert(power.seconds() == 45);
   ServerClock clock;
   assert(clock.waiting_for_first_sync(true, true, 29999) && !clock.active(true, 0));
   assert(!clock.waiting_for_first_sync(true, true, 30000));

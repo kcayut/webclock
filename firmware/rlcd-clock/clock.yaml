@@ -639,12 +639,13 @@ esphome:
           const bool blocked = deskusb::active() || deskphone::portal.active();
           const bool key = rlcd_power::keys.active();
           const bool ble_active = id(service_clock).local_alarms.active();
+          const bool voice_enabled = rlcd_settings::voice_enabled(id(wake_mode));
           // Keep the three-second page deadline independent of the status tick.
           if (background.paused && !id(service_clock).desk_save_error() &&
               rlcd_home::carousel.page_due(millis())) id(dirty) = true;
           // Timer expiry, snooze and both alarm sources above stay on the fast
           // path. Only skip foreground features while the face is still idle.
-          if (background.paused && !check && !key && !ble_active && !sound.active() &&
+          if (background.paused && !voice_enabled && !check && !key && !ble_active && !sound.active() &&
               !blocked && !id(dirty) && id(power_prefs).balanced &&
               deskclock::menu.page == Menu::Clock && !deskclock::menu.active() &&
               tools.screen == rlcd_tools::Tools::Closed) return;
@@ -691,11 +692,10 @@ esphome:
               id(restart_when_quiet).execute();
             }
           }
-          const bool voice_enabled = id(wake_mode) != rlcd_settings::Off;
-          const bool manual_mic = muse_page_open && voice_enabled && id(power_prefs).balanced && muse.needs_input();
+          const bool manual_mic = muse_page_open && voice_enabled && muse.needs_input();
           id(rlcd_alarm_i2s).manual_input(manual_mic);
           const bool muse_audio_ready = voice_enabled && !id(rlcd_alarm_i2s).is_failed() &&
-              (id(rlcd_voice_mic).is_running() || (id(power_prefs).balanced && !manual_mic)) &&
+              id(rlcd_voice_mic).is_running() &&
               !rlcd_voice::speech.active() && !rlcd_voice::capture.view(now).listening;
           auto caption_width = [](void *, const char *text, int length) {
             return rlcd_home::message_width<MUSE_CAPTION_FONT>(std::string_view(text, length));
@@ -787,7 +787,7 @@ esphome:
             }
             return result;
           };
-          const bool voice_online = !id(power_prefs).balanced && id(wake_mode) == rlcd_settings::Paired && connected && !blocked;
+          const bool voice_online = rlcd_settings::voice_online(id(wake_mode), connected && !blocked);
           using Words = rlcd_voice::PersonalWords;
           auto &words = rlcd_voice::words;
           const bool allow_phrases = id(wake_mode) == rlcd_settings::Paired && !blocked &&
@@ -819,8 +819,7 @@ esphome:
           }
           const bool word_enabled = !blocked && ((tools.screen != rlcd_tools::Tools::Firmware &&
               tools.screen != rlcd_tools::Tools::VoiceTraining) || sound.active()) &&
-              id(power_prefs).listen(id(wake_mode) != rlcd_settings::Off, sound.active(),
-                                     tools.screen == rlcd_tools::Tools::VoicePhrase) &&
+              voice_enabled &&
               id(rlcd_voice_mic).is_running() && !id(rlcd_alarm_i2s).is_failed() &&
               (!rlcd_voice::speech.active() || voice.state == Capture::Recording);
           const auto word = words.tick(now, tools.screen == rlcd_tools::Tools::VoicePhrase,
@@ -870,15 +869,12 @@ esphome:
           const bool switching = id(panel).set_idle(power.paged);
           App.set_loop_interval(wake_ready && !switching && !ble_active ? cadence : 16);
           if (paged != power.paged) id(dirty) = true;
-          const bool pause = power.paged && !switching && !ble_active &&
-              !id(rlcd_wake_word).is_running() && !id(rlcd_voice_mic).is_running();
+          const bool pause = power.paged && !switching && !ble_active;
           const bool changed = background.set_paused(pause, millis(), minute,
-              *id(desk_checks), *id(rlcd_checks), *id(clock_face_checks), *id(voice_checks));
-          if (changed && !pause) {
-            // Do not wait for restarted timers to begin playback or listening.
-            if (!check) id(desk_checks).update();
-            id(voice_checks).update();
-          }
+              *id(desk_checks), *id(rlcd_checks), *id(clock_face_checks));
+          if (changed && !pause && !check) id(desk_checks).update();
+          background.schedule_voice(voice_enabled,
+              id(rlcd_wake_word).is_running() || id(rlcd_voice_mic).is_running(), *id(voice_checks));
           if (changed || check || (pause && id(dirty))) {
             id(rlcd_checks).update();
             id(clock_face_checks).update();
