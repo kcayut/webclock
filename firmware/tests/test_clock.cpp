@@ -123,6 +123,10 @@ int main() {
   assert(link.finish(false, true, 131) == 300000 && !link.recent(131) && link.restricted());
   assert(link.finish(false, false, 132) == 300000 && link.restricted());
   assert(link.finish(true, false, 133) == 30000 && !link.restricted());
+  assert(link.set_interval(180) && !link.set_interval(180) && !link.set_interval(300));
+  assert(link.finish(true, false, 200) == 180000 && link.recent(409) && !link.recent(410));
+  assert(link.finish(false, false, 380) == 5000);
+  assert(link.finish(false, true, 385) == 300000 && !link.recent(385));
   esphome::webclock::WifiIcon icon;
   assert(!icon.update(true, false, 1) && !icon.shown);
   assert(icon.update(true, true, 5) && icon.shown);

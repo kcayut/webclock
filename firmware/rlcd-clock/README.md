@@ -2,7 +2,7 @@
 
 適用於 Waveshare ESP32-S3-RLCD-4.2。主畫面橫向顯示 400 × 300 像素的時鐘。各頁的電池、Wi-Fi 和溫濕度共用上方狀態列。電池格數會隨端電壓、充電或負載改變。[原廠板型說明](https://docs.waveshare.com/ESP32-S3-RLCD-4.2)
 
-板載 SHTC3 與 RTC 共用 I²C，溫濕度每分鐘取樣。各頁共用上方狀態列，可在「裝置設定 → 狀態列設定」調整。[狀態列設定](使用手冊.md#狀態列設定) · [原廠硬體配置](https://docs.waveshare.com/ESP32-ESPHome-Tutorials/Example-RLCD-Voice)
+板載 SHTC3 與 RTC 共用 I²C，溫濕度在完整模式每分鐘取樣，平衡模式每 5 分鐘取樣。參見[電源模式與同步間隔](使用手冊.md#電源模式與同步間隔)。各頁共用上方狀態列，可在「裝置設定 → 狀態列設定」調整。[狀態列設定](使用手冊.md#狀態列設定) · [原廠硬體配置](https://docs.waveshare.com/ESP32-ESPHome-Tutorials/Example-RLCD-Voice)
 
 在「裝置設定 → 語音設定 → 指令說明」可查看簡短範例。逐頁說法見[繁體中文](使用手冊.md#語音切頁與計時) · [English](../../doc/guides/guide_en.md#rlcd-voice) · [日本語](../../doc/guides/guide_jp.md#rlcd-voice)。
 

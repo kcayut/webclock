@@ -1,6 +1,8 @@
 #pragma once
 
 #include "esphome/components/microphone/microphone.h"
+#include "esphome/components/i2c/i2c.h"
+#include "mic_power.h"
 #include "esphome/components/speaker/speaker.h"
 #include "esphome/core/component.h"
 
@@ -52,6 +54,13 @@ class DuplexAudio final : public Component {
  public:
   void setup() override;
   void set_microphone(RlcdMicrophone *microphone) { this->microphone_ = microphone; }
+  // Push-to-talk can use the mic without loading wake-word inference.
+  void manual_input(bool enabled) { manual_input_.store(enabled); }
+  bool wants_input() const { return listening_.load() || manual_input_.load(); }
+  void set_codecs(i2c::I2CDevice *adc, i2c::I2CDevice *dac) {
+    this->adc_ = adc;
+    this->dac_ = dac;
+  }
 
  private:
   friend class RlcdMicrophone;
@@ -67,6 +76,14 @@ class DuplexAudio final : public Component {
   };
 
   esp_err_t init_i2s_();
+  bool update_power_();
+  MicPower mic_power_;
+  OutputPower output_power_;
+  i2c::I2CDevice *adc_{nullptr}, *dac_{nullptr};
+  bool mclk_held_{false};
+  bool playback_active_{false}, tx_on_{false}, rx_on_{false};
+  std::atomic<bool> manual_input_{false}, capture_ready_{false};
+  uint32_t retry_at_{0};
   void cleanup_();
   void capture_();
   static bool IRAM_ATTR on_received_(i2s_chan_handle_t, i2s_event_data_t *event, void *arg);

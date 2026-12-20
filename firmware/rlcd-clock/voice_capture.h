@@ -232,9 +232,9 @@ class Capture {
     if (now >= wake_recording_until_) wake_log_.finish();
     const bool poll = connected && !suspended_ && clock_ && clock_->voice_paired();
     if (!poll) upload_allowed_ = false;
-    remote_allowed_.store(poll, std::memory_order_relaxed);
-    if (poll && remote_result_ && !remote_started_ && now >= remote_retry_) {
-      remote_started_ = xTaskCreate(poll_, "voice_poll", 8192, this, 1, nullptr) == pdPASS;
+    if (remote_allowed_.exchange(poll) != poll && remote_task_) xTaskNotifyGive(remote_task_);
+    if (poll && remote_result_ && !remote_task_ && now >= remote_retry_) {
+      if (xTaskCreate(poll_, "voice_poll", 8192, this, 1, &remote_task_) != pdPASS) remote_task_ = nullptr;
       remote_retry_ = now + 30'000;
     }
     // A full eight-second clip can be queued before the local matcher hears the final pause.
@@ -378,7 +378,7 @@ class Capture {
   std::atomic<uint64_t> chime_end_{0};
   uint64_t remote_arrived_ = 0, remote_retry_ = 0;
   int64_t remote_expires_ = 0;
-  bool remote_started_ = false;
+  TaskHandle_t remote_task_{nullptr};
   struct FeedbackRequest {
     std::array<char, 33> id{};
     uint32_t turn = 0;
@@ -540,7 +540,7 @@ class Capture {
     std::array<char, 33> last_id{};
     while (true) {
       if (!self.remote_allowed_.load(std::memory_order_relaxed)) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         continue;
       }
       const auto reply = self.clock_->poll_voice();
@@ -558,7 +558,7 @@ class Capture {
       }
       const int delay_ms = reply.status == 200 ? 1000 : reply.status == 204 ? 15'000 :
                            reply.status == 0 ? 5000 : 60'000;
-      vTaskDelay(pdMS_TO_TICKS(delay_ms));
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(delay_ms));
     }
   }
 };

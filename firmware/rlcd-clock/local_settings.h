@@ -57,6 +57,7 @@ struct Preferences {
   uint8_t wake = Paired, mode = 0, idle = 30;
   rlcd_tools::WorldClock world;
   bool chime = true;
+  rlcd_tools::PowerPrefs power{};
 };
 
 // The HTTP task reads a frozen snapshot. Only the main loop applies a reviewed draft.
@@ -121,6 +122,13 @@ struct Setup {
     draft = current;
     draft.wake = number("wake=", Paired);
     if (body.starts_with("chime=")) draft.chime = number("chime=", 1);
+    if (body.starts_with("balanced=")) {
+      draft.power.balanced = number("balanced=", 1);
+      draft.power.normal_seconds = number("normal_sync=", 180);
+      draft.power.balanced_seconds = number("balanced_sync=", 180);
+      if (!rlcd_tools::PowerPrefs::valid(draft.power.normal_seconds) ||
+          !rlcd_tools::PowerPrefs::valid(draft.power.balanced_seconds)) return false;
+    }
     draft.mode = number("mode=", 2);
     draft.idle = number("idle=", 60);
     const auto &idle = rlcd_muse::IdleReturn::choices;
@@ -218,9 +226,29 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
     note(t("Close setup and record the wake and stop phrases separately in Voice settings on the clock. When an alert rings, say the stop phrase alone or after the wake phrase. See Voice commands for examples.",
            "關閉設定後，到桌鐘「語音設定」分別錄製喚醒詞和停鈴詞。響鈴時可直接說停鈴詞，或先說喚醒詞再說停鈴詞。想試試其他指令，請看「指令說明」。",
            "設定を閉じたら、時計の「音声設定」で起動ワードと停止ワードを別々に録音してください。音が鳴ったら、停止ワードだけでも、起動ワードに続けて言っても止められます。ほかの例は「声のかけ方」をご覧ください。"));
-    note(t("Local mode keeps wake recordings in RAM and supports Stop during alarms. Sending requires WebClock HTTPS pairing. Muse uses its own push-to-talk.",
-           "本機模式只在記憶體保留喚醒錄音，響鈴時可喚醒後說 Stop。傳送錄音須先配對 WebClock HTTPS。Muse 長按說話獨立運作。",
-           "「端末のみ」では、呼びかけたときの音声は時計のメモリにだけ残ります。アラームが鳴ったら、起動ワードに続けて「Stop」と言ってみてください。音声を送信するには HTTPS で WebClock とペアリングしてください。Muse の長押し操作には影響しません。"));
+    note(t("Local mode keeps wake recordings in RAM and supports Stop during alarms. Sending requires WebClock HTTPS pairing. Enable voice to use Muse push-to-talk.",
+           "本機模式只在記憶體保留喚醒錄音，響鈴時可喚醒後說 Stop。傳送錄音須先配對 WebClock HTTPS。啟用語音後可使用 Muse 長按說話。",
+           "「端末のみ」では、呼びかけたときの音声は時計のメモリにだけ残ります。アラームが鳴ったら、起動ワードに続けて「Stop」と言ってみてください。音声を送信するには HTTPS で WebClock とペアリングしてください。音声を有効にすると Muse の長押し操作が使えます。"));
+    h += "</details>";
+    section(t("Power and server sync", "電源與伺服器同步", "電源とサーバー同期"), true);
+    select("balanced", t("Power mode", "電源模式", "電源モード"));
+    choice(0, current.power.balanced, t("Full", "完整", "通常"));
+    choice(1, current.power.balanced, t("Balanced", "平衡", "バランス"));
+    h += "</select></label>";
+    note(t("Switch manually. Balanced pauses wake words while idle. Voice off also disables spoken alarm stops and Muse input.",
+           "手動切換。平衡模式待機時不聽喚醒詞。停用語音會一併關閉語音停鈴和 Muse 收音。",
+           "手動で切り替えます。バランスでは待機中の呼びかけを停止します。音声をオフにすると音声でのアラーム停止と Muse の音声入力も無効になります。"));
+    auto sync_options = [&](const char *name, const char *title, int seconds) {
+      select(name, title);
+      for (auto period : rlcd_tools::PowerPrefs::intervals)
+        choice(period, seconds, std::to_string(period) + t(" seconds", " 秒", " 秒"));
+      h += "</select></label>";
+    };
+    sync_options("normal_sync", t("Full sync interval", "完整模式同步間隔", "通常の同期間隔"), current.power.normal_seconds);
+    sync_options("balanced_sync", t("Balanced sync interval", "平衡模式同步間隔", "バランスの同期間隔"), current.power.balanced_seconds);
+    note(t("Wi-Fi stays connected. New alarms take effect after sync. At 60 seconds or longer, reminders can disappear between syncs.",
+           "Wi-Fi 保持連線。新鬧鐘須同步後才生效。間隔達 60 秒時，提醒可能在下次同步前暫時消失。",
+           "Wi-Fi 接続を維持します。新しいアラームは同期後に有効になります。60 秒以上では次の同期まで通知が一時的に消えることがあります。"));
     h += "</details>";
     section("Muse", true);
     note(muse_linked ? t("Muse paired", "Muse 已配對", "Muse ペアリング済み") :

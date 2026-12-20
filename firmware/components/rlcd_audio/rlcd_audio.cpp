@@ -3,12 +3,14 @@
 #include "esphome/core/log.h"
 
 #include <cstring>
+#include <driver/gpio.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
 
 namespace esphome::rlcd_duplex {
 
 static const char *const TAG = "rlcd_audio";
+static constexpr gpio_num_t MCLK = GPIO_NUM_16;
 
 // Allow IRQ latency and FIFO skew, then resynchronize when an interrupt is missed.
 constexpr bool frame_before(int64_t first, int64_t second) { return first + 16000 <= second; }
@@ -28,7 +30,10 @@ void RlcdMicrophone::start() {
 void RlcdMicrophone::stop() { this->duplex_->listening_.store(false); }
 
 void RlcdMicrophone::loop() {
-  this->state_ = this->duplex_->listening_.load() ? microphone::STATE_RUNNING : microphone::STATE_STOPPED;
+  // Wake-word start/stop may run on another task. Only the main loop owns I2C and I2S transitions.
+  if (this->duplex_->is_failed()) return;
+  const bool ready = this->duplex_->update_power_();
+  this->state_ = ready && this->duplex_->rx_on_ ? microphone::STATE_RUNNING : microphone::STATE_STOPPED;
 }
 
 RlcdSpeaker::RlcdSpeaker(DuplexAudio *duplex) : duplex_(duplex) {
@@ -36,7 +41,11 @@ RlcdSpeaker::RlcdSpeaker(DuplexAudio *duplex) : duplex_(duplex) {
 }
 
 void RlcdSpeaker::start() {
-  if (!this->duplex_->is_failed() && this->state_ == speaker::STATE_STOPPED) this->state_ = speaker::STATE_RUNNING;
+  if (this->duplex_->is_failed() || this->state_ != speaker::STATE_STOPPED) return;
+  this->duplex_->playback_active_ = true;
+  this->duplex_->update_power_();
+  if (this->duplex_->tx_on_ && this->duplex_->output_power_.ready(true)) this->state_ = speaker::STATE_RUNNING;
+  else this->duplex_->playback_active_ = false;
 }
 
 size_t RlcdSpeaker::play(const uint8_t *data, size_t length, TickType_t ticks_to_wait) {
@@ -59,8 +68,10 @@ void RlcdSpeaker::stop() {
 void RlcdSpeaker::loop() {
   // The amp turns off immediately. Wait for old DMA samples before letting a new alarm enable it.
   constexpr uint32_t drain_ms = (DuplexAudio::DMA_BUFFERS + 1) * DuplexAudio::SAMPLES * 1000 / SAMPLE_RATE;
-  if (this->state_ == speaker::STATE_STOPPING && millis() - this->stopped_at_ >= drain_ms)
+  if (this->state_ == speaker::STATE_STOPPING && millis() - this->stopped_at_ >= drain_ms) {
     this->state_ = speaker::STATE_STOPPED;
+    this->duplex_->playback_active_ = false;
+  }
 }
 
 bool RlcdSpeaker::has_buffered_data() const {
@@ -104,8 +115,6 @@ void DuplexAudio::setup() {
   }
   if (xTaskCreate([](void *arg) { static_cast<DuplexAudio *>(arg)->capture_(); }, TAG, 8192, this, 4, nullptr) != pdPASS) {
     ESP_LOGE(TAG, "Unable to start audio capture task");
-    i2s_channel_disable(this->tx_);
-    i2s_channel_disable(this->rx_);
     this->cleanup_();
     return;
   }
@@ -113,6 +122,9 @@ void DuplexAudio::setup() {
 }
 
 esp_err_t DuplexAudio::init_i2s_() {
+  // A warm reset may have left the clock pin held in standby.
+  esp_err_t release = gpio_hold_dis(MCLK);
+  if (release != ESP_OK) return release;
   i2s_chan_config_t channels = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   channels.dma_desc_num = DMA_BUFFERS;
   channels.dma_frame_num = SAMPLES;
@@ -123,7 +135,7 @@ esp_err_t DuplexAudio::init_i2s_() {
   const i2s_std_config_t config = {
     .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
     .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
-    .gpio_cfg = {.mclk = GPIO_NUM_16, .bclk = GPIO_NUM_9, .ws = GPIO_NUM_45, .dout = GPIO_NUM_8, .din = GPIO_NUM_10},
+    .gpio_cfg = {.mclk = MCLK, .bclk = GPIO_NUM_9, .ws = GPIO_NUM_45, .dout = GPIO_NUM_8, .din = GPIO_NUM_10},
   };
   err = i2s_channel_init_std_mode(this->tx_, &config);
   if (err != ESP_OK) return err;
@@ -136,12 +148,46 @@ esp_err_t DuplexAudio::init_i2s_() {
   err = i2s_channel_register_event_callback(this->rx_, &callbacks, this);
   if (err != ESP_OK) return err;
 
-  // Arm the RX slave before enabling the TX clock so their first DMA frames start together.
-  err = i2s_channel_enable(this->rx_);
-  if (err != ESP_OK) return err;
-  err = i2s_channel_enable(this->tx_);
-  if (err != ESP_OK) i2s_channel_disable(this->rx_);
-  return err;
+  return ESP_OK;
+}
+
+bool DuplexAudio::update_power_() {
+  const bool mic = this->wants_input();
+  const bool tx = mic || this->playback_active_;  // TX supplies the shared clock even during capture only.
+  if (this->retry_at_ && int32_t(millis() - this->retry_at_) < 0 && !(tx && !this->tx_on_)) return false;
+  if (!this->retry_at_ && mic == this->rx_on_ && tx == this->tx_on_ &&
+      this->mclk_held_ == !tx && (!this->adc_ || this->mic_power_.ready(mic)) &&
+      (!this->dac_ || this->output_power_.ready(tx))) return true;
+  auto channel = [](i2s_chan_handle_t handle, bool &running, bool enable) {
+    if (running == enable) return true;
+    if ((enable ? i2s_channel_enable(handle) : i2s_channel_disable(handle)) != ESP_OK) return false;
+    running = enable;
+    return true;
+  };
+  // Disabling an IDF channel leaves MCLK running. Hold the pad only while
+  // both directions are idle and release it before restoring the codecs.
+  if (tx && this->mclk_held_) {
+    if (gpio_hold_dis(MCLK) != ESP_OK) return false;
+    this->mclk_held_ = false;
+  }
+  // Arm RX before starting the shared clock. An ADC/RX fault must not prevent a ringing alarm.
+  bool ok = channel(this->rx_, this->rx_on_, mic);
+  ok &= channel(this->tx_, this->tx_on_, tx);
+  if (this->adc_) ok &= this->mic_power_.apply(*this->adc_, mic);
+  this->capture_ready_.store(mic && ok);
+  if (this->dac_) ok &= this->output_power_.apply(*this->dac_, tx);
+  if (!tx && !this->tx_on_ && !this->rx_on_ && !this->mclk_held_) {
+    this->mclk_held_ = gpio_hold_en(MCLK) == ESP_OK;
+    ok &= this->mclk_held_;
+  }
+  if (!ok) {
+    if (!this->retry_at_ || int32_t(millis() - this->retry_at_) >= 0)
+      ESP_LOGW(TAG, "Audio power transition failed (mic=%d tx=%d)", mic, tx);
+    this->retry_at_ = millis() + 1000;
+    return false;
+  }
+  this->retry_at_ = 0;
+  return true;
 }
 
 void DuplexAudio::cleanup_() {
@@ -185,7 +231,7 @@ bool IRAM_ATTR DuplexAudio::on_sent_(i2s_chan_handle_t, i2s_event_data_t *event,
     stereo[2 * i + 1] = 0;
   }
   self.tx_frame_.audible = audible;
-  xQueueSendFromISR(self.reference_queue_, &self.tx_frame_, &wake);
+  if (self.wants_input()) xQueueSendFromISR(self.reference_queue_, &self.tx_frame_, &wake);
   return wake == pdTRUE;
 }
 
@@ -199,7 +245,7 @@ void DuplexAudio::capture_() {
     while (frame_before(reference.timestamp, mic.timestamp)) {
       if (xQueueReceive(this->reference_queue_, &reference, pdMS_TO_TICKS(10)) != pdTRUE) break;
     }
-    if (!this->listening_.load() || this->microphone_ == nullptr) continue;
+    if (!this->wants_input() || !this->capture_ready_.load() || this->microphone_ == nullptr) continue;
 
     const int16_t *samples = mic.samples;
     const bool paired = !frame_before(reference.timestamp, mic.timestamp) &&

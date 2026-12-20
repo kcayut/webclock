@@ -2017,6 +2017,8 @@ void WebClock::sync_task_() {
     else { ESP_LOGW(TAG, "Sync incomplete; retaining the previous valid snapshot where authorized"); retry_ms = std::min(retry_ms * 2, uint32_t(300000)); }
     uint32_t delay_ms = ok && !denied ? (force ? 1000 : 30000) : retry_ms;
 #ifdef USE_WEBCLOCK_DESK
+    // Preserve immediate command fetches and retry backoff even with longer idle polling.
+    if (ok && !denied && !force) delay_ms = link_.interval() * 1000;
     delay_ms = std::min(delay_ms, interval);
 #endif
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(delay_ms + (esp_random() % 1000)));

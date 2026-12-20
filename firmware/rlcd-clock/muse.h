@@ -69,7 +69,7 @@ class Muse {
     if (confirm_ || muse_status() == MUSE_CONFIRM) return;
     if (hold_ready_) {
       begin_talk(now);
-    } else if (!transport_ready_ && muse_paired()) {
+    } else if (!transport_ready_ && muse_paired() && voice_enabled_) {
       link_prompt_.show_offline(now);
       if (text_mode()) muse_text_heartbeat();
     }
@@ -88,7 +88,7 @@ class Muse {
     return false;
   }
 
-  bool tick(bool on_page, bool audio_ready, bool wifi, uint32_t now, int banner_height,
+  bool tick(bool on_page, bool voice_enabled, bool audio_ready, bool wifi, uint32_t now, int banner_height,
             muse_caption_width_t caption_width) {
     if (!on_page) {
       pressed_ = false;
@@ -97,9 +97,11 @@ class Muse {
       text_failed_ = false;
       if (screen != Token) screen = Home;
     }
-    muse_page(on_page && screen != Token && !text_mode());
+    voice_enabled_ = voice_enabled;
+    if (!voice_enabled) live_request_ = 0;
+    muse_page(on_page && screen != Token && !text_mode() && (voice_enabled || screen != Home));
     const bool text_online = text_mode() && wifi && muse_paired();
-    const bool text_open = text_online && on_page && screen == Home;
+    const bool text_open = voice_enabled && text_online && on_page && screen == Home;
     if (talking_ && talk_over_wifi_ && !text_open) mic_on_.store(false);
     muse_text_network(text_open);
     if (text_open && !talking_ && !waiting() && now - heartbeat_at_ >= 5000) {
@@ -187,6 +189,7 @@ class Muse {
     xSemaphoreGive(mic_lock_);
   }
 
+  bool needs_input() const { return screen == Home && (pressed_ || talking_); }
   bool talking() const { return talking_; }
   bool playing() const { return playing_; }
   bool waiting() const { return reply_until_ != 0; }
@@ -485,6 +488,7 @@ class Muse {
   unsigned frame_ = 0;
   std::atomic<uint32_t> generation_{0}, reply_frames_{0};
   std::atomic<bool> mic_on_{false}, reply_on_{false}, mic_ended_{false};
+  bool voice_enabled_ = false;
   bool pressed_ = false, key_armed_ = false, held_ = false, confirm_ = false, talking_ = false, playing_ = false;
   char token_[108]{};
   size_t token_size_ = 0;

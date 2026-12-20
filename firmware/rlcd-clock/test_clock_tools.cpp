@@ -1,4 +1,5 @@
 #include "buttons.h"
+#include "../components/rlcd_audio/mic_power.h"
 #include "alarm_session.h"
 #include "calendar.h"
 #include "clock_tools.h"
@@ -93,6 +94,38 @@ static void test_desk_alarm_session() {
   }
 }
 
+static void test_audio_power() {
+  struct Codec {
+    std::array<uint8_t, 256> registers{};
+    int writes = 0, fail = -1;
+    bool write_byte(uint8_t reg, uint8_t value) {
+      if (++writes == fail) return false;
+      registers[reg] = value;
+      return true;
+    }
+  };
+  using namespace esphome::rlcd_duplex;
+  for (int fault = 1; fault <= 11; ++fault) {
+    Codec adc, dac;
+    MicPower input;
+    OutputPower output;
+    assert(input.apply(adc, true) && !adc.writes);
+    assert(input.apply(adc, false) && output.apply(dac, false));
+    assert(adc.registers[0x06] == 7 && adc.registers[0x4b] == 255 && dac.registers[0x12] == 2);
+    assert(input.apply(adc, false) && adc.writes == 9);
+    dac.fail = dac.writes + 2;
+    assert(!output.apply(dac, true) && !output.ready(true));
+    assert(output.apply(dac, true) && dac.registers[0x12] == 0 && input.ready(false));
+    adc.fail = adc.writes + fault;
+    assert(!input.apply(adc, true) && !input.ready(true) && !input.ready(false));
+    assert(input.apply(adc, true) && adc.registers[0] == 0x41 && adc.registers[0x06] == 4);
+    assert(adc.registers[0x01] == 0x34 && adc.registers[0x4c] == 15);
+    adc.fail = adc.writes + 1;
+    assert(!input.apply(adc, false) && input.apply(adc, true));
+    assert(input.apply(adc, false) && output.apply(dac, false));
+  }
+}
+
 static void test_local_settings() {
   using namespace rlcd_settings;
   Setup web;
@@ -103,6 +136,23 @@ static void test_local_settings() {
   const std::string session = "session=" + std::to_string(web.session) + "\r\n";
   const auto settings = session + "group=settings\r\nwake=1\r\nmode=2\r\nidle=15\r\nlang=2\r\n"
       "time=1\r\ndate=4\r\nwifi=1\r\nmemos=1\r\np7=1\r\ncity0=2\r\ncity1=0\r\ncity2=5\r\ncity3=255\r\ncity4=255\r\ncity5=255\r\nworlddate=1\r\nseconds=5999\r\n";
+  auto power = settings;
+  power.insert(power.find("mode="), "balanced=1\r\nnormal_sync=45\r\nbalanced_sync=180\r\n");
+  assert(web.decode(power) && web.draft.power.balanced && web.draft.power.seconds() == 180);
+  assert(web.draft.power.normal_seconds == 45 && web.current.power.seconds() == 30);
+  for (const auto bad : {"0", "1", "99", "181", "300", "-1", "30\r\nnormal_sync=45"}) {
+    auto invalid = power;
+    invalid.replace(invalid.find("=45") + 1, 2, bad);
+    assert(!web.decode(invalid));
+  }
+  for (auto language : {Language::English, Language::TraditionalChinese, Language::Japanese}) {
+    web.current.language = language;
+    const auto html = web.html();
+    assert(html.find("name=balanced>") < html.find("name=normal_sync>"));
+    assert(html.find("name=balanced_sync>") < html.find("name=mode>"));
+    assert(html.find("value=120 selected>") != std::string::npos);
+  }
+  web.current.language = Language::TraditionalChinese;
   auto quiet = settings;
   quiet.insert(quiet.find("mode="), "chime=0\r\n");
   assert(web.decode(quiet) && !web.draft.chime && web.current.chime);
@@ -653,6 +703,7 @@ int main() {
   test_desk_alarm_session();
   test_phrase_result_layout();
   test_local_settings();
+  test_audio_power();
   test_voice_navigation();
   test_timer_buttons();
   test_world_clock();
@@ -766,6 +817,14 @@ int main() {
   assert(link.state() == Link::Offline);
   link.update(true, 22000);
   assert(link.state() == Link::Connected);
+  for (auto text : {"Voice off", "語音已停用", "音声オフ"})
+    assert(rlcd_home::message_width<22>(text) <= 360);
+  for (auto text : {"Enable in Voice settings", "請在語音設定開啟語音功能", "音声設定でオンにしてください"})
+    assert(rlcd_home::message_width<18>(text) <= 360);
+  for (int hints : {0, 24, 38, 66}) {
+    const int top = rlcd_muse::ReplyView::top(hints);
+    assert(top + 14 > hints + 29 + 41 && top + 14 + 22 < top + 53 && top + 53 + 18 < 277);
+  }
   rlcd_muse::ReplyView reply;
   reply.set("桌鐘已收到回覆。", false, 100);
   assert(reply.count() == 1 && reply.offset(5000, 140) == 0);
@@ -1214,6 +1273,20 @@ int main() {
   assert(press_state.release(1300, true) == Gesture::None);
   press_state.begin(true, UINT32_MAX - 400);
   assert(press_state.release(400, false) == Gesture::KeyHold);
+  PowerPrefs power;
+  assert(power.seconds() == 30 && power.listen(true, false, false));
+  power.cycle();
+  assert(power.seconds() == 45);
+  power.balanced = true;
+  assert(power.seconds() == 120 && !power.listen(true, false, false));
+  assert(power.listen(true, true, false) && power.listen(true, false, true));
+  assert(!power.listen(false, true, true));
+  power.cycle();
+  assert(power.seconds() == 180);
+  power.cycle();
+  assert(power.seconds() == 30);
+  power.balanced = false;
+  assert(power.seconds() == 45 && !power.listen(false, true, false));
   ServerClock clock;
   assert(clock.waiting_for_first_sync(true, true, 29999) && !clock.active(true, 0));
   assert(!clock.waiting_for_first_sync(true, true, 30000));
@@ -1221,6 +1294,8 @@ int main() {
   clock.mark_applied(UINT32_MAX - 500);
   assert(clock.active(true, 500) && !clock.active(false, 500));
   assert(!clock.active(true, 90000));
+  clock.sync_seconds = 180;
+  assert(clock.active(true, 180000) && !clock.active(true, 240000));
   clock.applied = false;
   assert(!clock.waiting_for_first_sync(true, true, 0) && !clock.active(true, 500));
   JsonDocument time_sample;
@@ -1402,6 +1477,10 @@ int main() {
   assert(tools.link_key(Menu::Confirm) == LinkAction::ReconnectWifi);
   tools.link_key(Menu::Select);
   assert(tools.link_key(Menu::Confirm) == LinkAction::SetupWifi);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::TogglePower);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::CycleInterval);
   tools.link_key(Menu::Select);
   assert(tools.link_key(Menu::Confirm) == LinkAction::DisconnectWifi);
   tools.link_key(Menu::Back);

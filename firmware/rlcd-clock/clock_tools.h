@@ -447,7 +447,31 @@ inline const char *test_alarm_label(Language lang) {
   return localized(lang, "Test alarm", "試響", "アラームテスト");
 }
 
+// Each mode keeps its own selection. Leave at least two minutes for retrying a
+// five-minute alarm lease, without changing authorization or display expiry.
+struct PowerPrefs {
+  static constexpr std::array<uint8_t, 5> intervals{30, 45, 60, 120, 180};
+  uint8_t balanced = 0, normal_seconds = 30, balanced_seconds = 120;
+
+  static bool valid(int value) {
+    return std::find(intervals.begin(), intervals.end(), value) != intervals.end();
+  }
+  uint8_t seconds() const {
+    const auto s = balanced ? balanced_seconds : normal_seconds;
+    return valid(s) ? s : (balanced ? 120 : 30);
+  }
+  void cycle() {
+    auto &s = balanced ? balanced_seconds : normal_seconds;
+    auto it = std::find(intervals.begin(), intervals.end(), seconds());
+    s = ++it == intervals.end() ? intervals.front() : *it;
+  }
+  bool listen(bool enabled, bool sounding, bool training) const {
+    return enabled && (!balanced || sounding || training);
+  }
+};
+
 struct ServerClock {
+  uint32_t sync_seconds = 30;
   bool applied = false;
   uint32_t updated = 0;
   bool synced_this_boot = false;
@@ -462,7 +486,7 @@ struct ServerClock {
   }
 
   bool active(bool connected, uint32_t now) const {
-    return applied && connected && now - updated < 90000;
+    return applied && connected && now - updated < (sync_seconds + 60) * 1000;
   }
 };
 
@@ -483,9 +507,9 @@ struct Tools {
   enum VoiceRow { VoiceModeEntry, TrainingEntry, VoiceGuideEntry, ChimeEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
   enum TrainingRow { WakePhraseEntry, StopPhraseEntry, ServerTrainingEntry, ReceiveTrainingEntry, TrainingRowCount };
   static constexpr int voice_guide_pages = 3;
-  enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
+  enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, PowerEntry, IntervalEntry, WifiRowCount };
   enum PairingRow { UsbEntry, PhoneEntry, ManualPairingEntry, UnpairEntry, PairingRowCount };
-  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, SetupBle, SetupDevice, PairUsb, PairPhone, PairManually, Unpair };
+  enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, TogglePower, CycleInterval, SetupBle, SetupDevice, PairUsb, PairPhone, PairManually, Unpair };
   Screen screen = Closed;
   Menu::Page page = Menu::World;
   Menu::Page visibility_page = Menu::Clock;
@@ -697,7 +721,9 @@ struct Tools {
         screen = entries[row];
         row = 0;
       } else if (screen == Wifi) {
-        constexpr LinkAction actions[] = {LinkAction::DisconnectWifi, LinkAction::ReconnectWifi, LinkAction::SetupWifi};
+        constexpr LinkAction actions[] = {LinkAction::DisconnectWifi, LinkAction::ReconnectWifi, LinkAction::SetupWifi,
+                                          LinkAction::TogglePower, LinkAction::CycleInterval};
+        static_assert(std::size(actions) == WifiRowCount);
         return actions[row];
       } else {
         if (row == UsbEntry) return LinkAction::PairUsb;

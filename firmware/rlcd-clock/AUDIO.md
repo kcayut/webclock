@@ -24,6 +24,14 @@ afconvert -f WAVE -d LEI16@16000 -c 1 "music.wav" alarm.wav
 - 使用 ESPHome 2026.9.1、ESP-IDF、八線 PSRAM、啟用電源管理。I²C 由板級 YAML 設定 SDA GPIO13、SCL GPIO14，ES8311 位址為 `0x18`。I²S 輸出至 ES8311 的 DIN 為 GPIO8，BCLK GPIO9、MCLK GPIO16、LRCLK GPIO45。GPIO46 高電位啟用喇叭放大器，開機預設關閉。GPIO45 和 GPIO46 使用原板線路，避免加裝改變開機電位的上拉或下拉。 [微雪 ESPHome 板級設定](https://docs.waveshare.com/ESP32-ESPHome-Tutorials/Example-RLCD-Voice#61-speaker-button-triggered-ringtone)
 - 原板 microSD 使用一位元 SDMMC，CLK GPIO38、CMD GPIO21、D0 GPIO39。卡片以讀取方式開檔，掛載失敗時不會格式化卡片。 [微雪 microSD 範例](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2/blob/main/examples/esp-idf/06_SD_Card/components/port_bsp/sdcard_bsp.h)
 
+## 音訊待機與耗電驗收
+
+主迴圈依收音、播放及排空狀態控制 I²S。麥克風需要 TX 提供共享時鐘。只播放時關閉 RX 並讓 ES7210 待機。最後一次播放停止後先等 128 毫秒排空，再於沒有收音要求時關閉 TX、讓 ES8311 類比電路待機，並鎖住 GPIO16 的輸出電位。板上 AV3V3 仍有供電。喚醒時先解除 GPIO16 保持，再恢復通道和音訊晶片。參考 [ES7210 電源序列](https://github.com/espressif/esp-audio-dev/blob/main/esp_codec_dev/device/es7210/es7210.c)、[ES8311 電源暫存器](https://github.com/espressif/esp-adf/blob/release/v2.x/components/esp_codec_dev/device/es8311/es8311.c)及 [GPIO 保持](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/gpio.html)。
+
+實機請在電池端量測，移除 USB，固定路由器、訊號、畫面與伺服器資料。比較完整、平衡與停用語音，確認待機時 GPIO9、GPIO45、GPIO16 無脈衝，GPIO46 保持低電位。連續切換後再測鬧鐘首音、語音停鈴、按鍵停鈴、Muse 長按、訓練及重新上電。確認語音停用時即使開啟 Muse 也沒有收音。另測無網路與同步失敗，檢查本機鬧鐘、遠端租約及重連後的更新。
+
+評估 Wi-Fi 斷線時，先量測連線閒置與關閉 Wi-Fi 的平均電流差 ΔI，再把一次重新連線、取得 IP、TLS 與同步消耗的電量扣除維持連線時相同同步的電量，得到額外電量 ΔQ。以相同時間窗和電池端量測，ΔQ 用 mA·s，ΔI 用 mA。若 ΔI 大於零，週期長於 ΔQ / ΔI 秒才有節電空間。應比較多次重連，含弱訊號與重試。未量測前維持連線。
+
 ## 驗證
 
 在專案根目錄編譯並執行主機端測試。測試涵蓋短曲、60 秒界線、三分鐘長曲、前 60 秒完整但尾端截斷的長曲、奇數長度中繼資料區塊及錯誤取樣格式。

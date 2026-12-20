@@ -4,6 +4,8 @@ substitutions:
   view_src: "../views"
   board_id: esp32-s3-devkitc-1
   min_cpu: "80"
+  # Used only if this clock has no saved power preferences.
+  initial_balanced: "false"
   # The I2C bus is ready before Wi-Fi and the first display refresh.
   rtc_restore_priority: "650"
   daily_alarm_window: "60"
@@ -15,7 +17,7 @@ substitutions:
     rlcd_tools::tools.drawn_timer_page == deskclock::menu.page &&
     rlcd_buttons::in_page(rlcd_buttons::context())
   calendar_glyphs: " !%()*+,-./0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz°·…けしちなへりるカダメモレンー一七三下九二五今停備全八六冬分初前十午同四回土夏大定寒小尚廿待後忘戻押按日明星春暑曆曜月期木未次止正步水清滿火無白短確秋種穀立続繼續聖臘至芒處蟄覧設認誕返部金鈴錄長閏間降雨雪霜露響頁驚鳴"
-  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃がび不傳克受可呼喚声失收敗数至詞錄録音風麥あれデネ令作哪対当応憶應指援播操支明析沒生目答紀聲蓋要覆記該說足路逾錯，→「」得改訊うァザ以做凍初卓右埠場宅家序必檔瀏画畫相看第組結縮群自覽読讓需順驟ぶむ力忘制增ェ追輸寶式技持方於款歐発發科綠享人他代來允內内功勿只学容將書牙現留練習能藍見訂訓許識辨近附預登ャ左お名寝昼泡洗濯烤睡秒移稱箱茶衣麵号編號輯ゴズヌノハヘ丹亞佛利努區南卡哈哥地城域基太奧安山州差市平德拉拜排斯曼杜梨檀欧治洋洲滿羅美聖與芝莫蘭谷赫辛達都里阿雪雷香限（）果束"
+  label_glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°×–…●、。いかきくけこさしすせただちてでとにのはへべまみめらりるわをんアイウォオカガキクグケコサシジスセゼソタダチッツテトドニバパピフブプペホボポマムメモュヨラリルレロワン・ー一三上下世並中了事二五京今付份休伺位使保信個倒倫停備儲先入全六具再出分切刪到刻則削前加効動北十午原取台合同和啟單器四回土圧在址坡執報壓変央始字存完定実密專對小尚工已巴年度待後從復恢息情態憩或戻手択押招按接提換擇敦整數文料新既日星時暫曆曜更替最月有服期木未本杉東查校核桌機檢次止正此步毎每水池決法注洛消済温測湿準溫濕火無熱爾状狀用界番的短確碼磯示端等約紐終続網線繁繼續腦茄藏行表製複規解言計設試認語調請變貼資起跳載返退送這連進過遠選邀部配醒重金鈴鍵鐘長閉開間關除隱集電非響頁項顯首體鬧鳴黎點＋／？な列断斷由固常面末置裝掃がび不傳克受可呼喚声失收敗数至詞錄録音風麥あれデネ令作哪対当応憶應指援播操支明析沒生目答紀聲蓋要覆記該說足路逾錯，→「」得改訊うァザ以做凍初卓右埠場宅家序必檔瀏画畫相看第組結縮群自覽読讓需順驟ぶむ力忘制增ェ追輸寶式技持方於款歐発發科綠享人他代來允內内功勿只学容將書牙現留練習能藍見訂訓許識辨近附預登ャ左お名寝昼泡洗濯烤睡秒移稱箱茶衣麵号編號輯ゴズヌノハヘ丹亞佛利努區南卡哈哥地城域基太奧安山州差市平德拉拜排斯曼杜梨檀欧治洋洲滿羅美聖與芝莫蘭谷赫辛達都里阿雪雷香限（）果束模源衡通隔"
 packages:
   platform: !include ../core/esp32s3.yaml
   desk: !include ../core/desk.yaml
@@ -460,6 +462,12 @@ esphome:
                       tools.sync_requested = millis();
                     }
                     break;
+                  case Tools::LinkAction::TogglePower:
+                    id(power_prefs).balanced = !id(power_prefs).balanced;
+                    break;
+                  case Tools::LinkAction::CycleInterval:
+                    id(power_prefs).cycle();
+                    break;
                   case Tools::LinkAction::SetupWifi: id(begin_wifi_settings).execute(); break;
                   case Tools::LinkAction::SetupDevice: id(begin_local_settings).execute(); break;
                   case Tools::LinkAction::SetupBle:
@@ -538,6 +546,11 @@ esphome:
               return handled;
             };
             id(service_clock).enable_rlcd_display();
+            rlcd_tools::server_clock.sync_seconds = id(power_prefs).seconds();
+            id(service_clock).set_desk_interval(id(power_prefs).seconds());
+            ESP_LOGI("rlcd_power", "Mode=%s sync=%us voice=%u",
+                     id(power_prefs).balanced ? "balanced" : "full",
+                     unsigned(id(power_prefs).seconds()), unsigned(id(wake_mode)));
             id(service_clock).enable_phone_alarm_sync();
     - priority: 199
       then:
@@ -649,14 +662,18 @@ esphome:
               id(restart_when_quiet).execute();
             }
           }
-          const bool muse_audio_ready = (muse.text_mode() || !id(rlcd_alarm_i2s).is_failed()) &&
-              id(rlcd_voice_mic).is_running() &&
+          const bool voice_enabled = id(wake_mode) != rlcd_settings::Off;
+          const bool manual_mic = muse_page_open && voice_enabled && id(power_prefs).balanced && muse.needs_input();
+          id(rlcd_alarm_i2s).manual_input(manual_mic);
+          const bool muse_audio_ready = voice_enabled && !id(rlcd_alarm_i2s).is_failed() &&
+              (id(rlcd_voice_mic).is_running() || (id(power_prefs).balanced && !manual_mic)) &&
               !rlcd_voice::speech.active() && !rlcd_voice::capture.view(now).listening;
           auto caption_width = [](void *, const char *text, int length) {
             return rlcd_home::message_width<MUSE_CAPTION_FONT>(std::string_view(text, length));
           };
           const int muse_banner = rlcd_buttons::hints_visible ? 38 : 0;
-          if (muse.tick(muse_page_open, muse_audio_ready, connected, millis(), muse_banner, caption_width)) id(dirty) = true;
+          if (muse.tick(muse_page_open, voice_enabled, muse_audio_ready, connected, millis(),
+                        muse_banner, caption_width)) id(dirty) = true;
           if (muse.reply_queued() && !id(mix_audio).is_running()) id(mix_audio).execute();
           if (rlcd_voice::speech.active() && (sound.active() || blocked)) id(mix_audio).execute();
           static bool was_replaying = false;
@@ -741,7 +758,7 @@ esphome:
             }
             return result;
           };
-          const bool voice_online = id(wake_mode) == rlcd_settings::Paired && connected && !blocked;
+          const bool voice_online = !id(power_prefs).balanced && id(wake_mode) == rlcd_settings::Paired && connected && !blocked;
           using Words = rlcd_voice::PersonalWords;
           auto &words = rlcd_voice::words;
           const bool allow_phrases = id(wake_mode) == rlcd_settings::Paired && !blocked &&
@@ -773,7 +790,8 @@ esphome:
           }
           const bool word_enabled = !blocked && ((tools.screen != rlcd_tools::Tools::Firmware &&
               tools.screen != rlcd_tools::Tools::VoiceTraining) || sound.active()) &&
-              id(wake_mode) != rlcd_settings::Off &&
+              id(power_prefs).listen(id(wake_mode) != rlcd_settings::Off, sound.active(),
+                                     tools.screen == rlcd_tools::Tools::VoicePhrase) &&
               id(rlcd_voice_mic).is_running() && !id(rlcd_alarm_i2s).is_failed() &&
               (!rlcd_voice::speech.active() || voice.state == Capture::Recording);
           const auto word = words.tick(now, tools.screen == rlcd_tools::Tools::VoicePhrase,
@@ -829,6 +847,10 @@ wifi:
   enable_on_boot: false
 
 globals:
+  - id: power_prefs
+    type: rlcd_tools::PowerPrefs
+    restore_value: yes
+    initial_value: 'rlcd_tools::PowerPrefs{${initial_balanced}}'
   - id: show_environment
     type: bool
     restore_value: yes
@@ -877,6 +899,18 @@ interval:
       - lambda: |-
           const auto &tools = rlcd_tools::tools;
           using deskclock::Menu;
+          const uint32_t sample_ms = id(power_prefs).balanced ? 300000 : 60000;
+          if (id(environment_sensor).get_update_interval() != sample_ms) {
+            id(environment_sensor).stop_poller();
+            id(environment_sensor).set_update_interval(sample_ms);
+            id(environment_sensor).start_poller();
+          }
+          const auto period = id(power_prefs).seconds();
+          if (rlcd_tools::server_clock.sync_seconds != period) {
+            rlcd_tools::server_clock.sync_seconds = period;
+            id(service_clock).set_desk_interval(period);
+            id(dirty) = true;
+          }
           auto &notice = rlcd_tools::alarm_change_notice;
           if (id(service_clock).take_desk_rule_change()) {
             notice.trigger();
@@ -916,6 +950,10 @@ interval:
               rlcd_calendar::memo_scroll.advance(millis())) id(dirty) = true;
           if (menu.active() || tools.screen != rlcd_tools::Tools::Closed) return;
           const auto &service = *id(service_clock);
+          static uint32_t last_carousel = 0;
+          if (id(power_prefs).balanced && millis() - last_carousel < 500 &&
+              rlcd_home::carousel.revision == service.reminder_revision()) return;
+          last_carousel = millis();
           if (menu.page == Menu::Clock && !deskusb::active() && !deskphone::portal.active() &&
               deskclock::manual.field == deskclock::ManualClock::Idle &&
               deskclock::editor.field == deskclock::Editor::Clock &&
@@ -1055,7 +1093,7 @@ script:
           web.clear();
           web.current = {id(ui_language), id(display_options), id(show_wifi), id(show_environment),
                          deskclock::menu.visible_pages(), id(tool_prefs), id(wake_mode),
-                         id(muse_mode), id(muse_idle_minutes), id(time_tools).world, id(wake_chime)};
+                         id(muse_mode), id(muse_idle_minutes), id(time_tools).world, id(wake_chime), id(power_prefs)};
           web.paired = id(service_clock).has_desk_time_source();
           web.token_set = muse_status() != MUSE_NO_TOKEN;
           web.muse_linked = muse_paired();
@@ -1097,6 +1135,7 @@ script:
               id(time_tools).world = p.world;
               id(wake_mode) = p.wake;
               id(wake_chime) = p.chime;
+              id(power_prefs) = p.power;
               if (p.wake != rlcd_settings::Paired) rlcd_voice::capture.suspend(true);
               id(muse_mode) = p.mode;
               rlcd_muse::muse.set_preference(p.mode);
@@ -1162,6 +1201,7 @@ script:
           id(dirty) = true;
 sensor:
   - platform: shtcx
+    id: environment_sensor
     address: 0x70
     update_interval: 60s
     temperature:

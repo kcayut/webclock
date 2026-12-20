@@ -88,6 +88,9 @@ class WebClock : public Component {
   void set_desk_time_handler(void (*handler)(int64_t, uint32_t)) { desk_time_handler_ = handler; }
   bool has_desk_time_source() const { return !server_url_.empty() && (!display_token_.empty() || !control_token_.empty()); }
   void request_sync() { if (sync_worker_) xTaskNotifyGive(sync_worker_); }
+  void set_desk_interval(uint32_t seconds) {
+    if (link_.set_interval(seconds)) request_sync();
+  }
   const DeskLink &link() const { return link_; }
   void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
   std::string_view voice_server_url() const { return server_url_; }

@@ -39,7 +39,7 @@
   const char *watch_action = tools.stopwatch.running ? language("Pause", "暫停", "一時停止") :
       tools.stopwatch.begun ? language("Resume", "繼續", "再開") : language("Start", "開始", "開始");
   const bool tap_left = rlcd_buttons::action(controls, Gesture::KeyTap) != Action::None;
-  const bool muse_talk_hint = controls == Context::MusePage && muse_status() != MUSE_CONFIRM &&
+  const bool muse_talk_hint = id(wake_mode) != rlcd_settings::Off && controls == Context::MusePage && muse_status() != MUSE_CONFIRM &&
       rlcd_muse::muse.link_prompt() == rlcd_muse::LinkPrompt::Connected;
   const bool hold_left = rlcd_buttons::action(controls, Gesture::KeyHold) != Action::None || muse_talk_hint;
   const bool tap_right = rlcd_buttons::action(controls, Gesture::BootTap) != Action::None;
@@ -1132,19 +1132,30 @@
     return;
   }
   if (tools.screen == Tools::Wifi) {
-    header("Wi-Fi", Menu::Settings);
     const auto status = wifi_connected && tools.sync_feedback(frame_time) ?
         language("Syncing…", "正在同步…", "同期中…") :
         wifi_connected ? language("Wi-Fi connected", "Wi-Fi 已連線", "Wi-Fi 接続済み") :
         !id(wifi_enabled) ? language("Wi-Fi paused", "Wi-Fi 已暫停", "Wi-Fi 停止中") :
         id(desk_wifi).has_sta() ? language("Wi-Fi connecting", "Wi-Fi 連線中", "Wi-Fi 接続中") :
         language("No saved Wi-Fi", "尚未儲存 Wi-Fi", "保存済み Wi-Fi なし");
-    body_text(200, 66, status, 376, true);
-    option(99, id(wifi_enabled) ? language("Disconnect Wi-Fi", "中斷連線", "Wi-Fi を切断") :
-        language("Enable Wi-Fi", "開啟 Wi-Fi", "Wi-Fi を開始"), tools.row == Tools::DisconnectEntry, nullptr, 48, true);
-    option(151, wifi_connected && service.has_desk_time_source() ? language("Sync now", "重新同步", "再同期") :
-        language("Reconnect to saved Wi-Fi", "重新連接上次的 Wi-Fi", "前回の Wi-Fi に再接続"), tools.row == Tools::ReconnectEntry, nullptr, 48, true);
-    option(203, language("Set up Wi-Fi with phone", "用手機設定 Wi-Fi", "スマホで Wi-Fi を設定"), tools.row == Tools::SetupWifiEntry, nullptr, 48, true);
+    header("Wi-Fi", Menu::Settings, true, status);
+    const char *rows[]{
+        id(wifi_enabled) ? language("Disconnect Wi-Fi", "中斷連線", "Wi-Fi を切断") :
+                           language("Enable Wi-Fi", "開啟 Wi-Fi", "Wi-Fi を開始"),
+        wifi_connected && service.has_desk_time_source() ? language("Sync now", "重新同步", "再同期") :
+            language("Reconnect to saved Wi-Fi", "重新連接上次的 Wi-Fi", "前回の Wi-Fi に再接続"),
+        language("Set up Wi-Fi with phone", "用手機設定 Wi-Fi", "スマホで Wi-Fi を設定"),
+        language("Power mode", "電源模式", "電源モード"),
+        language("Server sync", "伺服器同步間隔", "サーバー同期間隔")};
+    static_assert(std::size(rows) == Tools::WifiRowCount);
+    const auto &power = id(power_prefs);
+    const auto mode = power.balanced ? language("Balanced", "平衡", "バランス") : language("Full", "完整", "通常");
+    const auto period = std::to_string(power.seconds()) + language(" s", " 秒", " 秒");
+    const int step = (298 - settings_top) / Tools::WifiRowCount;
+    for (int i = 0; i < Tools::WifiRowCount; ++i)
+      draw_option(settings_top + i * step, step - 3, rows[i], tools.row == i,
+                  i == Tools::PowerEntry ? mode : i == Tools::IntervalEntry ? period.c_str() : nullptr,
+                  true, id(compact_title));
     return;
   }
   if (tools.voice_screen() || tools.screen == Tools::ServerInfo) {
@@ -1900,6 +1911,12 @@
       return;
     }
 
+    if (id(wake_mode) == rlcd_settings::Off) {
+      line.operator()<22>(view_top + 14, language("Voice off", "語音已停用", "音声オフ"));
+      line.operator()<18>(view_top + 53, language("Enable in Voice settings", "請在語音設定開啟語音功能", "音声設定でオンにしてください"));
+      page_dots();
+      return;
+    }
     const auto face = muse.face();
     const auto mode = muse.text_mode() ? language("Text reply", "文字回覆", "文字応答") :
         muse.live_mode() ? language("Live voice", "即時語音", "音声通話") :
