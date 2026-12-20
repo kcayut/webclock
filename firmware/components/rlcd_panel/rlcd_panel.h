@@ -43,9 +43,9 @@ class Panel : public st7305_rlcd::ST7305RLCD {
   // The render lambda attaches a wake ID to the frame that actually
   // contains the prompt. A queued frame is not yet a displayed prompt.
   void set_prompt(uint32_t wake) { prompt_ = wake; }
-  static constexpr uint8_t NO_HINTS = 0xff;
-  void set_hints(uint8_t hints) { hints_ = hints; }
-  uint8_t sent_hints() const { return sent_hints_; }
+  static constexpr uint32_t NO_HINTS = UINT32_MAX;
+  void set_hints(uint32_t hints) { hints_ = hints; }
+  uint32_t sent_hints() const { return sent_hints_; }
   bool prompt_sent(uint32_t wake) const {
     return wake && wake == sent_prompt_ && mode_.phase == PanelMode::High;
   }
@@ -164,8 +164,8 @@ class Panel : public st7305_rlcd::ST7305RLCD {
   FrameWindow window_;
   uint32_t prompt_{0};
   std::atomic<uint32_t> sent_prompt_{0};
-  uint8_t hints_{NO_HINTS};
-  std::atomic<uint8_t> sent_hints_{NO_HINTS};
+  uint32_t hints_{NO_HINTS};
+  std::atomic<uint32_t> sent_hints_{NO_HINTS};
   uint32_t last_full_{0};
   std::unique_ptr<uint8_t, decltype(&heap_caps_free)> previous_{nullptr, heap_caps_free};
   View view_{};

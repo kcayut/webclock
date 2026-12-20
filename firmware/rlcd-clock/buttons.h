@@ -54,22 +54,26 @@ struct Press {
   bool reset_on_hold = false;
   uint32_t started = 0;
   Context context_at_press = Context::Unavailable;
+  uint32_t review_at_press{};
 
-  void begin(bool visible, uint32_t now, Context context = Context::Unavailable) {
+  void begin(bool visible, uint32_t now, Context context = Context::Unavailable, uint32_t review = 0) {
     down = true;
     reset_on_hold = false;
     armed = visible || alarm_hints(context) || context == Context::PairingReview || context == Context::Recording || context == Context::VoiceGuide;
     started = now;
     context_at_press = context;
+    review_at_press = review;
   }
   bool reset_requested(uint32_t now, Context context) const {
     return down && reset_on_hold && context == context_at_press && now - started >= hold_ms;
   }
-  Gesture release(uint32_t now, bool boot, Context context = Context::Unavailable, bool keep_back = false) {
+  Gesture release(uint32_t now, bool boot, Context context = Context::Unavailable, bool keep_back = false,
+                  uint32_t review = 0) {
     if (!down) return Gesture::None;
     down = false;
     const bool held = now - started >= hold_ms;
-    if (context_at_press != context) {
+    // A second button may have changed the selected result during a tap.
+    if (context_at_press != context || review_at_press != review) {
       // Recording and download can finish while the user is holding Back.
       if (keep_back && held && !boot &&
           (context_at_press == Context::Recording || context_at_press == Context::BackOnly ||
@@ -151,7 +155,6 @@ inline StopwatchInput stopwatch_input;
 
 inline uint8_t snooze_minutes = 0;
 inline bool hints_visible = false;
-inline Context drawn_hints = Context::Unavailable;
 inline Press key_press, boot_press;
 inline Context (*context)() = [] { return Context::Page; };
 }  // namespace rlcd_buttons

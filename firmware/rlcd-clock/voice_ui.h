@@ -1,6 +1,6 @@
 #pragma once
 
-#include "buttons.h"
+#include "display_controls.h"
 #include "clock_tools.h"
 #include "rtc.h"
 
@@ -20,18 +20,25 @@ struct PhraseResultLayout {
 };
 
 inline void begin_button(rlcd_buttons::Press &press, rlcd_buttons::Context controls, uint32_t now,
-                         const rlcd_tools::Tools &tools, bool incoming, bool ready = false) {
-  using rlcd_tools::Tools;
-  using rlcd_buttons::Context;
-  const bool receive = (tools.screen == Tools::VoiceTrainingMenu && tools.row == Tools::ReceiveTrainingEntry) ||
-                       (tools.screen == Tools::VoicePhrase && incoming);
-  // Even a long press must only wake the hints on a result screen.
-  if (receive && (!rlcd_buttons::hints_visible || rlcd_buttons::drawn_hints != controls) &&
-      (controls == Context::Menu || controls == Context::ConfirmBack || controls == Context::BackOnly)) {
+                         const rlcd_tools::Tools &tools, uint32_t review, uint32_t sent, bool ready = false) {
+  // Only result screens require the exact options to have reached the
+  // panel. A long press on a stale result must also just reveal the hints.
+  if (rlcd_display::needs_receipt(controls, review) &&
+      (!rlcd_buttons::hints_visible || sent != rlcd_display::hint_id(controls, review))) {
     press = {};
     return;
   }
-  press.begin(rlcd_buttons::hints_visible || tools.voice_keys_ready() || ready, now, controls);
+  press.begin(rlcd_buttons::hints_visible || tools.voice_keys_ready() || ready, now, controls, review);
+}
+
+inline rlcd_buttons::Gesture release_button(rlcd_buttons::Press &press, uint32_t now, bool boot,
+    rlcd_buttons::Context controls, bool keep_back, uint32_t review, uint32_t sent) {
+  const auto gesture = press.release(now, boot, controls, keep_back, review);
+  // A queued SPI transfer may have completed between the two edges.
+  if (review && gesture != rlcd_buttons::Gesture::KeyHold &&
+      (!rlcd_buttons::hints_visible || sent != rlcd_display::hint_id(controls, review)))
+    return rlcd_buttons::Gesture::None;
+  return gesture;
 }
 
 inline bool editing(const rlcd_tools::Tools &tools) {

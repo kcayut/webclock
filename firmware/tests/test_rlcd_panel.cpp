@@ -157,10 +157,10 @@ static void test_in_flight_updates() {
     void complete() { assert(waiting); waiting = false; transmit_(); }
   } p;
   p.setup();
-  uint32_t wake = 0;
+  uint32_t wake = 0, review = 0;
   p.render = [&] {
     if (wake) p.set_prompt(wake);
-    p.set_hints(wake ? 10 : 2);
+    p.set_hints(wake ? 10 | (review << 8) : 2);
   };
   p.update();
   const auto first = p.desired;
@@ -194,6 +194,12 @@ static void test_in_flight_updates() {
   assert(p.waiting && !p.prompt_sent(13));
   p.complete();
   assert(p.prompt_sent(13) && !p.prompt_sent(12));
+  // Identical pixels and button mapping, different training selection.
+  review = 0x1234;
+  p.update();
+  assert(p.waiting && p.sent_hints() == 10);
+  p.complete();
+  assert(p.sent_hints() == 0x12340a);
   p.now += 59999;
   p.update();
   assert(!p.waiting);

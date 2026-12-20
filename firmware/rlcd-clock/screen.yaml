@@ -31,18 +31,21 @@
       ? language("Waiting for server time", "等待伺服器校正時間", "サーバーの時刻同期待ち")
       : wifi_on && esp_timer_get_time() < 30000000 ? language("Waiting for network time", "等待網路校時", "ネット時刻同期待ち")
                      : language("Time not set", "尚未設定時間", "時刻未設定");
-  using rlcd_buttons::Action;
   using rlcd_buttons::Context;
-  using rlcd_buttons::Gesture;
-  const auto controls = rlcd_buttons::context();
-  const bool watch_page = menu.page == Menu::Stopwatch && rlcd_buttons::in_page(controls);
+  const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
+  const auto frame = rlcd_display::capture(voice.listening,
+      voice.confirmation != rlcd_voice::Capture::NoConfirmation, voice.wakes);
+  id(panel).set_view(frame.view);
+  id(panel).set_prompt(frame.wake);
+  id(panel).set_hints(frame.receipt());
+  const auto controls = frame.controls;
+  const bool watch_page = frame.stopwatch;
   const char *watch_action = tools.stopwatch.running ? language("Pause", "暫停", "一時停止") :
       tools.stopwatch.begun ? language("Resume", "繼續", "再開") : language("Start", "開始", "開始");
-  const bool tap_left = rlcd_buttons::action(controls, Gesture::KeyTap) != Action::None;
-  const bool muse_talk_hint = id(wake_mode) != rlcd_settings::Off && controls == Context::MusePage && muse_status() != MUSE_CONFIRM &&
-      rlcd_muse::muse.link_prompt() == rlcd_muse::LinkPrompt::Connected;
-  const bool hold_left = rlcd_buttons::action(controls, Gesture::KeyHold) != Action::None || muse_talk_hint;
-  const bool tap_right = rlcd_buttons::action(controls, Gesture::BootTap) != Action::None;
+  const bool tap_left = frame.tap_left();
+  const bool hold_left = frame.hold_left();
+  const bool tap_right = frame.tap_right();
+  const bool muse_talk_hint = frame.muse_talk;
   const char *right_button = language("Right button", "右鍵", "右ボタン");
   const auto &portal = deskphone::portal;
   const bool unpair_confirmation = portal.stage == deskphone::Portal::UnpairConfirm ||
@@ -51,9 +54,6 @@
   const bool ble_setup = portal.stage == deskphone::Portal::BleWaiting;
   const bool manual_pairing = !usb_pairing && portal.manual_pairing();
   const auto guide_page = tools.pairing_guide_page;
-  // Synchronize the entire panel on navigation, including entry to a portal or alarm.
-  id(panel).set_view({uint8_t(menu.page), uint8_t(menu.screen), uint8_t(tools.screen),
-                      uint8_t(controls), uint8_t(portal.stage), uint8_t(guide_page)});
   const auto guide_steps = Tools::pairing_guide_steps(usb_pairing, ble_setup);
   const char *guide_action = nullptr;
   if (controls == Context::PairingGuide)
@@ -74,26 +74,17 @@
     portal_action = language("Confirm removal", "確認刪除", "解除を確定");
   else if (portal.offers_local_unpair())
     portal_action = language("Clear pairing", "刪除本機配對", "端末だけ解除");
-  const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
-  if (voice.listening) id(panel).set_prompt(voice.wakes);
-  constexpr int status_height = 29;
-  const bool device_settings = (menu.page == Menu::Settings || tools.voice_screen()) && !portal.active() && !usb_pairing &&
-      controls != Context::Ringing && controls != Context::StopPrompt &&
-      controls != Context::Alarm && controls != Context::Snooze;
-  const bool voice_response = voice.listening || voice.confirmation != rlcd_voice::Capture::NoConfirmation;
-  const bool word_training = tools.screen == Tools::VoicePhrase && rlcd_voice::words.training_page();
+  constexpr int status_height = rlcd_display::status_height;
+  const bool device_settings = frame.settings;
+  const bool voice_response = frame.voice;
+  const bool word_training = frame.word_training;
   const char *test_again = language("Test again", "再測一次", "再テスト");
-  const bool show_button_hints = rlcd_buttons::alarm_hints(controls) || controls == Context::PairingReview ||
-      ((tools.screen == Tools::Firmware || tools.voice_hints() || word_training) && device_settings && controls != Context::Unavailable && !voice_response) ||
-      (rlcd_buttons::hints_visible && controls != Context::Unavailable && !(device_settings && voice_response));
-  id(panel).set_hints(uint8_t(show_button_hints ? controls : Context::Unavailable));
-  const bool watch_reset = watch_page && tools.stopwatch.paused();
-  const bool two_hint_rows = (tap_left && hold_left) || watch_reset;
-  // Reserve the same strip for preview and selection so the rows stay aligned.
-  const int button_hint_top = device_settings && two_hint_rows ? 3 : 8;
-  const int button_hint_step = device_settings ? 13 : 14;
-  const int button_hint_height = !show_button_hints ? 0 : device_settings ? status_height :
-      24 + (two_hint_rows ? button_hint_step : 0);
+  const bool show_button_hints = frame.visible();
+  const bool watch_reset = frame.reset();
+  const bool two_hint_rows = frame.two_rows();
+  const int button_hint_top = frame.top();
+  const int button_hint_step = frame.step();
+  const int button_hint_height = frame.button_height();
   const bool home_clock = rlcd_buttons::in_page(controls) && menu.page == Menu::Clock;
   const bool memo_list = tools.screen == Tools::CalendarMemos;
   const bool calendar_face = menu.page == Menu::Week &&
@@ -101,8 +92,7 @@
   const auto memo_view = webclock::DeskAgenda::filter(prefs.reminders, prefs.calendar);
   const bool syncing = calendar_face && memo_list && memo_view && wifi_connected && service.agenda_pending(memo_view);
   const bool center_hint = syncing && !voice_response;
-  const int hint_height = voice_response ? button_hint_height + 28 :
-      std::max(button_hint_height, syncing ? 24 + button_hint_step : 0);
+  const int hint_height = frame.height(syncing);
   const uint32_t frame_time = millis();
   auto &service_scroll = rlcd_calendar::service_scroll;
   service_scroll.begin(tools.screen == Tools::ServerInfo && tools.row, service.voice_info_pending(), frame_time, 0);
@@ -339,7 +329,7 @@
   };
   const int battery = prefs.battery ? rlcd_home::battery_bars(id(cell_voltage).state) : -1;
   const int64_t minute_stamp = now.is_valid() ? now.timestamp - now.second : 0;
-  const bool local_alarm_sounding = id(ringing) && !tools.timer_alert(true, id(ring_start), id(last_minute));
+  const bool local_alarm_sounding = frame.alarms.daily;
   const auto upcoming = [&](int64_t after) {
     if (service.alarms_muted()) return esphome::webclock::AlarmOccurrence{};
     auto next = rlcd_tools::next_desk_alarm(alarm.value, alarm.skip, id(last_minute), after,
@@ -626,8 +616,8 @@
     if (!choosing) page_dots();
   };
 
-  if (id(ringing) || service.is_ringing()) {
-    const bool timer_alarm = tools.timer_alert(id(ringing), id(ring_start), id(last_minute));
+  if (frame.timer_alarm || frame.alarms.active()) {
+    const bool timer_alarm = frame.timer_alarm;
     if (timer_alarm && tools.alert_page == Menu::Timer)
       header(timers.title(tools.alert_slot, lang).c_str(), Menu::Timer, false, timer_status(Countdown::Finished));
     else if (timer_alarm) tool_header(tools.alert_page);

@@ -51,6 +51,7 @@ class WebClock : public Component {
 #endif
 
 #ifdef USE_WEBCLOCK_DESK
+  AlarmSources alarm_sources(bool daily) const { return {daily, local_ringing_(), ringing_}; }
   void observe_alarm(bool daily);
   void dismiss_alarm();
   bool claim_daily(int minute);

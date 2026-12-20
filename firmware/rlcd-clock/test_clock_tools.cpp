@@ -1,4 +1,5 @@
 #include "buttons.h"
+#include "display_controls.h"
 #include "../components/rlcd_audio/mic_power.h"
 #include "alarm_session.h"
 #include "calendar.h"
@@ -12,6 +13,75 @@
 #include "voice_ui.h"
 #include <cassert>
 #include <limits>
+
+static void test_display_controls() {
+  using namespace rlcd_buttons;
+  using namespace rlcd_display;
+  // Cross-check the policies and pixel reservations from the original
+  // 400 x 300 renderer, including its special cases in settings and Muse.
+  for (unsigned c = 0; c <= unsigned(Context::Unavailable); ++c) {
+    const auto context = Context(c);
+    for (unsigned flags = 0; flags < 512; ++flags) {
+      const bool settings = flags & 1, pairing = flags & 2, guided = flags & 4, voice = flags & 8;
+      const bool timed = flags & 16, stopwatch = flags & 32, paused = flags & 64;
+      const bool muse = flags & 128, syncing = flags & 256;
+      const Frame f{.controls = context, .settings = device_settings(context, settings, pairing),
+                    .guided = guided, .voice = voice, .timed_visible = timed, .stopwatch = stopwatch,
+                    .paused = paused, .muse_talk = muse};
+      const bool alarm = context == Context::Alarm || context == Context::StopPrompt || context == Context::Snooze;
+      const bool device = settings && !pairing && context != Context::Ringing && !alarm;
+      const bool fixed = alarm || context == Context::PairingReview;
+      const bool visible = fixed || (guided && device && context != Context::Unavailable && !voice) ||
+                           (timed && context != Context::Unavailable && !(device && voice));
+      assert(f.visible() == visible && f.settings == device);
+      assert((f.policy() == HintPolicy::Fixed) ==
+             (fixed || (guided && device && context != Context::Unavailable && !voice)));
+      const bool two = (action(context, Gesture::KeyTap) != Action::None &&
+                        (action(context, Gesture::KeyHold) != Action::None || muse)) || (stopwatch && paused);
+      assert(f.two_rows() == two);
+      const int step = device ? 13 : 14;
+      const int h = !visible ? 0 : device ? 29 : 24 + (two ? step : 0);
+      assert(f.button_height() == h && f.height(syncing) == (voice ? h + 28 : std::max(h, syncing ? 24 + step : 0)));
+      if (visible) assert(f.top() + (two ? f.step() : 0) + 12 <= f.button_height());
+      assert(f.height(syncing) + status_height < 100);
+    }
+  }
+  // Use the shipped ticker advances, including the narrowed columns when
+  // the calendar's sync status occupies the middle of the hint bar.
+  for (const std::string &unit : {std::string("W"), std::string("鬧鐘"), std::string("アラーム")}) {
+    std::string longest;
+    for (int i = 0; i < 128; ++i) longest += unit;
+    for (int width : {136, 176}) {
+      const auto line = rlcd_home::fit_message<12>(longest, width);
+      assert(line.ends_with("…") && rlcd_home::message_width<12>(line) <= width);
+      const int center = width == 136 ? 80 : 100;
+      const int edge = center + (rlcd_home::message_width<12>(line) + 1) / 2;
+      assert(center - width / 2 >= 12 && edge < 200);
+      if (width == 136) {
+        for (const auto label : {"Syncing", "同步中", "同期中"})
+          assert(2 * edge + rlcd_home::message_width<20>(label) <= 400);
+      }
+    }
+    const auto feedback = rlcd_home::fit_message<20>(longest, 376);
+    assert(feedback.ends_with("…") && rlcd_home::message_width<20>(feedback) <= 376);
+  }
+  Press downloading;
+  downloading.begin(true, 0, Context::BackOnly, 2);
+  assert(downloading.release(700, false, Context::Menu, true, 3) == Gesture::KeyHold);
+  // A down edge from setup must never acknowledge a newly arrived alarm.
+  Press key;
+  key.begin(true, 100, Context::Menu);
+  assert(key.release(150, true, Context::Alarm) == Gesture::None);
+  for (auto controls : {Context::Alarm, Context::Snooze, Context::StopPrompt, Context::PairingReview}) {
+    Frame f{.controls = controls};
+    for (auto ms : {0u, 3001u, 30001u}) {
+      f.timed_visible = ms < 3000;
+      assert(f.visible() && f.receipt() == uint32_t(controls));
+    }
+  }
+  assert(!Frame{.controls = Context::Ringing}.visible());
+  assert(!Frame{.controls = Context::PairingGuide}.visible());
+}
 
 static void test_desk_alarm_session() {
   using namespace esphome::webclock;
@@ -928,6 +998,7 @@ int main() {
     scroll.begin(false, 0, 1, 0);
     assert(!scroll.advance(2));
   }
+  test_display_controls();
   test_desk_alarm_session();
   test_phrase_result_layout();
   test_local_settings();
@@ -1238,22 +1309,36 @@ int main() {
   voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::ReceiveTrainingEntry);
   rlcd_buttons::Press result_key;
-  rlcd_voice::begin_button(result_key, Context::Menu, 100, voice_clock, false);
+  const auto menu_review = rlcd_display::review_id(voice_clock, false);
+  assert(menu_review);
+  rlcd_voice::begin_button(result_key, Context::Menu, 100, voice_clock, menu_review, UINT32_MAX);
   assert(!result_key.down);
   voice_clock.voice_key(Menu::Confirm, 0, false);
   assert(voice_clock.screen == Tools::VoicePhrase && !voice_clock.voice_hints());
   for (auto controls : {Context::Menu, Context::BackOnly, Context::ConfirmBack}) {
-    rlcd_voice::begin_button(result_key, controls, 100, voice_clock, true);
+    const auto result = rlcd_display::review_id(voice_clock, true, 3, 0);
+    assert(result != menu_review);
+    rlcd_voice::begin_button(result_key, controls, 100, voice_clock, result, UINT32_MAX);
     rlcd_buttons::hints_visible = true;
     assert(result_key.release(900, false, controls, true) == Gesture::None);
-    rlcd_voice::begin_button(result_key, controls, 950, voice_clock, true);
+    auto sent = rlcd_display::hint_id(controls, menu_review);
+    rlcd_voice::begin_button(result_key, controls, 950, voice_clock, result, sent);
     assert(!result_key.down);
-    rlcd_buttons::drawn_hints = controls;
-    rlcd_voice::begin_button(result_key, controls, 1000, voice_clock, true);
-    assert(result_key.release(1100, true, controls) == Gesture::BootTap);
+    sent = rlcd_display::hint_id(controls, rlcd_display::review_id(voice_clock, true, 3, 1));
+    rlcd_voice::begin_button(result_key, controls, 980, voice_clock, result, sent);
+    assert(!result_key.down);
+    sent = rlcd_display::hint_id(controls, result);
+    rlcd_voice::begin_button(result_key, controls, 1000, voice_clock, result, sent);
+    assert(rlcd_voice::release_button(result_key, 1100, true, controls, false, result, sent) == Gesture::BootTap);
+    rlcd_voice::begin_button(result_key, controls, 1120, voice_clock, result, sent);
+    const auto changed = rlcd_display::review_id(voice_clock, true, 3, 1);
+    assert(rlcd_voice::release_button(result_key, 1180, true, controls, false, changed, sent) == Gesture::None);
+    rlcd_voice::begin_button(result_key, controls, 1200, voice_clock, result, sent);
+    assert(rlcd_voice::release_button(result_key, 1240, true, controls, false, result,
+             rlcd_display::hint_id(controls, changed)) == Gesture::None);
     rlcd_buttons::hints_visible = false;
   }
-  rlcd_voice::begin_button(result_key, Context::ConfirmBack, 1200, voice_clock, false);
+  rlcd_voice::begin_button(result_key, Context::ConfirmBack, 1200, voice_clock, rlcd_display::review_id(voice_clock, false), UINT32_MAX);
   assert(result_key.release(1300, true, Context::ConfirmBack) == Gesture::BootTap);
   voice_clock.screen = Tools::VoiceTrainingMenu;
   voice_clock.voice_key(Menu::Select, 0, false);

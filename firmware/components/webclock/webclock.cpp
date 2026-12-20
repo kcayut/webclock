@@ -1698,7 +1698,7 @@ void WebClock::send_observation_() {
 }
 
 void WebClock::observe_alarm(bool daily) {
-  const AlarmSources sources{daily, local_ringing_(), ringing_};
+  const auto sources = alarm_sources(daily);
   if (sources.active() && !alarm_.session.active && alarm_.session.id.empty() && has_phone_alarms() &&
       private_sync_allowed() && snapshot_ && !snapshot_->event_scope.empty() && alarm_lease_.active(millis())) {
     char id[33];
