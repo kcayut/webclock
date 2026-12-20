@@ -22,6 +22,7 @@ static void refresh(Panel &p, unsigned expected) {
 
 static void test_regions() {
   Panel p;
+  p.set_partial_updates(true);
   p.setup();
   refresh(p, 15000);
   refresh(p, 0);
@@ -103,6 +104,7 @@ static void test_modes_and_fallback(bool enabled, bool memory) {
 
 static void test_sweep() {
   Panel p;
+  p.set_partial_updates(true);
   p.setup();
   refresh(p, 15000);
   // Every addressable 24-bit cell, all byte positions and both orientations
@@ -124,7 +126,33 @@ static void test_sweep() {
   }
 }
 
+// Partial windows left stale minute digits on a physical 400x300 panel.
+// Do not rely on the simulated window addressing to clear old digits.
+static void test_default_minute_change() {
+  Panel p;
+  p.setup();
+  invert(p, 240, 100);
+  invert(p, 340, 160);
+  refresh(p, 15000);
+  for (int i = 0; i < 4; ++i) {
+    if (i == 1) {
+      assert(p.set_idle(true));
+      p.now += 20;
+      assert(p.set_idle(true));
+      p.now += 100;
+      assert(!p.set_idle(true) && p.low);
+    }
+    p.now += 60000;
+    invert(p, 240 + i, 100);
+    invert(p, 241 + i, 100);
+    invert(p, 340 + i, 160);
+    invert(p, 341 + i, 160);
+    refresh(p, 15000);
+  }
+}
+
 int main() {
+  test_default_minute_change();
   test_regions();
   test_modes_and_fallback(true, true);
   test_modes_and_fallback(false, true);

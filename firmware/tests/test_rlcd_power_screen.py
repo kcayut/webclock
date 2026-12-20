@@ -13,6 +13,11 @@ GLYPHS = json.loads(next(line.split(': ', 1)[1] for line in (RLCD / 'clock.yaml'
 
 
 class PowerScreenTest(unittest.TestCase):
+    def test_clock_uses_full_frames(self):
+        config = (RLCD / 'clock.yaml').read_text()
+        display = config.split('  - platform: rlcd_panel', 1)[1].split('\n\n', 1)[0]
+        self.assertIn('    partial_updates: false', display.splitlines())
+
     def test_native_bounds(self):
         panel = SCREEN.split('if (tools.screen == Tools::Wifi) {')[1].split('    return;')[0]
         self.assertIn('header("Wi-Fi", Menu::Settings, true, status)', panel)

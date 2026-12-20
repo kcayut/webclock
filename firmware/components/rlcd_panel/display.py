@@ -16,7 +16,7 @@ CONFIG_SCHEMA = display.FULL_DISPLAY_SCHEMA.extend({
     cv.Required(CONF_DC_PIN): pins.gpio_output_pin_schema,
     cv.Required(CONF_RESET_PIN): pins.gpio_output_pin_schema,
     cv.Required(CONF_MODEL): cv.enum({"WAVESHARE_400X300": st7305.MODELS["WAVESHARE_400X300"]}),
-    cv.Optional("partial_updates", default=True): cv.boolean,
+    cv.Optional("partial_updates", default=False): cv.boolean,
     cv.Optional(CONF_UPDATE_INTERVAL, default="never"): cv.update_interval,
 }).extend(cv.COMPONENT_SCHEMA).extend(spi.spi_device_schema(cs_pin_required=True))
 

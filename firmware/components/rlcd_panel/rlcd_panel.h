@@ -100,7 +100,7 @@ class Panel : public st7305_rlcd::ST7305RLCD {
 
   std::unique_ptr<uint8_t, decltype(&heap_caps_free)> previous_{nullptr, heap_caps_free};
   View view_{};
-  bool partial_{true}, valid_{false};
+  bool partial_{false}, valid_{false};
   uint8_t partial_count_{0};
   PanelMode mode_;
   bool pending_{false};

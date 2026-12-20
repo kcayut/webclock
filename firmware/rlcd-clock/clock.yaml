@@ -1313,7 +1313,8 @@ display:
   - platform: rlcd_panel
     id: panel
     model: WAVESHARE_400X300
-    partial_updates: true
+    # Partial RAM writes left previous minute digits on the physical panel.
+    partial_updates: false
     cs_pin: GPIO40
     dc_pin: GPIO5
     reset_pin: GPIO41

@@ -160,11 +160,13 @@ firmware/.venv/bin/python tools/build_rlcd_update.py --output "$HOME/rlcd-$(cat 
 
 若螢幕畫面上下顛倒，可將本板 `clock.yaml` 的 `display.rotation` 由 `0°` 改為 `180°`。
 
-### 局部更新與全畫面備援
+### 全畫面更新與局部更新實驗
 
-`clock.yaml` 的 `display` 預設開啟 `partial_updates`。韌體照常繪製完整畫面，和 PSRAM 裡上一張送出的畫面（15,000 位元組）比對。畫面相同就略過傳輸，有變化時只送出涵蓋新舊內容的矩形。位址依 [ST7305 §7.4](https://files.waveshare.com/wiki/common/ST_7305_V0_2.pdf#page=43) 與 [Waveshare 橫向排列](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2/blob/f7ba4c49773d4a285491916a797783b82cb8ef6f/examples/factory/components/port_bsp/display_bsp.cpp#L334-L353) 對齊到 2 × 12 像素的單位。這只減少 SPI 傳輸量，面板閒置時維持 1 Hz 掃描。
+`clock.yaml` 及驅動預設使用全畫面更新（`partial_updates: false`）。每次重繪會送出完整的 15,000 位元組，低功耗時維持 1 Hz 掃描。實機曾出現 12:49 與 12:52 的數字重疊。模擬面板通過比對仍無法證明實機位址順序與寫入時序正確。重新啟用前，須在實機確認一般與閒置模式的連續換分鐘、換頁及喚醒都能清除舊字。
 
-開機、換頁、切換面板功耗模式，或更新矩形達全畫面 75% 時會整張重送。SPI 沒有回傳面板寫入結果，因此連續局部更新 120 次後，下一次畫面變動也會整張重送。若前一張畫面的記憶體配置失敗，會自動使用全畫面更新。若實機出現錯位或殘字，可將 `partial_updates` 改成 `false` 重新編譯，強制使用全畫面更新。
+實驗性局部更新僅在明確開啟 `partial_updates` 時運作。韌體繪製完整畫面，和 PSRAM 裡上一張送出的畫面（15,000 位元組）比對。畫面相同就略過傳輸，有變化時只送出涵蓋新舊內容的矩形。位址依 [ST7305 §7.4](https://files.waveshare.com/wiki/common/ST_7305_V0_2.pdf#page=43) 與 [Waveshare 橫向排列](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2/blob/f7ba4c49773d4a285491916a797783b82cb8ef6f/examples/factory/components/port_bsp/display_bsp.cpp#L334-L353) 對齊到 2 × 12 像素的單位。這只減少 SPI 傳輸量，面板閒置時維持 1 Hz 掃描。
+
+開機、換頁、切換面板功耗模式，或更新矩形達全畫面 75% 時會整張重送。SPI 沒有回傳面板寫入結果，因此連續局部更新 120 次後，下一次畫面變動也會整張重送。若前一張畫面的記憶體配置失敗，會自動使用全畫面更新。
 
 ## 驗證
 
