@@ -575,9 +575,7 @@ esphome:
               }
               auto &service = *id(service_clock);
               const bool was_preview = tools.screen == Tools::AlarmPreview;
-              if (tools.screen == Tools::AlarmActions || tools.screen == Tools::AlarmList ||
-                  tools.screen == Tools::AlarmDetail || tools.screen == Tools::AlarmSound ||
-                  tools.screen == Tools::SlotTime) {
+              if (rlcd_tools::AlarmMenu::active(tools.screen)) {
                 auto &alarm = id(daily_alarm);
                 const int saved = rlcd_tools::daily_alarm_value(alarm.value, id(alarm_value));
                 const auto rows = rlcd_tools::AlarmItem::list(service, saved, id(ui_language));

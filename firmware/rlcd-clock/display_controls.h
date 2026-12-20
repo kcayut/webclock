@@ -31,6 +31,8 @@ constexpr bool device_settings(Context controls, bool settings, bool pairing) {
 // The training menu and the result picker can share the same Context.
 // Carry the actual step and selection through the SPI completion receipt.
 inline uint32_t review_id(const Tools &tools, bool incoming, uint8_t step = 0, uint8_t selection = 0) {
+  // A stale tap must not apply to the first row after the alarm list changes.
+  if (tools.alarm_changed && (tools.screen == Tools::AlarmList || tools.screen == Tools::AlarmActions)) return 3;
   if (tools.screen == Tools::VoiceTrainingMenu && tools.row == Tools::ReceiveTrainingEntry) return 1;
   if (tools.screen != Tools::VoicePhrase || !incoming) return 0;
   return 2u | (uint32_t(step) << 2) | (uint32_t(selection) << 10);

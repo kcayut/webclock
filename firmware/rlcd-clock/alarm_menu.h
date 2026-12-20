@@ -108,6 +108,33 @@ struct AlarmMenu {
     return std::find_if(rows.begin(), rows.end(), [&](const auto &item) { return item.key == selected; }) - rows.begin();
   }
 
+  static bool active(Tools::Screen screen) {
+    return screen == Tools::AlarmActions || screen == Tools::AlarmSound ||
+           screen == Tools::AlarmList || screen == Tools::AlarmDetail || screen == Tools::SlotTime;
+  }
+
+  // Check both when rendering and before dispatching a key. A new alarm can
+  // occupy the same slot while a frame or a button press is in flight.
+  bool reconcile(Tools &tools, const std::vector<AlarmItem> &rows, bool snoozing) {
+    if (tools.screen == Tools::AlarmActions) {
+      if (tools.row != Tools::CancelSnooze || snoozing) return true;
+      tools.row = Tools::ToggleAlarm;
+    } else {
+      if (!active(tools.screen) || tools.screen == Tools::AlarmSound) return true;
+      const auto i = index(rows);
+      if (i < rows.size()) {
+        const auto &item = rows[i];
+        if (tools.screen == Tools::AlarmList || item.slot < 0 ||
+            (item.revision == slot_rev && item.vacant == (tools.screen == Tools::SlotTime && creating))) return true;
+      }
+      selected = "daily";
+      tools.screen = Tools::AlarmList;
+      tools.row = Tools::ListEntry;
+    }
+    tools.alarm_changed = true;
+    return false;
+  }
+
   static bool any_enabled(const std::vector<AlarmItem> &rows) {
     return std::any_of(rows.begin(), rows.end(), [](const auto &item) { return item.enabled; });
   }
@@ -118,9 +145,11 @@ struct AlarmMenu {
     service.clear_desk_save_error();
     auto &screen = tools.screen;
     auto &row = tools.row;
+    const bool snoozing = service.next_snooze(1, uint32_t(now), 1) != 0;
+    if (!reconcile(tools, rows, snoozing)) return;
+    tools.alarm_changed = false;
     const auto i = index(rows);
     if (screen == Tools::AlarmActions) {
-      const bool snoozing = service.next_snooze(1, uint32_t(now), 1) != 0;
       if (key == Menu::Back) screen = Tools::Closed;
       else if (key == Menu::Select) row = (row + 1) % (snoozing ? 4 : 3);
       else if (row == Tools::ToggleAlarm) {
@@ -141,7 +170,7 @@ struct AlarmMenu {
     }
     if (screen == Tools::AlarmList) {
       if (key == Menu::Back) { screen = Tools::AlarmActions; row = Tools::ListEntry; }
-      else if (key == Menu::Select || i == rows.size()) selected = rows[i == rows.size() ? 0 : (i + 1) % rows.size()].key;
+      else if (key == Menu::Select) selected = rows[(i + 1) % rows.size()].key;
       else if (rows[i].vacant) {
         creating = true;
         slot_rev = rows[i].revision;
@@ -149,11 +178,10 @@ struct AlarmMenu {
         slot_editor.field = deskclock::Editor::Hour;
         screen = Tools::SlotTime;
         row = 0;
-      } else { screen = Tools::AlarmDetail; row = 0; }
+      } else { slot_rev = rows[i].revision; screen = Tools::AlarmDetail; row = 0; }
       return;
     }
     const bool defaults = screen == Tools::AlarmSound;
-    if (!defaults && i == rows.size()) { screen = Tools::AlarmList; selected = "daily"; return; }
     if (screen == Tools::SlotTime) {
       const auto &item = rows[i];
       if (key == Menu::Back || item.slot < 0 || creating != item.vacant) {
@@ -162,11 +190,13 @@ struct AlarmMenu {
       }
       if (key == Menu::Select) slot_editor.select();
       else if (slot_editor.field == deskclock::Editor::Units) {
-        if (service.adjust_slot(item.slot, slot_rev, slot_editor.draft % 1440, creating || item.enabled, creating)) screen = Tools::AlarmDetail;
+        if (service.adjust_slot(item.slot, slot_rev, slot_editor.draft % 1440, creating || item.enabled, creating)) {
+          slot_rev = service.local_alarms.book().slots[item.slot].rev;
+          screen = Tools::AlarmDetail;
+        }
       } else slot_editor.field = deskclock::Editor::Field(slot_editor.field + 1);
       return;
     }
-    if (!defaults && rows[i].vacant) { screen = Tools::AlarmList; return; }
     if (key == Menu::Back) {
       screen = defaults ? Tools::AlarmActions : Tools::AlarmList;
       row = defaults ? Tools::SoundEntry : Tools::ListEntry;
@@ -190,7 +220,10 @@ struct AlarmMenu {
       else upload();
     } else if (!row && !item.locked) {
       if (item.daily()) save(item.minute + (item.enabled ? 0 : 1440));
-      else if (item.slot >= 0) service.adjust_slot(item.slot, item.revision, item.minute, !item.enabled, false);
+      else if (item.slot >= 0) {
+        if (service.adjust_slot(item.slot, slot_rev, item.minute, !item.enabled, false))
+          slot_rev = service.local_alarms.book().slots[item.slot].rev;
+      }
       else service.toggle_remote_alarm(item.key.substr(2));
     } else if (row == 1 && !item.locked) {
       if (item.daily()) {

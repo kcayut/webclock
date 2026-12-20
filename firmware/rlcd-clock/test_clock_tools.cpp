@@ -2162,8 +2162,11 @@ int main() {
   alarm_key(Menu::Confirm);
   items[1].revision = ++service.revision;  // Simulate a simultaneous phone edit.
   alarm_key(Menu::Confirm);
-  assert(service.saved_minute == -1 && tools.screen == Tools::SlotTime);
-  alarm_key(Menu::Back);
+  assert(service.saved_minute == -1 && tools.screen == Tools::AlarmList && tools.alarm_changed);
+  assert(alarm_menu.selected == "daily");
+  alarm_key(Menu::Select);
+  alarm_key(Menu::Confirm);
+  alarm_key(Menu::Select);
   alarm_key(Menu::Confirm);
   alarm_key(Menu::Select);
   alarm_key(Menu::Confirm);
@@ -2189,4 +2192,38 @@ int main() {
   }
   items = AlarmItem::list(service, 375, Language::Japanese);
   assert(items.size() == 9 && !items.back().vacant);
+  const auto refresh = [&] { items = AlarmItem::list(service, 375, Language::TraditionalChinese); };
+  const auto phone = [&](const esphome::webclock::local::Value &v) {
+    auto &book = service.local_alarms.data;
+    JsonDocument cmd;
+    auto obj = cmd.to<JsonObject>();
+    obj["op"] = "set"; obj["slot"] = 0; obj["rev"] = book.slots[0].rev;
+    v.put(obj, "value");
+    assert(std::string(book.edit(obj, true)) == "ok");
+    refresh();
+  };
+  const auto old = service.local_alarms.data.slots[0].value;
+  tools.screen = Tools::AlarmList;
+  alarm_menu.selected = "s0";
+  alarm_key(Menu::Confirm);
+  phone({});
+  assert(!alarm_menu.reconcile(tools, items, false));
+  assert(tools.screen == Tools::AlarmList && tools.alarm_changed && alarm_menu.selected == "daily");
+  phone(old);
+  alarm_key(Menu::Select);
+  alarm_key(Menu::Confirm);
+  tools.row = 2;
+  phone({});
+  auto newer = old;
+  newer.name = "Replacement";
+  phone(newer);
+  const auto previous = service.slot_tone;
+  alarm_key(Menu::Confirm);
+  assert(tools.screen == Tools::AlarmList && tools.alarm_changed && service.slot_tone == previous);
+  tools.screen = Tools::AlarmActions;
+  tools.row = Tools::CancelSnooze;
+  const bool was_muted = service.muted;
+  alarm_key(Menu::Confirm);
+  assert(tools.row == Tools::ToggleAlarm && tools.alarm_changed && service.muted == was_muted);
+  assert(rlcd_display::review_id(tools, false) != 0);
 }

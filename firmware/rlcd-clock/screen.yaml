@@ -3,9 +3,7 @@
   const auto paper = COLOR_OFF;
   it.fill(paper);
   auto now = id(wall).now();
-  const auto &alarms = rlcd_tools::alarms;
-  const bool slot_time = rlcd_tools::tools.screen == rlcd_tools::Tools::SlotTime;
-  const auto &editor = slot_time ? alarms.slot_editor : deskclock::editor;
+  auto &alarms = rlcd_tools::alarms;
   const auto &manual = deskclock::manual;
   const auto &stop = deskclock::ring_cancel;
   const auto &prefs = id(display_options);
@@ -22,6 +20,13 @@
   using deskclock::Menu;
   using Tools = rlcd_tools::Tools;
   using deskclock::Text;
+  std::vector<rlcd_tools::AlarmItem> alarm_rows;
+  if (rlcd_tools::AlarmMenu::active(tools.screen)) {
+    alarm_rows = rlcd_tools::AlarmItem::list(service, saved_alarm, lang);
+    alarms.reconcile(tools, alarm_rows, service.next_snooze(1, millis(), 1) != 0);
+  }
+  const bool slot_time = tools.screen == Tools::SlotTime;
+  const auto &editor = slot_time ? alarms.slot_editor : deskclock::editor;
   const auto tr = [&](Text key) { return deskclock::translate(lang, key); };
   const auto language = [&](const char *en, const char *zh, const char *ja) {
     return rlcd_tools::localized(lang, en, zh, ja);
@@ -949,7 +954,7 @@
 
   if (tools.screen == Tools::AlarmActions || tools.screen == Tools::AlarmSound ||
       tools.screen == Tools::AlarmList || tools.screen == Tools::AlarmDetail) {
-    const auto rows = rlcd_tools::AlarmItem::list(service, saved_alarm, lang);
+    const auto &rows = alarm_rows;
     const auto selected = alarms.index(rows);
     const bool muted = service.alarms_muted();
     const auto list_title = language("Alarm list", "鬧鐘清單", "アラーム一覧");
@@ -1026,6 +1031,7 @@
       if (row.locked && !row.assigned()) note = language("Resolve on phone", "請在手機確認變更", "スマホで変更を確認");
       else if (row.assigned() && !muted) note = language("Edit shared time on phone", "共用時間請在手機調整", "共有時刻はスマホで変更");
     }
+    if (tools.alarm_changed) note = language("Alarm changed. Select again.", "鬧鐘已更新，請重新選擇", "アラームが変更されました");
     if (service.desk_save_error()) draw_save_error();
     else if (note) it.print(200, 278, id(compact_title), ink, TextAlign::CENTER, note);
     return;
