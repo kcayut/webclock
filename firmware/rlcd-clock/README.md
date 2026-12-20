@@ -168,6 +168,8 @@ firmware/.venv/bin/python tools/build_rlcd_update.py --output "$HOME/rlcd-$(cat 
 
 ## 驗證
 
+完成本板編譯後，從專案根目錄執行 `firmware/.venv/bin/python -m unittest firmware/tests/test_rlcd_frames.py`。測試會以主機 C++ 編譯器、ESPHome 字模及本板圖集，在 400 × 300 單色畫布上檢查鬧鐘清單、刪除確認、全部備忘與 Muse 回覆和錯誤訊息。狀態列和按鍵提示使用合成資料，檢查範圍不含真實按鍵時序與面板傳輸。設定環境變數 `WEBCLOCK_RLCD_PREVIEWS` 可將受測區域的預覽圖輸出到指定目錄。檔名開頭的 0、1、2 依序代表英文、繁中、日文，第二個數字是提示區高度。
+
 [既有畫面預覽](screens.png)使用編譯後的字模、RLCD 繪圖程式和合成資料產生。固定介面使用 Noto Sans CJK TC Medium，行事曆和提醒使用依單色面板產生的 24 像素字模。[字型來源](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans/OTF/TraditionalChinese) · [OFL 授權](../views/fonts/NotoSansTC-OFL.txt)
 
 更新字型時，可用已安裝 Pillow 和 fontTools 的 Python 執行 `python3 firmware/rlcd-clock/make_fonts.py /path/to/NotoSansCJKtc-Medium.otf`，重新產生介面字型子集、提醒字模與字距表。
