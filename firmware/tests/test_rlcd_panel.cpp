@@ -1,0 +1,134 @@
+#include "../components/rlcd_panel/rlcd_panel.h"
+#include <cassert>
+#include <iostream>
+#include <random>
+
+using esphome::rlcd_panel::Panel;
+using esphome::rlcd_panel::FrameWindow;
+
+// Same pixel coordinates as the pinned Waveshare landscape lookup table.
+static void invert(Panel &p, int x, int y) {
+  const int flipped = 299 - y;
+  p.desired.at((x / 2) * 75 + flipped / 4) ^= 0x80 >> ((flipped % 4) * 2 + x % 2);
+}
+
+static void refresh(Panel &p, unsigned expected) {
+  const unsigned before = p.transfers;
+  p.update();
+  assert(p.transfers == before + (expected != 0));
+  if (expected) assert(p.count == expected);
+  assert(p.glass == p.desired && p.pixels == p.desired);
+}
+
+static void test_regions() {
+  Panel p;
+  p.setup();
+  refresh(p, 15000);
+  refresh(p, 0);
+  for (int x : {0, 1, 398, 399})
+    for (int y : {0, 11, 12, 287, 288, 299}) {
+      invert(p, x, y);
+      refresh(p, 12);
+    }
+  // Native 400x300: replace and erase a ticker line without touching the
+  // adjacent alarm text or page counter, including the last partial batch.
+  for (unsigned i = 0; i < 2; ++i) {
+    for (int x = 12; x < 388; ++x)
+      for (int y = 231; y <= 260; ++y) invert(p, x, y);
+    refresh(p, 1692);
+  }
+  for (int x = 0; x < 400; ++x)
+    for (int y = 0; y < 29; ++y) invert(p, x, y);
+  refresh(p, 1800);
+  invert(p, 0, 0);
+  invert(p, 399, 299);
+  refresh(p, 15000);
+  // An otherwise sparse change reaching exactly 75% uses full recovery.
+  invert(p, 0, 0);
+  invert(p, 299, 299);
+  refresh(p, 15000);
+  p.set_view({1});
+  refresh(p, 15000);
+  p.set_view({1});
+  refresh(p, 0);
+  for (unsigned i = 0; i < 120; ++i) {
+    invert(p, 50, 50);
+    refresh(p, 12);
+  }
+  refresh(p, 0);
+  invert(p, 50, 50);
+  refresh(p, 15000);
+}
+
+static void test_modes_and_fallback(bool enabled, bool memory) {
+  psram_available = memory;
+  Panel p;
+  p.set_partial_updates(enabled);
+  p.setup();
+  refresh(p, 15000);
+  const unsigned small = enabled && memory ? 12 : 15000;
+  invert(p, 40, 55);
+  refresh(p, small);
+  unsigned before = p.transfers;
+  p.now = UINT32_MAX - 30;
+  assert(p.set_idle(true));
+  invert(p, 0, 0);
+  p.update();
+  p.now += 20;
+  assert(p.set_idle(true) && p.low);
+  invert(p, 399, 299);
+  p.update();
+  assert(before == p.transfers);
+  p.now += 100;
+  assert(!p.set_idle(true) && p.transfers == before + 1 && p.count == 15000);
+  assert(p.low && p.glass == p.desired);
+  invert(p, 99, 60);
+  refresh(p, small);
+  p.set_view({2});
+  refresh(p, 15000);
+  assert(p.low);
+  refresh(p, enabled && memory ? 0 : 15000);
+  p.desired.fill(0xff);
+  refresh(p, 15000);
+  assert(p.low);
+  before = p.transfers;
+  assert(p.set_idle(false));
+  p.now += 300;
+  assert(p.set_idle(false));
+  assert(p.transfers == before);
+  p.now += 20;
+  assert(!p.set_idle(false) && !p.low && p.count == 15000 && p.transfers == before + 1);
+  psram_available = true;
+}
+
+static void test_sweep() {
+  Panel p;
+  p.setup();
+  refresh(p, 15000);
+  // Every addressable 24-bit cell, all byte positions and both orientations
+  // of thin rectangles. Compare the entire simulated glass after each frame.
+  for (size_t i = 0; i < FrameWindow::BYTES; ++i) {
+    p.desired[i] ^= 0xff;
+    p.update();
+    assert(p.glass == p.desired);
+  }
+  std::mt19937 rng(7305);
+  for (int i = 0; i < 500; ++i) {
+    const int x = rng() % 400, y = rng() % 300;
+    const int end_x = i % 3 == 0 ? x : x + rng() % (400 - x);
+    const int end_y = i % 3 == 1 ? y : y + rng() % (300 - y);
+    for (int col = x; col <= end_x; ++col)
+      for (int row = y; row <= end_y; ++row) invert(p, col, row);
+    p.update();
+    assert(p.glass == p.desired);
+  }
+}
+
+int main() {
+  test_regions();
+  test_modes_and_fallback(true, true);
+  test_modes_and_fallback(false, true);
+  test_modes_and_fallback(true, false);
+  test_sweep();
+  std::cout << "RLCD differential SPI and full-frame fallback passed\n";
+}

@@ -75,6 +75,7 @@ with tempfile.TemporaryDirectory(prefix="webclock-firmware-test-") as folder:
              (ROOT / "tests" / "test_desk_retention.cpp", "c++17"),
              (ROOT / "tests" / "test_clock.cpp", "c++20"),
              (ROOT / "tests" / "test_local_alarms.cpp", "c++20"),
+             (ROOT / "tests" / "test_rlcd_panel.cpp", "c++20"),
              (ROOT / "rlcd-clock" / "test_clock_tools.cpp", "c++20"),
              (ROOT / "rlcd-clock" / "test_firmware_release.cpp", "c++20"),
              (ROOT / "rlcd-clock" / "test_wake_log.cpp", "c++20"),
@@ -84,6 +85,8 @@ with tempfile.TemporaryDirectory(prefix="webclock-firmware-test-") as folder:
         tests.append((ROOT / "tests" / "test_alarm_ble_protocol.cpp", "c++20"))
     for source, standard in tests:
         extra = ["-I", str(args.mbedtls_include), str(args.mbedcrypto)] if source.stem == "test_alarm_ble_protocol" else []
+        if source.stem == "test_rlcd_panel":
+            extra = ["-I", str(ROOT / "tests" / "panel_stubs")]
         binary = temp / source.stem
         subprocess.run([compiler, f"-std={standard}", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                         "-I", str(ROOT / "components" / "webclock"), "-I", str(include),

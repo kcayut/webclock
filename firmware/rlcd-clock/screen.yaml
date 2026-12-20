@@ -51,6 +51,9 @@
   const bool ble_setup = portal.stage == deskphone::Portal::BleWaiting;
   const bool manual_pairing = !usb_pairing && portal.manual_pairing();
   const auto guide_page = tools.pairing_guide_page;
+  // Synchronize the entire panel on navigation, including entry to a portal or alarm.
+  id(panel).set_view({uint8_t(menu.page), uint8_t(menu.screen), uint8_t(tools.screen),
+                      uint8_t(controls), uint8_t(portal.stage), uint8_t(guide_page)});
   const auto guide_steps = Tools::pairing_guide_steps(usb_pairing, ble_setup);
   const char *guide_action = nullptr;
   if (controls == Context::PairingGuide)
