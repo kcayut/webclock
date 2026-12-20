@@ -28,6 +28,7 @@ inline Diagnostic diagnostic(muse_lookup_t issue) {
     case MUSE_CHAT_LOCKED: return {"VM locked", "Unlock Muse in app", "請在手機解鎖 Muse", "Muse ロック中"};
     case MUSE_CHAT_DEVICE: return {"Device rejected", "Check device access", "請確認裝置授權", "端末の認証を確認"};
     case MUSE_CHAT_CLOCK: return {"Time check failed", "Check clock time", "請確認桌鐘時間", "時計の時刻を確認"};
+    case MUSE_CHAT_TLS: return {"Chat TLS failed", "TLS connection failed", "TLS 連線失敗", "TLS 接続失敗"};
     case MUSE_CHAT_HTTP: return {"Service HTTP error", "Muse service error", "Muse 服務錯誤", "Muse サービスエラー"};
     case MUSE_CHAT_TIMEOUT: return {"Chat timeout", "Connection timed out", "連線逾時", "接続タイムアウト"};
     case MUSE_CHAT_SESSION: return {"Session setup failed", "Session setup failed", "建立連線失敗", "接続開始に失敗"};

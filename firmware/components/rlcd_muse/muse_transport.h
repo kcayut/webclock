@@ -76,7 +76,7 @@ typedef enum {
   MUSE_CHAT_PAIR, MUSE_CHAT_LOCKED, MUSE_CHAT_DEVICE, MUSE_CHAT_CLOCK,
   MUSE_CHAT_HTTP, MUSE_CHAT_SESSION, MUSE_CHAT_SOCKET, MUSE_CHAT_SUBSCRIBE,
   MUSE_CHAT_TIMEOUT, MUSE_CHAT_SERVICE, MUSE_TURN_FAILED, MUSE_TURN_TIMEOUT,
-  MUSE_TURN_START, MUSE_TURN_AUDIO,
+  MUSE_TURN_START, MUSE_TURN_AUDIO, MUSE_CHAT_TLS,
 } muse_lookup_t;
 muse_lookup_t muse_text_lookup(void);
 void muse_text_network(bool available);
@@ -86,6 +86,10 @@ void muse_text_heartbeat(bool user_retry);
 static inline muse_lookup_t muse_classify_failure(muse_lookup_t lookup, const char *detail) {
   if (lookup != MUSE_LOOKUP_OK) return lookup;
   if (!detail) return MUSE_CHAT_SERVICE;
+  // The SDK uses a fixed message for VM lookup, but appends the host
+  // when network_proxy_tls_connect fails. Do not classify words in a host.
+  if (strcmp(detail, "Can't reach Muse's server") == 0) return MUSE_CHAT_SERVICE;
+  if (strncmp(detail, "Can't reach ", sizeof("Can't reach ") - 1) == 0) return MUSE_CHAT_TLS;
   if (strstr(detail, "pairing again") || strstr(detail, "Not paired")) return MUSE_CHAT_PAIR;
   if (strstr(detail, "VM locked")) return MUSE_CHAT_LOCKED;
   if (strstr(detail, "refused this device") || strstr(detail, "attestation") ||

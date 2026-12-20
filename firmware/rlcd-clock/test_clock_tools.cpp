@@ -1175,6 +1175,11 @@ static void test_face_layout() {
   assert(muse_classify_failure(MUSE_LOOKUP_OK, "Socket timeout") == MUSE_CHAT_TIMEOUT);
   assert(muse_classify_failure(MUSE_LOOKUP_OK, "clock check failed") == MUSE_CHAT_CLOCK);
   assert(muse_classify_failure(MUSE_LOOKUP_OK, "unreachable") == MUSE_CHAT_SERVICE);
+  assert(muse_classify_failure(MUSE_LOOKUP_OK, "Can't reach chat.example") == MUSE_CHAT_TLS);
+  const char *tls = "Can't reach clock.example";
+  assert(muse_classify_failure(MUSE_LOOKUP_DENIED, tls) == MUSE_LOOKUP_DENIED);
+  assert(muse_classify_failure(MUSE_LOOKUP_OK, "Can't reach Muse's server") == MUSE_CHAT_SERVICE);
+  assert(std::string(rlcd_muse::diagnostic(muse_classify_failure(MUSE_LOOKUP_OK, tls)).event) == "Chat TLS failed");
   for (auto issue : {MUSE_TURN_TIMEOUT, MUSE_TURN_START, MUSE_TURN_AUDIO, MUSE_TURN_FAILED})
     assert(rlcd_muse::diagnostic(issue).event);
   for (auto call : {MUSE_CALL_LIVE, MUSE_CALL_IDLE, MUSE_CALL_STARTING, MUSE_CALL_CONNECTING})
