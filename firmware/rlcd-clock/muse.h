@@ -1,7 +1,7 @@
 #pragma once
 
 #include "esphome/components/rlcd_muse/muse_transport.h"
-#include "muse_ui.h"
+#include "muse_avatars.h"
 
 #include <atomic>
 #include <algorithm>
@@ -19,10 +19,12 @@ namespace rlcd_muse {
 
 class Muse {
  public:
-  enum Screen { Home, Settings, Modes, Pairing, PairState, Forget, Replace, Token, Debug };
-  enum Row { ModeMenu, PairMenu, TextVoice, BluetoothVoice, LiveVoice, PairStatus, PairPhone, ForgetPhone, SetToken, IdleMenu, DebugMenu };
+  enum Screen { Home, Settings, Modes, Avatars, Pairing, PairState, Forget, Replace, Token, Debug };
+  enum Row { ModeMenu, PairMenu, TextVoice, BluetoothVoice, LiveVoice, PairStatus, PairPhone, ForgetPhone, SetToken, IdleMenu, DebugMenu, AvatarMenu };
   enum Face { Idle, Listening, Thinking, Speaking, Error };
   Screen screen = Home;
+  Avatar avatar = Avatar::Fish;
+  bool swimming = false;
   size_t row = 0;
   bool forget_failed = false;
   IdleReturn idle_return;
@@ -32,7 +34,7 @@ class Muse {
   static constexpr uint32_t max_talk_ms = 30000;
 
   static std::span<const Row> rows(Screen screen, bool paired) {
-    static constexpr Row settings[] = {ModeMenu, PairPhone, IdleMenu, DebugMenu, PairMenu};
+    static constexpr Row settings[] = {ModeMenu, AvatarMenu, PairPhone, IdleMenu, DebugMenu, PairMenu};
     static constexpr Row modes[] = {TextVoice, BluetoothVoice, LiveVoice};
     static constexpr Row pair[] = {PairStatus, PairPhone, SetToken};
     static constexpr Row unpair[] = {PairStatus, ForgetPhone, SetToken};
@@ -47,6 +49,11 @@ class Muse {
   void open_menu(Screen target, size_t selection = 0) {
     screen = target;
     row = selection;
+  }
+
+  void open_settings(Row item) {
+    const auto items = rows(Settings, false);
+    open_menu(Settings, std::find(items.begin(), items.end(), item) - items.begin());
   }
 
   void setup() {
@@ -101,6 +108,11 @@ class Muse {
 
   static bool pairing(muse_status_t status) {
     return status == MUSE_PAIRING || status == MUSE_CONFIRM || status == MUSE_REGISTERING;
+  }
+
+  bool shows_avatar(muse_status_t status) const {
+    return screen == Home && status != MUSE_UNPAIRED && !pairing(status) &&
+           (text_mode() || (muse_paired() && status >= MUSE_DISCONNECTED && status != MUSE_ERROR));
   }
 
   bool tick(bool on_page, bool audio_ready, bool wifi, uint32_t now, int banner_height,
@@ -205,13 +217,16 @@ class Muse {
     }
     key_hold(now);
     reply_on_.store(!text_mode() && can_play && !talking_ && (reply_until_ || live));
-    const auto phase = face();
-    const unsigned frame = screen == Home && can_play && phase != Error
-        ? (phase == Idle ? (now % 5200 < 360) : (now / 420) % 4) : 0;
+    const bool visible = on_page && shows_avatar(status);
+    swimming = visible && avatar == Avatar::Fish;
+    // Swimming needs more than the two bits between reply and call flags.
+    const bool quiet = idle_return.quiet_ms(now) >= 30000;
+    const unsigned frame = visible ? avatar_frame(avatar, face(), now, swim_, quiet) : 0;
+    const bool frame_changed = frame != frame_;
     frame_ = frame;
     const unsigned state = on_page ? unsigned(status) | (unsigned(assistant) << 8) |
         (unsigned(talking_) << 16) | (unsigned(playing_) << 17) | (unsigned(reply_until_ != 0) << 18) |
-        (frame << 19) | (unsigned(call) << 21) | (unsigned(text_mode()) << 24) |
+        (unsigned(call) << 21) | (unsigned(text_mode()) << 24) |
         (unsigned(text_status_) << 25) | (unsigned(text_failed_) << 27) |
         (unsigned(live_mode()) << 28) | (unsigned(live_pending()) << 29) |
         (unsigned(link_prompt_.state()) << 30) : 0;
@@ -222,7 +237,8 @@ class Muse {
     }
     const int offset = on_page && screen == Home
         ? reply_view_.offset(now, ReplyView::viewport(banner_height)) : 0;
-    const bool changed = (on_page && (wifi_changed || issue_changed || radio_changed || countdown_changed)) || state != displayed_ || captions_changed || text_changed || offset != reply_scroll_;
+    const bool changed = frame_changed || state != displayed_ || captions_changed || text_changed ||
+        offset != reply_scroll_ || (on_page && (wifi_changed || issue_changed || radio_changed || countdown_changed));
     reply_scroll_ = offset;
     displayed_ = state;
     return changed;
@@ -570,6 +586,7 @@ class Muse {
   int reply_scroll_ = 0;
   ReplyView reply_view_;
   muse_call_t call_ = MUSE_CALL_IDLE;
+  SwimCycle swim_;
   unsigned frame_ = 0;
   std::atomic<uint32_t> generation_{0}, reply_frames_{0};
   std::atomic<bool> mic_on_{false}, reply_on_{false}, mic_ended_{false};

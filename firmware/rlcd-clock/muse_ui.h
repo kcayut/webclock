@@ -66,6 +66,7 @@ class IdleReturn {
   }
 
   void touch(uint32_t now) { last_action_ = now; }
+  uint32_t quiet_ms(uint32_t now) const { return last_action_ ? now - *last_action_ : 0; }
 
   bool elapsed(bool on_page, uint32_t now, uint8_t minutes, bool busy = false) {
     if (!on_page) {
@@ -73,7 +74,7 @@ class IdleReturn {
       return false;
     }
     if (!last_action_ || busy) touch(now);
-    return minutes && now - *last_action_ >= uint32_t(minutes) * 60000u;
+    return minutes && quiet_ms(now) >= uint32_t(minutes) * 60000u;
   }
 
  private:

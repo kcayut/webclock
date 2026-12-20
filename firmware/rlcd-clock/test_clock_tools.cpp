@@ -11,7 +11,7 @@
 #include "idle_power.h"
 #include "../components/rlcd_panel/panel_mode.h"
 #include "local_settings.h"
-#include "muse_ui.h"
+#include "muse_avatars.h"
 #include "voice_ui.h"
 #include <cassert>
 #include <limits>
@@ -1042,6 +1042,7 @@ static void test_face_layout() {
   assert(!window.elapsed(true, 600000, 0));
   struct Bounds {
     int top, bottom = 0;
+    void draw_pixel_at(int x, int y, int c) { filled_rectangle(x, y, 1, 1, c); }
     void filled_rectangle(int x, int y, int w, int h, int) {
       assert(w > 0 && h > 0);
       assert(x >= 0 && x + w <= rlcd_muse::ReplyView::left && y >= top && y + h <= 240);
@@ -1054,14 +1055,48 @@ static void test_face_layout() {
       filled_rectangle(u,v,1,1,c);
     }
   };
-  enum class Face { Idle, Listening, Speaking, Thinking, Error };
+  struct Sheet {
+    int width, height;
+    struct Pixel { bool is_on() const { return true; } };
+    Pixel get_pixel(int x, int y) const {
+      assert(x >= 0 && x < width && y >= 0 && y < height);
+      return {};
+    }
+  };
+  using rlcd_muse::Avatar;
+  enum class Face { Idle, Listening, Thinking, Speaking, Error };
+  static_assert(rlcd_muse::avatar_at(0) == Avatar::Fish);
+  static_assert(rlcd_muse::avatar_at(255) == Avatar::Fish);
+  static_assert(rlcd_muse::avatar_count == 6);
+  rlcd_muse::SwimCycle swim;
+  assert(rlcd_muse::avatar_frame(Avatar::Fish, Face::Idle, 0, swim, false) == 0);
+  assert(swim.advance(159, false) == 0);
+  assert(swim.advance(160, false) == 1);
+  assert(swim.advance(799, true) == 1);
+  assert(swim.advance(800, true) == 2);
+  assert(swim.advance(5000, false) == 3);
+  for (unsigned n = 1; n <= 109; ++n) assert(swim.advance(5000 + 160 * n, false) == (3 + n) % 112);
+  assert(swim.advance(UINT32_MAX - 80, false) == 1 && swim.advance(79, false) == 2);
+  for (auto lang : {deskclock::Language::English, deskclock::Language::TraditionalChinese,
+                    deskclock::Language::Japanese}) {
+    const char *status = lang == deskclock::Language::English ? "In use" : "使用中";
+    for (size_t i = 0; i < rlcd_muse::avatar_count; ++i) {
+      const auto label = std::string(1, char('A' + i)) + "  " + rlcd_muse::avatar_name(rlcd_muse::avatar_at(i), lang);
+      assert(110 + rlcd_home::message_width<20>(label) + 8 <= 376 - rlcd_home::message_width<17>(status));
+    }
+  }
   for (int hint : {0, 24, 28, 38, 52, 66}) {
-    for (auto face : {Face::Idle, Face::Listening, Face::Speaking, Face::Thinking, Face::Error})
-      for (unsigned frame = 0; frame < 4; ++frame) {
-        Bounds bounds{rlcd_muse::ReplyView::top(hint)};
-        rlcd_muse::draw_avatar(bounds, 45, bounds.top, face, frame, 1, 0);
-        assert(bounds.bottom == 240);
-      }
+    for (size_t i = 0; i < rlcd_muse::avatar_count; ++i) {
+      const auto avatar = rlcd_muse::avatar_at(i);
+      for (auto face : {Face::Idle, Face::Listening, Face::Speaking, Face::Thinking, Face::Error})
+        for (unsigned frame = 0; frame < (avatar == Avatar::Fish ? rlcd_muse::swim_frames : 4); ++frame) {
+          Bounds bounds{rlcd_muse::ReplyView::top(hint)};
+          rlcd_muse::draw_companion(bounds, Sheet{2464, 1280}, Sheet{2200, 752}, avatar,
+                                    bounds.top, face, frame, 1, 0);
+          assert(bounds.bottom > bounds.top);
+          if (avatar == Avatar::Bunny) assert(bounds.bottom == 240);
+        }
+    }
   }
   for (int hint : {0, 24, 28, 38, 52, 66}) {
     const int top = rlcd_muse::ReplyView::top(hint);

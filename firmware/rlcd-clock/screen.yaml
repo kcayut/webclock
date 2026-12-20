@@ -1974,6 +1974,14 @@
       if (paired) line.operator()<20>(view_top + 42, muse_name());
       return;
     }
+    if (muse.screen == Muse::Avatars) {
+      right_label(language("Assistant", "小助理", "アシスタント"));
+      rlcd_muse::draw_companion(it, *id(muse_fish), *id(muse_friends), rlcd_muse::avatar_at(muse.row),
+                                view_top, Muse::Idle, 0, ink, paper);
+      rlcd_muse::draw_avatar_choices(it, atlas, lang, header_y + 46, muse.row, muse.avatar,
+                                     language("In use", "使用中", "使用中"), ink, paper);
+      return;
+    }
     if (const auto rows = Muse::rows(muse.screen, paired); !rows.empty()) {
       const auto mode_label = language("Mode", "模式", "モード");
       if (muse.screen == Muse::Settings) right_label(language("Muse menu", "Muse 選單", "Muse メニュー"));
@@ -1982,6 +1990,7 @@
       auto row_label = [&](Muse::Row item) -> const char * {
         switch (item) {
           case Muse::ModeMenu: return mode_label;
+          case Muse::AvatarMenu: return language("Assistant", "小助理", "アシスタント");
           case Muse::DebugMenu: return language("Console log", "連線紀錄", "接続ログ");
           case Muse::PairMenu: return pairing_label;
           case Muse::IdleMenu: return language("Return to clock", "閒置回時鐘", "無操作で時計へ");
@@ -2000,7 +2009,6 @@
         }
         return "";
       };
-      constexpr int size = 23;
       const int first = header_y + 46;
       const int height = std::min(44, (276 - first) / static_cast<int>(rows.size()));
       for (size_t i = 0; i < rows.size(); ++i) {
@@ -2014,6 +2022,7 @@
         std::string idle_state;
         if (rows[i] == Muse::PairStatus || (muse.screen == Muse::Settings && rows[i] == Muse::PairPhone))
           state = pairing_status;
+        if (rows[i] == Muse::AvatarMenu) state = rlcd_muse::avatar_name(muse.avatar, lang);
         if (rows[i] == Muse::IdleMenu) {
           const auto minutes = id(muse_idle_minutes);
           idle_state = !menu.page_visible(Menu::Clock) ? language("Clock hidden", "時鐘頁已隱藏", "時計非表示") :
@@ -2023,9 +2032,13 @@
         }
         constexpr int status_size = 18;
         const int x = state ? 378 - rlcd_home::message_width<status_size>(state) : 366;
-        const auto label = rlcd_home::fit_message<size>(row_label(rows[i]), x - 36);
-        rlcd_home::draw_clipped<size, true>(it, atlas, label, 24, y + (height - size - 2) / 2,
-                                           color, 0, x - 12);
+        auto draw_label = [&]<int Size>() {
+          const auto label = rlcd_home::fit_message<Size>(row_label(rows[i]), x - 36);
+          rlcd_home::draw_clipped<Size, true>(it, atlas, label, 24, y + (height - Size - 2) / 2,
+                                             color, 0, x - 12);
+        };
+        if (height < 25) draw_label.operator()<20>();
+        else draw_label.operator()<23>();
         if (state) {
           rlcd_home::draw_clipped<status_size, true>(it, atlas, state, x,
                                                      y + (height - status_size - 2) / 2, color);
@@ -2150,9 +2163,10 @@
     const auto &reply = muse.reply_view();
     const bool has_reply = muse.text_mode() && !title && !reply.empty();
     const bool has_caption = live && muse.caption(0)[0];
-    const bool avatar = muse.text_mode() || (muse_paired() && status >= MUSE_DISCONNECTED && status != MUSE_ERROR);
+    const bool avatar = muse.shows_avatar(status);
     if (avatar) {
-      rlcd_muse::draw_avatar(it, 45, view_top, face, muse.frame(), ink, paper);
+      rlcd_muse::draw_companion(it, *id(muse_fish), *id(muse_friends), muse.avatar,
+                                view_top, face, muse.frame(), ink, paper);
       if (prompt) {
         constexpr int left = 3, right = 88;
         auto caption = [&]<int Size>() {

@@ -52,6 +52,10 @@ class DisplayControlsTest(unittest.TestCase):
         captions = re.findall(r'language\("([^"]*)", "([^"]*)", "([^"]*)"\)', source)
         muse = SCREEN.split('if (muse.screen == Muse::Token)')[1].split('const auto &reply = muse.reply_view();')[0]
         captions += re.findall(r'language\("([^"]*)", "([^"]*)", "([^"]*)"\)', muse)
+        names = (RLCD / 'muse_avatars.h').read_text().split('names[][3] =')[1].split(';')[0]
+        choices = re.findall(r'\{"([^"]*)", "([^"]*)", "([^"]*)"\}', names)
+        self.assertEqual(len(choices), 6)
+        captions += choices
         characters = set(''.join(''.join(group) for group in captions)) - {' '}
         with Image.open(RLCD / 'ticker-native.png') as atlas:
             self.assertEqual(atlas.width, 24 * 128)
@@ -60,6 +64,21 @@ class DisplayControlsTest(unittest.TestCase):
                 row, column = divmod(tiles.index(char), 128)
                 tile = atlas.crop((column * 24, row * 24, (column + 1) * 24, (row + 1) * 24))
                 self.assertGreater(len(tile.getcolors()), 1, char)
+
+    def test_muse_sprite_sheets(self):
+        # No empty frames or clipped cells, including the compact hint-strip poses.
+        for name, columns, rows, heights in (
+            ('muse-fish', 28, 20, (64,)),
+            ('muse-friends', 25, 2, (160, 122, 94)),
+        ):
+            with Image.open(RLCD / f'{name}.png') as sheet:
+                self.assertEqual(sheet.size, (88 * columns, sum(heights) * rows))
+                for col in range(columns):
+                    x, y = col * 88, 0
+                    for height in heights * rows:
+                        cell = sheet.crop((x, y, x + 88, y + height))
+                        self.assertEqual(len(cell.getcolors()), 2, (name, x, y))
+                        y += height
 
     def test_muse_pairing_steps(self):
         source = SCREEN.split('// Keep the next physical action')[1].split('const auto face = muse.face();')[0]

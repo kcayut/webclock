@@ -78,6 +78,7 @@ esphome:
     - voice_ui.h
     - muse.h
     - muse_ui.h
+    - muse_avatars.h
     - local_settings.h
     - <clock_tools.h>
     - <home.h>
@@ -154,6 +155,7 @@ esphome:
                   case rlcd_muse::Muse::Home: return Context::MusePage;
                   case rlcd_muse::Muse::Settings:
                   case rlcd_muse::Muse::Modes:
+                  case rlcd_muse::Muse::Avatars:
                   case rlcd_muse::Muse::Pairing: return Context::MuseMenu;
                   case rlcd_muse::Muse::Replace:
                   case rlcd_muse::Muse::Forget: return Context::MuseConfirmBack;
@@ -257,21 +259,35 @@ esphome:
                       muse.screen = Muse::Home;
                       if (replace) muse_pair();
                     }
-                  } else if (key == Menu::Back) muse.open_menu(replace ? Muse::Settings : Muse::Pairing, 1);
+                  } else if (key == Menu::Back) {
+                    if (replace) muse.open_settings(Muse::PairPhone);
+                    else muse.open_menu(Muse::Pairing, 1);
+                  }
                 } else if (muse.screen == Muse::Debug) {
-                  if (key == Menu::Back) muse.open_menu(Muse::Settings, 3);
+                  if (key == Menu::Back) muse.open_settings(Muse::DebugMenu);
                 } else if (muse.screen == Muse::PairState) {
                   if (key == Menu::Back) muse.open_menu(Muse::Pairing);
+                } else if (muse.screen == Muse::Avatars) {
+                  if (key == Menu::Select) {
+                    muse.row = (muse.row + 1) % rlcd_muse::avatar_count;
+                  } else if (key == Menu::Confirm || key == Menu::Back) {
+                    if (key == Menu::Confirm) {
+                      muse.avatar = rlcd_muse::avatar_at(muse.row);
+                      id(muse_avatar) = static_cast<uint8_t>(muse.avatar);
+                    }
+                    muse.open_settings(Muse::AvatarMenu);
+                  }
                 } else if (const auto rows = Muse::rows(muse.screen, muse_paired()); !rows.empty()) {
                   if (key == Menu::Back) {
                     if (muse.screen == Muse::Settings) muse.screen = Muse::Home;
-                    else muse.open_menu(Muse::Settings, muse.screen == Muse::Pairing ? 4 : 0);
+                    else muse.open_settings(muse.screen == Muse::Pairing ? Muse::PairMenu : Muse::ModeMenu);
                   } else if (key == Menu::Select) {
                     muse.row = (muse.row + 1) % rows.size();
                   } else {
                     const auto item = rows[muse.row];
                     switch (item) {
                       case Muse::ModeMenu: muse.open_menu(Muse::Modes); break;
+                      case Muse::AvatarMenu: muse.open_menu(Muse::Avatars, static_cast<size_t>(muse.avatar)); break;
                       case Muse::PairMenu: muse.open_menu(Muse::Pairing); break;
                       case Muse::DebugMenu: muse.open_menu(Muse::Debug); break;
                       case Muse::IdleMenu:
@@ -309,7 +325,7 @@ esphome:
                     }
                   }
                 } else if (key == Menu::Confirm) {
-                  muse.open_menu(Muse::Settings, muse_paired() ? 0 : 1);
+                  muse.open_settings(muse_paired() ? Muse::ModeMenu : Muse::PairPhone);
                 } else {
                   return false;
                 }
@@ -593,6 +609,8 @@ esphome:
             rlcd_muse::muse.setup();
             id(service_clock).local_alarms.start_radio();
             rlcd_muse::muse.set_preference(id(muse_mode));
+            rlcd_muse::muse.avatar = rlcd_muse::avatar_at(id(muse_avatar));
+            ESP_LOGI("muse", "WebClock ${webclock_version}, assistant %c", 'A' + int(rlcd_muse::muse.avatar));
             if (id(wifi_enabled)) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
     - priority: -100
       then:
@@ -931,7 +949,8 @@ esphome:
             id(rlcd_checks).update();
             id(clock_face_checks).update();
           }
-          if (alert == Menu::Clock) {
+          // The regular 250 ms refresh is too slow for the swimming animation.
+          if (alert == Menu::Clock && !(muse.swimming && id(dirty))) {
             const auto page = deskclock::menu.page;
             const auto seconds = tools.timer_page_seconds(page, now, id(tool_prefs));
             const bool selecting = tools.screen == rlcd_tools::Tools::TimerList &&
@@ -944,7 +963,7 @@ esphome:
               if ((!selecting && tools.timer_page_running(page)) || !id(dirty)) return;
             }
           }
-          // Draw in the same loop that sees the second change.
+          // Draw in the same loop that sees the new timer value or animation frame.
           id(dirty) = false;
           id(panel).update();
 
@@ -985,6 +1004,7 @@ globals:
   - {id: visible_pages, type: uint8_t, restore_value: yes, initial_value: '0xff'}
   - {id: show_muse_page, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: muse_idle_minutes, type: uint8_t, restore_value: yes, initial_value: '30'}
+  - {id: muse_avatar, type: uint8_t, restore_value: yes, initial_value: '0'}
   - {id: muse_mode, type: uint8_t, restore_value: yes, initial_value: '0'}
   - {id: wake_chime, type: bool, restore_value: yes, initial_value: 'true'}
   - {id: wake_mode, type: uint8_t, restore_value: yes, initial_value: 'rlcd_settings::Paired'}
@@ -1008,6 +1028,8 @@ font:
 image:
   - id: !extend ticker_atlas
     file: "ticker-native.png"
+  - {platform: file, file: "muse-fish.png", id: muse_fish, type: BINARY}
+  - {platform: file, file: "muse-friends.png", id: muse_friends, type: BINARY}
   - {platform: file, file: "server-download.png", id: server_download_qr, type: BINARY}
 
 interval:
