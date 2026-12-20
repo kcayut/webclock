@@ -132,7 +132,7 @@ def execute_item(action, arguments, transcript, device, turn_id, now, language, 
     client = dict(id=request_scope, owner_id=device['owner_id'],
                   scopes={'schedules:write', 'events:write', 'assignments:write'},
                   device_ids=[target_id], group_ids=[])
-    control = ControlService(directory, client, access, holidays, None, ())
+    control = ControlService(directory, client, access, holidays, None, (), alarm_source='clock')
     if action == 'alarm.create':
         start = resolve_time(spec, now, repeat=recurrence)
         schedule = dict(name=title or _ALARM_NAMES.get(language, _ALARM_NAMES['zh']),

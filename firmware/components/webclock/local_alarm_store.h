@@ -26,7 +26,7 @@ class Store {
   std::unique_ptr<Book> snapshot();
   void deliver(std::unique_ptr<Book> sent, JsonDocument &&response);
   bool poll(uint32_t now, bool allowed, bool revoked, bool &sync);
-  bool record(int64_t stamp);
+  bool record();
 
  private:
   struct Reply {

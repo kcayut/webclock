@@ -338,11 +338,15 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
         if request.args:
             raise ValueError('Unexpected local alarm query')
         data = body(('changes',), ('changes',))
+        # Optional provenance for each slot. Old firmware has no reliable
+        # way to distinguish an initial BLE edit from an account rebind.
+        codes = request.headers.get('X-WebClock-Alarm-Origins')
+        sources = local_alarms.decode_sources(codes) if codes is not None else None
         with storage_lock:
             access = access_provider()
             identity = access.authenticate(g.device_token, owner())
             authorized = access.device_ids if g.deployment_mode == 'managed' else None
-            result = device_provider().exchange_local_alarms(identity, data['changes'], native=True,
+            result = device_provider().exchange_local_alarms(identity, data['changes'], native=True, sources=sources,
                                                              authorized_ids=authorized)
             return jsonify(result)
 

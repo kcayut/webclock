@@ -1,5 +1,6 @@
 #pragma once
 
+#include "alarm_history.h"
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -229,6 +230,28 @@ class ActiveAlarms {
     }
   }
 
+  // Admit only unseen occurrences. A failed save suppresses this batch in
+  // RAM, but must leave earlier alarms and snoozes playing.
+  template<class Save>
+  FireResult start_due(const Snapshot &snapshot, int64_t now, int window, uint32_t tick, bool audible_only,
+                       RemoteHistory &history, std::string_view scope, Save save) {
+    if (!alarm_detail::supported_time(now) || now % 60 >= window) return FireResult::None;
+    const auto stamp = now - now % 60;
+    const auto prior = entries_.size();
+    for (const auto &row : snapshot.schedules) {
+      const auto volume = row.silent ? uint8_t(0) : row.volume;
+      if ((audible_only && !volume) || !matches(snapshot, row, stamp)) continue;
+      const auto key = remote_key(scope, row.id, stamp);
+      if (history.seen(stamp, key)) continue;
+      history.add(stamp, key);
+      entries_.push_back({row.id, stamp, tick, row.ring_minutes, volume});
+    }
+    if (prior == entries_.size()) return FireResult::None;
+    if (save(stamp)) return FireResult::Saved;
+    entries_.resize(prior);
+    return FireResult::Skipped;
+  }
+
   void reconcile(const Snapshot *snapshot, bool audible_only) {
     if (!snapshot) { clear(); return; }
     const auto &rows = snapshot->schedules;
@@ -261,7 +284,8 @@ struct AlarmOccurrence {
 };
 
 inline AlarmOccurrence next_alarm_occurrence(const Snapshot &snapshot, int64_t now, bool audible_only = true,
-                                              int64_t horizon_days = std::numeric_limits<int32_t>::max()) {
+                                              int64_t horizon_days = std::numeric_limits<int32_t>::max(),
+                                              const RemoteHistory *history = nullptr, std::string_view scope = {}) {
   if (!alarm_detail::supported_time(now)) return {};
   constexpr int64_t day_seconds = 86400, taipei_offset = 28800;
   const auto first_day = alarm_detail::floor_div(now + taipei_offset, day_seconds);
@@ -273,7 +297,8 @@ inline AlarmOccurrence next_alarm_occurrence(const Snapshot &snapshot, int64_t n
     const auto consider = [&](int64_t day) {
       const auto stamp = day * day_seconds - taipei_offset + schedule.minute_of_day * 60;
       if (stamp < now || stamp > limit || (next.stamp && stamp > next.stamp) ||
-          !matches(snapshot, schedule, stamp)) return false;
+          !matches(snapshot, schedule, stamp) ||
+          (history && history->seen(stamp, remote_key(scope, schedule.id, stamp)))) return false;
       if (!next.stamp || stamp < next.stamp || (next.name.empty() && !schedule.name.empty()))
         next = {stamp, schedule.name};
       return true;
@@ -285,7 +310,8 @@ inline AlarmOccurrence next_alarm_occurrence(const Snapshot &snapshot, int64_t n
       const int64_t start = calendar ? std::max(first_day, int64_t(snapshot.holiday_start)) : first_day;
       // Each skip can remove at most one occurrence from a daily or weekly rule.
       const int64_t end = calendar ? int64_t(snapshot.holiday_start) + int64_t(snapshot.days.size()) - 1
-          : start + (schedule.rule == Rule::WEEKDAYS ? 7 : 1) * (int64_t(schedule.skipped.size()) + 1);
+          : start + (schedule.rule == Rule::WEEKDAYS ? 7 : 1) *
+              (int64_t(schedule.skipped.size()) + 1 + (history ? int64_t(history->keys.size()) + 1 : 0));
       for (auto day = start; day <= end && day <= first_day + horizon_days; ++day) {
         if (next.stamp && day > alarm_detail::floor_div(next.stamp + taipei_offset, day_seconds)) break;
         if (consider(day)) break;

@@ -525,7 +525,7 @@ const completionTimeout = setTimeout(() => {
         scheduleReply(take("/schedules"), [{...row, time, next_occurrence: "2026-10-01T" + time + ":00+08:00"}], '2026-09-30T10:00:00+08:00', catalog, "12h");
         await request;
         assert.equal($("next-event").textContent, "Tomorrow " + expected + " · Morning");
-        const displayedTime = $("schedule-list").children[0].children[0];
+        const displayedTime = $("schedule-list").children.find(el => el.className.startsWith("schedule-row")).children[0];
         assert.equal(displayedTime.attributes["aria-label"], expected);
         assert.deepEqual(displayedTime.children.map(part => part.textContent), expected.split(" "));
         assert.equal(displayedTime.children[1].className, "schedule-time-period", "English places the small AM / PM after the time");
@@ -541,8 +541,8 @@ const completionTimeout = setTimeout(() => {
     scheduleReply(take("/schedules"), [{...row, time: "12:00", next_occurrence: "2026-10-01T00:00:00+08:00"}], '2026-09-30T10:00:00+08:00', catalog, "12h");
     await chinese;
     assert.equal($("next-event").textContent, "Tomorrow 上午 12:00 · Morning");
-    assert.equal($("schedule-list").children[0].children[0].attributes["aria-label"], "下午 12:00");
-    assert.equal($("schedule-list").children[0].children[0].children[0].className, "schedule-time-period", "Chinese places the small period before the time");
+    assert.equal($("schedule-list").children.find(el => el.className.startsWith("schedule-row")).children[0].attributes["aria-label"], "下午 12:00");
+    assert.equal($("schedule-list").children.find(el => el.className.startsWith("schedule-row")).children[0].children[0].className, "schedule-time-period", "Chinese places the small period before the time");
     context.document.documentElement.lang = "en";
     const restored = qa.loadSchedules();
     scheduleReply(take('/schedules'), [row]);
@@ -597,7 +597,7 @@ const completionTimeout = setTimeout(() => {
     await flush();
     assert.equal(qa.get()[0].enabled, true, "Keep recurrence scheduled while the UI shows a temporary pause");
     assert.equal(button("schedule-list", "enable").attributes["aria-checked"], "false");
-    assert.match($("schedule-list").children[0].className, /disabled/);
+    assert.match($("schedule-list").children.find(el => el.className.startsWith("schedule-row")).className, /disabled/);
     assert.equal(qa.get()[0].next_occurrence, nextDate);
     assert.match($("status").textContent, /Skipped once · Resumes .*07:30 \(in 21 hr 30 min\)/);
     scheduleReply(take("/schedules"), [{...row, next_occurrence: nextDate, skipped_occurrences: [row.next_occurrence]}]);
@@ -1568,5 +1568,15 @@ const completionTimeout = setTimeout(() => {
     assert.equal(qa.scheduleData().custom_sound, null, "Choosing a built-in tone explicitly clears the custom ID");
     assert.equal(qa.scheduleData().browser_sound, "digital");
     assert.ok(requests.every(request => !/sound|audio|snooze|restart/.test(request.url)));
+    const grouped = qa.loadSchedules();
+    reply(take("/schedules"), {schedules: [row, {...row, id: "desk1", name: "Desk A"}, {...row, id: "desk2", name: "Desk B"}],
+        origins: {[row.id]: {created: "server", modified: "server"}, desk1: {created: "clock", modified: "server"},
+            desk2: {created: "clock", modified: "clock"}}, calendar_sources: [], server_time: "2026-09-30T10:00:00+08:00"});
+    await grouped;
+    const rows = $("schedule-list").children;
+    assert.deepEqual(rows.map(el => el.className.split(" ")[0]), [
+        "alarm-origin-heading", "schedule-row", "schedule-row", "alarm-origin-heading", "schedule-row"]);
+    assert.match(content(rows[1]), /Desk A/);
+    assert.match(content(rows[2]), /Desk B/);
     console.log("Schedule management forms, commands and freshness checks passed");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => clearTimeout(completionTimeout));

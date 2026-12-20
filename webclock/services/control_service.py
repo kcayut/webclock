@@ -75,7 +75,8 @@ def read_control_requests(directory):
 
 class ControlService:
     # All callers hold storage_lock, including credential revalidation.
-    def __init__(self, directory, client, access, holidays, calendar_events, source_ids, schedule_validator=None):
+    def __init__(self, directory, client, access, holidays, calendar_events, source_ids, schedule_validator=None, *, alarm_source='api'):
+        self.alarm_source = alarm_source
         self.directory, self.client = Path(directory), client
         self.access, self.holidays = access, holidays
         self.calendar_events, self.source_ids = calendar_events, set(source_ids) | {'local', 'webclock'}
@@ -194,7 +195,10 @@ class ControlService:
         return row
 
     def save(self, kind, rows):
-        (save_schedules if kind == 'schedules' else save_events)(self.directory, rows)
+        if kind == 'schedules':
+            save_schedules(self.directory, rows, source=self.alarm_source)
+        else:
+            save_events(self.directory, rows)
 
     def create_for_target(self, kind, body):
         """Create once and attempt the requested assignment under the caller's storage lock."""
@@ -272,7 +276,15 @@ class ControlService:
             commit_desk_slot(self, request_key)
             return result, 201
         save_json(self.path, records)
-        self.save(kind, rows + [row])
+        # Legacy desk control clients reserve a daily alarm via the generic
+        # create route. Match its complete reservation, never a name alone.
+        daily = re.fullmatch(r'([A-Za-z0-9_-]{1,64})-daily-([0-9]{1,10})', body['request_id'])
+        if (kind == 'schedules' and self.alarm_source == 'api' and daily and target is None
+                and int(daily[2]) <= 2**32 - 1 and body[key] == {
+                    'name': '桌鐘每日鬧鐘 ' + daily[1], 'time': '07:00', 'enabled': False}):
+            save_schedules(self.directory, rows + [row], source='clock')
+        else:
+            self.save(kind, rows + [row])
         result = self.result(kind, row)
         records[request_key]['response'] = result
         save_json(self.path, records)

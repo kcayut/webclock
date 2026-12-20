@@ -2,7 +2,7 @@
 (function () {
     "use strict";
 
-    function create({t, request}) {
+    function create({t, request, originOrder, originGroup, originTitle, lastEdit}) {
         let active;
         const bytes = new TextEncoder();
         const format = (key, values) => t(key).replace(/\{(\w+)\}/g, (_, name) => values[name]);
@@ -105,7 +105,8 @@
             const value = row.snapshot.value;
             const empty = t("local_alarm_empty");
             const display = value ? [value.time, value.name, value.enabled ? "" : t("disabled")].filter(Boolean).join(" · ") : empty;
-            row.summary.textContent = format("local_alarm_slot", {slot: row.slot + 1}) + " · " + display;
+            row.summary.textContent = format("local_alarm_slot", {slot: row.slot + 1}) + " · " + display +
+                (value ? " · " + lastEdit(row.origin) : "");
             row.summary.title = display;
         }
         function sameValue(previous, current) {
@@ -113,7 +114,21 @@
                 && previous.time === current.time && previous.days === current.days
                 && previous.enabled === current.enabled && previous.tone === current.tone);
         }
-        function paintSlot(row, snapshot, scope) {
+        function groupSlots(state) {
+            const groups = new Map(originOrder.map(source => [source, []]));
+            for (const row of state.rows) {
+                const source = row.snapshot?.value ? originGroup(row.origin) : "empty";
+                groups.get(source).push(row.section);
+            }
+            // Keep slot indices, open forms and unsaved edits on the original nodes.
+            const children = [];
+            for (const [source, rows] of groups) {
+                if (rows.length) children.push(make("h3", originTitle(source)), ...rows);
+            }
+            state.list.replaceChildren(...children);
+        }
+        function paintSlot(row, snapshot, scope, origin) {
+            row.origin = origin;
             row.scope = scope;
             row.snapshot = snapshot;
             row.dirty = false;
@@ -156,14 +171,15 @@
             paintBusy(state, true);
             translate(state.message, "loading");
             try {
-                const {scope, slots} = await request(state.id, "GET");
+                const {scope, slots, origins} = await request(state.id, "GET");
                 if (active !== state) return;
                 state.rows.forEach((row, index) => {
                     const current = slots[index];
-                    if (row === selected || !row.dirty) paintSlot(row, current, scope);
+                    if (row === selected || !row.dirty) paintSlot(row, current, scope, origins?.[index]);
                     else if (row.scope !== scope || row.snapshot.rev !== current.rev
                         || !sameValue(row.snapshot.value, current.value)) conflict(row);
                 });
+                groupSlots(state);
                 state.list.hidden = false;
                 translate(state.message, "");
             } catch (error) {
@@ -177,11 +193,12 @@
             translate(row.message, "loading");
             paintBusy(state, true);
             try {
-                const {scope, slots} = await request(state.id, "PATCH", {
+                const {scope, slots, origins} = await request(state.id, "PATCH", {
                     slot: row.slot, rev: row.snapshot.rev, base: row.snapshot.value, value, scope: row.scope
                 });
                 if (active !== state) return;
-                paintSlot(row, slots[row.slot], scope);
+                paintSlot(row, slots[row.slot], scope, origins?.[row.slot]);
+                groupSlots(state);
                 translate(row.message, "local_alarm_saved");
             } catch (error) {
                 if (active === state) {
@@ -206,6 +223,7 @@
                         el.textContent = t("weekdays")[Number(el.dataset.localAlarmWeekday)];
                     }
                     active.rows.forEach(paintSummary);
+                    groupSlots(active);
                 }
                 return active.root;
             }

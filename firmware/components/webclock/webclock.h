@@ -53,9 +53,12 @@ class WebClock : public Component {
 #ifdef USE_WEBCLOCK_DESK
   void observe_alarm(bool daily);
   void dismiss_alarm();
+  bool claim_daily(int minute);
+  const DailyHistory &daily_history() const { return daily_history_; }
+  FireResult take_alarm_failure() { return alarm_.take_failure(); }
   void snooze_alarm(uint8_t minutes, const DeskAlarm *daily, uint32_t duration);
   int64_t next_snooze(int64_t now, uint32_t tick, int64_t after) const {
-    auto next = snooze_.next(now, tick, after);
+    auto next = alarm_.snooze.next(now, tick, after);
 #ifdef USE_WEBCLOCK_MUSE
     const auto local = local_alarms.rings.next_snooze(now, tick, after);
     if (local && (!next || local < next)) next = local;
@@ -121,7 +124,8 @@ class WebClock : public Component {
         (desk_journal_.alarm.binding != binding_ || !daily_sync_allowed() || daily_waiting_);
   }
   bool daily_alarm_allowed(const DeskAlarm &alarm, int minute) const {
-    return !alarm.binding || (alarm.binding == binding_ && daily_sync_allowed() && !daily_waiting_ && minute > daily_resume_minute_);
+    return !alarm.binding || (alarm.binding == binding_ && daily_sync_allowed() && !daily_waiting_ &&
+        past_resume(minute, daily_resume_minute_, !rlcd_display_ || retention_paused()));
   }
   bool voice_paired() const { return !display_token_.empty() && server_url_.starts_with("https://"); }
   void request_voice_info() {
@@ -162,7 +166,9 @@ class WebClock : public Component {
   bool phone_alarms_ready() const { return has_phone_alarms() && remote_alarms_ready_; }
   AlarmOccurrence next_remote_alarm(int64_t now, bool audible_only = true) const {
     if (alarms_muted_ || !remote_alarms_ready_ || !snapshot_) return {};
-    auto next = next_alarm_occurrence(*snapshot_, std::max(now, last_fired_ + 1), audible_only);
+    auto next = rlcd_display_ ? next_alarm_occurrence(*snapshot_, now, audible_only,
+        std::numeric_limits<int32_t>::max(), &remote_history_, alarm_pref_scope_)
+        : next_alarm_occurrence(*snapshot_, std::max(now, last_fired_ + 1), audible_only);
     return retention_paused() && !retained_window_.covers(next.stamp) ? AlarmOccurrence{} : next;
   }
   bool alarms_muted() const { return alarms_muted_; }
@@ -191,9 +197,10 @@ class WebClock : public Component {
   void sync_local_alarms_();
 #endif
 #ifdef USE_WEBCLOCK_DESK
-  DeskSnooze snooze_;
-  AlarmSession alarm_session_;
-  bool alarm_cancelled_{false};
+  AlarmCoordinator alarm_;
+  RemoteHistory remote_history_;
+  int64_t checked_remote_minute_{-1};
+  DailyHistory daily_history_;
   void send_observation_();
   void record_observation_(const char *event, uint8_t minutes = 0);
   std::mutex observation_lock_;

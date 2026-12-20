@@ -19,7 +19,7 @@ from webclock.services.device_access_service import AccessError
 from webclock.services.device_service import DeviceService
 from webclock.services.desk_operations import read_history
 from webclock.services.display_service import browser_alarm_payload
-from webclock.services.schedule_service import BROWSER_SOUNDS, TAIPEI, available_alarm_sound, read_schedules, read_legacy_schedules, save_schedules, validate_schedule, next_occurrence, prefetch_calendar_sources
+from webclock.services.schedule_service import BROWSER_SOUNDS, TAIPEI, available_alarm_sound, read_schedules, read_legacy_schedules, save_schedules, schedule_origins, validate_schedule, next_occurrence, prefetch_calendar_sources
 from webclock.services import local_alarms, ringtones
 from webclock.services.storage import revision, storage_lock
 from webclock.translations.schedules import SCHEDULE_TRANSLATIONS
@@ -74,7 +74,10 @@ def management_api(state_directory, holidays, template_context, calendar_events=
         return read_schedules(state_directory())
 
     def store(rows):
-        save_schedules(state_directory(), rows)
+        if getattr(g, 'mobile_authenticated', False):
+            save_schedules(state_directory(), rows, source='mobile')
+        else:
+            save_schedules(state_directory(), rows)
 
     def devices():
         directory = device_access().path.parent if device_access else Path(state_directory())
@@ -197,6 +200,7 @@ def management_api(state_directory, holidays, template_context, calendar_events=
                 store(rows)
                 return jsonify(row), 201
             rows = schedules()
+            origins = {} if mobile else schedule_origins(state_directory())
         # Calendar I/O must not hold the schedule storage lock.
         now = taipei_now()
         enriched, upcoming = [], []
@@ -210,7 +214,7 @@ def management_api(state_directory, holidays, template_context, calendar_events=
                 upcoming.append(event)
         clips = ringtones.catalog(state_directory())
         context = template_context()
-        return jsonify(schedules=enriched, ringtones=clips,
+        return jsonify(schedules=enriched, ringtones=clips, **({} if mobile else {'origins': origins}),
                        next_event=min(upcoming, key=lambda event: (event['datetime'], event['id']), default=None),
                        calendar_sources=source_catalog(),
                        day=holidays.get_day_type(now.date()), server_time=now.isoformat(),
@@ -451,7 +455,7 @@ def management_api(state_directory, holidays, template_context, calendar_events=
             try:
                 if expected_scope is not None and expected_scope != scope:
                     raise local_alarms.LocalAlarmConflict()
-                return jsonify(scope=scope, **devices().exchange_local_alarms(identity, changes))
+                return jsonify(scope=scope, **devices().exchange_local_alarms(identity, changes, include_origins=True))
             except KeyError as error:
                 raise AccessError('Local alarms are unavailable for this device', 404, 'not_found') from error
             except local_alarms.LocalAlarmConflict as error:

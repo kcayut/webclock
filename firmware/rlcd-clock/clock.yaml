@@ -975,6 +975,14 @@ interval:
             id(service_clock).set_desk_interval(period);
             id(dirty) = true;
           }
+          auto &failure = rlcd_tools::alarm_write_notice;
+          const auto outcome = id(service_clock).take_alarm_failure();
+          if (outcome != esphome::webclock::FireResult::None) {
+            rlcd_tools::alarm_write_skipped = outcome == esphome::webclock::FireResult::Skipped;
+            failure.trigger();
+            id(dirty) = true;
+          }
+          if (failure.expire(millis())) id(dirty) = true;
           auto &notice = rlcd_tools::alarm_change_notice;
           if (id(service_clock).take_desk_rule_change()) {
             notice.trigger();

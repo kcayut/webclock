@@ -257,6 +257,8 @@ class DeskServiceTest(unittest.TestCase):
             'schedule': dict(enabled=False, time='07:00', name='桌鐘每日鬧鐘 ' + device_id)})
         self.assertEqual(created.status_code, 201, created.json)
         item = created.json['schedule']['id']
+        self.assertEqual(api.admin.get('/api/v1/schedules').json['origins'][item],
+                         dict(created='clock', modified='clock'))
         body = dict(device_id=device_id, generation=0, operations=[dict(sequence=1, value=1890, skip=0, kind='set')])
         def fail_history(path, value):
             if Path(path).name == 'desk-operations.json':

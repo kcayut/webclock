@@ -27,10 +27,12 @@ inline int daily_alarm_value(int saved, int legacy) {
 }
 
 inline esphome::webclock::AlarmOccurrence next_desk_alarm(int value, int skip, int last_minute, int64_t now,
-                                                          esphome::webclock::AlarmOccurrence remote, int server_skip_minute = 0) {
+                                                          esphome::webclock::AlarmOccurrence remote, int server_skip_minute = 0,
+                                                          const esphome::webclock::DailyHistory *history = nullptr) {
   if (now <= 0) return {};
   auto local = deskclock::next_daily_alarm(value, skip, now);
-  while (local && (local / 60 == last_minute || local / 60 == server_skip_minute))
+  while (local && (local / 60 == last_minute || local / 60 == server_skip_minute ||
+                   (history && history->seen(local, local))))
     local = deskclock::next_daily_alarm(value, skip, local + 1);
   if (local && (!remote.stamp || local < remote.stamp)) return {local, {}};
   return remote;
@@ -59,6 +61,8 @@ class AlarmChangeNotice {
   std::optional<uint32_t> started_;
 };
 inline AlarmChangeNotice alarm_change_notice;
+inline AlarmChangeNotice alarm_write_notice;
+inline bool alarm_write_skipped{};
 
 inline const char *localized(Language lang, const char *english, const char *chinese, const char *japanese) {
   return lang == Language::TraditionalChinese ? chinese : lang == Language::Japanese ? japanese : english;

@@ -8,7 +8,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from uuid import uuid4
 from pathlib import Path
 
-from . import ringtones
+from . import alarm_origin, ringtones
 from .holiday_service import parse_date
 from .storage import load_json, save_json, storage_lock
 
@@ -191,8 +191,10 @@ def read_schedules(directory):
                 'Removing %d retired reminder/announcement schedule(s) from %s', len(rows) - len(alarms), path)
             save_json(path, alarms)
             rows = alarms
-        validated = [validate_schedule({key: value for key, value in row.items()
-                                        if key not in LEGACY_DEVICE_FIELDS}) for row in rows]
+        for row in rows:
+            if '_origin' in row:
+                alarm_origin.validate(row['_origin'])
+        validated = [_public_schedule(row) for row in rows]
         if len({row['id'] for row in validated}) != len(validated):
             raise ValueError('Duplicate schedule IDs')
         if path.with_name('desk-operations-pending.json').exists():
@@ -217,20 +219,38 @@ def read_legacy_schedules(directory):
         return legacy_schedules(directory, read_schedules(directory))
 
 
-def save_schedules(directory, rows):
+def _public_schedule(row):
+    return validate_schedule({key: value for key, value in row.items()
+                              if key not in LEGACY_DEVICE_FIELDS and key != '_origin'})
+
+
+def schedule_origins(directory):
+    with storage_lock:
+        return {row['id']: row['_origin'] for row in load_json(Path(directory) / 'schedules.json', [])
+                if '_origin' in row}
+
+
+def save_schedules(directory, rows, *, source='server'):
     """Keep existing device settings inert; editing server data must not erase them."""
     with storage_lock:
         read_schedules(directory)  # Never overwrite malformed stored data.
         path = Path(directory) / 'schedules.json'
-        store_schedule_rows(path, load_json(path, []), rows)
+        store_schedule_rows(path, load_json(path, []), rows, source=source)
 
 
-def store_schedule_rows(path, raw, rows):
-    legacy = {row['id']: {key: value for key, value in row.items() if key in LEGACY_DEVICE_FIELDS} for row in raw}
+def store_schedule_rows(path, raw, rows, *, source):
+    previous = {row['id']: row for row in raw}
     validated = [validate_schedule(row) for row in rows]
     if len(validated) > 1000 or len({row['id'] for row in validated}) != len(validated):
         raise ValueError('Duplicate schedule ID or schedule limit reached')
-    save_json(path, [dict(legacy.get(row['id'], {}), **row) for row in validated])
+    stored = []
+    for row in validated:
+        old = previous.get(row['id'])
+        data = {key: value for key, value in (old or {}).items() if key in LEGACY_DEVICE_FIELDS or key == '_origin'}
+        if not old or _public_schedule(old) != row:
+            data['_origin'] = alarm_origin.changed(data.get('_origin'), bool(old), source)
+        stored.append(dict(data, **row))
+    save_json(path, stored)
 
 
 def matches_date(schedule, holidays, value):

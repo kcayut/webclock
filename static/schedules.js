@@ -50,8 +50,20 @@
             } finally { ++deviceRequest; }
         }
     }) : null;
+    let scheduleOrigins = {};
+    const originOrder = ["clock", "ble", "mobile", "server", "api", "unknown", "empty"];
+    function originGroup(origin) {
+        return originOrder.includes(origin?.created) ? origin.created : "unknown";
+    }
+    function originTitle(source) {
+        if (source === "empty" || source === "unknown") return t("alarm_origin_" + source);
+        return format("alarm_origin_created", {source: t("alarm_origin_" + source)});
+    }
+    function lastEdit(origin) {
+        return format("alarm_origin_modified", {source: t("alarm_origin_" + (origin?.modified || "unknown"))});
+    }
     const deviceLocalAlarms = window.WebClockDeviceLocalAlarms?.create({
-        t,
+        t, originOrder, originGroup, originTitle, lastEdit,
         request(id, method, data) {
             return api('/devices/' + encodeURIComponent(id) + '/local-alarms',
                 data === undefined ? {method} : json(method, data));
@@ -326,8 +338,18 @@
         assignmentSummaries.forEach(element => assignments.removeSummary(element));
         assignmentSummaries.clear();
         nextPauseEnd = null;
-        schedules.forEach(schedule => {
-            if (schedule.type !== "alarm") return;
+        const groups = new Map(originOrder.map(source => [source, []]));
+        for (const schedule of schedules) {
+            if (schedule.type === "alarm") groups.get(originGroup(scheduleOrigins[schedule.id])).push(schedule);
+        }
+        for (const [source, rows] of groups) {
+            if (!rows.length) continue;
+            const header = node("li", undefined, "alarm-origin-heading");
+            header.append(node("h2", originTitle(source)));
+            list.append(header);
+            rows.forEach(renderRow);
+        }
+        function renderRow(schedule) {
             const skip = pendingSkip(schedule), paused = isRecurringAlarm(schedule) && skip;
             const enabled = schedule.enabled && !paused;
             if (skip) nextPauseEnd = nextPauseEnd === null ? Date.parse(skip) : Math.min(nextPauseEnd, Date.parse(skip));
@@ -337,7 +359,8 @@
             const soundName = schedule.custom_sound ? ringtoneNames.get(schedule.custom_sound) || t("custom_sound_missing") :
                 t("sound_" + (schedule.browser_sound || "bell"));
             const description = repeat + " · " + soundName + " · " + (schedule.browser_volume == null ? 100 : schedule.browser_volume) + "%";
-            details.append(node("h3", schedule.name), node("p", description));
+            details.append(node("h3", schedule.name), node("p", description),
+                node("p", lastEdit(scheduleOrigins[schedule.id]), "schedule-next"));
             if (schedule.targets) {
                 const groups = assignments ? assignments.groups() || [] : [];
                 if (schedule.targets.group_ids && schedule.targets.group_ids.length) {
@@ -405,7 +428,7 @@
             } else time.textContent = shownTime;
             row.append(time, details, actions);
             list.append(row);
-        });
+        }
         if (!schedules.some(schedule => schedule.type === "alarm")) list.append(node("li", t("none"), "empty"));
         renderAssignments();
         renderEditorActions();
@@ -459,6 +482,7 @@
         if (data.default_alarm_sound) defaultAlarmSound = data.default_alarm_sound;
         calendarSources = data.calendar_sources || [];
         if (!$("editor").hidden) renderCalendarSources(selectedCalendarSources());
+        scheduleOrigins = data.origins || {};
         schedules = data.schedules;
         renderSchedules();
         renderNextEvent();

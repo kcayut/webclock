@@ -1,4 +1,5 @@
 #include "webclock.h"
+#include "alarm_history_store.h"
 #ifdef USE_WEBCLOCK_DESK
 #include "ble_settings.h"
 #endif
@@ -90,7 +91,7 @@ Response request(const std::string &url, const std::string &token, std::string_v
                  esp_http_client_method_t method = HTTP_METHOD_POST, bool event_kinds = false,
                  bool native_pairing = false, const char *content_type = "application/json", int timeout_ms = 5000,
                  const VoiceHeaders *voice = nullptr, size_t capacity = MAX_RESPONSE,
-                 const std::atomic<bool> *upload_allowed = nullptr) {
+                 const std::atomic<bool> *upload_allowed = nullptr, const char *alarm_origins = nullptr) {
   Response response(capacity);
   if (!response.body) return response;
   esp_http_client_config_t config{};
@@ -116,6 +117,7 @@ Response request(const std::string &url, const std::string &token, std::string_v
     esp_http_client_set_header(client, "X-WebClock-Event-Kinds", "1");
     if (!token.empty()) esp_http_client_set_header(client, "X-WebClock-Retention", "1");
   }
+  if (alarm_origins) esp_http_client_set_header(client, "X-WebClock-Alarm-Origins", alarm_origins);
   if (native_pairing) esp_http_client_set_header(client, "X-WebClock-Client", "native-v1");
   if (!etag.empty()) esp_http_client_set_header(client, "If-None-Match", etag.c_str());
   if (voice) {
@@ -227,6 +229,12 @@ void WebClock::setup() {
     } else {
       alarms_muted_ = error != ESP_ERR_NVS_NOT_FOUND;
     }
+    // Standalone clocks also need their daily history after a reboot.
+    if (desk_storage_ready_ && open_store(handle)) {
+      if (!load_history(handle, "daily_fires", daily_history_))
+        ESP_LOGE(TAG, "Daily alarm history unavailable");
+      nvs_close(handle);
+    }
     alarm_pref_scope_ = fingerprint(server_url_, display_token_.empty() ? api_token_ : display_token_);
 #ifdef USE_WEBCLOCK_MUSE
     local_alarms.setup(desk_storage_ready_, voice_paired() ? alarm_pref_scope_ : "");
@@ -249,6 +257,12 @@ void WebClock::setup() {
       storage_ready_ = false;
       ESP_LOGE(TAG, "Cannot read alarm deduplication marker; alarms disabled");
     }
+#ifdef USE_WEBCLOCK_DESK
+    if (rlcd_display_) {
+      if (!load_history(handle, "fires_v2", remote_history_, last_fired_))
+        ESP_LOGE(TAG, "Assigned alarm history unavailable, using last minute only");
+    }
+#endif
     nvs_close(handle);
   }
 #ifdef USE_WEBCLOCK_DESK
@@ -298,9 +312,38 @@ bool WebClock::publish_(const Snapshot *snapshot, bool authorized, AlarmLease le
   xQueueReceive(applied_, &applied, portMAX_DELAY);  // ACK only after the main loop activates it.
   return applied;
 }
+#ifdef USE_WEBCLOCK_DESK
+bool WebClock::claim_daily(int minute) {
+  if (!rlcd_display_) return true;
+  // Daily is one physical slot. The existing restored last_minute remains
+  // a first-line guard, including for clocks upgraded from older builds.
+  const auto stamp = int64_t(minute) * 60;
+  if (daily_history_.seen(stamp, stamp)) return false;
+  daily_history_.add(stamp, stamp);
+  nvs_handle_t handle;
+  bool saved = false;
+  if (desk_storage_ready_ && open_store(handle)) {
+    saved = save_history(handle, "daily_fires", daily_history_);
+    nvs_close(handle);
+  }
+  if (!saved) {
+    alarm_.outcome(FireResult::Volatile);
+    ESP_LOGE(TAG, "Cannot persist daily alarm occurrence");
+  }
+  return true;
+}
+#endif
+
 bool WebClock::record_fire_(int64_t stamp) {
   nvs_handle_t handle;
   if (!storage_ready_ || !open_store(handle)) return false;
+#ifdef USE_WEBCLOCK_DESK
+  if (rlcd_display_) {
+    const bool saved = save_history(handle, "fires_v2", remote_history_, "last_fired");
+    nvs_close(handle);
+    return saved;
+  }
+#endif
   auto error = nvs_set_i64(handle, "last_fired", stamp);
   if (error == ESP_OK) error = nvs_commit(handle);
   nvs_close(handle);
@@ -330,8 +373,11 @@ void WebClock::loop() {
     if (local_alarms.poll(tick, private_sync_allowed(), desk_access_.load() == DeskAccess::Revoked, sync))
       alarm_page_dirty_ = true;
     if (sync && voice_paired() && private_sync_allowed()) request_sync(DeskRequest::Local);
-    local_alarms.rings.tick(local_alarms.book(), now.is_valid() ? now.timestamp : -1, tick,
-        local_alarms.duration, alarms_muted_, [this](int64_t stamp) { return local_alarms.record(stamp); });
+    const auto change = local_alarms.rings.tick(local_alarms.book(), now.is_valid() ? now.timestamp : -1, tick,
+        local_alarms.duration, alarms_muted_, [this](int64_t) { return local_alarms.record(); });
+    alarm_.cancelled |= change.cancelled;
+    alarm_.outcome(change.result);
+    if (change.resumed) alarm_.resume_local(change.resumed);
     if (first != local_alarms.rings.first) alarm_page_dirty_ = true;
   }
 #endif
@@ -342,12 +388,7 @@ void WebClock::loop() {
         snapshot_->schedule_revision != update.snapshot->schedule_revision ||
         snapshot_->holiday_revision != update.snapshot->holiday_revision)) alarm_page_dirty_ = true;
     if (rlcd_display_ && snapshot_ && (!update.snapshot || snapshot_->event_scope != update.snapshot->event_scope)) {
-      snooze_.remote.clear();
-      snooze_.daily_session = {};
-      // Do not re-announce an old ring to a new authorization scope.
-      const bool was_active = alarm_session_.active;
-      alarm_session_ = {};
-      alarm_session_.active = was_active;
+      alarm_.clear_scope();
       std::lock_guard guard(observation_lock_);
       observation_ = {};
     }
@@ -417,10 +458,10 @@ void WebClock::loop() {
   }
 #ifdef USE_WEBCLOCK_DESK
   if (rlcd_display_) {
-    if (ringing_ && !active_rings_.ringing()) alarm_cancelled_ = true;
-    if (!ready) snooze_.unavailable(tick, private_sync_allowed() && snapshot_ && !retained_window_.valid());
-    if (updated && snapshot_) snooze_.reconcile(snapshot_.get(), leased || paused_alarm);
-    if (ready && !alarms_muted_ && snooze_.resume(active_rings_, alarm_session_, tick)) {
+    if (ringing_ && !active_rings_.ringing()) alarm_.cancelled = true;
+    if (!ready) alarm_.snooze.unavailable(tick, private_sync_allowed() && snapshot_ && !retained_window_.valid());
+    if (updated && snapshot_) alarm_.snooze.reconcile(snapshot_.get(), leased || paused_alarm);
+    if (ready && !alarms_muted_ && alarm_.snooze.resume(active_rings_, alarm_.session, tick)) {
       ring_started_ = tick;
       server_ring_late_ = false;
     }
@@ -437,7 +478,9 @@ void WebClock::loop() {
   bool can_ring = ready;
 #ifdef USE_WEBCLOCK_DESK
   can_ring = can_ring && !alarms_muted_ &&
-             (!(leased || paused_alarm) || now.timestamp / 60 > alarm_resume_minute_);
+             (!(leased || paused_alarm) ||
+              past_resume(now.timestamp / 60, alarm_resume_minute_, !rlcd_display_ || paused_alarm));
+  if (updated || !can_ring) checked_remote_minute_ = -1;
 #endif
   if (can_ring && snapshot_) {
     const int64_t stamp_now = leased ? (alarm_lease_.server_ms + uint32_t(tick - alarm_lease_.received)) / 1000
@@ -446,21 +489,36 @@ void WebClock::loop() {
 #ifdef USE_WEBCLOCK_DESK
     if (rlcd_display_ && !paused_alarm) alarm_window = 60;
 #endif
-    const auto ring = due(*snapshot_, stamp_now, last_fired_, alarm_window);
-    if (ring.due && (!(leased || paused_alarm) || ring.volume)) {
-      const int64_t stamp = stamp_now / 60 * 60;
-      if (record_fire_(stamp)) {
-        last_fired_ = stamp;
-        active_rings_.start(*snapshot_, stamp, tick, leased || paused_alarm);
-        ring_started_ = tick;
+    const int64_t stamp = stamp_now / 60 * 60;
+    FireResult result = FireResult::None;
 #ifdef USE_WEBCLOCK_DESK
-        server_ring_late_ = stamp_now - stamp >= 55;
-#endif
-        ESP_LOGI(TAG, "Alarm started");
-      } else {
-        last_fired_ = stamp;  // Avoid retrying a failed flash write on every loop iteration.
-        ESP_LOGE(TAG, "Cannot persist alarm deduplication marker; occurrence not played");
+    if (rlcd_display_) {
+      // Do not rescan history at every 16 ms tick. A snapshot or local
+      // mute edit can introduce a different due ID within the same minute.
+      if (stamp != checked_remote_minute_) {
+        checked_remote_minute_ = stamp;
+        result = active_rings_.start_due(*snapshot_, stamp_now, alarm_window, tick, leased || paused_alarm,
+            remote_history_, alarm_pref_scope_, [this](int64_t minute) { return record_fire_(minute); });
+        alarm_.outcome(result);
       }
+    } else
+#endif
+    {
+      const auto ring = due(*snapshot_, stamp_now, last_fired_, alarm_window);
+      if (ring.due && (!(leased || paused_alarm) || ring.volume)) {
+        result = record_fire_(stamp) ? FireResult::Saved : FireResult::Skipped;
+        last_fired_ = stamp;
+        if (result == FireResult::Saved) active_rings_.start(*snapshot_, stamp, tick, leased || paused_alarm);
+      }
+    }
+    if (result == FireResult::Saved) {
+      ring_started_ = tick;
+#ifdef USE_WEBCLOCK_DESK
+      server_ring_late_ = stamp_now - stamp >= 55;
+#endif
+      ESP_LOGI(TAG, "Alarm started");
+    } else if (result == FireResult::Skipped) {
+      ESP_LOGE(TAG, "Cannot persist alarm deduplication marker; occurrence not played");
     }
   }
   ring_level_ = volume_limit_ * active_rings_.expire(tick) / 100.0f;
@@ -1071,8 +1129,9 @@ bool WebClock::set_alarms_muted(bool muted) {
   if (!save_alarm_mute_("all", muted)) return false;
   alarms_muted_ = muted;
   if (muted) {
-    alarm_cancelled_ = true;
-    snooze_ = {};
+    alarm_.cancelled = true;
+    alarm_.snooze = {};
+    alarm_.local_sessions = {};
 #ifdef USE_WEBCLOCK_MUSE
     local_alarms.rings.voices = {};
 #endif
@@ -1089,8 +1148,9 @@ bool WebClock::toggle_remote_alarm(const std::string &id) {
   if (row == rows.end() || !row->enabled || row->silent || !row->volume) return false;
   const auto key = fingerprint(alarm_pref_scope_, id).substr(0, 15);
   if (!save_alarm_mute_(key.c_str(), !row->muted_on_device)) return false;
+  checked_remote_minute_ = -1;
   row->muted_on_device = !row->muted_on_device;
-  snooze_.reconcile(snapshot_.get(), true);
+  alarm_.snooze.reconcile(snapshot_.get(), true);
   active_rings_.reconcile(remote_alarms_ready_ ? snapshot_.get() : nullptr, alarm_lease_.duration != 0);
   alarm_page_dirty_ = true;
   return true;
@@ -1596,13 +1656,13 @@ void WebClock::report_retention_() {
 void WebClock::record_observation_(const char *event, uint8_t minutes) {
   const uint32_t tick = millis();
   if (!rlcd_display_ || !has_phone_alarms() || !private_sync_allowed() || !snapshot_ ||
-      snapshot_->event_scope.empty() || !alarm_lease_.active(tick) || alarm_session_.id.empty()) return;
+      snapshot_->event_scope.empty() || !alarm_lease_.active(tick) || alarm_.session.id.empty()) return;
   const auto stamp = alarm_lease_.server_ms + uint32_t(tick - alarm_lease_.received);
-  if (!alarm_session_.changed) alarm_session_.changed = stamp;
+  if (!alarm_.session.changed) alarm_.session.changed = stamp;
   {
     std::lock_guard guard(observation_lock_);
-    observation_ = {snapshot_->event_scope, alarm_session_.id, alarm_session_.sequence, tick, stamp,
-                    alarm_session_.changed, event, minutes};
+    observation_ = {snapshot_->event_scope, alarm_.session.id, alarm_.session.sequence, tick, stamp,
+                    alarm_.session.changed, event, minutes};
   }
   if (sync_worker_) xTaskNotifyGive(sync_worker_);
 }
@@ -1638,47 +1698,45 @@ void WebClock::send_observation_() {
 }
 
 void WebClock::observe_alarm(bool daily) {
-  // Local BLE alarm slots are not managed alarm events.
-  const bool active = daily || ringing_;
-  const bool cancelled = alarm_cancelled_;
-  alarm_cancelled_ = false;
-  if (active && !alarm_session_.active && alarm_session_.id.empty() && has_phone_alarms() &&
+  const AlarmSources sources{daily, local_ringing_(), ringing_};
+  if (sources.active() && !alarm_.session.active && alarm_.session.id.empty() && has_phone_alarms() &&
       private_sync_allowed() && snapshot_ && !snapshot_->event_scope.empty() && alarm_lease_.active(millis())) {
     char id[33];
     snprintf(id, sizeof(id), "%08x%08x%08x%08x", unsigned(esp_random()), unsigned(esp_random()),
              unsigned(esp_random()), unsigned(esp_random()));
-    alarm_session_.id = id;
+    alarm_.session.id = id;
   }
-  if (const char *event = alarm_session_.observe(active, cancelled, millis())) {
+  if (const char *event = alarm_.observe(sources, millis())) {
     record_observation_(event);
-    if (!active) alarm_session_ = {};
+    if (!sources.active()) alarm_.session = {};
   }
 }
 
 void WebClock::dismiss_alarm() {
-  if (alarm_session_.finish()) {
+  if (alarm_.session.finish()) {
     record_observation_("alarm_dismissed");
-    alarm_session_ = {};
+    alarm_.session = {};
   }
 }
 
 void WebClock::snooze_alarm(uint8_t minutes, const DeskAlarm *daily, uint32_t duration) {
   if (!DeskSnooze::valid(minutes) || (!daily && !is_ringing())) return;
+  const auto tick = millis();
+  uint8_t mask = 0;
 #ifdef USE_WEBCLOCK_MUSE
-  local_alarms.rings.snooze(millis(), minutes);
+  mask = local_alarms.rings.snooze(tick, minutes);
 #endif
-  if (alarm_session_.finish()) record_observation_("alarm_snoozed", minutes);
-  snooze_.defer(active_rings_, daily, duration, millis(), minutes, alarm_session_);
-  alarm_session_ = {};
+  if (alarm_.session.finish()) record_observation_("alarm_snoozed", minutes);
+  alarm_.defer(active_rings_, daily, duration, tick, minutes, mask);
   stop();
   ring_level_ = 0;
 }
 
 bool WebClock::resume_daily(const DeskAlarm &daily, int minute, uint32_t &duration) {
-  if (!snooze_.daily_delay || !snooze_.take(daily, !alarms_muted_ && daily_alarm_allowed(daily, minute), millis()))
+  if (!alarm_.snooze.daily_delay || !alarm_.snooze.take(daily, !alarms_muted_ && daily_alarm_allowed(daily, minute), millis()))
     return false;
-  if (!alarm_session_.active && !ringing_) alarm_session_ = snooze_.daily_session;
-  duration = snooze_.duration;
+  if (!alarm_.session.active && alarm_.session.id.empty() && !ringing_) alarm_.session = alarm_.snooze.daily_session;
+  duration = alarm_.snooze.duration;
   return true;
 }
 
@@ -1799,8 +1857,9 @@ void WebClock::sync_local_alarms_() {
   else sent->changes(data);
   std::string payload;
   if (data.overflowed() || serializeJson(data, payload) != measureJson(data)) return;
+  const auto origins = sent->origin_codes();
   const auto response = request(server_url_ + "/api/v2/device/local-alarms", display_token_, server_ca_, payload,
-                                "", HTTP_METHOD_POST, false, false, "application/json", 5000, nullptr, 8192);
+                                "", HTTP_METHOD_POST, false, false, "application/json", 5000, nullptr, 8192, nullptr, origins.c_str());
   auto doc = parse(response);
   if (check_access_error_(response.status, doc) || !private_sync_allowed()) return;
   if (response.status == 200) local_alarms.deliver(std::move(sent), std::move(doc));

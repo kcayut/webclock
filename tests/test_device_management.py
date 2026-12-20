@@ -814,7 +814,11 @@ class DeviceManagementTest(unittest.TestCase):
 
         def patch_slot(change):
             return self.call(route, 'PATCH', json=dict(change, scope=scope), headers=self.headers)
+        bearer['X-WebClock-Alarm-Origins'] = 'invalid'
+        self.assertEqual(native(change).status_code, 400)
+        bearer['X-WebClock-Alarm-Origins'] = 'uu' * 2 + 'bb' + 'uu' * 5
         self.assertEqual(native(change).json['slots'][2], {'rev': 1, 'value': alarm})
+        self.assertEqual(self.call(route).json['origins'][2], dict(created='ble', modified='ble'))
         with patch('webclock.services.device_service.save_json', side_effect=AssertionError('No write expected')):
             self.assertEqual(native(change).json['slots'][2]['rev'], 1)
             self.assertEqual(native(dict(change, rev=1, base=alarm)).json['slots'][2]['rev'], 1)
@@ -832,6 +836,9 @@ class DeviceManagementTest(unittest.TestCase):
         self.assertEqual(mixed.json['slots'][7], {'rev': 1, 'value': alarm})
         changed = patch_slot(dict(change, rev=1, base=alarm, value=changed_alarm))
         self.assertEqual(changed.json['slots'][2], {'rev': 2, 'value': changed_alarm})
+        self.assertEqual(changed.json['origins'][2], dict(created='ble', modified='server'))
+        self.assertNotIn('origins', native().json)
+        self.assertEqual(self.call(route).json['origins'], changed.json['origins'])
         with (self.assertLogs(clock.app.logger, level="ERROR"),
               patch('webclock.services.device_service.save_json', side_effect=OSError('disk full'))):
             failed = patch_slot(dict(change, rev=2, base=changed_alarm, value=None))
@@ -841,7 +848,15 @@ class DeviceManagementTest(unittest.TestCase):
                          changed.json['slots'][2])
         deleted = patch_slot(dict(change, rev=2, base=changed_alarm, value=None))
         self.assertEqual(deleted.json['slots'][2], {'rev': 3, 'value': None})
+        self.assertIsNone(deleted.json['origins'][2])
         self.assertEqual(native(dict(change, rev=2, base=changed_alarm)).json['slots'], deleted.json['slots'])
+        # A deletion and a new BLE creation can coalesce into a single POST.
+        created = patch_slot(dict(change, rev=3, base=None, value=alarm))
+        self.assertEqual(created.json['origins'][2], dict(created='server', modified='server'))
+        bearer['X-WebClock-Alarm-Origins'] = 'uu' * 2 + 'Bb' + 'uu' * 5
+        replaced = native(dict(change, rev=4, base=alarm, value=changed_alarm))
+        self.assertEqual(replaced.json['origin_codes'][4:6], 'bb')
+        self.assertEqual(self.call(route).json['origins'][2], dict(created='ble', modified='ble'))
         managed = self.device_call(device, 'alarm-sync', headers=bearer)
         self.assertEqual(managed.status_code, 200)
         self.assertEqual(managed.json['schedules'], [])

@@ -1,5 +1,6 @@
 #pragma once
 #include "desk_sync.h"
+#include <array>
 
 namespace esphome::webclock {
 
@@ -123,6 +124,61 @@ struct DeskSnooze {
     if (tick - daily_start < daily_delay) return false;
     daily_delay = 0;
     return true;
+  }
+};
+
+struct AlarmSources {
+  bool daily{}, local{}, remote{};
+  bool active() const { return daily || local || remote; }
+};
+
+// The schedule stores decide eligibility. This is the clock's single
+// audible session, shared by daily, BLE slots and assigned schedules.
+struct AlarmCoordinator {
+  AlarmSession session;
+  DeskSnooze snooze;
+  std::array<AlarmSession, 8> local_sessions{};
+  bool cancelled{};
+  FireResult failure{FireResult::None};
+
+  void outcome(FireResult result) {
+    if (result == FireResult::Skipped || (result == FireResult::Volatile && failure == FireResult::None))
+      failure = result;
+  }
+  FireResult take_failure() {
+    const auto result = failure;
+    failure = FireResult::None;
+    return result;
+  }
+  void clear_scope() {
+    snooze.remote.clear();
+    snooze.daily_session = {};
+    local_sessions = {};
+    // Keep a sounding clock sounding without relaying the old session to
+    // a different account. A fresh ID is only issued on a new start.
+    const bool active = session.active;
+    session = {};
+    session.active = active;
+  }
+  const char *observe(AlarmSources sources, uint32_t tick) {
+    const auto event = session.observe(sources.active(), cancelled, tick);
+    cancelled = false;
+    return event;
+  }
+  void defer(ActiveAlarms &remote, const DeskAlarm *daily, uint32_t limit,
+             uint32_t tick, uint8_t minutes, uint8_t local_mask) {
+    if (!DeskSnooze::valid(minutes)) return;
+    snooze.defer(remote, daily, limit, tick, minutes, session);
+    for (size_t i = 0; i < local_sessions.size(); ++i)
+      if (local_mask & (1u << i)) local_sessions[i] = session;
+    session = {};
+  }
+  void resume_local(uint8_t mask) {
+    for (size_t i = 0; i < local_sessions.size(); ++i) {
+      if (!(mask & (1u << i))) continue;
+      if (!session.active && session.id.empty()) session = local_sessions[i];
+      local_sessions[i] = {};
+    }
   }
 };
 }  // namespace esphome::webclock

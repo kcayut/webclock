@@ -46,6 +46,8 @@ int main() {
     assert(parsed_stamp == 42);
   }
 
+  assert(!past_resume(480, 480, false) && past_resume(455, 480, false));
+  assert(!past_resume(455, 480, true) && !past_resume(480, -1, false));
   Snapshot snapshot;
   snapshot.holiday_start = day("2026-10-03");
   snapshot.days = {1, 2, 1, 0};  // Saturday workday, Sunday holiday, Monday workday, unknown Tuesday.
@@ -75,6 +77,50 @@ int main() {
   assert(!matches(snapshot, schedule, monday + 86400));
   schedule.rule = Rule::DAILY;
   assert(matches(snapshot, schedule, monday + 2 * 86400));
+  {
+    Snapshot plan;
+    plan.schedules = {schedule};
+    ActiveAlarms playing;
+    RemoteHistory history;
+    int writes = 0;
+    auto fire = [&](int64_t time, bool saved = true, std::string_view scope = "alpha") {
+      return playing.start_due(plan, time, 60, 100, true, history, scope,
+          [&](int64_t) { ++writes; return saved; });
+    };
+    assert(fire(monday + 86400) == FireResult::Saved);
+    playing.clear();
+    assert(fire(monday + 20) == FireResult::Saved);
+    assert(fire(monday + 86400 + 5) == FireResult::None);
+    assert(next_alarm_occurrence(plan, monday, true, 7, &history, "alpha").stamp == monday + 172800);
+    auto other = schedule;
+    other.id = "second";
+    plan.schedules.push_back(other);
+    assert(next_alarm_occurrence(plan, monday, true, 7, &history, "alpha").stamp == monday);
+    assert(fire(monday + 25, false) == FireResult::Skipped);
+    assert(playing.size() == 1 && fire(monday + 26) == FireResult::None && writes == 3);
+    assert(fire(monday + 27, true, "beta") == FireResult::Saved && writes == 4);
+    assert(playing.size() == 3);
+    auto reboot = history;
+    reboot.import_marker(monday);
+    assert(!reboot.legacy && reboot.seen(monday, remote_key("alpha", "wake", monday)));
+    history = {};
+    history.import_marker(monday + 86400);
+    assert(fire(monday + 86400) == FireResult::None);
+    assert(fire(monday) == FireResult::Saved);
+    plan.schedules.clear();
+    for (int i = 0; i < 64; ++i) {
+      other.id = std::to_string(i);
+      plan.schedules.push_back(other);
+    }
+    history = {};
+    for (int i = 0; i < 8; ++i) {
+      playing.clear();
+      assert(fire(monday + 86400 * i) == FireResult::Saved && playing.size() == 64);
+    }
+    playing.clear();
+    assert(fire(monday) == FireResult::None && !playing.ringing());
+    assert(next_alarm_occurrence(plan, monday, true, 10, &history, "alpha").stamp == monday + 8 * 86400);
+  }
   schedule.skip_holidays = true;
   assert(matches(snapshot, schedule, monday));
   assert(!matches(snapshot, schedule, monday - 86400));

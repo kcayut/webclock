@@ -398,7 +398,8 @@ interval:
           if (valid && id(service_clock).daily_alarm_allowed(id(daily_alarm), stamp) &&
               stamp != id(server_skip).for_alarm(id(daily_alarm)) && !id(service_clock).alarms_muted() &&
               deskclock::due(id(daily_alarm).value, now.hour, now.minute, now.second, stamp,
-                                     id(last_minute), id(daily_alarm).skip, ${daily_alarm_window})) {
+                                     id(last_minute), id(daily_alarm).skip, ${daily_alarm_window}) &&
+              id(service_clock).claim_daily(stamp)) {
             id(last_minute) = stamp;
             id(ring_start) = millis();
             const auto &override = id(desk_ring_override);

@@ -117,7 +117,7 @@ def recover_desk_operations(path, raw, rows):
             current = next((row for row in rows if row['id'] == item_id), None)
             if current is None:
                 rows.append(expected)
-                store_schedule_rows(path, raw, rows)
+                store_schedule_rows(path, raw, rows, source='clock')
             elif current != expected:
                 raise ValueError('Pending desk creation conflicts with stored schedule')
         _sync_directory(path.parent)
@@ -143,7 +143,7 @@ def recover_desk_operations(path, raw, rows):
             raise ValueError('Pending desk alarm conflicts with stored schedule')
         rows = [after if row['id'] == item_id else row for row in rows]
         _sync_directory(path.parent)
-        store_schedule_rows(path, raw, rows)
+        store_schedule_rows(path, raw, rows, source='clock')
     _sync_directory(path.parent)
     if any(key not in history for key in receipts):
         save_json(path.with_name(HISTORY), dict(history, **receipts))

@@ -39,6 +39,26 @@ static void test_desk_alarm_session() {
   }
   assert(voice_manifest().find("sound.snooze@1") != std::string::npos);
   const uint32_t tick = UINT32_MAX - 200;
+  AlarmCoordinator manager;
+  manager.session.id = "one";
+  assert(std::string(manager.observe({false, true, false}, tick)) == "alarm_started");
+  assert(!manager.observe({true, true, true}, tick + 1));
+  assert(!manager.observe({false, false, true}, tick + 2));
+  assert(manager.session.finish() && manager.session.sequence == 2);
+  ActiveAlarms empty;
+  manager.defer(empty, nullptr, 60000, tick, 5, 3);
+  assert(manager.session.id.empty());
+  manager.resume_local(2);
+  assert(manager.session.id == "one");
+  assert(std::string(manager.observe({false, true, false}, tick + 300000)) == "alarm_started");
+  assert(manager.session.sequence == 3);
+  manager.clear_scope();
+  assert(manager.session.active && manager.session.id.empty() && manager.local_sessions[0].id.empty());
+  manager.cancelled = true;
+  assert(std::string(manager.observe({}, tick + 300001)) == "alarm_cancelled");
+  manager.outcome(FireResult::Skipped);
+  manager.outcome(FireResult::Volatile);
+  assert(manager.take_failure() == FireResult::Skipped && manager.take_failure() == FireResult::None);
   AlarmSession session;
   assert(!session.observe(false, false, tick));
   assert(std::string(session.observe(true, false, tick)) == "alarm_started" && session.sequence == 1);

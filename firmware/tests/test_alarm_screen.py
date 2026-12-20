@@ -13,6 +13,20 @@ LABELS = json.loads(next(line.split(': ', 1)[1] for line in (RLCD / 'clock.yaml'
 
 
 class AlarmScreenTest(unittest.TestCase):
+    def test_history_notice(self):
+        face = ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), 14)
+        screen = (RLCD / 'screen.yaml').read_text()
+        self.assertIn('if (!write_failed && show_alarm', screen)
+        for text in ('Alarm skipped (log failed)', '鬧鐘未響 (紀錄失敗)', 'アラーム停止 (記録失敗)',
+                     'Alarm log failed', '響鈴紀錄失敗', 'アラーム記録失敗'):
+            self.assertIn(text, screen)
+            self.assertFalse(set(text) - set(LABELS))
+            x, y, right, bottom = face.getbbox(text)
+            self.assertLessEqual(right - x, 376)
+            self.assertLessEqual(bottom - y, 22)
+            for center in (214, 252, 258):
+                self.assertTrue(0 <= center - 11 and center + 11 < 300)
+
     def test_native_rows(self):
         screen = (RLCD / 'screen.yaml').read_text()
         self.assertIn('draw_option(158, 52, label.c_str()', screen)

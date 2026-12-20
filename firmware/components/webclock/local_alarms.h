@@ -75,6 +75,8 @@ struct Slot {
   Value value, base; // base is the last observed server value, even on conflict
   uint32_t rev{}, server_rev{};
   bool conflict{}, pending{};
+  // Kept on disk across a mirror rebind. Older books have no provenance.
+  char created{'u'}, modified{'u'};
   bool operator==(const Slot &) const = default;
 
   // Only merge edits to disjoint fields. An absent row is a tombstone:
@@ -118,6 +120,13 @@ struct Book {
       if (!revision(row["rev"]) || !revision(row["serverRev"]) || !row["pending"].is<bool>() ||
           !row["conflict"].is<bool>() || row["value"].isUnbound() || row["base"].isUnbound() ||
           !s.value.decode(row["value"]) || !s.base.decode(row["base"])) return false;
+      if (row["origin"].is<const char *>()) {
+        const auto code = row["origin"].as<std::string>();
+        if (code.size() == 2 && (code == "Bb" || code.find_first_not_of("bsu") == std::string::npos)) {
+          s.created = code[0];
+          s.modified = code[1];
+        }
+      }
       s.rev = row["rev"];
       s.server_rev = row["serverRev"];
       s.conflict = row["conflict"];
@@ -136,6 +145,7 @@ struct Book {
       row["rev"] = s.rev;
       s.value.put(row, "value");
       if (disk) {
+        row["origin"] = std::string{s.created, s.modified};
         row["serverRev"] = s.server_rev;
         row["pending"] = s.pending;
         row["conflict"] = s.conflict;
@@ -158,16 +168,32 @@ struct Book {
       Value next;
       if (request["value"].isUnbound() || !next.decode(request["value"])) return "invalid";
       if (next == s.value) return "ok";
+      if (s.value.empty()) s.created = s.base.empty() ? 'b' : 'B';
+      s.modified = 'b';
+      if (next.empty()) s.created = s.modified = 'u';
       s.value = std::move(next);
       s.pending = true;
     } else if (request["op"] == "resolve" && linked && s.conflict) {
-      if (request["use"] == "server") s.value = s.base;
+      if (request["use"] == "server") {
+        if (s.value.empty()) s.created = 'u';
+        s.value = s.base;
+        s.modified = 's';
+      }
       else if (request["use"] != "local") return "invalid";
       s.pending = s.value != s.base;
     } else return "invalid";
     s.conflict = false;
     ++s.rev;
     return "ok";
+  }
+
+  std::string origin_codes() const {
+    std::string codes;
+    for (const auto &s : slots) {
+      if (!s.pending || s.conflict || s.value.empty()) codes += "uu";
+      else { codes += s.created; codes += s.modified; }
+    }
+    return codes;
   }
 
   void changes(JsonDocument &doc) const {
@@ -188,6 +214,12 @@ struct Book {
   bool reconcile(const Book &sent, const JsonDocument &response) {
     const auto rows = response["slots"].as<JsonArrayConst>();
     if (response.overflowed() || rows.size() != COUNT || scope != sent.scope) return false;
+    std::string codes;
+    if (!response["origin_codes"].isUnbound()) {
+      if (!response["origin_codes"].is<const char *>()) return false;
+      codes = response["origin_codes"].as<std::string>();
+      if (codes.size() != COUNT * 2 || codes.find_first_not_of("bsu") != std::string::npos) return false;
+    }
     for (size_t i = 0; i < COUNT; ++i) {
       auto &s = slots[i];
       const auto &before = sent.slots[i];
@@ -196,7 +228,13 @@ struct Book {
       if (!revision(row["rev"]) || row["value"].isUnbound() || !remote.decode(row["value"])) return false;
       const uint32_t rev = row["rev"];
       if (!rev && !remote.empty()) return false;
-      if (rev == s.server_rev && remote == s.base && (!s.pending || s.conflict || remote != s.value)) continue;
+      if (rev == s.server_rev && remote == s.base && (!s.pending || s.conflict || remote != s.value)) {
+        if (!s.pending && !codes.empty()) {
+          s.created = codes[2 * i];
+          s.modified = codes[2 * i + 1];
+        }
+        continue;
+      }
       const auto prior = s;
       // A backup restore may rewind the server counter or reuse a revision.
       // Preserve local data and quarantine only this slot until a user chooses.
@@ -210,6 +248,15 @@ struct Book {
       } else {
         s.merge(remote);
       }
+      if (!s.pending && !codes.empty()) {
+        s.created = codes[2 * i];
+        s.modified = codes[2 * i + 1];
+      } else if (!s.pending && s.value != prior.value) {
+        if (prior.value.empty()) s.created = 's';
+        s.modified = 's';
+        if (s.value.empty()) s.created = s.modified = 'u';
+      }
+      if (s.created == 'B' && !s.pending) s.created = 'b';
       s.base = std::move(remote);
       s.server_rev = rev;
       // An ACK of the exact value doesn't invalidate an open phone editor.
@@ -233,19 +280,30 @@ struct Rings {
   };
   std::array<Voice, COUNT> voices{};
   uint32_t started{};
-  int64_t last{-1};
+  LocalHistory history;
+  struct Change {
+    FireResult result{FireResult::None};
+    uint8_t resumed{};
+    bool cancelled{};
+  };
+  static uint64_t key(int64_t stamp, size_t slot) { return uint64_t(stamp) * COUNT + slot; }
   int first{-1};
 
   void stop() {
     for (auto &v : voices) v.active = false;
     first = -1;
   }
-  void snooze(uint32_t tick, uint8_t minutes) {
-    for (auto &v : voices) if (v.active) {
+  uint8_t snooze(uint32_t tick, uint8_t minutes) {
+    uint8_t deferred = 0;
+    for (size_t i = 0; i < COUNT; ++i) {
+      auto &v = voices[i];
+      if (!v.active) continue;
+      deferred |= 1u << i;
       v.started = tick;
       v.delay = uint32_t(minutes) * 60000;
     }
     stop();
+    return deferred;
   }
 
   static int64_t day(int64_t stamp) { return (stamp + 28800) / 86400; }
@@ -255,12 +313,16 @@ struct Rings {
     AlarmOccurrence next;
     if (after <= 0 || !alarm_detail::supported_time(after)) return next;
     const int64_t start = day(after);
-    for (const auto &s : book.slots) {
+    for (size_t i = 0; i < COUNT; ++i) {
+      const auto &s = book.slots[i];
       if (!s.value.enabled) continue;
-      for (auto d = start; d <= start + 7; ++d) {
+      for (auto d = start; d <= start + 7 * (int64_t(history.keys.size()) + 2); ++d) {
         const auto t = d * 86400 + s.value.minute * 60 - 28800;
-        if (t >= after && t > last && matches(s.value, d) && (!next.stamp || t < next.stamp))
+        if (next.stamp && t >= next.stamp) break;
+        if (t >= after && matches(s.value, d) && !history.seen(t, key(t, i))) {
           next = {t, s.value.name};
+          break;
+        }
       }
     }
     return next;
@@ -276,36 +338,45 @@ struct Rings {
   }
 
   template<class Save>
-  void tick(const Book &book, int64_t now, uint32_t tick, uint32_t duration, bool muted, Save save) {
-    if (muted) { voices = {}; first = -1; return; }
+  Change tick(const Book &book, int64_t now, uint32_t tick, uint32_t duration, bool muted, Save save) {
+    Change change;
+    if (muted) {
+      change.cancelled = first >= 0;
+      voices = {};
+      first = -1;
+      return change;
+    }
     const auto stamp = now - now % 60;
     const auto d = day(now);
-    const bool check = now > 0 && alarm_detail::supported_time(now) && stamp > last;
+    const bool check = now > 0 && alarm_detail::supported_time(now);
     bool fired = false;
     first = -1;
     for (size_t i = 0; i < COUNT; ++i) {
       const auto &a = book.slots[i].value;
       auto &v = voices[i];
-      if (!a.enabled || v.days != a.days || v.minute != a.minute) v = {};
+      if (!a.enabled || v.days != a.days || v.minute != a.minute) {
+        change.cancelled |= v.active;
+        v = {};
+      }
       if (v.active && tick - v.started >= v.duration) v.active = false;
       if (v.delay && tick - v.started >= v.delay) {
         v.delay = 0;
+        change.resumed |= 1u << i;
         v.active = true;
         started = v.started = tick;
       }
-      if (check && matches(a, d) && (now + 28800) % 86400 / 60 == a.minute) {
-        if (!fired) {
-          last = stamp;
-          // A full NVS can lose reboot deduplication, but must not silence
-          // an alarm that is already scheduled and readable.
-          save(stamp);
-          fired = true;
-        }
+      if (check && matches(a, d) && (now + 28800) % 86400 / 60 == a.minute &&
+          !history.seen(stamp, key(stamp, i))) {
+        history.add(stamp, key(stamp, i));
+        fired = true;
         started = tick;
         v = {tick, duration, 0, a.minute, a.days, true};
       }
       if (v.active && first < 0) first = i;
     }
+    // A readable local alarm still rings if persistence fails.
+    if (fired) change.result = save(stamp) ? FireResult::Saved : FireResult::Volatile;
+    return change;
   }
 };
 

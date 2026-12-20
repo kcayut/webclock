@@ -210,7 +210,7 @@ class DeviceService:
                 rows.append(row)
             return rows
 
-    def exchange_local_alarms(self, identity, changes, *, native=False, authorized_ids=None):
+    def exchange_local_alarms(self, identity, changes, *, native=False, authorized_ids=None, include_origins=False, sources=None):
         # The caller holds storage_lock from identity validation through this exchange.
         local_alarms.validate_changes(changes)
         with storage_lock:
@@ -234,10 +234,18 @@ class DeviceService:
                     device = devices[device_id] = {'id': device_id, 'reported_name': 'WebClock device',
                                                    'registered_at': _now(), 'commands': []}
                 mirror = device['local_alarms'] = {'scope': scope, 'slots': local_alarms.empty_slots()}
-            updated = local_alarms.apply_changes(mirror['slots'], changes, strict=not native)
+            origins = mirror.get('origins', [None] * local_alarms.SLOT_COUNT)
+            updated = local_alarms.apply_changes(mirror['slots'], changes, strict=not native, origins=origins, sources=sources)
+            if updated:
+                mirror['origins'] = origins
             if initialize or updated:
                 save_json(self.path, devices)
-            return {'slots': mirror['slots']}
+            result = {'slots': mirror['slots']}
+            if native and sources is not None:
+                result['origin_codes'] = local_alarms.encode_sources(origins)
+            elif include_origins and not native:
+                result['origins'] = origins
+            return result
 
     def transport_summary(self, paired, *, exclude):
         with storage_lock:

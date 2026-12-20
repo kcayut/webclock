@@ -24,6 +24,27 @@ class ScheduleTests(unittest.TestCase):
     def next(self, schedule, stamp):
         return next_occurrence(schedule, self.holidays, datetime.fromisoformat(stamp))
 
+    def test_alarm_creation_edit_and_reuse(self):
+        from webclock.services.schedule_service import save_schedules, schedule_origins
+        with tempfile.TemporaryDirectory() as directory:
+            a = self.schedule(id='a')
+            b = self.schedule(id='b')
+            save_schedules(directory, [a], source='clock')
+            save_schedules(directory, [a, b])
+            save_schedules(directory, [dict(a, time='08:23'), b], source='mobile')
+            self.assertEqual(schedule_origins(directory), {'a': dict(created='clock', modified='mobile'),
+                                                          'b': dict(created='server', modified='server')})
+            self.assertTrue(all('_origin' not in row for row in read_schedules(directory)))
+            save_schedules(directory, [b])
+            save_schedules(directory, [a, b], source='api')
+            self.assertEqual(schedule_origins(directory)['a'], dict(created='api', modified='api'))
+            Path(directory, 'schedules.json').write_text(json.dumps([a]))
+            self.assertEqual(schedule_origins(directory), {})
+            save_schedules(directory, [dict(a, time='05:43')])
+            self.assertEqual(schedule_origins(directory)['a'], dict(created='unknown', modified='server'))
+            with self.assertRaises(ValueError):
+                save_schedules(directory, [dict(a, _origin={'created': 'clock'})])
+
     def test_retired_schedule_types_are_removed_from_storage(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'schedules.json'

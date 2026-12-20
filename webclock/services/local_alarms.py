@@ -2,6 +2,7 @@
 import re
 import unicodedata
 
+from . import alarm_origin
 from .storage import revision
 
 
@@ -61,10 +62,16 @@ def validate_changes(changes):
 
 
 def validate_mirror(mirror):
-    if (not isinstance(mirror, dict) or set(mirror) != {'scope', 'slots'}
+    if (not isinstance(mirror, dict) or set(mirror) not in ({'scope', 'slots'}, {'scope', 'slots', 'origins'})
             or not isinstance(mirror['scope'], str) or not re.fullmatch(r'[a-f0-9]{64}', mirror['scope'])
             or not isinstance(mirror['slots'], list) or len(mirror['slots']) != SLOT_COUNT):
         raise ValueError('Invalid local alarm mirror')
+    origins = mirror.get('origins', [None] * SLOT_COUNT)
+    if not isinstance(origins, list) or len(origins) != SLOT_COUNT:
+        raise ValueError('Invalid local alarm origins')
+    for origin in origins:
+        if origin is not None:
+            alarm_origin.validate(origin)
     for slot in mirror['slots']:
         if (not isinstance(slot, dict) or set(slot) != {'rev', 'value'} or not _valid_revision(slot['rev'])
                 or (slot['rev'] == 0 and slot['value'] is not None)):
@@ -72,7 +79,24 @@ def validate_mirror(mirror):
         _validate_value(slot['value'])
 
 
-def apply_changes(slots, changes, *, strict):
+def decode_sources(codes):
+    # One creator/editor pair per slot. A capital B means BLE replaced
+    # a previously nonempty slot while offline (delete followed by create).
+    names = {'b': 'ble', 's': 'server', 'u': 'unknown'}
+    if not re.fullmatch(r'(?:[bsu][bsu]|Bb){8}', codes):
+        raise ValueError('Invalid local alarm origins')
+    return [(names[a.lower()], names[b], a == 'B') for a, b in zip(codes[::2], codes[1::2])]
+
+
+def encode_sources(origins):
+    codes = {'ble': 'b', 'server': 's'}
+    return ''.join(codes.get((origin or {}).get(field), 'u')
+                   for origin in origins for field in ('created', 'modified'))
+
+
+def apply_changes(slots, changes, *, strict, origins=None, sources=None):
+    if not strict and sources is None:
+        sources = decode_sources('uu' * SLOT_COUNT)
     updated = False
     for change in changes:
         index, expected, value = change['slot'], change['rev'], change['value']
@@ -83,6 +107,14 @@ def apply_changes(slots, changes, *, strict):
                 raise LocalAlarmConflict()
             continue
         if current['value'] != value:
+            if origins is not None:
+                creator, editor, replaced = ('server', 'server', False) if strict else sources[index]
+                if value is None:
+                    origins[index] = None
+                elif current['value'] is None or replaced:
+                    origins[index] = alarm_origin.validate(dict(created=creator, modified=editor))
+                else:
+                    origins[index] = alarm_origin.changed(origins[index], True, editor)
             slots[index] = {'rev': expected + 1, 'value': value}
             updated = True
     return updated

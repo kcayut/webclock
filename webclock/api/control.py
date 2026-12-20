@@ -116,7 +116,7 @@ def register_control(app, directory, auth, groups, owner, context, calendar_sour
     def create_mobile_alarm(data, validate):
         client = dict(g.control_client, scopes=['schedules:write'])
         controller = ControlService(directory(), client, groups(), holidays, calendar_events, [],
-                                    schedule_validator=validate)
+                                    schedule_validator=validate, alarm_source='mobile')
         result, status = controller.create('schedules', data)
         return jsonify(dict(result, timezone='Asia/Taipei')), status
 

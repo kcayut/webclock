@@ -343,7 +343,8 @@
   const auto upcoming = [&](int64_t after) {
     if (service.alarms_muted()) return esphome::webclock::AlarmOccurrence{};
     auto next = rlcd_tools::next_desk_alarm(alarm.value, alarm.skip, id(last_minute), after,
-                                           service.next_remote_alarm(after), id(server_skip).for_alarm(alarm));
+                                           service.next_remote_alarm(after), id(server_skip).for_alarm(alarm),
+                                           &service.daily_history());
     if (now.is_valid()) {
       const auto extra = service.local_alarms.rings.next(service.local_alarms.book(), after);
       if (extra.stamp && (!next.stamp || extra.stamp < next.stamp)) next = extra;
@@ -2399,8 +2400,9 @@
   const bool show_alarm = prefs.alarms && alarm_enabled && !service.alarms_muted();
   const bool skipped = show_alarm && valid && alarm.skip >= now.timestamp / 60;
   const bool show_time_wait = valid && waiting_server_time && !save_error;
-  const bool show_rule_change = !save_error && rlcd_tools::alarm_change_notice.show(frame_time);
-  const bool show_status_row = show_time_wait || show_alarm || show_rule_change;
+  const bool write_failed = !save_error && rlcd_tools::alarm_write_notice.show(frame_time);
+  const bool show_rule_change = !save_error && !write_failed && rlcd_tools::alarm_change_notice.show(frame_time);
+  const bool show_status_row = show_time_wait || show_alarm || show_rule_change || write_failed;
   const int date_y = show_time ? (show_message ? (show_status_row ? 175 : 193) : 214) : body_y(137);
   if (show_time) {
     const int top = header_y + 6;
@@ -2470,12 +2472,17 @@
   }
   if (show_status_row) {
     const int y = show_message ? 214 : show_time_wait ? 258 : 252;
-    if (show_alarm && (!show_time_wait || show_rule_change || skipped)) {
+    if (!write_failed && show_alarm && (!show_time_wait || show_rule_change || skipped)) {
       const int x = 305;
       page_icon(Menu::NextAlarms, x, y);
       it.printf(x + 16, y, id(reading), ink, TextAlign::CENTER_LEFT, "%02d:%02d", saved_alarm % 1440 / 60, saved_alarm % 60);
     }
-    if (show_rule_change) {
+    if (write_failed) {
+      const char *notice = rlcd_tools::alarm_write_skipped
+          ? language("Alarm skipped (log failed)", "鬧鐘未響 (紀錄失敗)", "アラーム停止 (記録失敗)")
+          : language("Alarm log failed", "響鈴紀錄失敗", "アラーム記録失敗");
+      it.print(200, y, id(portal_url), ink, TextAlign::CENTER, notice);
+    } else if (show_rule_change) {
       const char *notice = language("Alarm changed remotely", "遠端鬧鐘規則已變更", "サーバーでアラーム変更");
       it.print(200, y, id(portal_url), ink, TextAlign::CENTER, notice);
     } else if (!save_error && skipped) {

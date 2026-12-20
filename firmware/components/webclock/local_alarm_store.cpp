@@ -1,6 +1,7 @@
 #include "esphome/core/defines.h"
 #ifdef USE_WEBCLOCK_MUSE
 #include "local_alarm_store.h"
+#include "alarm_history_store.h"
 #include "ble_settings.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
@@ -28,8 +29,11 @@ void Store::setup(bool mounted, const std::string &scope) {
   scope_ = scope;
   Storage storage;
   if (!storage.ok) return;
-  const auto fired = nvs_get_i64(storage.handle, FIRED, &rings.last);
+  int64_t marker = 0;
+  const auto fired = nvs_get_i64(storage.handle, FIRED, &marker);
   if (fired != ESP_OK && fired != ESP_ERR_NVS_NOT_FOUND) return;
+  if (!load_history(storage.handle, "fires_v2", rings.history, marker))
+    ESP_LOGE(TAG, "Local alarm history unavailable, using last minute only");
   size_t size = 0;
   const auto err = nvs_get_blob(storage.handle, BOOK, nullptr, &size);
   if (err == ESP_ERR_NVS_NOT_FOUND) { ready_ = true; return; }
@@ -57,10 +61,9 @@ bool Store::save(const Book &candidate) {
   return true;
 }
 
-bool Store::record(int64_t stamp) {
+bool Store::record() {
   Storage storage;
-  const bool ok = storage.ok && nvs_set_i64(storage.handle, FIRED, stamp) == ESP_OK &&
-                  nvs_commit(storage.handle) == ESP_OK;
+  const bool ok = storage.ok && save_history(storage.handle, "fires_v2", rings.history, FIRED);
   if (!ok) ESP_LOGE(TAG, "Could not save local alarm occurrence");
   return ok;
 }
