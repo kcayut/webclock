@@ -132,6 +132,10 @@ struct Carousel {
   bool paged{false};
   size_t first{0}, end{0};
 
+  bool page_due(uint32_t now) const {
+    return paged && !visible.empty() && duration && now - started >= duration;
+  }
+
   std::string_view line(std::string_view text) const {
     if (!paged) return text;
     auto part = text.substr(first, end - first);
@@ -145,11 +149,10 @@ struct Carousel {
     if (reset) {
       first = 0;
     } else {
-      if (now - started < 3000) return false;
+      if (!page_due(now)) return false;
       if (end < data.messages[visible[current]].text.size()) {
         first = end;
       } else {
-        if (visible.size() == 1 && first == 0) return false;
         current = (current + 1) % visible.size();
         first = 0;
       }
@@ -184,6 +187,7 @@ struct Carousel {
     // Keep separators with the preceding page, but exclude them from
     // centering. A space immediately after a full row must not get a page.
     while (end < text.size() && text[end] == ' ') ++end;
+    duration = visible.size() > 1 || first || end < text.size() ? 3000 : 0;
     text_width = badge + message_width<font_size>(line(text));
     x = (width - text_width) / 2;
     y = 0;

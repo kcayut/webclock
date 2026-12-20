@@ -676,6 +676,44 @@ static void test_phrase_result_layout() {
   }
 }
 
+static void test_background_checks() {
+  struct Poller {
+    unsigned starts = 0, stops = 0;
+    uint32_t period = 60000;
+    void start_poller() { ++starts; }
+    void stop_poller() { ++stops; }
+    void set_update_interval(uint32_t ms) { period = ms; }
+    uint32_t get_update_interval() const { return period; }
+  } desk, status, display, voice, battery;
+  rlcd_power::Background tasks;
+  const uint32_t start = UINT32_MAX - 500;
+  auto pause = [&](bool value, uint32_t tick, int64_t minute) {
+    return tasks.set_paused(value, tick, minute, desk, status, display, voice);
+  };
+  assert(!pause(false, start, 23) && !tasks.due(start, 23));
+  assert(pause(true, start, 23));
+  unsigned checks = 0;
+  for (uint32_t ms = 100; ms <= 10000; ms += 100) {
+    if (tasks.due(start + ms, 23)) ++checks;
+    assert(!pause(true, start + ms, 23));
+  }
+  assert(checks == 10);
+  assert(tasks.due(start + 10100, 24));  // next minute just after a status check
+  assert(!tasks.due(start + 10200, 24));
+  assert(tasks.due(start + 10300, -1) && tasks.due(start + 10400, 12));
+  assert(pause(false, start + 10500, 12));
+  assert(!tasks.due(start + 11500, 12) && !pause(false, start + 11500, 12));
+  for (auto p : {desk, status, display, voice}) assert(p.starts == 1 && p.stops == 1);
+
+  rlcd_power::set_sample_period(battery, false);
+  assert(!battery.stops && !battery.starts);
+  rlcd_power::set_sample_period(battery, true);
+  rlcd_power::set_sample_period(battery, true);
+  assert(battery.period == 300000 && battery.stops == 1 && battery.starts == 1);
+  rlcd_power::set_sample_period(battery, false);
+  assert(battery.period == 60000 && battery.stops == 2 && battery.starts == 2);
+}
+
 static void test_idle_power() {
   rlcd_power::Idle power;
   const uint32_t start = UINT32_MAX - 100;
@@ -767,6 +805,7 @@ static void test_idle_ticker() {
     assert(c.y == 45);
     assert(c.update(data, 1, prefs, lang, start, true));
     assert(c.y == 0 && c.line("OK") == "OK");
+    assert(!c.page_due(start + 60000));
     assert(!c.update(data, 1, prefs, lang, start + 60000, true));
     DeskTicker full_row;
     full_row.messages.push_back({DeskMessage::Reminder, "", "一二三四五六七八九十甲乙    "});
@@ -797,6 +836,7 @@ static void test_idle_ticker() {
         draw_message(row, SolidAtlas{}, pages, text, true, false);
         assert(row.last == 12 + pages.x + width - 1);
         assert(!pages.update(data, 2, prefs, lang, now + 2999, true));
+        assert(!pages.page_due(now + 2999) && pages.page_due(now + 3000));
         now += 3000;
       } while (reconstructed.size() <= text.size());
       assert(reconstructed == text && pages.current == 1 && pages.line("next") == "next");
@@ -804,11 +844,13 @@ static void test_idle_ticker() {
       assert(pages.update(data, 2, prefs, lang, now + 6000, true) && pages.first > 0);
       assert(pages.update(data, 2, prefs, lang, now + 6001) && pages.line(text) == text && pages.y == 45);
       assert(pages.update(DeskTicker{}, 3, prefs, lang, now + 7000, true) && pages.visible.empty());
+      assert(!pages.page_due(now + 12000));
     }
   }
 }
 
 int main() {
+  test_background_checks();
   test_idle_power();
   test_idle_ticker();
   using deskclock::Language;

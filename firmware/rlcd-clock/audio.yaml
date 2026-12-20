@@ -151,7 +151,8 @@ script:
             - delay: 20ms
 
 interval:
-  - interval: 120ms
+  - id: voice_checks
+    interval: 120ms
     then:
       - lambda: |-
           const bool sounding = id(ringing) || id(service_clock).is_ringing() ||

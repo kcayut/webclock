@@ -19,7 +19,8 @@ font:
   - {file: "${label_file}", id: label, size: "${label_size}", glyphs: "${label_glyphs}"}
 
 interval:
-  - interval: 250ms
+  - id: clock_face_checks
+    interval: 250ms
     then:
       - lambda: |-
           if (${skip_classic_refresh}) return;

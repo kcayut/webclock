@@ -293,6 +293,8 @@ esphome:
                   const bool online = id(wifi_enabled) && id(desk_wifi).is_connected();
                   if (update.state == State::Available) update.state = State::Confirm;
                   else if (update.state == State::Confirm) {
+                    // The last background measurement may be five minutes old.
+                    id(cell_voltage).update();
                     const float volts = id(cell_voltage).state;
                     update.install(online, tools.has_timer_progress() || id(ringing) || id(service_clock).is_ringing(),
                                    volts >= 2.5f && volts < 3.55f);
@@ -568,6 +570,7 @@ esphome:
         - lambda: |-
             if (!rlcd_power::keys.setup()) ESP_LOGW("rlcd_power", "Key wake unavailable, keeping 16 ms loop");
             rlcd_power::idle.last_active = millis();
+            id(cell_voltage).update();
             rlcd_muse::muse.setup();
             id(service_clock).local_alarms.start_radio();
             rlcd_muse::muse.set_preference(id(muse_mode));
@@ -589,8 +592,12 @@ esphome:
           using deskclock::Menu;
           auto &tools = rlcd_tools::tools;
           const uint64_t now = esp_timer_get_time() / 1000;
-          tools.sync_alert(id(ringing), id(ring_start), id(last_minute), id(service_clock).is_ringing());
           const auto wall_now = id(wall).now();
+          auto &background = rlcd_power::background;
+          const int64_t minute = wall_now.is_valid() ? wall_now.timestamp / 60 : -1;
+          const bool check = background.due(millis(), minute);
+          if (check) id(desk_checks).update();
+          tools.sync_alert(id(ringing), id(ring_start), id(last_minute), id(service_clock).is_ringing());
           if (wall_now.is_valid() && id(service_clock).resume_daily(id(daily_alarm), wall_now.timestamp / 60, id(ring_limit_ms))) {
             id(ring_start) = millis();
             if (tools.alert_page != Menu::Clock && id(ring_start) == tools.alert_started) --id(ring_start);
@@ -629,8 +636,19 @@ esphome:
           sound.server_start = id(service_clock).server_ring_start();
           sound.preview = tools.screen == rlcd_tools::Tools::AlarmPreview;
           sound.preview_start = tools.preview_started;
-          const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();
           const bool blocked = deskusb::active() || deskphone::portal.active();
+          const bool key = rlcd_power::keys.active();
+          const bool ble_active = id(service_clock).local_alarms.active();
+          // Keep the three-second page deadline independent of the status tick.
+          if (background.paused && !id(service_clock).desk_save_error() &&
+              rlcd_home::carousel.page_due(millis())) id(dirty) = true;
+          // Timer expiry, snooze and both alarm sources above stay on the fast
+          // path. Only skip foreground features while the face is still idle.
+          if (background.paused && !check && !key && !ble_active && !sound.active() &&
+              !blocked && !id(dirty) && id(power_prefs).balanced &&
+              deskclock::menu.page == Menu::Clock && !deskclock::menu.active() &&
+              tools.screen == rlcd_tools::Tools::Closed) return;
+          const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();
           auto &update = rlcd_update::updater;
           const bool updating = tools.screen == rlcd_tools::Tools::Firmware;
           // Let a held Cancel finish even if the last bytes arrived during the press.
@@ -845,15 +863,26 @@ esphome:
               voice.confirmation == Capture::NoConfirmation && !words.editing();
           auto &power = rlcd_power::idle;
           const bool paged = power.paged;
-          const bool key = rlcd_power::keys.active();
           const auto cadence = power.update(millis(), id(power_prefs).balanced, key || !quiet_home);
           // A verified BLE exchange needs a responsive loop, but neither a
           // periodic advertisement nor the phone forces the panel into HPM.
-          const bool ble_active = id(service_clock).local_alarms.active();
           const bool wake_ready = rlcd_power::keys.arm(cadence > 16);
           const bool switching = id(panel).set_idle(power.paged);
           App.set_loop_interval(wake_ready && !switching && !ble_active ? cadence : 16);
           if (paged != power.paged) id(dirty) = true;
+          const bool pause = power.paged && !switching && !ble_active &&
+              !id(rlcd_wake_word).is_running() && !id(rlcd_voice_mic).is_running();
+          const bool changed = background.set_paused(pause, millis(), minute,
+              *id(desk_checks), *id(rlcd_checks), *id(clock_face_checks), *id(voice_checks));
+          if (changed && !pause) {
+            // Do not wait for restarted timers to begin playback or listening.
+            if (!check) id(desk_checks).update();
+            id(voice_checks).update();
+          }
+          if (changed || check || (pause && id(dirty))) {
+            id(rlcd_checks).update();
+            id(clock_face_checks).update();
+          }
           if (alert == Menu::Clock) {
             const auto page = deskclock::menu.page;
             const auto seconds = tools.timer_page_seconds(page, now, id(tool_prefs));
@@ -873,6 +902,14 @@ esphome:
 
 wifi:
   enable_on_boot: false
+  on_connect:
+    - lambda: |-
+        if (rlcd_tools::wifi_icon.update(id(wifi_enabled), true, esp_timer_get_time() / 1000000))
+          id(dirty) = true;
+  on_disconnect:
+    - lambda: |-
+        // Start the grace period at the link loss, not at the last poll.
+        rlcd_tools::wifi_icon.seen = esp_timer_get_time() / 1000000;
 
 globals:
   - id: power_prefs
@@ -922,18 +959,15 @@ image:
   - {platform: file, file: "server-download.png", id: server_download_qr, type: BINARY}
 
 interval:
-  - interval: 250ms
+  - id: rlcd_checks
+    interval: 250ms
     then:
       - lambda: |-
           const auto &tools = rlcd_tools::tools;
           using deskclock::Menu;
           id(service_clock).local_alarms.duration = std::clamp<int>(id(daily_ring_minutes), 1, 60) * 60000u;
-          const uint32_t sample_ms = id(power_prefs).balanced ? 300000 : 60000;
-          if (id(environment_sensor).get_update_interval() != sample_ms) {
-            id(environment_sensor).stop_poller();
-            id(environment_sensor).set_update_interval(sample_ms);
-            id(environment_sensor).start_poller();
-          }
+          rlcd_power::set_sample_period(*id(environment_sensor), id(power_prefs).balanced);
+          rlcd_power::set_sample_period(*id(cell_voltage), id(power_prefs).balanced);
           const auto period = id(power_prefs).seconds();
           if (rlcd_tools::server_clock.sync_seconds != period) {
             rlcd_tools::server_clock.sync_seconds = period;
@@ -948,7 +982,9 @@ interval:
           if (notice.expire(millis())) id(dirty) = true;
           const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();
           const uint32_t seconds = esp_timer_get_time() / 1000000;
-          if (rlcd_tools::wifi_icon.update(id(wifi_enabled), connected, seconds)) id(dirty) = true;
+          // Only reconcile a pending disconnect or a manual Wi-Fi toggle.
+          auto &icon = rlcd_tools::wifi_icon;
+          if (connected != icon.shown && icon.update(id(wifi_enabled), connected, seconds)) id(dirty) = true;
           const auto &link = id(service_clock).link();
           static bool previous_sync = false;
           if (previous_sync != link.recent(seconds)) id(dirty) = true;
@@ -1272,7 +1308,11 @@ sensor:
     update_interval: 60s
     filters: [{multiply: 3.0}]
     on_value:
-      - lambda: id(dirty) = true;
+      - lambda: |-
+          static int previous_bars = -1;
+          const int bars = rlcd_home::battery_bars(x);
+          if (id(display_options).battery && previous_bars != bars) id(dirty) = true;
+          previous_bars = bars;
 display:
   - platform: rlcd_panel
     id: panel
