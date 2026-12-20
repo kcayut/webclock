@@ -105,6 +105,12 @@ struct AlarmMenu {
     return true;
   }
 
+  void select(const AlarmItem &item) {
+    selected = item.key;
+    slot_rev = item.revision;
+    creating = item.vacant;
+  }
+
   size_t index(const std::vector<AlarmItem> &rows) const {
     return std::find_if(rows.begin(), rows.end(), [&](const auto &item) { return item.key == selected; }) - rows.begin();
   }
@@ -128,13 +134,13 @@ struct AlarmMenu {
         const auto &item = rows[i];
         if (tools.screen == Tools::AlarmDelete) {
           if (item.removable() && item.revision == slot_rev) return true;
-        } else if (tools.screen == Tools::AlarmList || item.slot < 0 ||
-                   (item.revision == slot_rev && item.vacant == (tools.screen == Tools::SlotTime && creating))) return true;
+        } else if (item.slot < 0 || (item.revision == slot_rev && item.vacant == creating)) return true;
       }
       selected = "daily";
       tools.screen = Tools::AlarmList;
       tools.row = Tools::ListEntry;
     }
+    ++tools.alarm_view;
     tools.alarm_changed = true;
     return false;
   }
@@ -151,6 +157,7 @@ struct AlarmMenu {
     auto &row = tools.row;
     const bool snoozing = service.next_snooze(1, uint32_t(now), 1) != 0;
     if (!reconcile(tools, rows, snoozing)) return;
+    ++tools.alarm_view;
     tools.alarm_changed = false;
     const auto i = index(rows);
     if (screen == Tools::AlarmActions) {
@@ -174,7 +181,7 @@ struct AlarmMenu {
     }
     if (screen == Tools::AlarmList) {
       if (key == Menu::Back) { screen = Tools::AlarmActions; row = Tools::ListEntry; }
-      else if (key == Menu::Select) selected = rows[(i + 1) % rows.size()].key;
+      else if (key == Menu::Select) select(rows[(i + 1) % rows.size()]);
       else if (rows[i].vacant) {
         creating = true;
         slot_rev = rows[i].revision;
@@ -206,6 +213,7 @@ struct AlarmMenu {
       else if (slot_editor.field == deskclock::Editor::Units) {
         if (service.adjust_slot(item.slot, slot_rev, slot_editor.draft % 1440, creating || item.enabled, creating)) {
           slot_rev = service.local_alarms.book().slots[item.slot].rev;
+          creating = false;
           screen = Tools::AlarmDetail;
         }
       } else slot_editor.field = deskclock::Editor::Field(slot_editor.field + 1);
@@ -221,7 +229,6 @@ struct AlarmMenu {
     if (key == Menu::Select) { row = (row + 1) % (removable ? 5 : 4); return; }
     if (row == 4 && removable) {
       screen = Tools::AlarmDelete;
-      ++tools.delete_prompt;
       row = 0;
       return;
     }

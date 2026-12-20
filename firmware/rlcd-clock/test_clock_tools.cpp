@@ -2180,7 +2180,7 @@ int main() {
   for (int i = 0; i < 8; ++i) {
     items = AlarmItem::list(service, 375, Language::TraditionalChinese);
     assert(items.back().vacant && items.back().slot == i);
-    alarm_menu.selected = items.back().key;
+    alarm_menu.select(items.back());
     tools.screen = Tools::AlarmList;
     alarm_key(Menu::Confirm);
     assert(tools.screen == Tools::SlotTime);
@@ -2208,7 +2208,14 @@ int main() {
   };
   const auto old = service.local_alarms.data.slots[0].value;
   tools.screen = Tools::AlarmList;
-  alarm_menu.selected = "s0";
+  alarm_menu.select(items[1]);
+  const auto list_review = rlcd_display::review_id(tools, false);
+  phone({});
+  phone(old);
+  alarm_key(Menu::Confirm);
+  assert(tools.screen == Tools::AlarmList && tools.alarm_changed && alarm_menu.selected == "daily");
+  assert(list_review != rlcd_display::review_id(tools, false));
+  alarm_menu.select(items[1]);
   alarm_key(Menu::Confirm);
   phone({});
   assert(!alarm_menu.reconcile(tools, items, false));
@@ -2233,7 +2240,7 @@ int main() {
 
   // Confirmations are opt-in, per alarm, and require a delivered frame.
   auto enter_delete = [&] {
-    alarm_menu.selected = "s0";
+    alarm_menu.select(items[1]);
     tools.screen = Tools::AlarmList;
     alarm_key(Menu::Confirm);
     for (int j = 0; j < 4; ++j) alarm_key(Menu::Select);

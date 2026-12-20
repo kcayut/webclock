@@ -517,7 +517,7 @@ struct Tools {
   uint8_t row = 0, field = 0, world_slot = 0, region = 0;
   uint8_t pairing_guide_page = 0;
   bool alarm_changed = false;
-  uint32_t delete_prompt = 0;
+  uint32_t alarm_view = 0;
   uint32_t sync_requested = 0;
   bool sync_feedback(uint32_t now) const { return sync_requested && now - sync_requested < 2500; }
   size_t memo_page = 0, memo_pages = 0;
@@ -1105,6 +1105,7 @@ struct Tools {
       }
       if (!menu.active() && menu.page == Menu::NextAlarms) {
         screen = AlarmActions;
+        ++alarm_view;
         alarm_changed = false;
         row = ToggleAlarm;
         return true;
