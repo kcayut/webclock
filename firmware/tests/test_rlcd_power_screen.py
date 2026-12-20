@@ -26,7 +26,7 @@ class PowerScreenTest(unittest.TestCase):
     def test_native_bounds(self):
         panel = SCREEN.split('if (tools.screen == Tools::Wifi) {')[1].split('    return;')[0]
         self.assertIn('header("Wi-Fi", Menu::Settings, true, status)', panel)
-        self.assertIn('(298 - settings_top) / Tools::WifiRowCount', panel)
+        self.assertIn('page_layout.settings(Tools::WifiRowCount).step', panel)
         self.assertIn('step - 3', panel)
         strings = re.findall(r'language\("([^"]*)", "([^"]*)", "([^"]*)"\)', panel)
         self.assertEqual(len(strings), 15)

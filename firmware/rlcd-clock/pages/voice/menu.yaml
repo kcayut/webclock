@@ -26,7 +26,7 @@
       const char *labels[]{wake_title, stop_title, guided_title, receive_title};
       static_assert(std::size(labels) == Tools::TrainingRowCount);
       const char *values[Tools::TrainingRowCount]{wake_name, rlcd_settings::phrase_name(lang, true, words.profiles[1].present())};
-      const int step = (298 - settings_top) / Tools::TrainingRowCount;
+      const int step = page_layout.settings(Tools::TrainingRowCount).step;
       for (int i = 0; i < Tools::TrainingRowCount; ++i)
         draw_option(settings_top + i * step, step - 4, labels[i], tools.row == i, values[i], true, id(compact_label));
       return;
@@ -110,7 +110,7 @@
       static_assert(std::size(labels) == Tools::VoiceRowCount);
       const char *values[Tools::VoiceRowCount]{rlcd_settings::wake_label(lang, id(wake_mode))};
       values[Tools::ChimeEntry] = tr(id(wake_chime) ? Text::Enabled : Text::Disabled);
-      const int step = (298 - settings_top) / Tools::VoiceRowCount;
+      const int step = page_layout.settings(Tools::VoiceRowCount).step;
       for (int i = 0; i < Tools::VoiceRowCount; ++i)
         draw_option(settings_top + i * step, step - 2, labels[i], tools.row == i, values[i], true, id(compact_label));
       return;
@@ -260,7 +260,7 @@
             language("Upload for training", "錄音後上傳伺服器訓練", "録音後にサーバーで学習"), test, remove};
         static_assert(std::size(choices) == Words::ActionCount);
         const int first = body_y(86);
-        const int step = (295 - first) / Words::ActionCount;
+        const int step = Rows(first, 295, Words::ActionCount).step;
         for (int i = 0; i < Words::ActionCount; ++i) {
           const char *state = nullptr;
           if (i == Words::ServerRecord && !words.server_training) {

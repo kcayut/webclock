@@ -9,6 +9,7 @@
   if (tools.choosing_preset()) {
     const bool edit = tools.screen == Tools::EditPresets;
     const int count = presets.count(focus);
+    tools.reconcile_preset(presets);
     const int rows = tools.preset_rows(presets);
     const int per_page = rows <= 4 ? rows : (rows + 1) / 2;
     const int first = tools.preset_row / per_page * per_page;
@@ -19,7 +20,7 @@
     header(edit ? edit_presets : language("Presets", "常用時間", "プリセット"), tools.page, true,
            side.c_str());
     const int top = header_y + (focus ? 72 : 45);
-    const int step = std::min(68, (298 - top) / shown);
+    const int step = Rows(top, 298, shown, 68).step;
     if (focus)
       for (int j = 0; j < 3; ++j)
         it.print(144 + 96 * j, top - 16, id(compact_title), ink, TextAlign::CENTER, stages[j]);
@@ -105,7 +106,7 @@
     } else ui_text(200, caption, language("Minimum 00:01", "最短 00:01", "最短 00:01"), 376, TextAlign::CENTER, ink);
   } else if (tools.page == Menu::Timer || focus) {
     const int top = header_y + 45;
-    const int step = std::min(68, int((298 - top) / tools.row_count()));
+    const int step = Rows(top, 298, tools.row_count(), 68).step;
     char duration[12];
     const int seconds = focus ? tools.pomodoro.duration() : slot.duration(tools_config);
     snprintf(duration, sizeof(duration), "%02d:%02d", seconds / 60, seconds % 60);

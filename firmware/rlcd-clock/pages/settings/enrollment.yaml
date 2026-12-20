@@ -188,7 +188,7 @@
       const auto network = portal.review_wifi();
       // The pairing confirmation advances by 104 characters. Keep all four lines readable.
       const int first = header_y + 88;
-      const int step = std::min(28, ((network.empty() ? 244 : 223) - first) / 3);
+      const int step = Rows(first, network.empty() ? 244 : 223, 3, 28).step;
       for (size_t i = 0; i < url.size(); i += 26) {
         const auto segment = url.substr(i, 26);
         auto *face = step >= 23 && status_width(segment.c_str(), id(compact_title)) <= 376 ? id(compact_title) : id(portal_url);

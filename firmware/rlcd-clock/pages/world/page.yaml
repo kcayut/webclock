@@ -4,7 +4,7 @@
     const bool details = world.date || world.difference;
     const int rows = grid ? (world.count + 1) / 2 : world.count;
     const int top = header_y + (grid ? 1 : 44);
-    const int step = (277 - top) / std::max(1, rows);
+    const int step = Rows(top, 277, rows).step;
     if (world.count == 1) header(rlcd_tools::cities[world.slots[0]].name(lang), Menu::World);
     else if (!grid) tool_header(menu.page);
     else it.line(200, top + 3, 200, 274, ink);

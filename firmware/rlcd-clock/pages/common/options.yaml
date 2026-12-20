@@ -28,8 +28,9 @@
       ui_text(200, 279, tr(Text::AlarmNotSaved), 376, TextAlign::CENTER, ink);
   };
   constexpr int settings_rows = std::size(Menu::rlcd_items);
-  const int settings_top = header_y + 44;
-  const int settings_step = (283 - settings_top) / settings_rows;
+  const auto settings_grid = page_layout.settings(settings_rows, 283);
+  const int settings_top = settings_grid.top;
+  const int settings_step = settings_grid.step;
   auto draw_option = [&](int y, int height, const char *s, bool selected, const char *state,
                          bool fit_height, esphome::font::Font *preferred_font = nullptr) {
     if (selected) it.filled_rectangle(12, y, 376, height, ink);

@@ -14,7 +14,7 @@
     tools.drawn_timer_seconds = *tools.timer_page_seconds(Menu::Timer, tick, tools_config);
     const bool add = choosing && timers.vacant() != Timers::capacity;
     int y = header_y + 45;
-    const int step = ((choosing ? 294 : 278) - y) / (timers.count() + add);
+    const int step = Rows(y, choosing ? 294 : 278, timers.count() + add).step;
     for (unsigned i = 0; i < Timers::capacity; ++i) {
       const auto &slot = timers.slots[i];
       if (!slot.used) continue;

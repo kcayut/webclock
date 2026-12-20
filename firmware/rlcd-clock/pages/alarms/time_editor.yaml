@@ -20,7 +20,7 @@
     const int hour = editor.draft % 1440 / 60, minute = editor.draft % 60;
     if (editor.field == deskclock::Editor::Enabled && editor.original >= 1440) {
       const int top = header_y + 44;
-      const int step = ((service.desk_save_error() ? 258 : 298) - top) / 3;
+      const int step = Rows(top, service.desk_save_error() ? 258 : 298, 3).step;
       auto *face = step < 34 ? id(compact_title) : step < 42 ? id(compact_label) : id(label);
       it.printf(20, top + step / 2 - 2, face, ink, TextAlign::CENTER_LEFT,
                 "%s  %02d:%02d", tr(Text::AlarmTime), hour, minute);

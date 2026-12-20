@@ -17,6 +17,29 @@ using rlcd_tools::Tools;
 enum class HintPolicy { Hidden, Timed, Fixed };
 constexpr int status_height = 29;
 
+// Bottom is exclusive. The footer and any action notes keep their own space.
+struct Rows {
+  int top, step;
+
+  constexpr Rows(int first, int bottom, int count, int limit = 300)
+      : top(first), step(count > 0 ? std::clamp((bottom - first) / count, 0, limit) : 0) {}
+  constexpr int y(int row) const { return top + step * row; }
+  constexpr int center(int row) const { return y(row) + step / 2; }
+};
+
+struct Layout {
+  int hint_height;
+  constexpr int status_y() const { return hint_height + 15; }
+  constexpr int header_y() const { return hint_height + status_height; }
+  constexpr int body_y(int y, bool home) const {
+    const int inset = home ? hint_height : header_y();
+    return y + inset * std::clamp(276 - y, 0, 235) / 235;
+  }
+  constexpr Rows alarms() const { return {header_y() + 45, 258, 4, 52}; }
+  constexpr Rows memos(int count) const { return {header_y(), 272, count, 32}; }
+  constexpr Rows settings(int count, int bottom = 298) const { return {header_y() + 44, bottom, count}; }
+};
+
 // The visibility timeout never determines which gesture a page accepts.
 constexpr HintPolicy hint_policy(Context controls, bool settings, bool guided, bool voice) {
   if (alarm_hints(controls) || controls == Context::PairingReview) return HintPolicy::Fixed;
@@ -85,6 +108,7 @@ struct Frame {
   constexpr int height(bool syncing) const {
     return voice ? button_height() + 28 : std::max(button_height(), syncing ? 24 : 0);
   }
+  constexpr Layout layout(bool syncing) const { return {height(syncing)}; }
   constexpr uint32_t receipt() const {
     return visible() ? hint_id(controls, review) : uint32_t(Context::Unavailable);
   }

@@ -44,7 +44,7 @@
                        rlcd_settings::web_title(lang)};
     static_assert(std::size(rows) == Tools::ConnectionRowCount);
     const int first = settings_top;
-    const int step = (248 - first) / Tools::ConnectionRowCount;
+    const int step = page_layout.settings(Tools::ConnectionRowCount, 248).step;
     auto *row_font = hint_height ? id(compact_title) : id(compact_label);
     for (int i = 0; i < Tools::ConnectionRowCount; ++i)
       draw_option(first + i * step, step - 2, rows[i], tools.row == i, nullptr, true, row_font);
@@ -72,7 +72,7 @@
         ? server_address(rlcd_voice::server_origin(service.voice_server_url()), body_y(66), 2) : 0;
     const int first = body_y(address_lines == 2 ? 127 : 104);
     const int rows = paired ? int(Tools::PairingRowCount) : int(Tools::UnpairEntry);
-    const int step = std::min(48, (300 - first) / rows);
+    const int step = Rows(first, 300, rows, 48).step;
     const int row_height = step - 2;
     auto *row_font = row_height < 29 ? id(compact_title) : row_height < 34 ? id(compact_label) : nullptr;
     auto pairing_option = [&](Tools::PairingRow row, const char *label) {
@@ -104,7 +104,7 @@
     const auto &power = id(power_prefs);
     const auto mode = power.balanced ? language("Balanced", "平衡", "バランス") : language("Full", "完整", "通常");
     const auto period = std::to_string(power.seconds()) + language(" s", " 秒", " 秒");
-    const int step = (298 - settings_top) / Tools::WifiRowCount;
+    const int step = page_layout.settings(Tools::WifiRowCount).step;
     for (int i = 0; i < Tools::WifiRowCount; ++i)
       draw_option(settings_top + i * step, step - 3, rows[i], tools.row == i,
                   i == Tools::PowerEntry ? mode : i == Tools::IntervalEntry ? period.c_str() : nullptr,

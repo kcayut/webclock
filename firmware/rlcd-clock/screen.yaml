@@ -59,6 +59,7 @@
     const int32_t day = month.first.time_since_epoch().count() + now.day_of_month - 1;
     list.measure(content, day, prefs.reminders, prefs.calendar, service.retention_paused(), memo_list, syncing);
   }
+  if (calendar_face && memo_list) tools.show_memo_pages(list.pages);
   frame.hide_left_tap = (calendar_face && memo_list && list.pages <= 1) ||
       (controls == Context::MusePage && (muse_status() == MUSE_PAIRING || muse_status() == MUSE_REGISTERING));
   const bool watch_page = frame.stopwatch;
@@ -96,7 +97,7 @@
     portal_action = language("Confirm removal", "確認刪除", "解除を確定");
   else if (portal.offers_local_unpair())
     portal_action = language("Clear pairing", "刪除本機配對", "端末だけ解除");
-  constexpr int status_height = rlcd_display::status_height;
+  using rlcd_display::Rows;
   const bool device_settings = frame.settings;
   const bool voice_response = frame.voice;
   const bool word_training = frame.word_training;
@@ -109,7 +110,8 @@
   const int button_hint_height = frame.button_height();
   const bool home_clock = rlcd_buttons::in_page(controls) && menu.page == Menu::Clock;
   const bool center_hint = syncing && !voice_response;
-  const int hint_height = frame.height(syncing);
+  const auto page_layout = frame.layout(syncing);
+  const int hint_height = page_layout.hint_height;
   const uint32_t frame_time = millis();
   auto &service_scroll = rlcd_calendar::service_scroll;
   service_scroll.begin(tools.screen == Tools::ServerInfo && tools.row, service.voice_info_pending(), frame_time, 0);
@@ -117,9 +119,8 @@
   memo_scroll.begin(calendar_face && now.is_valid(), memo_list ? service.calendar_revision() : service.reminder_revision(), frame_time,
                     memo_list ? int(tools.memo_page) : -1);
   constexpr int battery_x = 337, wifi_x = 370;
-  const int status_y = hint_height + 15;
-  const int header_y = hint_height + status_height;
-  const int body_inset = home_clock ? hint_height : header_y;
+  const int status_y = page_layout.status_y();
+  const int header_y = page_layout.header_y();
   auto status_bar_title = [&] { return language("Status bar", "狀態列設定", "状態表示設定"); };
   auto connection_title = [&] { return language("Connection", "連線", "接続"); };
   auto page_visibility_title = [&] { return language("Page visibility", "頁面顯示", "ページ表示"); };
@@ -167,7 +168,7 @@
     }
     const int grid_top = header_y + 45;
     auto choice_cell = [&](int i, int count, const char *label, bool selected) {
-      const int step = std::min(70, (298 - grid_top) / ((count + 1) / 2));
+      const int step = Rows(grid_top, 298, (count + 1) / 2, 70).step;
       const int x = 12 + 190 * (i % 2), y = grid_top + step * (i / 2);
       if (selected) it.filled_rectangle(x, y, 186, step - 4, ink);
       else it.rectangle(x, y, 186, step - 4, ink);

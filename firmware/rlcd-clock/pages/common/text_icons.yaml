@@ -1,6 +1,6 @@
 |-
   // Fit the existing content between the displaced header and the fixed footer.
-  auto body_y = [body_inset](int y) { return y + body_inset * std::clamp(276 - y, 0, 235) / 235; };
+  auto body_y = [&](int y) { return page_layout.body_y(y, home_clock); };
 
   auto fit = [&](const char *s, int max_width) {
     int x, y, w, h;

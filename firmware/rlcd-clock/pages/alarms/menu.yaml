@@ -17,11 +17,11 @@
     const auto locked = language("Read only", "唯讀", "読取専用");
     const auto remove_label = language("Delete alarm", "刪除鬧鐘", "アラーム削除");
     const int first_option = tools.screen == Tools::AlarmDetail && tools.row == 4 ? 1 : 0;
-    const int top = header_y + 45;
-    const int step = std::min(52, (258 - top) / 4);
+    const auto grid = page_layout.alarms();
+    const int step = grid.step;
     auto entry = [&](int i, const char *name, const char *state = nullptr) {
       if (i >= first_option && i < first_option + 4)
-        draw_option(top + step * (i - first_option), step - 2, name, tools.row == i, state, true);
+        draw_option(grid.y(i - first_option), step - 2, name, tools.row == i, state, true);
     };
     const char *note = muted ? language("All alarms paused", "鬧鐘已全部暫停", "全アラーム停止中") : nullptr;
     if (tools.screen == Tools::AlarmActions) {
@@ -50,9 +50,9 @@
       header(remove_label, Menu::NextAlarms, false, side);
       const std::string name = row.name.empty() ? tr(Text::Alarm) : std::string(row.name);
       const auto fitted = rlcd_home::fit_message<20>(name, 352);
-      rlcd_home::draw_clipped<20, true>(it, *id(ticker_atlas), fitted, 24, top + (step - 20) / 2, ink, 0, 376, 24);
-      draw_option(top + step, step - 2, language("Cancel", "取消", "キャンセル"), !tools.row, nullptr, true);
-      draw_option(top + 2 * step, step - 2, language("Confirm delete", "確定刪除", "削除する"), tools.row, nullptr, true);
+      rlcd_home::draw_clipped<20, true>(it, *id(ticker_atlas), fitted, 24, grid.center(0) - 10, ink, 0, 376, 24);
+      draw_option(grid.y(1), step - 2, language("Cancel", "取消", "キャンセル"), !tools.row, nullptr, true);
+      draw_option(grid.y(2), step - 2, language("Confirm delete", "確定刪除", "削除する"), tools.row, nullptr, true);
       note = language("Cannot be undone", "刪除後無法復原", "元に戻せません");
     } else if (tools.screen == Tools::AlarmList || selected == rows.size()) {
       const size_t first = selected < rows.size() ? selected / 4 * 4 : 0;
@@ -60,7 +60,7 @@
       header(list_title, Menu::NextAlarms, false, page.c_str());
       for (size_t i = first; i < std::min(first + 4, rows.size()); ++i) {
         const auto &row = rows[i];
-        const int y = top + int(i - first) * step;
+        const int y = grid.y(i - first);
         const auto color = i == selected ? paper : ink;
         const int height = step - 2;
         if (i == selected) it.filled_rectangle(12, y, 376, height, ink);

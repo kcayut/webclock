@@ -28,7 +28,7 @@
           language("Time difference", "顯示時差", "時差を表示")};
       const char *city_actions[] = {language("Change city", "更換城市", "都市を変更"), move, remove};
       const auto total = std::to_string(world.count) + " / 6";
-      const int step = std::min(62, (298 - grid_top) / count);
+      const int step = Rows(grid_top, 298, count, 62).step;
       for (int i = 0; i < count; ++i) {
         const char *label = region ? world.region_name(i, lang) : actions ? city_actions[i] : labels[i];
         const char *state = region || actions ? nullptr : !i ? total.c_str() :

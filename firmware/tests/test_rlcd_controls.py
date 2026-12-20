@@ -136,7 +136,9 @@ class DisplayControlsTest(unittest.TestCase):
 
     def test_memo_hints_and_feedback(self):
         self.assertLess(SCREEN.index('list.measure('), SCREEN.index('frame.hide_left_tap ='))
-        self.assertLess(SCREEN.index('frame.hide_left_tap ='), SCREEN.index('frame.height(syncing)'))
+        self.assertLess(SCREEN.index('frame.hide_left_tap ='), SCREEN.index('frame.layout(syncing)'))
+        self.assertLess(SCREEN.index('list.measure('), SCREEN.index('tools.show_memo_pages('))
+        self.assertLess(SCREEN.index('tools.show_memo_pages('), SCREEN.index('memo_scroll.begin('))
         self.assertEqual(SCREEN.count('draw_button_hints();'), 1)
         feedback = SCREEN.split('if (center_hint || voice_response)', 1)[1].split('constexpr int voice_size', 1)[0]
         for status in ('Listening', '聆聽中', '聴取中', 'Upload failed', '上傳失敗', '送信失敗',

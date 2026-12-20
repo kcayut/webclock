@@ -943,9 +943,16 @@ struct Tools {
     return screen == EditPresets ? n + (n < TimerPresets::capacity) : n + (focus ? 1 : 2);
   }
 
+  bool reconcile_preset(const TimerPresets &presets) {
+    if (preset_row < preset_rows(presets)) return true;
+    preset_row = 0;
+    return false;
+  }
+
   void preset_key(Menu::Key key, uint64_t now, const Prefs &prefs, TimerPresets &presets) {
     const bool focus = page == Menu::Pomodoro;
     const auto count = presets.count(focus);
+    if (!reconcile_preset(presets) && key != Menu::Back) return;
     if (key == Menu::Back) {
       if (screen == EditPresets) {
         screen = PickPreset;

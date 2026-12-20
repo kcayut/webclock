@@ -46,9 +46,19 @@ static void test_display_controls() {
       const int h = !visible ? 0 : !two ? 24 : device ? 29 : 24 + step;
       assert(f.button_height() == h && f.height(syncing) == (voice ? h + 28 : std::max(h, syncing ? 24 : 0)));
       if (visible) assert(f.top() + (two ? f.step() : 0) + 12 <= f.button_height());
-      assert(f.height(syncing) + status_height < 100);
+      const auto layout = f.layout(syncing);
+      assert(layout.hint_height == f.height(syncing));
+      assert(layout.status_y() - 15 == layout.hint_height && layout.header_y() == layout.hint_height + 29);
+      assert(layout.header_y() < 100 && layout.body_y(276, false) == 276);
+      const auto alarms = layout.alarms();
+      assert(alarms.top == layout.header_y() + 45 && alarms.step >= 29 && alarms.y(4) <= 258);
+      const auto memos = layout.memos(esphome::webclock::DeskAgenda::page_size);
+      assert(memos.top == layout.header_y() && memos.step >= 25 && memos.y(7) <= 272);
+      const auto wifi = layout.settings(Tools::WifiRowCount);
+      assert(wifi.top == layout.header_y() + 44 && wifi.y(Tools::WifiRowCount) <= 298);
     }
   }
+  static_assert(Rows(99, 298, 0).step == 0 && Rows(298, 99, 3).step == 0);
   Frame memo{.controls = Context::Menu, .timed_visible = true};
   rlcd_calendar::MemoList view;
   esphome::webclock::DeskTicker data;
@@ -61,6 +71,32 @@ static void test_display_controls() {
     assert(memo.height(true) == memo.height(false));
     assert(memo.hold_left() && memo.tap_right() && memo.tap_left() == (count > 7));
   }
+  // The last server page disappears on disconnect. Reconnect with no memos,
+  // then with a full batch, and switch the active filter while still syncing.
+  Tools browser;
+  browser.show_memo_pages(8);
+  browser.memo_page = 7;
+  data.messages.push_back({esphome::webclock::DeskMessage::Reminder, "09:00", "Meeting"});
+  data.week[1] = {2, "09:00 Lunch", 1};
+  data.agenda = {};
+  auto refresh = [&](bool calendar, bool syncing) {
+    view.measure(data, 1, true, calendar, false, true, syncing);
+    browser.show_memo_pages(view.pages);
+    memo.hide_left_tap = view.pages <= 1;
+  };
+  refresh(true, false);
+  assert(!view.remote && view.total == 2 && browser.memo_page == 0 && !memo.tap_left());
+  data.agenda.view = 3;
+  refresh(true, true);
+  assert(!view.remote && view.total == 2);
+  refresh(true, false);
+  assert(view.remote && !view.total && browser.memo_pages == 1);
+  data.agenda.rows.resize(esphome::webclock::DeskAgenda::batch);
+  refresh(true, true);
+  assert(view.remote && browser.memo_pages == 8 && memo.tap_left());
+  browser.memo_page = 7;
+  refresh(false, true);
+  assert(!view.remote && view.total == 1 && browser.memo_page == 0 && !memo.tap_left());
   memo.timed_visible = false;
   assert(memo.height(true) == 24 && memo.height(false) == 0);
   // Use the shipped ticker advances, including the narrowed columns when
@@ -668,6 +704,33 @@ static void test_presets() {
   assert(reboot.pomodoro.ready() && presets.seconds[0] == 271);
 }
 
+static void test_preset_list_changes() {
+  using namespace rlcd_tools;
+  for (auto page : {Menu::Pomodoro, Menu::Timer}) {
+    for (auto screen : {Tools::PickPreset, Tools::EditPresets}) {
+      TimerPresets p;
+      p.profiles.fill({25, 5, 15});
+      p.seconds.fill(300);
+      Tools t;
+      t.page = page;
+      t.screen = screen;
+      t.preset_row = t.preset_rows(p) - 1;
+      assert(t.reconcile_preset(p));
+      p = {};
+      t.preset_key(Menu::Confirm, 100, Prefs{}, p);
+      assert(t.screen == screen && t.preset_row == 0 && t.pomodoro.ready());
+      p.profiles.fill({});
+      p.seconds.fill(0);
+      t.preset_row = 7;
+      assert(!t.reconcile_preset(p) && t.preset_row == 0 && t.preset_rows(p) >= 1);
+      t.preset_key(Menu::Confirm, 105, Prefs{}, p);
+      assert(t.screen == (screen == Tools::EditPresets
+          ? (page == Menu::Timer ? Tools::EditTimerPreset : Tools::EditFocus)
+          : (page == Menu::Timer ? Tools::EditDuration : Tools::EditPresets)));
+    }
+  }
+}
+
 static void test_preset_upgrade_and_slots() {
   using namespace rlcd_tools;
   Prefs prefs;
@@ -1166,6 +1229,7 @@ int main() {
   test_world_clock();
   test_stopwatch_key();
   test_presets();
+  test_preset_list_changes();
   test_preset_upgrade_and_slots();
   test_parallel_timers();
   using namespace rlcd_tools;

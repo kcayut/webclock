@@ -42,7 +42,7 @@
         language("Not paired", "尚未配對", "未登録");
     if (muse.screen == Muse::Debug) {
       right_label(language("Console", "連線紀錄", "接続ログ"));
-      const int step = std::min(31, (277 - view_top) / 6);
+      const int step = Rows(view_top, 277, 6, 31).step;
       line.operator()<16>(view_top, Muse::ble_summary(status).c_str());
       it.line(24, view_top + step - 3, 382, view_top + step - 3, ink);
       for (size_t i = 0; i < muse.console.lines.size(); ++i)
@@ -91,7 +91,7 @@
         return "";
       };
       const int first = header_y + 46;
-      const int height = std::min(44, (276 - first) / static_cast<int>(rows.size()));
+      const int height = Rows(first, 276, rows.size(), 44).step;
       for (size_t i = 0; i < rows.size(); ++i) {
         const int y = first + i * height;
         const bool selected = muse.row == i;
@@ -136,7 +136,7 @@
         const int x = 200 - rlcd_home::message_width<22>(label) / 2;
         rlcd_home::draw_clipped<22, true>(it, atlas, label, x, y + 8, paper, 0, 374, 26);
       };
-      const int step = std::min(44, (272 - view_top) / 4);
+      const int step = Rows(view_top, 272, 4, 44).step;
       if (status == MUSE_UNPAIRED) {
         right_label(language("Phone", "手機配對", "スマホ登録"));
         line.operator()<24>(view_top, language("No phone paired", "尚未配對手機", "スマホ未登録"));

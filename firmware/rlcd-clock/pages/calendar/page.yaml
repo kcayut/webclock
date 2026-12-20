@@ -26,12 +26,11 @@
       const auto &agenda = content.agenda;
       constexpr size_t rows = webclock::DeskAgenda::page_size;
       const auto pages = list.pages, total = list.total;
-      tools.show_memo_pages(pages);
       const size_t page = tools.memo_page;
       if (!total && !syncing) it.print(200, 149, empty_font, ink, TextAlign::CENTER, empty);
-      const int step = std::min(32, (272 - top) / int(rows));
+      const auto grid = page_layout.memos(rows);
       for (size_t i = page * rows; i < std::min(total, (page + 1) * rows); ++i) {
-        const int y = top + step / 2 + int(i % rows) * step;
+        const int y = grid.center(i % rows);
         if (list.remote) {
           const auto &item = agenda.rows[i];
           int x = 20;
