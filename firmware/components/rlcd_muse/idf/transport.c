@@ -909,12 +909,34 @@ void muse_text_network(bool available) {
     muse_hatch_config_changed();
 }
 
-void muse_text_heartbeat(void) {
+void muse_text_heartbeat(bool user_retry) {
   if (!muse_wifi_connected()) return;
   muse_hatch_status_t status;
   muse_hatch_status(&status);
   // The SDK pings active sockets and backs off failures, but parks a deliberately idle-closed session.
-  if (status.state == MUSE_HATCH_UNTESTED) muse_hatch_test();
+  if (status.state == MUSE_HATCH_UNTESTED || (user_retry && status.state == MUSE_HATCH_UNREACHABLE))
+    muse_hatch_test();
+}
+
+// Export categories only. SDK messages may contain endpoint or account details.
+const char *muse_text_failure(void) {
+  muse_hatch_status_t status;
+  muse_hatch_status(&status);
+  const char *s = status.detail;
+  if (strstr(s, "pairing again") || strstr(s, "Not paired")) return "Pairing required";
+  if (strstr(s, "VM locked")) return "Unlock Muse in app";
+  if (strstr(s, "refused this device")) return "Device rejected";
+  if (strstr(s, "auth unavailable")) return "Auth unavailable";
+  if (strstr(s, "attestation") || strstr(s, "device-key")) return "Device check failed";
+  if (strstr(s, "memory")) return "Memory low";
+  if (strstr(s, "token") || strstr(s, "Token")) return "Authorization rejected";
+  if (strstr(s, "clock") || strstr(s, "time")) return "Time check failed";
+  if (strstr(s, "HTTP")) return "Service HTTP error";
+  if (strstr(s, "handshake")) return "Session setup failed";
+  if (strstr(s, "reach")) return "Service unreachable";
+  if (strstr(s, "Socket")) return "Socket error";
+  if (strstr(s, "Subscribe")) return "Subscription failed";
+  return "Muse session failed";
 }
 
 muse_text_status_t muse_text_status(void) {

@@ -57,7 +57,7 @@ class WebClock : public Component {
   void snooze_alarm(uint8_t minutes, const DeskAlarm *daily, uint32_t duration);
   void cancel_snoozes();
 #ifdef USE_WEBCLOCK_MUSE
-  bool adjust_slot(unsigned slot, uint32_t rev, int minute, bool enabled);
+  bool adjust_slot(unsigned slot, uint32_t rev, int minute, bool enabled, bool create);
   uint8_t tone(const std::string &key) const;
   bool set_tone(const std::string &key, uint8_t value);
   uint8_t playback_tone(bool daily, bool timer) const;

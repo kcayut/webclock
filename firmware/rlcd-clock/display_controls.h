@@ -58,7 +58,7 @@ struct Frame {
   Context controls{Context::Unavailable};
   esphome::webclock::AlarmSources alarms{};
   bool timer_alarm{}, settings{}, guided{}, voice{}, timed_visible{};
-  bool stopwatch{}, paused{}, muse_talk{}, word_training{};
+  bool stopwatch{}, paused{}, muse_talk{}, word_training{}, hide_left_tap{};
   uint32_t wake{}, review{};
 
   constexpr HintPolicy policy() const { return hint_policy(controls, settings, guided, voice); }
@@ -68,7 +68,7 @@ struct Frame {
   constexpr Action left() const { return action(controls, Gesture::KeyTap); }
   constexpr Action hold() const { return action(controls, Gesture::KeyHold); }
   constexpr Action right() const { return action(controls, Gesture::BootTap); }
-  constexpr bool tap_left() const { return left() != Action::None; }
+  constexpr bool tap_left() const { return !hide_left_tap && left() != Action::None; }
   constexpr bool hold_left() const { return hold() != Action::None || muse_talk; }
   constexpr bool tap_right() const { return right() != Action::None; }
   constexpr bool reset() const { return stopwatch && paused; }
@@ -76,10 +76,10 @@ struct Frame {
   constexpr int top() const { return settings && two_rows() ? 3 : 8; }
   constexpr int step() const { return settings ? 13 : 14; }
   constexpr int button_height() const {
-    return !visible() ? 0 : settings ? status_height : 24 + (two_rows() ? step() : 0);
+    return !visible() ? 0 : !two_rows() ? 24 : settings ? status_height : 24 + step();
   }
   constexpr int height(bool syncing) const {
-    return voice ? button_height() + 28 : std::max(button_height(), syncing ? 24 + step() : 0);
+    return voice ? button_height() + 28 : std::max(button_height(), syncing ? 24 : 0);
   }
   constexpr uint32_t receipt() const {
     return visible() ? hint_id(controls, review) : uint32_t(Context::Unavailable);

@@ -19,18 +19,18 @@ namespace rlcd_muse {
 
 class Muse {
  public:
-  enum Screen { Home, Settings, Modes, Pairing, PairState, Forget, Token };
-  enum Row { ModeMenu, PairMenu, TextVoice, BluetoothVoice, LiveVoice, PairStatus, PairPhone, ForgetPhone, SetToken, IdleMenu };
+  enum Screen { Home, Settings, Modes, Pairing, PairState, Forget, Token, Debug };
+  enum Row { ModeMenu, PairMenu, TextVoice, BluetoothVoice, LiveVoice, PairStatus, PairPhone, ForgetPhone, SetToken, IdleMenu, DebugMenu };
   enum Face { Idle, Listening, Thinking, Speaking, Error };
   Screen screen = Home;
   size_t row = 0;
   IdleReturn idle_return;
-  VoiceWindow temporary;
+  Console console;
   static constexpr uint32_t hold_ms = 350;
   static constexpr uint32_t max_talk_ms = 30000;
 
   static std::span<const Row> rows(Screen screen, bool paired) {
-    static constexpr Row settings[] = {ModeMenu, PairMenu, IdleMenu};
+    static constexpr Row settings[] = {ModeMenu, PairMenu, IdleMenu, DebugMenu};
     static constexpr Row modes[] = {TextVoice, BluetoothVoice, LiveVoice};
     static constexpr Row pair[] = {PairStatus, PairPhone, SetToken};
     static constexpr Row unpair[] = {PairStatus, ForgetPhone, SetToken};
@@ -68,14 +68,11 @@ class Muse {
     if (screen != Home || !pressed_ || held_ || now - pressed_at_ < hold_ms) return;
     held_ = true;
     if (confirm_ || muse_status() == MUSE_CONFIRM) return;
-    if (muse_paired()) temporary.request(now);
     if (hold_ready_) {
       begin_talk(now);
-    } else if (muse_paired() && !voice_enabled_) {
+    } else if (muse_paired() && !playing_) {
       pending_hold_ = true;
-    } else if (!transport_ready_ && muse_paired() && voice_enabled_) {
-      link_prompt_.show_offline(now);
-      if (text_mode()) muse_text_heartbeat();
+      if (!transport_ready_ && text_mode()) muse_text_heartbeat(true);
     }
   }
 
@@ -92,7 +89,7 @@ class Muse {
     return false;
   }
 
-  bool tick(bool on_page, bool voice_enabled, bool audio_ready, bool wifi, uint32_t now, int banner_height,
+  bool tick(bool on_page, bool audio_ready, bool wifi, uint32_t now, int banner_height,
             muse_caption_width_t caption_width) {
     if (!on_page) {
       pressed_ = false;
@@ -101,20 +98,29 @@ class Muse {
       text_failed_ = false;
       if (screen != Token) screen = Home;
     }
-    voice_enabled_ = voice_enabled;
-    if (!voice_enabled) live_request_ = 0;
-    muse_page(on_page && screen != Token && !text_mode() && (voice_enabled || screen != Home));
+    muse_page(on_page && screen != Token && !text_mode());
     const bool text_online = text_mode() && wifi && muse_paired();
-    const bool text_open = voice_enabled && text_online && on_page && screen == Home;
+    const bool text_open = text_online && on_page && screen != Token && screen != Forget;
     if (talking_ && talk_over_wifi_ && !text_open) mic_on_.store(false);
     muse_text_network(text_open);
     if (text_open && !talking_ && !waiting() && now - heartbeat_at_ >= 5000) {
       heartbeat_at_ = now;
-      muse_text_heartbeat();
+      muse_text_heartbeat(false);
     }
     const auto text_status = muse_text_status();
-    if (text_status != text_status_)
-      ESP_LOGI("muse", "Wi-Fi text connection state %u", static_cast<unsigned>(text_status));
+    auto log = [&](const char *event) {
+      console.add(now, event);
+      ESP_LOGI("muse", "%s", event);
+    };
+    const bool wifi_changed = wifi_seen_ != wifi;
+    if (on_page && (!was_open_ || wifi_changed)) log(wifi ? "Wi-Fi connected" : "Wi-Fi offline");
+    if (text_status != text_status_ || (on_page && !was_open_ && text_mode())) {
+      const char *events[] = {"Text off", "Text connecting", "Text ready", "Text unavailable"};
+      log(events[text_status]);
+      if (text_status == MUSE_TEXT_UNAVAILABLE) log(muse_text_failure());
+    }
+    wifi_seen_ = wifi;
+    was_open_ = on_page;
     text_status_ = text_status;
     const auto status = muse_status();
     if (live_request_ && on_page && screen == Home &&
@@ -126,7 +132,9 @@ class Muse {
     const auto call = muse_call_state();
     const bool live = call == MUSE_CALL_LIVE;
     if (call != call_) {
-      ESP_LOGI("muse", "Live call state %u", static_cast<unsigned>(call));
+      const char *events[] = {"Call idle", "Call starting", "Call connecting", "Call live",
+                              "Call ended", "Call failed", "Call setup needed"};
+      log(events[call]);
       if (!call_open && is_call_active(call_)) end_talk(false, now);
       call_ = call;
       if (!live) caption_logged_ = false;
@@ -135,6 +143,8 @@ class Muse {
         (text_mode() ? text_online : muse_voice_connected());
     const bool talk_ready = text_mode() ? text_status_ == MUSE_TEXT_READY :
         status == MUSE_READY && (!live_mode() || live);
+    if (on_page && !text_mode() && transport_ready_ != talk_ready)
+      log(talk_ready ? "Bluetooth ready" : "Bluetooth not ready");
     transport_ready_ = talk_ready;
     hold_ready_ = can_play && talk_ready && !playing_;
     if (pending_hold_) {
@@ -184,7 +194,7 @@ class Muse {
     }
     const int offset = on_page && screen == Home
         ? reply_view_.offset(now, ReplyView::viewport(banner_height)) : 0;
-    const bool changed = state != displayed_ || captions_changed || text_changed || offset != reply_scroll_;
+    const bool changed = (on_page && wifi_changed) || state != displayed_ || captions_changed || text_changed || offset != reply_scroll_;
     reply_scroll_ = offset;
     displayed_ = state;
     return changed;
@@ -200,6 +210,8 @@ class Muse {
     xSemaphoreGive(mic_lock_);
   }
 
+  bool needs_input() const { return screen == Home && (pressed_ || talking_ || waiting() || playing_ || call_active()); }
+  muse_text_status_t text_status() const { return text_status_; }
   bool talking() const { return talking_; }
   bool playing() const { return playing_; }
   bool waiting() const { return reply_until_ != 0; }
@@ -365,6 +377,7 @@ class Muse {
         changed = true;
       }
       if (event == MUSE_TEXT_DONE || event == MUSE_TEXT_ERROR) {
+        console.add(now, event == MUSE_TEXT_DONE ? "Text reply complete" : "Text reply failed");
         ESP_LOGI("muse", "Wi-Fi text turn %s", event == MUSE_TEXT_DONE ? "complete" : "failed");
         if (talking_) end_talk(false, now);
         cancel_reply();
@@ -498,7 +511,7 @@ class Muse {
   unsigned frame_ = 0;
   std::atomic<uint32_t> generation_{0}, reply_frames_{0};
   std::atomic<bool> mic_on_{false}, reply_on_{false}, mic_ended_{false};
-  bool voice_enabled_ = false, pending_hold_ = false;
+  bool pending_hold_ = false, wifi_seen_ = false, was_open_ = false;
   bool pressed_ = false, key_armed_ = false, held_ = false, confirm_ = false, talking_ = false, playing_ = false;
   char token_[108]{};
   size_t token_size_ = 0;
@@ -506,55 +519,5 @@ class Muse {
 };
 
 inline Muse muse;
-
-template<class Display, class Color>
-void draw_avatar(Display &display, int x, int y, Muse::Face face, unsigned frame, Color ink, Color paper) {
-  // Keep the rapid changes small enough to read on the reflective panel.
-  if (face == Muse::Listening || face == Muse::Thinking) y -= frame == 1 || frame == 2 ? 3 : 0;
-  display.filled_circle(x, y + 26, 22, ink);
-  display.filled_circle(x, y + 26, 17, paper);
-  display.filled_circle(x - 27, y + 1, 8, ink);
-  display.filled_circle(x + 27, y + 1, 8, ink);
-  display.filled_circle(x - 27, y + 1, 4, paper);
-  display.filled_circle(x + 27, y + 1, 4, paper);
-  display.filled_circle(x - 10, y, 20, ink);
-  display.filled_circle(x + 10, y, 20, ink);
-  display.filled_rectangle(x - 10, y - 20, 21, 41, ink);
-  display.filled_circle(x - 10, y, 16, paper);
-  display.filled_circle(x + 10, y, 16, paper);
-  display.filled_rectangle(x - 10, y - 16, 21, 33, paper);
-  display.filled_rectangle(x - 1, y - 38, 3, 19, ink);
-  display.filled_circle(x, y - 39, 5, ink);
-
-  const int gaze = face == Muse::Thinking ? int(frame / 2) * 4 - 2 : 0;
-  for (int eye : {-11, 11}) {
-    const int pupil = x + eye + gaze;
-    if (face == Muse::Idle && frame)
-      display.filled_rectangle(pupil - 4, y - 6, 9, 3, ink);
-    else
-      display.filled_circle(pupil, y - 5, face == Muse::Listening ? 5 : 4, ink);
-    display.filled_rectangle(x + eye + (eye < 0 ? -6 : 2), y + 5, 5, 2, ink);
-  }
-  if (face == Muse::Speaking) {
-    const int radius = frame == 1 ? 7 : frame == 3 ? 3 : 5;
-    display.filled_circle(x, y + 9, radius, ink);
-  } else if (face == Muse::Listening) {
-    display.circle(x, y + 10, 4, ink);
-    const int pulse = 4 + int(frame) * 3;
-    display.filled_rectangle(x - 40, y - pulse / 2, 3, pulse, ink);
-    display.filled_rectangle(x + 38, y - pulse / 2, 3, pulse, ink);
-  } else if (face == Muse::Thinking) {
-    for (unsigned i = 0; i < 3; ++i)
-      display.filled_circle(x + 18 + 8 * i, y - 31 - (i == frame ? 3 : 0), i == frame ? 3 : 2, ink);
-    display.filled_circle(x + 1, y + 10, 3, ink);
-  } else if (face == Muse::Error) {
-    display.line(x - 5, y + 13, x, y + 8, ink);
-    display.line(x, y + 8, x + 5, y + 13, ink);
-  } else {
-    display.line(x - 6, y + 8, x - 2, y + 12, ink);
-    display.line(x - 2, y + 12, x + 2, y + 12, ink);
-    display.line(x + 2, y + 12, x + 6, y + 8, ink);
-  }
-}
 
 }  // namespace rlcd_muse

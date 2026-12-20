@@ -36,12 +36,25 @@
                      : language("Time not set", "尚未設定時間", "時刻未設定");
   using rlcd_buttons::Context;
   const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
-  const auto frame = rlcd_display::capture(voice.listening,
+  auto frame = rlcd_display::capture(voice.listening,
       voice.confirmation != rlcd_voice::Capture::NoConfirmation, voice.wakes);
   id(panel).set_view(frame.view);
   id(panel).set_prompt(frame.wake);
   id(panel).set_hints(frame.receipt());
   const auto controls = frame.controls;
+  const bool memo_list = tools.screen == Tools::CalendarMemos;
+  const bool calendar_face = menu.page == Menu::Week &&
+      (rlcd_buttons::in_page(controls) || (memo_list && controls == Context::Menu));
+  const auto memo_view = webclock::DeskAgenda::filter(prefs.reminders, prefs.calendar);
+  const bool syncing = calendar_face && memo_list && memo_view && wifi_connected && service.agenda_pending(memo_view);
+  const auto &content = service.desk_content();
+  rlcd_calendar::MemoList list;
+  if (calendar_face && now.is_valid()) {
+    const rlcd_calendar::Month month(now.year, now.month);
+    const int32_t day = month.first.time_since_epoch().count() + now.day_of_month - 1;
+    list.measure(content, day, prefs.reminders, prefs.calendar, service.retention_paused(), memo_list, syncing);
+  }
+  frame.hide_left_tap = calendar_face && memo_list && list.pages <= 1;
   const bool watch_page = frame.stopwatch;
   const char *watch_action = tools.stopwatch.running ? language("Pause", "暫停", "一時停止") :
       tools.stopwatch.begun ? language("Resume", "繼續", "再開") : language("Start", "開始", "開始");
@@ -89,11 +102,6 @@
   const int button_hint_step = frame.step();
   const int button_hint_height = frame.button_height();
   const bool home_clock = rlcd_buttons::in_page(controls) && menu.page == Menu::Clock;
-  const bool memo_list = tools.screen == Tools::CalendarMemos;
-  const bool calendar_face = menu.page == Menu::Week &&
-      (rlcd_buttons::in_page(controls) || (memo_list && controls == Context::Menu));
-  const auto memo_view = webclock::DeskAgenda::filter(prefs.reminders, prefs.calendar);
-  const bool syncing = calendar_face && memo_list && memo_view && wifi_connected && service.agenda_pending(memo_view);
   const bool center_hint = syncing && !voice_response;
   const int hint_height = frame.height(syncing);
   const uint32_t frame_time = millis();
@@ -132,18 +140,17 @@
       firmware.state == Update::Confirm ? language("Install", "安裝", "更新する") :
       language("Check again", "重新檢查", "再確認");
   if (hint_height) it.filled_rectangle(0, 0, 400, hint_height, ink);
-  auto draw_button_hints = [&](bool can_tap_left) {
+  auto draw_button_hints = [&]() {
     const int left_x = center_hint ? 80 : 100;
     const int right_x = 400 - left_x;
-    const int first_y = can_tap_left ? button_hint_top : (button_hint_height - 12) / 2;
+    const int first_y = button_hint_top;
     const char *tap = language("Tap", "短按", "短押し");
     auto hint = [&](int x, int y, const std::string &label) {
       if ((tools.voice_hints() || word_training) && !two_hint_rows && !center_hint && device_settings) {
-        for (auto *face : {id(compact_title), id(portal_url)}) {
-          int left, top, width, height;
-          it.get_text_bounds(0, 0, label.c_str(), face, TextAlign::TOP_LEFT, &left, &top, &width, &height);
-          if (width > 176) continue;
-          it.print(x, 15, face, paper, TextAlign::CENTER, label.c_str());
+        int left, top, width, height;
+        it.get_text_bounds(0, 0, label.c_str(), id(portal_url), TextAlign::TOP_LEFT, &left, &top, &width, &height);
+        if (width <= 176) {
+          it.print(x, 14, id(portal_url), paper, TextAlign::CENTER, label.c_str());
           return;
         }
       }
@@ -158,7 +165,7 @@
       it.line(156, 0, 156, guide_y, paper);
       it.line(left_x, guide_y, 156, guide_y, paper);
     }
-    if (tap_left && can_tap_left) {
+    if (tap_left) {
       const char *label = controls == Context::Alarm ? language("Snooze", "貪睡", "二度寝") :
           controls == Context::Snooze ? language("Minutes", "調整分鐘", "分を変更") :
           calendar_face ? (memo_list ? language("Next page", "下一頁", "次へ") :
@@ -183,7 +190,7 @@
               firmware.state == Update::Confirm || firmware.state == Update::Checking)) ?
               language("Cancel", "取消", "キャンセル") :
           language("Back", "返回", "戻る");
-      const int y = first_y + (tap_left && can_tap_left ? button_hint_step : 0);
+      const int y = first_y + (tap_left ? button_hint_step : 0);
       hint(left_x, y, std::string(language("Hold", "長按", "長押し")) + "  " + label);
     }
     if (tap_right) {
@@ -224,8 +231,7 @@
     if (watch_reset)
       hint(right_x, button_hint_top + button_hint_step, language("Hold  Reset", "長按  重設", "長押し  リセット"));
   };
-  // The memo list knows whether a next page exists only after selecting the visible rows.
-  if (show_button_hints && !(calendar_face && memo_list)) draw_button_hints(true);
+  if (show_button_hints) draw_button_hints();
   if (center_hint || voice_response) {
     using Capture = rlcd_voice::Capture;
     const char *status = voice.listening && voice.state != Capture::Recording && !voice.pause_alarm ?
@@ -885,7 +891,8 @@
     return;
   }
   if (editor.field != deskclock::Editor::Clock) {
-    header(tr(slot_time ? Text::SetAlarmTime : Text::DailyAlarm));
+    header(tr(slot_time ? Text::SetAlarmTime : Text::DailyAlarm), Menu::PageCount, false,
+           slot_time && alarms.creating ? tr(Text::DailyAlarm) : nullptr);
     const int hour = editor.draft % 1440 / 60, minute = editor.draft % 60;
     if (editor.field == deskclock::Editor::Enabled && editor.original >= 1440) {
       const int top = header_y + 44;
@@ -952,7 +959,7 @@
       entry(0, muted ? language("Resume alarms", "恢復鬧鐘", "アラーム再開") :
                enabled ? language("Pause all alarms", "暫停全部鬧鐘", "全アラーム停止") :
                          language("Enable daily alarm", "啟用每日鬧鐘", "毎日アラームをオン"));
-      entry(1, list_title, std::to_string(rows.size()).c_str());
+      entry(1, list_title);
       entry(2, sounds);
       const auto snooze = service.next_snooze(now.timestamp, frame_time, 1);
       if (snooze) entry(3, language("Cancel all snoozes", "取消所有貪睡", "全スヌーズ解除"),
@@ -973,6 +980,11 @@
         const auto &row = rows[i];
         const int y = top + int(i - first) * step;
         const auto color = i == selected ? paper : ink;
+        if (row.vacant) {
+          const auto number = std::to_string(row.slot + 1) + "/8";
+          draw_option(y, step - 2, row.name.data(), i == selected, number.c_str(), true);
+          continue;
+        }
         const auto state = row.locked ? locked : tr(row.enabled ? Text::Enabled : Text::Disabled);
         draw_option(y, step - 2, "", i == selected, state, true);
         char time[16];
@@ -980,7 +992,8 @@
         const auto display_time = rlcd_home::reminder_time(time, prefs, lang);
         const int right = 360 - status_width(state, id(compact_title));
         const int width = right - status_width(display_time.c_str(), id(compact_title)) - 38;
-        const auto name = rlcd_home::fit_message<20>(row.name.empty() ? tr(Text::Alarm) : std::string(row.name), width);
+        const auto prefix = row.slot >= 0 ? std::to_string(row.slot + 1) + "  " : std::string{};
+        const auto name = rlcd_home::fit_message<20>(prefix + (row.name.empty() ? tr(Text::Alarm) : std::string(row.name)), width);
         rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), name, 28, y + step / 2 - 11, color);
         it.print(right, y + step / 2 - 2, id(compact_title), color, TextAlign::CENTER_RIGHT, display_time.c_str());
         if (i == selected && row.assigned() && !service.remote_alarms_ready())
@@ -1926,6 +1939,13 @@
     const auto pairing_label = language("Pairing", "配對", "ペアリング");
     const auto pairing_status = paired ? language("Paired", "已配對", "登録済み") :
         language("Not paired", "尚未配對", "未登録");
+    if (muse.screen == Muse::Debug) {
+      right_label(language("Console", "連線紀錄", "接続ログ"));
+      const int step = std::min(31, (277 - view_top) / 5);
+      for (size_t i = 0; i < muse.console.lines.size(); ++i)
+        line.operator()<16>(view_top + i * step, muse.console.lines[i].c_str());
+      return;
+    }
     if (muse.screen == Muse::PairState) {
       right_label(pairing_label);
       line.operator()<24>(view_top, pairing_status);
@@ -1939,6 +1959,7 @@
       auto row_label = [&](Muse::Row item) -> const char * {
         switch (item) {
           case Muse::ModeMenu: return mode_label;
+          case Muse::DebugMenu: return language("Console log", "連線紀錄", "接続ログ");
           case Muse::PairMenu: return pairing_label;
           case Muse::IdleMenu: return language("Idle return", "閒置返回", "無操作で戻る");
           case Muse::TextVoice: return language("Text reply", "文字回覆", "文字応答");
@@ -1983,12 +2004,6 @@
       return;
     }
 
-    if (!muse.temporary.last_use && muse_paired() && muse.reply_view().empty()) {
-      line.operator()<22>(view_top + 14, language("Voice idle", "語音待機", "音声待機"));
-      line.operator()<18>(view_top + 53, language("Hold left to talk", "長按左鍵說話，閒置 1 分鐘關閉", "左長押しで会話、1 分後にオフ"));
-      page_dots();
-      return;
-    }
     const auto face = muse.face();
     const auto mode = muse.text_mode() ? language("Text reply", "文字回覆", "文字応答") :
         muse.live_mode() ? language("Live voice", "即時語音", "音声通話") :
@@ -2006,11 +2021,16 @@
     right_label(mode);
 
     if (muse.text_mode()) {
-      if (link == Link::Checking) {
+      if (!wifi_connected) {
+        title = language("Wi-Fi disconnected", "Wi-Fi 未連線", "Wi-Fi 未接続");
+        detail = language("Check clock Wi-Fi.", "請確認桌鐘的 Wi-Fi 連線。", "時計の Wi-Fi 接続を確認。");
+      } else if (muse.text_status() == MUSE_TEXT_CONNECTING) {
         title = language("Connecting to Muse", "正在連線 Muse", "Muse に接続中");
-      } else if (link == Link::Offline) {
-        title = language("Unable to reach Muse", "無法連上 Muse", "Muse に接続できません");
-        detail = language("Check the Wi-Fi connection.", "請確認桌鐘的 Wi-Fi 連線。", "時計の Wi-Fi 接続を確認。");
+        prompt = nullptr;
+      } else if (muse.text_status() != MUSE_TEXT_READY) {
+        title = language("Muse unavailable", "Muse 連線失敗", "Muse 接続失敗");
+        prompt = language("Hold to retry", "長按重試", "長押し再試行");
+        detail = language("See Settings > Console log", "請查看設定中的連線紀錄", "設定の接続ログを確認");
       } else if (face == Muse::Error) {
         title = language("Muse reply unavailable", "桌鐘未收到回覆", "時計に応答が届きません");
       }
@@ -2067,7 +2087,7 @@
     const bool has_caption = live && muse.caption(0)[0];
     const bool avatar = muse.text_mode() || (muse_paired() && status >= MUSE_DISCONNECTED && status != MUSE_ERROR);
     if (avatar) {
-      rlcd_muse::draw_avatar(it, 45, view_top + 48, face, muse.frame(), ink, paper);
+      rlcd_muse::draw_avatar(it, 45, view_top + 42, face, muse.frame(), ink, paper);
       if (prompt) {
         constexpr int left = 3, right = 88, size = 13;
         const auto text = rlcd_home::fit_message<size>(prompt, right - left);
@@ -2187,21 +2207,13 @@
     const int top = header_y;
     it.line(0, top, 399, top, ink);
     if (!now.is_valid()) {
-      if (memo_list && show_button_hints) draw_button_hints(false);
       body_text(200, 143, time_wait, 376, true);
       return;
     }
 
     const rlcd_calendar::Month month(now.year, now.month);
+    const auto &memos = list.memos;
     const int32_t month_start = month.first.time_since_epoch().count();
-    const int32_t today = month_start + now.day_of_month - 1;
-    const auto &content = service.desk_content();
-    const auto &week = content.week;
-    std::vector<const webclock::DeskMessage *> memos;
-    if (service.retention_paused() || !week.front().day || week.front().day == today)
-      for (const auto &message : content.messages)
-        if (message.visible(prefs.reminders, prefs.calendar)) memos.push_back(&message);
-
     const char *empty = memo_view ? language("No memos", "無備忘", "メモなし") : tr(Text::Hidden);
     auto *empty_font = memo_view ? id(calendar_label) : id(portal_url);
     if (memo_list) {
@@ -2215,24 +2227,15 @@
         rlcd_home::draw_clipped(it, *id(ticker_atlas), text, x - offset, y - 12, ink, 0, right, x);
       };
       const auto &agenda = content.agenda;
-      const bool remote = memo_view && agenda.view == memo_view && (!syncing || !agenda.rows.empty());
-      // Older servers and retained displays only provide today's rows and a week of summaries.
-      std::vector<const webclock::CalendarDay *> upcoming;
-      if (!remote && prefs.calendar)
-        for (const auto &entry : week)
-          if (entry.day > today && entry.count) upcoming.push_back(&entry);
       constexpr size_t rows = webclock::DeskAgenda::page_size;
-      const size_t available = !memo_view ? 0 : remote ? agenda.rows.size() : memos.size() + upcoming.size();
-      const size_t total = std::min(available, webclock::DeskAgenda::batch);
-      const size_t pages = remote ? agenda.pages() : std::max(size_t{1}, (total + rows - 1) / rows);
+      const auto pages = list.pages, total = list.total;
       tools.show_memo_pages(pages);
-      if (show_button_hints) draw_button_hints(pages > 1);
       const size_t page = tools.memo_page;
       if (!total && !syncing) it.print(200, 149, empty_font, ink, TextAlign::CENTER, empty);
       const int step = std::min(32, (272 - top) / int(rows));
       for (size_t i = page * rows; i < std::min(total, (page + 1) * rows); ++i) {
         const int y = top + step / 2 + int(i % rows) * step;
-        if (remote) {
+        if (list.remote) {
           const auto &item = agenda.rows[i];
           int x = 20;
           if (item.date.empty()) it.filled_circle(11, y, 2, ink);
@@ -2248,7 +2251,7 @@
           it.filled_circle(11, y, 2, ink);
           draw_memo(20, y, 389, memos[i]->text, rlcd_home::reminder_time(memos[i]->time, prefs, lang));
         } else {
-          const auto &entry = *upcoming[i - memos.size()];
+          const auto &entry = *list.upcoming[i - memos.size()];
           const auto date = std::chrono::year_month_day{std::chrono::sys_days{std::chrono::days{entry.day}}};
           it.printf(10, y, id(calendar_label), ink, TextAlign::CENTER_LEFT, "%02u/%02u",
                     unsigned(date.month()), unsigned(date.day()));
@@ -2264,7 +2267,7 @@
       }
       if (pages > 1)
         it.printf(200, 285, id(calendar_label), ink, TextAlign::CENTER, "%u/%u%s",
-                  unsigned(page + 1), unsigned(pages), (remote ? agenda.more : available > total) ? "+" : "");
+                  unsigned(page + 1), unsigned(pages), list.more ? "+" : "");
       return;
     }
 
@@ -2406,7 +2409,6 @@
   }
 
   if (!home_clock) return;
-  const auto &content = service.desk_content();
   auto &carousel = rlcd_home::carousel;
   const bool save_error = service.desk_save_error();
   if (!save_error) carousel.update(content, service.reminder_revision(), prefs, lang, millis(), style.pages(rlcd_power::idle.paged), style.memos);

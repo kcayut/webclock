@@ -2,6 +2,7 @@
 #include "display_controls.h"
 #include "../components/rlcd_audio/mic_power.h"
 #include "alarm_session.h"
+#include "local_alarms.h"
 #include "calendar.h"
 #include "clock_tools.h"
 #include "alarm_menu.h"
@@ -41,12 +42,26 @@ static void test_display_controls() {
                         (action(context, Gesture::KeyHold) != Action::None || muse)) || (stopwatch && paused);
       assert(f.two_rows() == two);
       const int step = device ? 13 : 14;
-      const int h = !visible ? 0 : device ? 29 : 24 + (two ? step : 0);
-      assert(f.button_height() == h && f.height(syncing) == (voice ? h + 28 : std::max(h, syncing ? 24 + step : 0)));
+      const int h = !visible ? 0 : !two ? 24 : device ? 29 : 24 + step;
+      assert(f.button_height() == h && f.height(syncing) == (voice ? h + 28 : std::max(h, syncing ? 24 : 0)));
       if (visible) assert(f.top() + (two ? f.step() : 0) + 12 <= f.button_height());
       assert(f.height(syncing) + status_height < 100);
     }
   }
+  Frame memo{.controls = Context::Menu, .timed_visible = true};
+  rlcd_calendar::MemoList view;
+  esphome::webclock::DeskTicker data;
+  data.agenda.view = 3;
+  for (int count : {0, 1, 7, 8, 56, 0}) {
+    data.agenda.rows.resize(count);
+    view.measure(data, 1, true, true, false, true, false);
+    memo.hide_left_tap = view.pages <= 1;
+    assert(memo.height(false) == (count <= 7 ? 24 : 38));
+    assert(memo.height(true) == memo.height(false));
+    assert(memo.hold_left() && memo.tap_right() && memo.tap_left() == (count > 7));
+  }
+  memo.timed_visible = false;
+  assert(memo.height(true) == 24 && memo.height(false) == 0);
   // Use the shipped ticker advances, including the narrowed columns when
   // the calendar's sync status occupies the middle of the hint bar.
   for (const std::string &unit : {std::string("W"), std::string("鬧鐘"), std::string("アラーム")}) {
@@ -1018,13 +1033,35 @@ static void test_face_layout() {
   assert(edit.blink(1050, 2, false) && edit.blink_off);
   assert(edit.blink(1200, 2, false) && !edit.blink_off);
   assert(edit.blink(2250, 2, false) && edit.blink(2260, 3, false) && !edit.blink_off);
-  rlcd_muse::VoiceWindow window;
-  assert(!window.update(true, false, 0));
-  window.request(UINT32_MAX - 400);
-  assert(window.update(true, false, 20) && window.update(true, true, 59000));
-  assert(window.update(true, false, 118999) && !window.update(true, false, 119000));
-  window.request(120000);
-  assert(!window.update(false, true, 120100));
+  rlcd_muse::IdleReturn window;
+  assert(!window.elapsed(true, UINT32_MAX - 400, 5));
+  assert(!window.elapsed(true, 61000, 5));
+  assert(!window.elapsed(true, 300000, 5, true));
+  assert(!window.elapsed(true, 599999, 5));
+  assert(window.elapsed(true, 600000, 5));
+  assert(!window.elapsed(true, 600000, 0));
+  struct Bounds {
+    int top;
+    void filled_rectangle(int x, int y, int w, int h, int) {
+      assert(x >= 0 && x + w <= rlcd_muse::ReplyView::left && y >= top && y + h <= 246);
+    }
+    void filled_circle(int x, int y, int r, int c) { filled_rectangle(x-r, y-r, 2*r+1, 2*r+1, c); }
+    void circle(int x, int y, int r, int c) { filled_circle(x, y, r, c); }
+    void line(int x, int y, int u, int v, int c) {
+      filled_rectangle(x,y,1,1,c);
+      filled_rectangle(u,v,1,1,c);
+    }
+  };
+  enum class Face { Idle, Listening, Speaking, Thinking, Error };
+  for (int hint : {0, 24, 38, 52, 66}) {
+    Bounds bounds{hint + 71};
+    for (auto face : {Face::Idle, Face::Listening, Face::Speaking, Face::Thinking, Face::Error})
+      for (unsigned frame = 0; frame < 4; ++frame)
+        rlcd_muse::draw_avatar(bounds, 45, rlcd_muse::ReplyView::top(hint) + 42, face, frame, 1, 0);
+  }
+  rlcd_muse::Console console;
+  for (int i = 0; i <= 5; ++i) console.add(i * 1000, "Text ready");
+  assert(console.lines.front() == "5s  Text ready" && console.lines.back() == "1s  Text ready");
   rlcd_muse::ReplyView view;
   view.set("一二三四五六七八九十十一二", false, 0);
   assert(view.line(0) == "一二三四五六七八九十十一" && view.line(1) == "二");
@@ -1970,6 +2007,11 @@ int main() {
   menu.close();
   menu.page = Menu::NextAlarms;
   struct Service {
+    struct Local {
+      esphome::webclock::local::Book data;
+      const auto &book() const { return data; }
+    } local_alarms;
+    std::vector<esphome::webclock::Schedule> remote_alarms() const { return {}; }
     bool muted = false, snoozing = true;
     void clear_desk_save_error() {}
     void cancel_snoozes() { snoozing = false; }
@@ -1984,7 +2026,8 @@ int main() {
       (key == "default" ? default_tone : slot_tone) = value;
     }
     void toggle_remote_alarm(std::string) {}
-    bool adjust_slot(int slot, unsigned rev, int minute, bool) {
+    bool adjust_slot(int slot, unsigned rev, int minute, bool enabled, bool create) {
+      if (create) return local_alarms.data.adjust(slot, rev, minute, enabled, true);
       if (slot != 2 || rev != revision) return false;
       saved_minute = minute;
       return true;
@@ -2068,4 +2111,23 @@ int main() {
   alarm_key(Menu::Confirm);
   alarm_key(Menu::Confirm);
   assert(service.saved_minute == 435 && tools.screen == Tools::AlarmDetail);
+  for (int i = 0; i < 8; ++i) {
+    items = AlarmItem::list(service, 375, Language::TraditionalChinese);
+    assert(items.back().vacant && items.back().slot == i);
+    alarm_menu.selected = items.back().key;
+    tools.screen = Tools::AlarmList;
+    alarm_key(Menu::Confirm);
+    assert(tools.screen == Tools::SlotTime);
+    alarm_key(Menu::Back);
+    assert(tools.screen == Tools::AlarmList && service.local_alarms.data.slots[i].value.empty());
+    alarm_key(Menu::Confirm);
+    alarm_key(Menu::Confirm);
+    alarm_key(Menu::Confirm);
+    alarm_key(Menu::Confirm);
+    assert(tools.screen == Tools::AlarmDetail);
+    const auto &v = service.local_alarms.data.slots[i].value;
+    assert(v.enabled && v.minute == 420 && v.days == 127);
+  }
+  items = AlarmItem::list(service, 375, Language::Japanese);
+  assert(items.size() == 9 && !items.back().vacant);
 }

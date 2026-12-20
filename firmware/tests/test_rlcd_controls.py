@@ -10,14 +10,14 @@ RLCD = Path(__file__).resolve().parents[1] / 'rlcd-clock'
 SCREEN = (RLCD / 'screen.yaml').read_text()
 LABELS = json.loads(next(line.split(': ', 1)[1] for line in (RLCD / 'clock.yaml').read_text().splitlines()
                          if line.startswith('  label_glyphs: ')))
-FONTS = [ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), size) for size in (20, 14)]
+FONTS = [ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), size) for size in (14,)]
 
 
 class DisplayControlsTest(unittest.TestCase):
     def test_guided_button_glyphs(self):
         # Guided recording uses a larger native font if the label fits.
         # The fallback ticker path is covered by test_display_controls.
-        source = SCREEN.split('auto draw_button_hints =', 1)[1].split('// The memo list', 1)[0]
+        source = SCREEN.split('auto draw_button_hints =', 1)[1].split('if (show_button_hints) draw_button_hints();', 1)[0]
         captions = re.findall(r'language\("([^"]*)", "([^"]*)", "([^"]*)"\)', source)
         self.assertGreater(len(captions), 30)
         # Muse and memo labels use the ticker atlas, not these native fonts.
@@ -34,9 +34,9 @@ class DisplayControlsTest(unittest.TestCase):
                     x0, y0, x1, y1 = font.getbbox(text)
                     if x1 - x0 > 176:
                         continue
-                    top = 15 - sum(font.getmetrics()) // 2
+                    top = 14 - sum(font.getmetrics()) // 2
                     self.assertGreater(top + y0, 4, text)  # Horizontal guide
-                    self.assertLessEqual(top + y1, 29, text)  # Status starts at 29
+                    self.assertLessEqual(top + y1, 24, text)  # Status starts at 24
                     for center in (100, 300):
                         self.assertGreaterEqual(center - (x1 - x0 + 1) // 2, 12)
                         self.assertLessEqual(center + (x1 - x0 + 1) // 2, 388)
@@ -60,10 +60,9 @@ class DisplayControlsTest(unittest.TestCase):
                 self.assertGreater(len(tile.getcolors()), 1, char)
 
     def test_memo_hints_and_feedback(self):
-        # Pagination can only be decided after measuring visible memo rows.
-        self.assertIn('if (show_button_hints && !(calendar_face && memo_list))', SCREEN)
-        self.assertIn('if (show_button_hints) draw_button_hints(pages > 1)', SCREEN)
-        self.assertIn('if (tap_left && can_tap_left)', SCREEN)
+        self.assertLess(SCREEN.index('list.measure('), SCREEN.index('frame.hide_left_tap ='))
+        self.assertLess(SCREEN.index('frame.hide_left_tap ='), SCREEN.index('frame.height(syncing)'))
+        self.assertEqual(SCREEN.count('draw_button_hints();'), 1)
         feedback = SCREEN.split('if (center_hint || voice_response)', 1)[1].split('constexpr int voice_size', 1)[0]
         for status in ('Listening', '聆聽中', '聴取中', 'Upload failed', '上傳失敗', '送信失敗',
                        'Saved', '已儲存', '保存しました'):

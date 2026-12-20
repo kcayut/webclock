@@ -10,7 +10,7 @@ struct AlarmItem {
   bool enabled;
   int slot = -1;
   uint32_t revision = 0;
-  bool locked = false;
+  bool locked = false, vacant = false;
 
   bool daily() const { return key == "daily"; }
   bool assigned() const { return slot < 0 && !daily(); }
@@ -20,12 +20,17 @@ struct AlarmItem {
     std::vector<AlarmItem> result;
     result.push_back({"daily", deskclock::translate(lang, deskclock::Text::DailyAlarm), saved % 1440, saved >= 1440});
     int index = 0;
+    std::optional<AlarmItem> add;
     for (const auto &slot : service.local_alarms.book().slots) {
       const auto &v = slot.value;
       if (!v.empty()) result.push_back({"s" + std::to_string(index), v.name, v.minute, v.enabled,
                                         index, slot.rev, slot.conflict});
+      else if (!add && !slot.conflict)
+        add = AlarmItem{"s" + std::to_string(index), localized(lang, "+ Add alarm", "+ 新增鬧鐘", "+ アラーム追加"),
+                        420, false, index, slot.rev, false, true};
       ++index;
     }
+    if (add) result.push_back(*add);
     for (const auto &row : service.remote_alarms()) {
       const bool audible = row.enabled && !row.silent && row.volume;
       result.push_back({"r:" + row.id, row.name, row.minute_of_day, audible && !row.muted_on_device,
@@ -51,6 +56,7 @@ struct AlarmMenu {
   std::string selected = "daily";
   deskclock::Editor slot_editor;
   uint32_t slot_rev{};
+  bool creating{};
   uint8_t preview_tone = 1;
   bool blink_off = false;
   uint32_t blink_start = 0;
@@ -103,20 +109,31 @@ struct AlarmMenu {
     if (screen == Tools::AlarmList) {
       if (key == Menu::Back) { screen = Tools::AlarmActions; row = Tools::ListEntry; }
       else if (key == Menu::Select || i == rows.size()) selected = rows[i == rows.size() ? 0 : (i + 1) % rows.size()].key;
-      else { screen = Tools::AlarmDetail; row = 0; }
+      else if (rows[i].vacant) {
+        creating = true;
+        slot_rev = rows[i].revision;
+        slot_editor.begin(1440 + rows[i].minute, 0, 0);
+        slot_editor.field = deskclock::Editor::Hour;
+        screen = Tools::SlotTime;
+        row = 0;
+      } else { screen = Tools::AlarmDetail; row = 0; }
       return;
     }
     const bool defaults = screen == Tools::AlarmSound;
     if (!defaults && i == rows.size()) { screen = Tools::AlarmList; selected = "daily"; return; }
     if (screen == Tools::SlotTime) {
       const auto &item = rows[i];
-      if (key == Menu::Back || item.slot < 0) { screen = Tools::AlarmDetail; return; }
+      if (key == Menu::Back || item.slot < 0 || creating != item.vacant) {
+        screen = creating || item.vacant ? Tools::AlarmList : Tools::AlarmDetail;
+        return;
+      }
       if (key == Menu::Select) slot_editor.select();
       else if (slot_editor.field == deskclock::Editor::Units) {
-        if (service.adjust_slot(item.slot, slot_rev, slot_editor.draft % 1440, item.enabled)) screen = Tools::AlarmDetail;
+        if (service.adjust_slot(item.slot, slot_rev, slot_editor.draft % 1440, creating || item.enabled, creating)) screen = Tools::AlarmDetail;
       } else slot_editor.field = deskclock::Editor::Field(slot_editor.field + 1);
       return;
     }
+    if (!defaults && rows[i].vacant) { screen = Tools::AlarmList; return; }
     if (key == Menu::Back) {
       screen = defaults ? Tools::AlarmActions : Tools::AlarmList;
       row = defaults ? Tools::SoundEntry : Tools::ListEntry;
@@ -140,7 +157,7 @@ struct AlarmMenu {
       else upload();
     } else if (!row && !item.locked) {
       if (item.daily()) save(item.minute + (item.enabled ? 0 : 1440));
-      else if (item.slot >= 0) service.adjust_slot(item.slot, item.revision, item.minute, !item.enabled);
+      else if (item.slot >= 0) service.adjust_slot(item.slot, item.revision, item.minute, !item.enabled, false);
       else service.toggle_remote_alarm(item.key.substr(2));
     } else if (row == 1 && !item.locked) {
       if (item.daily()) {
@@ -148,6 +165,7 @@ struct AlarmMenu {
         edit.begin(item.minute + (item.enabled ? 1440 : 0), skip, minute);
         if (!item.enabled) edit.field = deskclock::Editor::Hour;
       } else if (item.slot >= 0) {
+        creating = false;
         slot_rev = item.revision;
         slot_editor.begin(item.minute + (item.enabled ? 1440 : 0), 0, 0);
         slot_editor.field = deskclock::Editor::Hour;

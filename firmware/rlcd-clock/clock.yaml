@@ -156,6 +156,7 @@ esphome:
                   case rlcd_muse::Muse::Modes:
                   case rlcd_muse::Muse::Pairing: return Context::MuseMenu;
                   case rlcd_muse::Muse::Forget: return Context::MuseConfirmBack;
+                  case rlcd_muse::Muse::Debug:
                   case rlcd_muse::Muse::PairState:
                   case rlcd_muse::Muse::Token: return Context::MuseBackOnly;
                 }
@@ -248,6 +249,8 @@ esphome:
                 } else if (muse.screen == Muse::Forget) {
                   if (key == Menu::Confirm) muse_forget();
                   if (key != Menu::Select) muse.open_menu(Muse::Pairing, 1);
+                } else if (muse.screen == Muse::Debug) {
+                  if (key == Menu::Back) muse.open_menu(Muse::Settings, 3);
                 } else if (muse.screen == Muse::PairState) {
                   if (key == Menu::Back) muse.open_menu(Muse::Pairing);
                 } else if (const auto rows = Muse::rows(muse.screen, muse_paired()); !rows.empty()) {
@@ -261,6 +264,7 @@ esphome:
                     switch (item) {
                       case Muse::ModeMenu: muse.open_menu(Muse::Modes); break;
                       case Muse::PairMenu: muse.open_menu(Muse::Pairing); break;
+                      case Muse::DebugMenu: muse.open_menu(Muse::Debug); break;
                       case Muse::IdleMenu:
                         id(muse_idle_minutes) = rlcd_muse::IdleReturn::next_minutes(id(muse_idle_minutes));
                         break;
@@ -268,7 +272,6 @@ esphome:
                       case Muse::BluetoothVoice:
                       case Muse::LiveVoice:
                         if (item == Muse::BluetoothVoice || muse_paired()) {
-                          muse.temporary.request(millis());
                           muse.choose_mode(item, millis());
                           id(muse_mode) = muse.preference();
                         } else muse.open_menu(Muse::Pairing, muse_status() == MUSE_NO_TOKEN ? 2 : 1);
@@ -695,8 +698,8 @@ esphome:
                                         calendar_open && id(display_options).calendar);
           const bool muse_available = !menu.active() && tools.screen == rlcd_tools::Tools::Closed &&
               !blocked && !sound.active();
-          if (muse.idle_return.elapsed(menu.page == Menu::Muse, millis(), id(muse_idle_minutes)) &&
-              muse_available && menu.page_visible(Menu::Clock) && !muse.busy_for_idle_return()) {
+          if (muse.idle_return.elapsed(menu.page == Menu::Muse, millis(), id(muse_idle_minutes),
+                                      !muse_available || muse.busy_for_idle_return()) && menu.page_visible(Menu::Clock)) {
             menu.page = Menu::Clock;
             rlcd_buttons::hints_visible = false;
             id(dirty) = true;
@@ -714,25 +717,22 @@ esphome:
               id(restart_when_quiet).execute();
             }
           }
-          static bool muse_was_open = false;
-          if (muse_page_open && !muse_was_open && voice_enabled && muse_paired()) muse.temporary.request(millis());
-          muse_was_open = muse_page_open && muse_paired();
-          static bool was_temporary = false;
-          const bool temporary = muse.temporary.update(muse_page_open && muse_paired(),
-                                                       muse.busy_for_idle_return(), millis());
-          if (temporary != was_temporary) id(dirty) = true;
-          was_temporary = temporary;
-          const bool muse_enabled = temporary || !muse_paired();
-          const bool manual_mic = muse_page_open && temporary && muse.screen == Muse::Home;
+          // Keep the transport up while on Muse. The microphone is independent of the connection.
+          const bool manual_mic = muse_page_open && muse_paired() && muse.needs_input();
           id(rlcd_alarm_i2s).manual_input(manual_mic);
-          const bool muse_audio_ready = muse_enabled && !id(rlcd_alarm_i2s).is_failed() &&
+          const bool muse_audio_ready = !id(rlcd_alarm_i2s).is_failed() &&
               id(rlcd_voice_mic).is_running() &&
               !rlcd_voice::speech.active() && !rlcd_voice::capture.view(now).listening;
           auto caption_width = [](void *, const char *text, int length) {
             return rlcd_home::message_width<MUSE_CAPTION_FONT>(std::string_view(text, length));
           };
-          const int muse_banner = rlcd_buttons::hints_visible ? 38 : 0;
-          if (muse.tick(muse_page_open, muse_enabled, muse_audio_ready, connected, millis(),
+          int muse_banner = 0;
+          if (muse_page_open) {
+            const auto state = rlcd_voice::capture.view(now);
+            muse_banner = rlcd_display::capture(state.listening,
+                state.confirmation != rlcd_voice::Capture::NoConfirmation, state.wakes).height(false);
+          }
+          if (muse.tick(muse_page_open, muse_audio_ready, connected, millis(),
                         muse_banner, caption_width)) id(dirty) = true;
           if (muse.reply_queued() && !id(mix_audio).is_running()) id(mix_audio).execute();
           if (rlcd_voice::speech.active() && (sound.active() || blocked)) id(mix_audio).execute();

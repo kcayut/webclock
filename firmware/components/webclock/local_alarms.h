@@ -157,11 +157,15 @@ struct Book {
     }
   }
 
-  bool adjust(size_t index, uint32_t rev, int minute, bool enabled) {
+  bool adjust(size_t index, uint32_t rev, int minute, bool enabled, bool create = false) {
     if (index >= COUNT || minute < 0 || minute >= 1440) return false;
     auto &s = slots[index];
-    if (s.value.empty() || s.rev != rev || rev >= MAX_REV || s.conflict) return false;
-    if (s.value.enabled == enabled && s.value.minute == minute) return true;
+    if (s.value.empty() != create || s.rev != rev || rev >= MAX_REV || s.conflict) return false;
+    if (create) {
+      s.created = s.base.empty() ? 'b' : 'B';
+      s.value.days = 127;  // Every day until the phone sets a weekday mask.
+    }
+    if (!create && s.value.enabled == enabled && s.value.minute == minute) return true;
     s.value.enabled = enabled;
     s.value.minute = minute;
     s.modified = 'b';

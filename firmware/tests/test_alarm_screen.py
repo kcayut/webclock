@@ -30,7 +30,7 @@ class AlarmScreenTest(unittest.TestCase):
     def test_alarm_settings_and_timer_header(self):
         screen = (RLCD / 'screen.yaml').read_text()
         self.assertRegex(screen, r'tools\.page, true,\s+side\.c_str\(\)')
-        labels = screen + (ROOT / 'core/ui_language.h').read_text()
+        labels = screen + (ROOT / 'core/ui_language.h').read_text() + (RLCD / 'alarm_menu.h').read_text()
         self.assertIn('timers.title(target, lang)', screen)
         fonts = {size: ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), size)
                  for size in (14, 20, 24, 30)}
@@ -52,7 +52,8 @@ class AlarmScreenTest(unittest.TestCase):
             top = 29 + extra + 45
             height = min(52, (258 - top) // 4) - 2
             self.assertLessEqual(top + 4 * (height + 2), 258)
-            for name, state in (('取消所有貪睡', '23:59'), ('Cancel all snoozes', '23:59'),
+            for name, state in (('+ 新增鬧鐘', '8/8'), ('+ Add alarm', '8/8'), ('+ アラーム追加', '8/8'),
+                                ('取消所有貪睡', '23:59'), ('Cancel all snoozes', '23:59'),
                                 ('全スヌーズ解除', '23:59'), ('アラーム時刻を設定', '読取専用'),
                                 ('從手機匯入鈴聲', ''), ('Import from phone', ''), ('スマホから取込', ''),
                                 ('預設鈴聲', 'alarm.wav'), ('Default sound', 'alarm.wav'), ('既定音', 'alarm.wav')):

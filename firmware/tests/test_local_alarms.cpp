@@ -261,6 +261,14 @@ static void round_trip() {
 }
 
 int main(int argc, char **) {
+  Book created;
+  for (unsigned i = 0; i < COUNT; ++i) {
+    assert(created.adjust(i, 0, 420 + i, true, true));
+    const auto &alarm = created.slots[i];
+    assert(alarm.value.days == 127 && alarm.value.enabled && alarm.rev == 1 && alarm.pending);
+    assert(alarm.created == 'b' && !created.adjust(i, 1, 500, true, true));
+  }
+  assert(!created.adjust(COUNT, 0, 420, true, true));
   Book updated;
   assert(!updated.adjust(0, 0, 430, false));
   assert(edit(updated, work, 0) == "ok");

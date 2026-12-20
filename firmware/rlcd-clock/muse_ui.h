@@ -45,12 +45,12 @@ class IdleReturn {
 
   void touch(uint32_t now) { last_action_ = now; }
 
-  bool elapsed(bool on_page, uint32_t now, uint8_t minutes) {
+  bool elapsed(bool on_page, uint32_t now, uint8_t minutes, bool busy = false) {
     if (!on_page) {
       last_action_.reset();
       return false;
     }
-    if (!last_action_) touch(now);
+    if (!last_action_ || busy) touch(now);
     return minutes && now - *last_action_ >= uint32_t(minutes) * 60000u;
   }
 
@@ -58,17 +58,66 @@ class IdleReturn {
   std::optional<uint32_t> last_action_;
 };
 
-// Temporary use never changes the saved wake-word / server permission.
-struct VoiceWindow {
-  std::optional<uint32_t> last_use;
-  void request(uint32_t now) { last_use = now; }
-  bool update(bool open, bool busy, uint32_t now) {
-    if (!open) last_use.reset();
-    if (last_use && busy) request(now);
-    if (last_use && now - *last_use >= 60000) last_use.reset();
-    return last_use.has_value();
+// Only record fixed state labels. Never keep transcripts or connection credentials.
+struct Console {
+  std::array<std::string, 5> lines{};
+  void add(uint32_t now, const char *event) {
+    for (size_t i = lines.size() - 1; i; --i) lines[i] = std::move(lines[i - 1]);
+    lines[0] = std::to_string(now / 1000) + "s  " + event;
   }
 };
+
+template<class Display, class Color, class Face>
+void draw_avatar(Display &display, int x, int y, Face face, unsigned frame, Color ink, Color paper) {
+  // Keep the rapid changes small enough to read on the reflective panel.
+  if (face == Face::Listening || face == Face::Thinking) y -= frame == 1 || frame == 2 ? 3 : 0;
+  // Tall capsule with a visor, antenna and three animated level lights.
+  display.filled_rectangle(x - 1, y - 35, 3, 12, ink);
+  display.filled_circle(x, y - 36, 4, ink);
+  for (int inset : {0, 3}) {
+    const auto color = inset ? paper : ink;
+    const int radius = 22 - inset;
+    display.filled_circle(x, y - 5, radius, color);
+    display.filled_circle(x, y + 32, radius, color);
+    display.filled_rectangle(x - radius, y - 5, radius * 2 + 1, 38, color);
+  }
+  display.filled_rectangle(x - 19, y + 18, 39, 3, ink);
+  for (int i = -1; i <= 1; ++i) {
+    const int height = face == Face::Speaking || face == Face::Listening ?
+        5 + ((int(frame) + i + 1) % 4) * 4 : 5;
+    display.filled_rectangle(x + i * 9 - 2, y + 34 - height / 2, 5, height, ink);
+  }
+
+  const int gaze = face == Face::Thinking ? int(frame / 2) * 4 - 2 : 0;
+  for (int eye : {-9, 9}) {
+    const int pupil = x + eye + gaze;
+    if (face == Face::Idle && frame)
+      display.filled_rectangle(pupil - 4, y - 6, 9, 3, ink);
+    else
+      display.filled_circle(pupil, y - 5, face == Face::Listening ? 5 : 4, ink);
+    display.filled_rectangle(x + eye + (eye < 0 ? -6 : 2), y + 5, 5, 2, ink);
+  }
+  if (face == Face::Speaking) {
+    const int radius = frame == 1 ? 7 : frame == 3 ? 3 : 5;
+    display.filled_circle(x, y + 9, radius, ink);
+  } else if (face == Face::Listening) {
+    display.circle(x, y + 10, 4, ink);
+    const int pulse = 4 + int(frame) * 3;
+    display.filled_rectangle(x - 30, y - pulse / 2, 3, pulse, ink);
+    display.filled_rectangle(x + 28, y - pulse / 2, 3, pulse, ink);
+  } else if (face == Face::Thinking) {
+    for (unsigned i = 0; i < 3; ++i)
+      display.filled_circle(x + 10 + 8 * i, y - 28 - (i == frame ? 3 : 0), i == frame ? 3 : 2, ink);
+    display.filled_circle(x + 1, y + 10, 3, ink);
+  } else if (face == Face::Error) {
+    display.line(x - 5, y + 13, x, y + 8, ink);
+    display.line(x, y + 8, x + 5, y + 13, ink);
+  } else {
+    display.line(x - 6, y + 8, x - 2, y + 12, ink);
+    display.line(x - 2, y + 12, x + 2, y + 12, ink);
+    display.line(x + 2, y + 12, x + 6, y + 8, ink);
+  }
+}
 
 class ReplyView {
  public:

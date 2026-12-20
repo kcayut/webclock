@@ -7,6 +7,11 @@
 #include <string>
 
 #include "calendar_data.h"
+#if __has_include("esphome/components/webclock/desk_sync.h")
+#include "esphome/components/webclock/desk_sync.h"
+#else
+#include "desk_sync.h"
+#endif
 
 namespace rlcd_calendar {
 
@@ -20,6 +25,35 @@ struct Month {
         days(unsigned((std::chrono::year(year) / month / std::chrono::last).day())) {}
 
   constexpr int rows() const { return (weekday + days + 6) / 7; }
+};
+
+// Resolve pagination before sizing the button strip. The same rows are
+// consumed by the renderer, including when a weekly summary is all we have.
+struct MemoList {
+  std::vector<const esphome::webclock::DeskMessage *> memos;
+  std::vector<const esphome::webclock::CalendarDay *> upcoming;
+  bool remote{}, more{};
+  size_t total{}, pages{1};
+
+  void measure(const esphome::webclock::DeskTicker &data, int32_t today, bool reminders, bool calendar,
+               bool retained, bool expanded, bool syncing) {
+    using esphome::webclock::DeskAgenda;
+    *this = {};
+    if (retained || !data.week.front().day || data.week.front().day == today)
+      for (const auto &message : data.messages)
+        if (message.visible(reminders, calendar)) memos.push_back(&message);
+    const auto filter = DeskAgenda::filter(reminders, calendar);
+    if (!expanded || !filter) return;
+    const auto &agenda = data.agenda;
+    remote = agenda.view == filter && (!syncing || !agenda.rows.empty());
+    if (!remote && calendar)
+      for (const auto &entry : data.week)
+        if (entry.day > today && entry.count) upcoming.push_back(&entry);
+    const auto available = remote ? agenda.rows.size() : memos.size() + upcoming.size();
+    total = std::min(available, DeskAgenda::batch);
+    pages = remote ? agenda.pages() : std::max(size_t{1}, (total + DeskAgenda::page_size - 1) / DeskAgenda::page_size);
+    more = remote ? agenda.more : available > total;
+  }
 };
 
 struct Almanac {
