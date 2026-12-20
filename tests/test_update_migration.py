@@ -298,7 +298,9 @@ AuthService('webclock_state/auth.json').setup('admin', 'test-only-password-long'
         schedule = updater.http_json(self.url + '/api/v1/schedules', {
             'name': '外部資料目錄排程', 'time': '07:00',
         })
-        self.assertEqual(json.loads((state / 'schedules.json').read_text()), [schedule])
+        self.assertNotIn('_origin', schedule)
+        self.assertEqual(json.loads((state / 'schedules.json').read_text()),
+                         [dict(schedule, _origin={'created': 'server', 'modified': 'server'})])
         self.assertEqual(updater.http_json(self.url + '/api/v1/device/schedules')['schedules'], [schedule])
         self.assertFalse((self.project / 'webclock_state/schedules.json').exists())
         self.assertFalse((state / 'manual_notes.json').exists())

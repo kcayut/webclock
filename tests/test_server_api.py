@@ -408,7 +408,14 @@ class ServerApiTest(unittest.TestCase):
         self.assertEqual(self.client.put('/api/v1/schedules/wake', json={
             'name': 'Updated', 'browser_sound': 'beep', 'skip_holidays': True}).status_code, 200)
         stored = json.loads(path.read_text())[0]
-        self.assertEqual(stored, dict(legacy, name='Updated', browser_sound='beep', browser_volume=100, skip_holidays=True))
+        origin = dict(created='unknown', modified='server')
+        self.assertEqual(stored, dict(legacy, name='Updated', browser_sound='beep', browser_volume=100,
+                                      skip_holidays=True, _origin=origin))
+        self.assertEqual(self.client.get('/api/v1/schedules').json['origins']['wake'], origin)
+        device = self.client.get('/api/v1/device/schedules').json
+        self.assertNotIn('origins', device)
+        self.assertEqual(device['schedules'], [dict(self.schedule, name='Updated', browser_sound='beep',
+                                                    skip_holidays=True)])
         self.assertEqual(self.client.post('/api/v1/schedules', json=dict(self.schedule, id='second')).status_code, 201)
         self.assertEqual(json.loads(path.read_text())[0], stored)
         self.assertFalse((self.root / 'sounds').exists())
