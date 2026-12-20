@@ -496,13 +496,13 @@ inline esphome::webclock::WifiIcon wifi_icon;
 
 struct Tools {
   enum Screen {
-    Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview, RemoteAlarms,
+    Closed, Actions, PickCity, EditDuration, GetServer, AlarmActions, AlarmPreview, AlarmList, AlarmDetail, AlarmSound, SlotTime,
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
     VoiceSettings, VoiceTrainingMenu, VoiceTraining, VoiceGuide, ServerInfo, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About, Firmware,
     TimerList, TimerName, ConfirmTimer, PickPreset, EditPresets, EditTimerPreset, EditFocus,
     WorldList, CityActions, PickRegion, MoveCity, ConfirmCity
   };
-  enum AlarmRow { ToggleAlarm, EditAlarm, TestAlarm, RingDuration, RemoteAlarmEntry, MuteAlarms, AlarmRowCount };
+  enum AlarmRow { ToggleAlarm, ListEntry, SoundEntry, CancelSnooze };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
   enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, ServerEntry, WebEntry, ConnectionRowCount };
   enum VoiceRow { VoiceModeEntry, TrainingEntry, VoiceGuideEntry, ChimeEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
@@ -524,7 +524,7 @@ struct Tools {
     if (memo_page >= pages) memo_page = 0;
     memo_pages = pages;
   }
-  std::string remote_alarm_id;
+  Screen preview_parent = AlarmSound;
   uint32_t selected_wake = 0;
   bool wake_replay_failed = false;
   int duration_draft = 0;
@@ -778,14 +778,9 @@ struct Tools {
     alert_page = Menu::Clock;
   }
 
-  size_t remote_alarm_index(const std::vector<esphome::webclock::Schedule> &rows) const {
-    return std::find_if(rows.begin(), rows.end(), [&](const auto &row) { return row.id == remote_alarm_id; }) -
-           rows.begin();
-  }
-
   bool finish_preview(uint64_t now, bool sounding) {
     if (screen != AlarmPreview || (!sounding && now - preview_started < 5000)) return false;
-    screen = AlarmActions;
+    screen = preview_parent;
     return true;
   }
 
@@ -901,9 +896,9 @@ struct Tools {
     if (page == Menu::Timer && index) {
       switch (timer_action(index)) {
         case ResetTimer: return localized(lang, "Reset", "重設", "リセット");
-        case SetDuration: return localized(lang, "Choose time", "選擇時間", "時間を選択");
+        case SetDuration: return localized(lang, "Set duration", "設定倒數時間", "時間を設定");
         case AddTimer: return add_label(lang);
-        case SetName: return localized(lang, "Name", "名稱", "名前");
+        case SetName: return localized(lang, "Timer label", "設定倒數名稱", "タイマー名");
         default: return localized(lang, "Remove timer", "移除此組", "このタイマーを削除");
       }
     }
@@ -921,8 +916,12 @@ struct Tools {
     return localized(lang, "Start", "開始", "開始");
   }
 
-  static const char *add_label(Language lang) {
-    return localized(lang, "+ Add timer", "+ 新增倒數", "+ タイマーを追加");
+  const char *add_label(Language lang) const {
+    static constexpr const char *labels[][3] = {
+      {"+ Add timer 1", "+ Add timer 2", "+ Add timer 3"},
+      {"+ 新增計時器 1", "+ 新增計時器 2", "+ 新增計時器 3"},
+      {"+ タイマー 1 を追加", "+ タイマー 2 を追加", "+ タイマー 3 を追加"}};
+    return labels[int(lang)][std::min<int>(2, timers.vacant())];
   }
 
   void choose_time(uint8_t slot) {
@@ -948,7 +947,7 @@ struct Tools {
     if (key == Menu::Back) {
       if (screen == EditPresets) {
         screen = PickPreset;
-        preset_row = preset_rows(presets) - 1;
+        preset_row = focus ? 0 : preset_rows(presets) - 1;
       } else if (!focus && !timers.slots[draft_slot].used && timers.count() > 1) {
         screen = TimerList;
         row = Timers::capacity;
@@ -967,16 +966,16 @@ struct Tools {
         duration_draft = preset_row == count ? prefs.duration() : presets.seconds[preset_row];
         screen = EditTimerPreset;
       }
-    } else if (preset_row == preset_rows(presets) - 1) {
+    } else if (preset_row == (focus ? 0 : preset_rows(presets) - 1)) {
       screen = EditPresets;
       preset_row = focus ? presets.selected : 0;
     } else if (focus) {
       if (!pomodoro.ready()) return;
-      presets.selected = preset_row;
-      pomodoro.minutes = presets.profiles[preset_row];
+      presets.selected = preset_row - 1;
+      pomodoro.minutes = presets.profiles[presets.selected];
       pomodoro.countdown.toggle(now, pomodoro.duration());
       screen = Closed;
-    } else if (preset_row == count) {
+    } else if (!preset_row) {
       duration_draft = timers.slots[draft_slot].duration(prefs);
       field = 0;
       screen = EditDuration;
@@ -985,7 +984,7 @@ struct Tools {
       if (slot.clock.active()) return;
       timers.selected = draft_slot;
       slot.used = true;
-      slot.preset = presets.seconds[preset_row];
+      slot.preset = presets.seconds[preset_row - 1];
       slot.clock.toggle(now, slot.preset);
       screen = Closed;
     }
@@ -1026,6 +1025,7 @@ struct Tools {
       row = 0;
       return;
     }
+    ++preset_row;  // First row is an action, not a saved duration.
     screen = PickPreset;
   }
 
@@ -1083,8 +1083,7 @@ struct Tools {
     }
   }
 
-  bool key(const Menu &menu, Menu::Key key, uint64_t now, Prefs &prefs, ToolSettings &settings,
-           bool (*toggle_alarm)() = nullptr) {
+  bool key(const Menu &menu, Menu::Key key, uint64_t now, Prefs &prefs, ToolSettings &settings) {
     if (screen == CalendarMemos) {
       if (key == Menu::Select) {
         if (memo_pages > 1) memo_page = (memo_page + 1) % memo_pages;
@@ -1092,21 +1091,7 @@ struct Tools {
       return key != Menu::Confirm;  // Confirm opens the existing calendar preferences.
     }
     if (screen == AlarmPreview) {
-      if (key == Menu::Confirm || key == Menu::Back) screen = AlarmActions;
-      return true;
-    }
-    if (screen == AlarmActions) {
-      if (key == Menu::Back) screen = Closed;
-      else if (key == Menu::Select) row = (row + 1) % AlarmRowCount;
-      else if (row == ToggleAlarm) {
-        if (toggle_alarm && toggle_alarm()) screen = Closed;
-      } else if (row == EditAlarm) {
-        screen = Closed;
-        return false;  // The desk clock opens its existing daily alarm editor.
-      } else if (row == TestAlarm) {
-        preview_started = now;
-        screen = AlarmPreview;
-      }
+      if (key == Menu::Confirm || key == Menu::Back) screen = preview_parent;
       return true;
     }
     if (screen == Closed) {
@@ -1158,7 +1143,7 @@ struct Tools {
       } else if (page == Menu::Pomodoro) {
         if (row == 0) pomodoro.countdown.toggle(now, pomodoro.duration());
         else if (pomodoro.ready()) {
-          preset_row = presets.selected;
+          preset_row = 0;
           screen = PickPreset;
           return true;
         } else pomodoro.reset();

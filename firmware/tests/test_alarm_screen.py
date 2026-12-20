@@ -16,7 +16,7 @@ class AlarmScreenTest(unittest.TestCase):
     def test_history_notice(self):
         face = ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), 14)
         screen = (RLCD / 'screen.yaml').read_text()
-        self.assertIn('if (!write_failed && show_alarm', screen)
+        self.assertLess(screen.index('} else if (write_failed)'), screen.index('} else if (show_alarm)'))
         for text in ('Alarm skipped (log failed)', '鬧鐘未響 (紀錄失敗)', 'アラーム停止 (記録失敗)',
                      'Alarm log failed', '響鈴紀錄失敗', 'アラーム記録失敗'):
             self.assertIn(text, screen)
@@ -27,13 +27,50 @@ class AlarmScreenTest(unittest.TestCase):
             for center in (214, 252, 258):
                 self.assertTrue(0 <= center - 11 and center + 11 < 300)
 
+    def test_alarm_settings_and_timer_header(self):
+        screen = (RLCD / 'screen.yaml').read_text()
+        self.assertRegex(screen, r'tools\.page, true,\s+side\.c_str\(\)')
+        labels = screen + (ROOT / 'core/ui_language.h').read_text()
+        self.assertIn('timers.title(target, lang)', screen)
+        fonts = {size: ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), size)
+                 for size in (14, 20, 24, 30)}
+
+        def width(text, size):
+            self.assertFalse(set(text) - set(LABELS))
+            # The panel advances each glyph individually without kerning.
+            return sum(round(fonts[size].getlength(ch)) for ch in text)
+
+        for title, names in (('プリセット編集', ('タイマー', 'ラーメン', 'オーブン')),
+                             ('Edit presets', ('Timer', 'Laundry', 'Noodles')),
+                             ('編輯常用時間', ('倒數', '泡麵', '烤箱'))):
+            start = 43 + width(title, 24) + 17
+            for name in names:
+                side = f'3  {name}  2/2'
+                size = 20 if start + width(side, 20) <= 388 else 14
+                self.assertLessEqual(start + width(side, size), 388, side)
+        for extra in (0, 24, 28, 38, 52, 66):
+            top = 29 + extra + 45
+            height = min(52, (258 - top) // 4) - 2
+            self.assertLessEqual(top + 4 * (height + 2), 258)
+            for name, state in (('取消所有貪睡', '23:59'), ('Cancel all snoozes', '23:59'),
+                                ('全スヌーズ解除', '23:59'), ('アラーム時刻を設定', '読取専用'),
+                                ('從手機匯入鈴聲', ''), ('Import from phone', ''), ('スマホから取込', ''),
+                                ('預設鈴聲', 'alarm.wav'), ('Default sound', 'alarm.wav'), ('既定音', 'alarm.wav')):
+                self.assertIn(name, labels)
+                available = 344 - (12 + width(state, 20) if state else 0)
+                self.assertTrue(any(width(name, size) <= available and
+                                    fonts[size].getbbox(name)[3] - fonts[size].getbbox(name)[1] <= height - 2
+                                    for size in (30, 24, 20)), (name, extra))
+                if state:
+                    self.assertLessEqual(fonts[20].getbbox(state)[3] - fonts[20].getbbox(state)[1], height - 2)
+
     def test_native_rows(self):
         screen = (RLCD / 'screen.yaml').read_text()
         self.assertIn('draw_option(158, 52, label.c_str()', screen)
         self.assertIn('timer_alarm ? 201 : 193', screen)
         for title, prefix, suffix, question, stop, confirm in (
                 ('Alarm ringing', 'Snooze ', ' min', 'Stop this alarm?', 'Stop alarm', 'Confirm stop'),
-                ('鬧鐘響鈴', '再睡 ', ' 分鐘', '停止這次響鈴？', '停止響鈴', '確認停止'),
+                ('鬧鐘響鈴', '貪睡 ', ' 分鐘', '停止這次響鈴？', '停止響鈴', '確認停止'),
                 ('アラーム鳴動中', '', ' 分後に再開', '今回のアラームを止めますか？', 'アラーム停止', '停止する')):
             def bounds(text, width, height=52):
                 self.assertFalse(set(text) - set(LABELS))

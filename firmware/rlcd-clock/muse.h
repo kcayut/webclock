@@ -25,6 +25,7 @@ class Muse {
   Screen screen = Home;
   size_t row = 0;
   IdleReturn idle_return;
+  VoiceWindow temporary;
   static constexpr uint32_t hold_ms = 350;
   static constexpr uint32_t max_talk_ms = 30000;
 
@@ -56,7 +57,7 @@ class Muse {
   void key_down(uint32_t now, bool hints_visible) {
     pressed_ = true;
     key_armed_ = hints_visible;
-    held_ = false;
+    held_ = pending_hold_ = false;
     confirm_ = muse_status() == MUSE_CONFIRM;
     pressed_at_ = now;
   }
@@ -67,8 +68,11 @@ class Muse {
     if (screen != Home || !pressed_ || held_ || now - pressed_at_ < hold_ms) return;
     held_ = true;
     if (confirm_ || muse_status() == MUSE_CONFIRM) return;
+    if (muse_paired()) temporary.request(now);
     if (hold_ready_) {
       begin_talk(now);
+    } else if (muse_paired() && !voice_enabled_) {
+      pending_hold_ = true;
     } else if (!transport_ready_ && muse_paired() && voice_enabled_) {
       link_prompt_.show_offline(now);
       if (text_mode()) muse_text_heartbeat();
@@ -78,7 +82,7 @@ class Muse {
   // A release can open settings or confirm only the prompt visible when pressed.
   bool key_up(uint32_t now) {
     if (!pressed_) return false;
-    pressed_ = false;
+    pressed_ = pending_hold_ = false;
     if (held_) {
       if (talking_) finish_capture(true, now, mic_ended_.exchange(false));
     } else if (key_armed_ && now - pressed_at_ < hold_ms) {
@@ -133,6 +137,13 @@ class Muse {
         status == MUSE_READY && (!live_mode() || live);
     transport_ready_ = talk_ready;
     hold_ready_ = can_play && talk_ready && !playing_;
+    if (pending_hold_) {
+      if (!on_page || !pressed_ || screen != Home || now - pressed_at_ > 5000) pending_hold_ = false;
+      else if (hold_ready_) {
+        pending_hold_ = false;
+        begin_talk(now);
+      }
+    }
     if (on_page && screen == Home && muse_paired()) link_prompt_.update(talk_ready, now);
     else link_prompt_ = {};
     if ((!can_play && (talking_ || reply_until_)) || (talking_ && !text_mode() && !talk_ready)) {
@@ -189,7 +200,6 @@ class Muse {
     xSemaphoreGive(mic_lock_);
   }
 
-  bool needs_input() const { return screen == Home && (pressed_ || talking_); }
   bool talking() const { return talking_; }
   bool playing() const { return playing_; }
   bool waiting() const { return reply_until_ != 0; }
@@ -488,7 +498,7 @@ class Muse {
   unsigned frame_ = 0;
   std::atomic<uint32_t> generation_{0}, reply_frames_{0};
   std::atomic<bool> mic_on_{false}, reply_on_{false}, mic_ended_{false};
-  bool voice_enabled_ = false;
+  bool voice_enabled_ = false, pending_hold_ = false;
   bool pressed_ = false, key_armed_ = false, held_ = false, confirm_ = false, talking_ = false, playing_ = false;
   char token_[108]{};
   size_t token_size_ = 0;
@@ -503,21 +513,21 @@ void draw_avatar(Display &display, int x, int y, Muse::Face face, unsigned frame
   if (face == Muse::Listening || face == Muse::Thinking) y -= frame == 1 || frame == 2 ? 3 : 0;
   display.filled_circle(x, y + 26, 22, ink);
   display.filled_circle(x, y + 26, 17, paper);
-  display.filled_circle(x - 34, y + 1, 11, ink);
-  display.filled_circle(x + 34, y + 1, 11, ink);
-  display.filled_circle(x - 32, y + 1, 5, paper);
-  display.filled_circle(x + 32, y + 1, 5, paper);
-  display.filled_circle(x - 13, y, 24, ink);
-  display.filled_circle(x + 13, y, 24, ink);
-  display.filled_rectangle(x - 13, y - 24, 27, 49, ink);
-  display.filled_circle(x - 13, y, 19, paper);
-  display.filled_circle(x + 13, y, 19, paper);
-  display.filled_rectangle(x - 13, y - 19, 27, 39, paper);
-  display.filled_rectangle(x - 1, y - 38, 3, 15, ink);
+  display.filled_circle(x - 27, y + 1, 8, ink);
+  display.filled_circle(x + 27, y + 1, 8, ink);
+  display.filled_circle(x - 27, y + 1, 4, paper);
+  display.filled_circle(x + 27, y + 1, 4, paper);
+  display.filled_circle(x - 10, y, 20, ink);
+  display.filled_circle(x + 10, y, 20, ink);
+  display.filled_rectangle(x - 10, y - 20, 21, 41, ink);
+  display.filled_circle(x - 10, y, 16, paper);
+  display.filled_circle(x + 10, y, 16, paper);
+  display.filled_rectangle(x - 10, y - 16, 21, 33, paper);
+  display.filled_rectangle(x - 1, y - 38, 3, 19, ink);
   display.filled_circle(x, y - 39, 5, ink);
 
   const int gaze = face == Muse::Thinking ? int(frame / 2) * 4 - 2 : 0;
-  for (int eye : {-13, 13}) {
+  for (int eye : {-11, 11}) {
     const int pupil = x + eye + gaze;
     if (face == Muse::Idle && frame)
       display.filled_rectangle(pupil - 4, y - 6, 9, 3, ink);
@@ -531,11 +541,11 @@ void draw_avatar(Display &display, int x, int y, Muse::Face face, unsigned frame
   } else if (face == Muse::Listening) {
     display.circle(x, y + 10, 4, ink);
     const int pulse = 4 + int(frame) * 3;
-    display.filled_rectangle(x - 52, y - pulse / 2, 3, pulse, ink);
-    display.filled_rectangle(x + 50, y - pulse / 2, 3, pulse, ink);
+    display.filled_rectangle(x - 40, y - pulse / 2, 3, pulse, ink);
+    display.filled_rectangle(x + 38, y - pulse / 2, 3, pulse, ink);
   } else if (face == Muse::Thinking) {
     for (unsigned i = 0; i < 3; ++i)
-      display.filled_circle(x + 27 + 8 * i, y - 31 - (i == frame ? 3 : 0), i == frame ? 3 : 2, ink);
+      display.filled_circle(x + 18 + 8 * i, y - 31 - (i == frame ? 3 : 0), i == frame ? 3 : 2, ink);
     display.filled_circle(x + 1, y + 10, 3, ink);
   } else if (face == Muse::Error) {
     display.line(x - 5, y + 13, x, y + 8, ink);

@@ -45,9 +45,6 @@ class WebClock : public Component {
   bool is_ringing() const { return ringing_ || local_ringing_(); }
 #ifdef USE_WEBCLOCK_MUSE
   local::Store local_alarms;
-  bool short_local_tone() const {
-    return local_ringing_() && !ringing_ && local_alarms.book().slots[local_alarms.rings.first].value.tone;
-  }
 #endif
 
 #ifdef USE_WEBCLOCK_DESK
@@ -58,6 +55,14 @@ class WebClock : public Component {
   const DailyHistory &daily_history() const { return daily_history_; }
   FireResult take_alarm_failure() { return alarm_.take_failure(); }
   void snooze_alarm(uint8_t minutes, const DeskAlarm *daily, uint32_t duration);
+  void cancel_snoozes();
+#ifdef USE_WEBCLOCK_MUSE
+  bool adjust_slot(unsigned slot, uint32_t rev, int minute, bool enabled);
+  uint8_t tone(const std::string &key) const;
+  bool set_tone(const std::string &key, uint8_t value);
+  uint8_t playback_tone(bool daily, bool timer) const;
+  std::string_view audible_schedule() const { return active_rings_.audible_id(); }
+#endif
   int64_t next_snooze(int64_t now, uint32_t tick, int64_t after) const {
     auto next = alarm_.snooze.next(now, tick, after);
 #ifdef USE_WEBCLOCK_MUSE
@@ -203,7 +208,7 @@ class WebClock : public Component {
   int64_t checked_remote_minute_{-1};
   DailyHistory daily_history_;
   void send_observation_();
-  void record_observation_(const char *event, uint8_t minutes = 0);
+  void record_observation_(const char *event, uint8_t minutes = 0, AlarmSession *deferred = nullptr);
   std::mutex observation_lock_;
   AlarmObservation observation_;
   bool usb_desk_only_{false};

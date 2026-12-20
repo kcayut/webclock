@@ -266,6 +266,10 @@ int main() {
   edit.begin(saved, skip, midnight - 1);
   edit.select();
   assert(edit.action == Editor::Skip && edit.target == midnight);
+  edit.select(false);
+  assert(edit.action == Editor::EditTime);
+  edit.select(false);
+  assert(edit.action == Editor::Skip);
   assert(edit.confirm(saved, skip, midnight - 1) && skip == midnight && saved == 1440);
   assert(!due(saved, 0, 0, 0, midnight, 0, skip));
   assert(due(saved, 0, 0, 0, midnight + 1440, 0, skip));
@@ -379,7 +383,7 @@ int main() {
   Language lang{};
   assert(lang == Language::English && nav.row_label(nav.selected(), prefs, lang) == "Display settings");
   nav.open_preferences();
-  assert(nav.row_count() == 2 && nav.selected() == 0 && nav.option == Menu::TimeFormat);
+  assert(nav.row_count() == 8 && nav.selected() == 0 && nav.option == Menu::TimeFormat);
   assert(nav.row_label(0, prefs, lang) == "Time  24-hour");
   nav.change(prefs, lang);
   assert(prefs.hour(0) == 12 && prefs.hour(12) == 12 && prefs.hour(13) == 1);
@@ -395,6 +399,7 @@ int main() {
                                  !prefs.rlcd_show_date() && prefs.rlcd_show_weekday());
   nav.change(prefs, lang); assert(prefs.date_style == DisplayPrefs::HideDate);
   nav.change(prefs, lang); assert(prefs.date_style == DisplayPrefs::Short);
+  for (int i = 2; i < nav.row_count(); ++i) { nav.next(); assert(nav.selected() == i); }
   nav.next(); assert(nav.selected() == 0);
   nav.back(); assert(nav.screen == Menu::ClockList && nav.item == Menu::Display);
   nav.back(); assert(!nav.active());

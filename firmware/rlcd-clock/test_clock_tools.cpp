@@ -4,6 +4,7 @@
 #include "alarm_session.h"
 #include "calendar.h"
 #include "clock_tools.h"
+#include "alarm_menu.h"
 #include "desk_sync.h"
 #include "home.h"
 #include "idle_power.h"
@@ -118,10 +119,14 @@ static void test_desk_alarm_session() {
   ActiveAlarms empty;
   manager.defer(empty, nullptr, 60000, tick, 5, 3);
   assert(manager.session.id.empty());
+  auto cancelled = manager;
+  auto prior = cancelled.cancel_snoozes();
+  assert(prior.id == "one" && prior.sequence == 3 && !prior.changed);
+  assert(cancelled.local_sessions[0].id.empty() && cancelled.cancel_snoozes().id.empty());
   manager.resume_local(2);
   assert(manager.session.id == "one");
   assert(std::string(manager.observe({false, true, false}, tick + 300000)) == "alarm_started");
-  assert(manager.session.sequence == 3);
+  assert(manager.session.sequence == 3 && manager.last_snoozed.id.empty());
   manager.clear_scope();
   assert(manager.session.active && manager.session.id.empty() && manager.local_sessions[0].id.empty());
   manager.cancelled = true;
@@ -239,6 +244,12 @@ static void test_local_settings() {
   const std::string session = "session=" + std::to_string(web.session) + "\r\n";
   const auto settings = session + "group=settings\r\nwake=1\r\nmode=2\r\nidle=15\r\nlang=2\r\n"
       "time=1\r\ndate=4\r\nwifi=1\r\nmemos=1\r\np7=1\r\ncity0=2\r\ncity1=0\r\ncity2=5\r\ncity3=255\r\ncity4=255\r\ncity5=255\r\nworlddate=1\r\nseconds=5999\r\n";
+  auto face = settings;
+  face.insert(face.find("wifi="), "order=1\r\nsizes=2\r\nnextalarm=3\r\nticker=0\r\nmotion=2\r\n");
+  assert(web.decode(face) && web.draft.face.date_first && web.draft.face.sizes == 2 &&
+         web.draft.face.alarm == 3 && !web.draft.face.memos && web.draft.face.pages(false));
+  face.replace(face.find("sizes=2"), 7, "sizes=3");
+  assert(!web.decode(face));
   auto power = settings;
   power.insert(power.find("mode="), "balanced=1\r\nnormal_sync=45\r\nbalanced_sync=180\r\n");
   assert(web.decode(power) && web.draft.power.balanced && web.draft.power.seconds() == 180);
@@ -251,6 +262,11 @@ static void test_local_settings() {
   for (auto language : {Language::English, Language::TraditionalChinese, Language::Japanese}) {
     web.current.language = language;
     const auto html = web.html();
+    assert(html.find("enctype=multipart/form-data>") < html.find("name=slot" + std::to_string(web.session)));
+    assert(html.find("name=slot" + std::to_string(web.session)) < html.find("name=wav "));
+    assert(html.find("name=wav ") < html.find("name=order>"));
+    assert(html.find("name=order>") < html.find("name=motion>"));
+    assert(html.find("name=motion>") < html.find("name=battery "));
     assert(html.find("name=balanced>") < html.find("name=normal_sync>"));
     assert(html.find("name=balanced_sync>") < html.find("name=mode>"));
     assert(html.find("value=120 selected>") != std::string::npos);
@@ -330,7 +346,7 @@ static void test_voice_navigation() {
   };
   for (auto screen : {Tools::Closed, Tools::VoiceSettings, Tools::VoiceGuide, Tools::VoiceHistory, Tools::ServerInfo, Tools::VoiceWake,
                       Tools::VoicePhrase, Tools::About, Tools::Connection, Tools::PageList, Tools::CalendarMemos,
-                      Tools::AlarmActions, Tools::Actions, Tools::RemoteAlarms, Tools::StatusBar}) {
+                      Tools::AlarmActions, Tools::Actions, Tools::AlarmList, Tools::StatusBar}) {
     menu.page = Menu::Settings;
     menu.open();
     tools.screen = screen;
@@ -340,7 +356,7 @@ static void test_voice_navigation() {
   tools.screen = Tools::CalendarMemos;
   assert(apply(next) && menu.page == Menu::Timer && !menu.active() && tools.screen == Tools::Closed);
   menu.open();
-  for (auto edit : {Tools::PickCity, Tools::EditDuration, Tools::TimerName, Tools::ConfirmTimer,
+  for (auto edit : {Tools::SlotTime, Tools::PickCity, Tools::EditDuration, Tools::TimerName, Tools::ConfirmTimer,
                     Tools::PickPreset, Tools::EditPresets, Tools::EditTimerPreset, Tools::EditFocus,
                     Tools::WorldList, Tools::CityActions, Tools::PickRegion, Tools::MoveCity, Tools::ConfirmCity,
                     Tools::PageVisibility, Tools::LanguageSettings, Tools::Firmware,
@@ -410,7 +426,7 @@ static void test_timer_buttons() {
   press(Menu::Back);
   assert(timers.count() == 1 && tools.screen == Tools::Actions);
   select(2);
-  select(2);
+  select(0);
   assert(tools.screen == Tools::EditDuration && !second.used);
   for (int i = 0; i < 3; ++i) press(Menu::Confirm);
   select(1);
@@ -581,11 +597,11 @@ static void test_presets() {
     while (n-- > 0) press(Menu::Select);
     press(Menu::Confirm);
   };
-  select(); select(1); select();
+  select(); select(1); select(1);
   const auto &slots = tools.timers.slots;
   assert(slots[0].clock.seconds(now, 0) == 270 && prefs.duration() == 300);
   now += 1000;
-  select(); select(2); select(1);
+  select(); select(2); select(2);
   assert(slots[0].clock.seconds(now, 0) == 269 && slots[1].clock.seconds(now, 0) == 750);
   select(); select(1); select(3); select();  // Edit the first preset while adding a third timer.
   assert(tools.screen == Tools::EditTimerPreset && tools.duration_draft == 270);
@@ -600,7 +616,7 @@ static void test_presets() {
   assert(tools.alert_slot == 0 && slots[1].clock.active() && slots[2].clock.active());
 
   menu.page = Menu::Pomodoro;
-  select(); select(1); select(3); select(1);
+  select(); select(1); select(); select(1);
   assert(tools.screen == Tools::EditFocus && tools.focus_draft == presets.profiles[1]);
   select(1); press(Menu::Back);
   assert(presets.profiles[1][0] == 15 && tools.screen == Tools::EditPresets);
@@ -610,7 +626,7 @@ static void test_presets() {
   assert(presets.profiles[1][0] == 15 && tools.field == 5);
   select(1);
   assert((presets.profiles[1] == TimerPresets::Minutes{1, 4, 1}));
-  assert(tools.screen == Tools::PickPreset && tools.preset_row == 1 && presets.selected == 0);
+  assert(tools.screen == Tools::PickPreset && tools.preset_row == 2 && presets.selected == 0);
   select();
   auto &pomodoro = tools.pomodoro;
   assert(presets.selected == 1 && pomodoro.countdown.seconds(now, 0) == 60);
@@ -666,7 +682,7 @@ static void test_preset_upgrade_and_slots() {
     key(Menu::Select);
     key(Menu::Confirm);
     for (unsigned count = p.count(focus); count < TimerPresets::capacity; ++count) {
-      pick(t.preset_rows(p) - 1);
+      pick(focus ? 0 : t.preset_rows(p) - 1);
       assert(t.screen == Tools::EditPresets && t.preset_rows(p) == count + 1);
       pick(count);
       assert(t.editing_time());
@@ -677,13 +693,13 @@ static void test_preset_upgrade_and_slots() {
       for (int i = 0; i < (focus ? 5 : 3); ++i) key(Menu::Confirm);
       key(Menu::Select);
       key(Menu::Confirm);
-      assert(t.screen == Tools::PickPreset && t.preset_row == count && p.count(focus) == count + 1);
+      assert(t.screen == Tools::PickPreset && t.preset_row == count + 1 && p.count(focus) == count + 1);
       assert(!t.has_timer_progress());
     }
-    pick(t.preset_rows(p) - 1);
+    pick(focus ? 0 : t.preset_rows(p) - 1);
     assert(t.preset_rows(p) == 6);
     key(Menu::Back);
-    pick(5);
+    pick(6);
     assert(t.screen == Tools::Closed && t.has_timer_progress());
     if (focus) assert(p.selected == 5 && p.profiles[5][2] == 16);
     else assert(t.timers.slots[0].preset == 301 && prefs.duration() == 300);
@@ -892,14 +908,14 @@ struct SolidAtlas {
 struct IdleRow {
   int badge_right = 0, last = 0;
   void start_clipping(int l, int t, int r, int b) {
-    assert(l == 12 && t == 225 && r == 388 && b == 272);
+    assert(l == 12 && t == 225 && r == 388 && b == 264);
   }
   void filled_rectangle(int x, int y, int w, int h, bool) {
-    assert(x >= 12 && x + w <= 388 && y >= 225 && y + h <= 272);
+    assert(x >= 12 && x + w <= 388 && y >= 225 && y + h <= 264);
     badge_right = x + w;
   }
   void draw_pixel_at(int x, int y, bool ink) {
-    assert(x >= 12 && x < 388 && y >= 225 && y < 272);
+    assert(x >= 12 && x < 388 && y >= 225 && y < 264);
     if (ink) {
       assert(x >= badge_right);
       last = std::max(last, x);
@@ -969,7 +985,53 @@ static void test_idle_ticker() {
   }
 }
 
+static void test_face_layout() {
+  using namespace rlcd_home;
+  FacePrefs p;
+  for (int hints : {0, 24, 28, 29, 38, 52, 66}) for (bool first : {false, true})
+    for (int sizes : {0, 1, 2}) for (int status : {0, 27, 28, 38, 49}) {
+      p.date_first = first;
+      p.sizes = sizes;
+      p.alarm = 3;
+      const int large = p.alarm_height(29 + hints, true, true);
+      Layout tight(p, 29 + hints, true, true, true, large + 6);
+      assert(tight.time.height >= large && tight.date.height >= large);
+      Layout full(p, 29 + hints, true, true, true, status);
+      Layout empty(p, 29 + hints, true, true, false, status);
+      assert(empty.time.height == full.time.height + 27);
+      assert(empty.date.height == full.date.height + 27);
+      for (auto l : {full, empty}) {
+        const auto &a = first ? l.date : l.time;
+        const auto &b = first ? l.time : l.date;
+        assert(a.top >= 29 + hints && a.top + a.height < b.top);
+        assert(a.height >= 18 && b.height >= 18 && b.top + b.height < l.status.top);
+        assert(l.status.top + l.status.height <= 279);
+      }
+    }
+  assert(!p.pages(false) && p.pages(true));
+  p.motion = FacePrefs::Scroll;
+  assert(!p.pages(true) && !p.can_rest(true) && p.can_rest(false));
+  p.motion = FacePrefs::Pages;
+  assert(p.pages(false) && p.can_rest(true));
+  rlcd_tools::AlarmMenu edit;
+  assert(!edit.blink(0, 2, false) && !edit.blink(1049, 2, false));
+  assert(edit.blink(1050, 2, false) && edit.blink_off);
+  assert(edit.blink(1200, 2, false) && !edit.blink_off);
+  assert(edit.blink(2250, 2, false) && edit.blink(2260, 3, false) && !edit.blink_off);
+  rlcd_muse::VoiceWindow window;
+  assert(!window.update(true, false, 0));
+  window.request(UINT32_MAX - 400);
+  assert(window.update(true, false, 20) && window.update(true, true, 59000));
+  assert(window.update(true, false, 118999) && !window.update(true, false, 119000));
+  window.request(120000);
+  assert(!window.update(false, true, 120100));
+  rlcd_muse::ReplyView view;
+  view.set("一二三四五六七八九十十一二", false, 0);
+  assert(view.line(0) == "一二三四五六七八九十十一" && view.line(1) == "二");
+}
+
 int main() {
+  test_face_layout();
   test_background_checks();
   test_idle_power();
   test_idle_ticker();
@@ -1182,16 +1244,14 @@ int main() {
   assert(!consumed.for_alarm(daily));
   daily.save(daily.value);
   assert(!consumed.for_alarm(daily));
-  Tools remote_menu;
-  std::vector<esphome::webclock::Schedule> rows(2);
-  rows.front().id = "morning";
-  rows.back().id = "evening";
-  remote_menu.remote_alarm_id = "morning";
-  assert(remote_menu.remote_alarm_index(rows) == 0);
+  AlarmMenu remote_menu;
+  std::vector<AlarmItem> rows{{"morning", "", 420, true}, {"evening", "", 600, true}};
+  remote_menu.selected = "morning";
+  assert(remote_menu.index(rows) == 0);
   std::reverse(rows.begin(), rows.end());
-  assert(remote_menu.remote_alarm_index(rows) == 1);
+  assert(remote_menu.index(rows) == 1);
   rows.pop_back();
-  assert(remote_menu.remote_alarm_index(rows) == rows.size());
+  assert(remote_menu.index(rows) == rows.size());
   Tools voice_clock;
   Prefs voice_prefs;
   VoiceCommand command{.tool = VoiceTool::Timer, .verb = VoiceVerb::Start, .seconds = 210};
@@ -1671,6 +1731,16 @@ int main() {
   assert(carousel.current == 0 && carousel.x == 0);
   assert(carousel.update(DeskTicker{}, 3, display, Language::TraditionalChinese, repeat + 250));
   assert(carousel.visible.empty());
+  // Toggling just the clock page must not wait for a new server revision.
+  assert(carousel.update(home, 3, display, Language::Japanese, 0, true));
+  assert(carousel.page_due(3000));
+  assert(carousel.update(home, 3, display, Language::Japanese, 3000, true, false));
+  assert(carousel.visible.empty() && !carousel.page_due(9000));
+  assert(!carousel.update(home, 3, display, Language::Japanese, 9000, true, false));
+  assert(carousel.update(home, 3, display, Language::Japanese, 9000, true, true));
+  assert(!carousel.visible.empty() && carousel.first == 0);
+  assert(carousel.update(home, 3, display, Language::Japanese, 9250, false, true));
+  assert(!carousel.paged && !carousel.page_due(15000));
   assert(rlcd_home::message_width("21:00") + 24 +
          rlcd_home::message_width("Drink water") < rlcd_home::Carousel::width);
   assert(rlcd_home::message_width("鬧鐘設定") == 4 * rlcd_home::tile_size);
@@ -1728,7 +1798,7 @@ int main() {
   prefs.duration_seconds = 10;
   assert(press(Menu::Confirm) && tools.page == Menu::Timer);
   assert(press(Menu::Select) && press(Menu::Confirm) && tools.screen == Tools::PickPreset);
-  assert(press(Menu::Select) && press(Menu::Select) && press(Menu::Confirm) && tools.screen == Tools::EditDuration);
+  assert(press(Menu::Confirm) && tools.screen == Tools::EditDuration);
   assert(press(Menu::Confirm) && press(Menu::Confirm) && press(Menu::Confirm));
   assert(press(Menu::Select) && press(Menu::Confirm) && prefs.duration() == 11);
   assert(press(Menu::Confirm) && tools.timers.slots[0].clock.phase == Countdown::Running);
@@ -1754,7 +1824,7 @@ int main() {
   menu.page = Menu::Timer;
   prefs.duration_seconds = 1;
   assert(press(Menu::Confirm) && press(Menu::Select) && press(Menu::Confirm));
-  assert(press(Menu::Select) && press(Menu::Select) && press(Menu::Confirm));
+  assert(press(Menu::Confirm));
   assert(press(Menu::Confirm) && press(Menu::Confirm) && press(Menu::Confirm));
   for (int i = 0; i < 9; ++i) assert(press(Menu::Select));
   assert(tools.duration_draft == 0 && press(Menu::Confirm) && tools.screen == Tools::EditDuration);
@@ -1899,36 +1969,103 @@ int main() {
 
   menu.close();
   menu.page = Menu::NextAlarms;
-  static int alarm = 375;
-  static bool can_save_alarm = false;
-  const auto alarm_key = [&](Menu::Key key) {
-    return tools.key(menu, key, tick, prefs, settings, [] {
-      if (!can_save_alarm) return false;
-      alarm = (alarm + 1440) % 2880;
+  struct Service {
+    bool muted = false, snoozing = true;
+    void clear_desk_save_error() {}
+    void cancel_snoozes() { snoozing = false; }
+    int next_snooze(int, uint32_t, int) const { return snoozing; }
+    bool alarms_muted() const { return muted; }
+    void set_alarms_muted(bool value) { muted = value; }
+    bool private_sync_allowed() const { return true; }
+    int default_tone = 6, slot_tone = 0, saved_minute = -1;
+    unsigned revision = 3;
+    int tone(const std::string &key) const { return key == "default" ? default_tone : slot_tone; }
+    void set_tone(const std::string &key, int value) {
+      (key == "default" ? default_tone : slot_tone) = value;
+    }
+    void toggle_remote_alarm(std::string) {}
+    bool adjust_slot(int slot, unsigned rev, int minute, bool) {
+      if (slot != 2 || rev != revision) return false;
+      saved_minute = minute;
       return true;
-    });
+    }
+  } service;
+  AlarmMenu alarm_menu;
+  std::vector<AlarmItem> items{{"daily", "", 375, false}};
+  auto alarm_key = [&](Menu::Key key) {
+    alarm_menu.key(tools, key, service, items, 0, 1, 5, tick,
+        [&](int value) { items[0].enabled = value >= 1440; }, [] {});
   };
   assert(daily_alarm_value(-1, 375) == 375 && daily_alarm_value(-1, -1) == 420);
-  assert(alarm_key(Menu::Confirm) && tools.screen == Tools::AlarmActions && tools.row == Tools::ToggleAlarm);
-  assert(alarm_key(Menu::Confirm) && tools.screen == Tools::AlarmActions && alarm == 375);
-  can_save_alarm = true;
-  assert(alarm_key(Menu::Confirm) && tools.screen == Tools::Closed && alarm == 1815);
-  assert(alarm_key(Menu::Confirm) && alarm_key(Menu::Confirm) && tools.screen == Tools::Closed && alarm == 375);
-  assert(press(Menu::Confirm) && press(Menu::Select) && tools.row == Tools::EditAlarm);
-  assert(!press(Menu::Confirm) && tools.screen == Tools::Closed);  // Open the daily alarm editor.
-  assert(press(Menu::Confirm) && press(Menu::Select) && press(Menu::Select) && press(Menu::Confirm));
+  assert(press(Menu::Confirm) && tools.screen == Tools::AlarmActions && tools.row == Tools::ToggleAlarm);
+  alarm_key(Menu::Confirm);
+  assert(items[0].enabled && tools.screen == Tools::AlarmActions);
+  alarm_key(Menu::Confirm);
+  assert(service.muted && tools.screen == Tools::AlarmActions && items[0].enabled);
+  alarm_key(Menu::Confirm);
+  assert(!service.muted && items[0].enabled);
+  tools.row = Tools::CancelSnooze;
+  alarm_key(Menu::Confirm);
+  assert(!service.snoozing && tools.row == 0 && items[0].enabled);
+  alarm_key(Menu::Select);
+  alarm_key(Menu::Confirm);
+  assert(tools.screen == Tools::AlarmList);
+  alarm_key(Menu::Confirm);
+  assert(tools.screen == Tools::AlarmDetail);
+  alarm_key(Menu::Confirm);
+  assert(!items[0].enabled && tools.screen == Tools::AlarmDetail);
+  alarm_key(Menu::Back);
+  alarm_key(Menu::Back);
+  alarm_key(Menu::Select);
+  alarm_key(Menu::Confirm);
+  assert(tools.screen == Tools::AlarmSound);
+  alarm_key(Menu::Confirm);
+  assert(service.default_tone == 1);  // The default itself cannot inherit.
+  alarm_key(Menu::Confirm);
+  assert(service.default_tone == 2);
+  alarm_key(Menu::Select);
+  alarm_key(Menu::Confirm);
   assert(tools.screen == Tools::AlarmPreview && press(Menu::Select));
   assert(!tools.finish_preview(tick + 4999, false));
-  assert(tools.finish_preview(tick + 5000, false) && tools.screen == Tools::AlarmActions);
-  assert(press(Menu::Confirm) && press(Menu::Confirm) && tools.screen == Tools::AlarmActions);
-  assert(press(Menu::Confirm) && press(Menu::Back) && tools.screen == Tools::AlarmActions);
-  assert(press(Menu::Confirm) && tools.finish_preview(tick, true) && tools.screen == Tools::AlarmActions);
-
-  assert(press(Menu::Confirm));
+  assert(tools.finish_preview(tick + 5000, false) && tools.screen == Tools::AlarmSound);
+  alarm_key(Menu::Confirm);
+  assert(press(Menu::Back) && tools.screen == Tools::AlarmSound);
+  alarm_key(Menu::Confirm);
   tools.timers.slots[0].clock = {};
   tools.timers.slots[0].clock.toggle(tick, 1);
   assert(tools.finish_timers(tick + 1000));
   assert(tools.take_alert(false) == Menu::Timer);
   assert(tools.finish_preview(tick + 1000, true));
-  assert(press(Menu::Back) && tools.screen == Tools::Closed && menu.page == Menu::NextAlarms);
+  alarm_key(Menu::Back);
+  alarm_key(Menu::Back);
+  assert(tools.screen == Tools::Closed && menu.page == Menu::NextAlarms);
+
+  items.push_back({"s2", "Wake", 375, true, 2, 3});
+  tools.screen = Tools::AlarmList;
+  alarm_key(Menu::Select);
+  alarm_key(Menu::Confirm);
+  assert(alarm_menu.selected == "s2" && tools.screen == Tools::AlarmDetail);
+  tools.row = 3;
+  alarm_key(Menu::Confirm);
+  assert(tools.screen == Tools::AlarmPreview && alarm_menu.preview_tone == 2);
+  assert(press(Menu::Back) && tools.screen == Tools::AlarmDetail);
+  tools.row = 2;
+  alarm_key(Menu::Confirm);
+  assert(service.slot_tone == 1 && service.default_tone == 2);
+  tools.row = 1;
+  alarm_key(Menu::Confirm);
+  assert(tools.screen == Tools::SlotTime);
+  alarm_key(Menu::Select);
+  alarm_key(Menu::Confirm);
+  alarm_key(Menu::Confirm);
+  items[1].revision = ++service.revision;  // Simulate a simultaneous phone edit.
+  alarm_key(Menu::Confirm);
+  assert(service.saved_minute == -1 && tools.screen == Tools::SlotTime);
+  alarm_key(Menu::Back);
+  alarm_key(Menu::Confirm);
+  alarm_key(Menu::Select);
+  alarm_key(Menu::Confirm);
+  alarm_key(Menu::Confirm);
+  alarm_key(Menu::Confirm);
+  assert(service.saved_minute == 435 && tools.screen == Tools::AlarmDetail);
 }

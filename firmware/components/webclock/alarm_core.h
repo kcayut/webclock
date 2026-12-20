@@ -204,6 +204,10 @@ class ActiveAlarms {
 
  public:
   bool ringing() const { return !entries_.empty(); }
+  std::string_view audible_id() const {
+    for (const auto &entry : entries_) if (entry.volume) return entry.id;
+    return {};
+  }
   size_t size() const { return entries_.size(); }
   std::string_view name(const std::vector<Schedule> &rows) const {
     for (const auto &row : rows) {

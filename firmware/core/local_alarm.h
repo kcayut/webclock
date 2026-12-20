@@ -47,13 +47,13 @@ struct Editor {
     field = static_cast<Field>(field + 1);
     return false;
   }
-  void select() {
+  void select(bool allow_disable = true) {
     const int minute = draft % 60;
     switch (field) {
       case Enabled:
         if (original < 1440) draft = (draft + 1440) % 2880;
         else if (action == EditTime && target) action = target == original_skip ? Resume : Skip;
-        else action = action == Disable ? EditTime : Disable;
+        else action = !allow_disable || action == Disable ? EditTime : Disable;
         break;
       case Hour: draft += 60 * (((draft / 60 + 1) % 24) - (draft / 60 % 24)); break;
       case Tens: draft += 10 * (((minute / 10 + 1) % 6) - minute / 10); break;

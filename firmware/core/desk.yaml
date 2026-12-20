@@ -194,7 +194,8 @@ script:
             if (!id(desk_ring_override).applies(id(daily_alarm))) deskclock::ring_duration_editor.select();
           } else if (deskclock::editor.field != deskclock::Editor::Clock) {
             id(service_clock).clear_desk_save_error();
-            deskclock::editor.select();
+            // The RLCD alarm detail already has a dedicated on/off switch.
+            deskclock::editor.select(!menu.pages_enabled);
           } else if (clock.field != deskclock::ManualClock::Idle) {
             clock.select();
           } else if (deskclock::menu.handle_tool(deskclock::Menu::Select)) {

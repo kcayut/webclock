@@ -58,12 +58,24 @@ class IdleReturn {
   std::optional<uint32_t> last_action_;
 };
 
+// Temporary use never changes the saved wake-word / server permission.
+struct VoiceWindow {
+  std::optional<uint32_t> last_use;
+  void request(uint32_t now) { last_use = now; }
+  bool update(bool open, bool busy, uint32_t now) {
+    if (!open) last_use.reset();
+    if (last_use && busy) request(now);
+    if (last_use && now - *last_use >= 60000) last_use.reset();
+    return last_use.has_value();
+  }
+};
+
 class ReplyView {
  public:
-  static constexpr int font_size = 24;
+  static constexpr int font_size = 22;
   static constexpr int letter_spacing = 1;
   static constexpr int line_height = 30;
-  static constexpr int left = 125;
+  static constexpr int left = 91;
   static constexpr int right = 378;
   static constexpr int bottom = 274;
   static constexpr int top(int banner_height) { return banner_height + 80; }

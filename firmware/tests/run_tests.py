@@ -76,6 +76,7 @@ with tempfile.TemporaryDirectory(prefix="webclock-firmware-test-") as folder:
              (ROOT / "tests" / "test_clock.cpp", "c++20"),
              (ROOT / "tests" / "test_local_alarms.cpp", "c++20"),
              (ROOT / "tests" / "test_rlcd_panel.cpp", "c++20"),
+             (ROOT / "rlcd-clock" / "test_alarm_wav.cpp", "c++20"),
              (ROOT / "rlcd-clock" / "test_clock_tools.cpp", "c++20"),
              (ROOT / "rlcd-clock" / "test_firmware_release.cpp", "c++20"),
              (ROOT / "rlcd-clock" / "test_wake_log.cpp", "c++20"),
