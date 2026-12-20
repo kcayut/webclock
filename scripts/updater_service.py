@@ -60,6 +60,9 @@ class Updater:
             'release_url': '', 'release_notes': '', 'phase': '', 'error': None,
             'result': None, 'last_checked': None, 'next_check': time.time() + STARTUP_DELAY,
         }
+        if self.kind == 'docker':
+            # Server-requested cooldown is distinct from the daily check schedule.
+            self.data['github_retry_at'] = 0
         if self.state_path.is_symlink():
             raise RuntimeError('Updater state must not be a symlink.')
         if self.state_path.exists():
@@ -78,7 +81,8 @@ class Updater:
                              result='manual_recovery', auto_update_paused=True)
         elif self.data['state'] == 'checking':
             self.data.update(state='idle', phase='')
-        self.data['next_check'] = max(float(self.data['next_check'] or 0), time.time() + STARTUP_DELAY)
+        self.data['next_check'] = max(float(self.data['next_check'] or 0), time.time() + STARTUP_DELAY,
+                                      self.data.get('github_retry_at', 0))
         try:
             self._save()
         except OSError:
@@ -159,6 +163,8 @@ class Updater:
                 return {'ok': False, 'error': 'update_busy', 'status': self.status()}
             if self.security_journal.exists():
                 return {'ok': False, 'error': 'security_change_pending', 'status': self.status()}
+            if action in ('check', 'install') and self.data.get('github_retry_at', 0) > time.time():
+                return {'ok': False, 'error': 'github_retry_later', 'status': self.status()}
             if action == 'configure':
                 try:
                     self._validate_settings(request.get('channel'), request.get('auto_update'))
@@ -169,7 +175,7 @@ class Updater:
                 if changed_channel:
                     updates.update(latest_version=None, update_available=False,
                                    release_url='', release_notes='', last_checked=None,
-                                   next_check=time.time() + STARTUP_DELAY)
+                                   next_check=max(time.time() + STARTUP_DELAY, self.data.get('github_retry_at', 0)))
                 try:
                     self._change(**updates)
                 except OSError:
@@ -282,7 +288,23 @@ class Updater:
         if self.kind == 'docker':
             observed = docker_update.DockerUpdater(self.project).preflight()
             self.current_version = observed['source_version']
+            return docker_update.check_release(self.data['channel'], self.current_version)
         return release_versions.discover_release(self.data['channel'], self.status()['current_version'])
+
+    def _record_failure(self, error, fallback, **changes):
+        # Only updater-defined codes can be exposed to the web client.
+        code, now = fallback, time.time()
+        next_check = now + RETRY_INTERVAL
+        if self.kind == 'docker':
+            if isinstance(error, release_versions.ReleaseCheckError):
+                code = error.code
+                if error.retry_after:
+                    changes['github_retry_at'] = now + error.retry_after
+                    next_check = max(next_check, changes['github_retry_at'])
+            elif docker_update is not None and isinstance(error, docker_update.DockerUpdateError):
+                code = error.code
+        self._change(allow_failure=True, state='failed', phase='', error=code,
+                     next_check=next_check, **changes)
 
     def _record_release(self, release):
         self._change(latest_version=release['latest_version'],
@@ -302,8 +324,7 @@ class Updater:
         except Exception as error:
             # Command output may contain private URLs; web-visible status uses fixed codes.
             print('WebClock release check failed: ' + type(error).__name__, flush=True)
-            self._change(allow_failure=True, state='failed', phase='', error='release_check_failed',
-                         next_check=time.time() + RETRY_INTERVAL)
+            self._record_failure(error, 'release_check_failed')
 
     def _install(self, expected):
         started = False
@@ -336,10 +357,8 @@ class Updater:
             print('WebClock update failed: ' + type(error).__name__, flush=True)
             recovered = getattr(error, 'rollback_succeeded', None)
             result = 'rolled_back' if recovered is True else ('manual_recovery' if recovered is False else 'failed')
-            self._change(allow_failure=True, state='failed', phase='',
-                         error='update_failed' if started else 'release_check_failed',
-                         result=result, auto_update_paused=True,
-                         next_check=time.time() + RETRY_INTERVAL)
+            self._record_failure(error, 'update_failed' if started else 'release_check_failed',
+                                 result=result, auto_update_paused=True)
 
     def _git_channel(self):
         try:

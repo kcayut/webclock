@@ -92,6 +92,20 @@ sudo bash /tmp/webclock-docker-update.sh --project /opt/webclock --version VERSI
 
 更新器在交易鎖內確認沒有進行中的更新，停止舊 worker，保留上一份程式於 `/usr/local/lib/webclock-docker-updater/previous/`，再替換並重新啟動；保留原有設定與狀態。10 秒內必須由控制 socket 回覆正確 provider、worker 版本及安裝路徑，才算啟用成功。複製、啟動或此項檢查失敗時會嘗試恢復先前程式。這是明確執行的維護操作，不會在容器升級時自動更新宿主機程式。
 
+## Docker 升級停在 checking
+
+先看命令列的標準錯誤輸出。若從網頁操作，在宿主機執行 `sudo journalctl -u webclock-docker-updater.service -n 100 --no-pager`。診斷會列出失敗階段、錯誤代碼及該階段累計耗時 `elapsed_ms`。執行 `--check` 成功時，標準輸出仍是 JSON。
+
+| 診斷 | 處理方式 |
+|---|---|
+| `stage=docker_preflight` | 依錯誤代碼檢查權限、掛載、映像或服務健康狀態。Docker 命令失敗時查看 `operation` 和 `exit_code`。本機檢查不會自動重試。 |
+| `stage=github_release` | 查看 `http_status` 和失敗頁碼 `page`。`github_network_error` 表示連線問題，`github_tls_error` 表示 TLS 失敗，`github_invalid_response` 表示版本清單無法解析。 |
+| `github_rate_limited` | 查看 GitHub 回報的剩餘額度 `rate_remaining`（若有）。即使本頁回傳 HTTP 200，額度用完時仍須等候才能讀取下一頁。更新器不會用不完整的清單決定升級版本。 |
+
+每次查詢版本只對暫時性連線或 HTTP 錯誤重試失敗的頁面。所有分頁共用兩次重試機會，預設分別等候 1 秒、2 秒。`retry_in_s` 表示更新器將在幾秒後繼續查詢。若 GitHub 指定的等待時間會使累計等待超過 15 秒，更新器會立即停止查詢。看到 `retry_after_s` 時，請至少等候該秒數再手動執行。
+
+背景服務會保存 GitHub 指定的期限，期間從網頁檢查、安裝或切換頻道都不會提前查詢。拉取映像、停機與備份不會因版本查詢重試而重複執行。
+
 ## Docker 復原
 
 以下在具有 `docker_update.sh` 的安裝目錄執行；安裝目錄沒有此檔時，改用已下載的 `sudo bash /tmp/webclock-docker-update.sh --project /實際安裝路徑`，接上相同的 `--diagnose`、`--recover` 或 `--prune-backups` 參數即可。線上入口會驗證下載的更新器，停機前保留救援副本；維護操作不會順便升級容器或註冊 worker。

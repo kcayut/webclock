@@ -34,6 +34,8 @@ MOUNTS = {
     '/app/tls': ('tls', False),
 }
 SOCKET_DIR = 'webclock_updater_run'
+RELEASE_BACKOFF = (1, 2)
+MAX_RELEASE_WAIT = 15
 
 
 class DockerUpdateError(RuntimeError):
@@ -41,6 +43,47 @@ class DockerUpdateError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.rollback_succeeded = rollback_succeeded
+
+
+def _diagnostic(stage, started, code, *, operation=None, **numbers):
+    # Never log exceptions, command lines, URLs, headers or response content.
+    elapsed = int((time.monotonic() - started) * 1000)
+    fields = [f'stage={stage}', f'error={code}', f'elapsed_ms={elapsed}']
+    if operation in ('context', 'info', 'compose_config', 'compose_ps', 'inspect', 'image', 'ps'):
+        fields.append('operation=' + operation)
+    fields.extend(f'{key}={value}' for key, value in numbers.items() if type(value) is int)
+    try:
+        print('WebClock updater ' + ' '.join(fields), file=sys.stderr, flush=True)
+    except OSError:
+        pass
+
+
+def check_release(channel, current_version):
+    """Retry just the failing GitHub GET, with one budget across all pages."""
+    started = time.monotonic()
+    backoff = iter(RELEASE_BACKOFF)
+    remaining = MAX_RELEASE_WAIT
+
+    def retry(error):
+        nonlocal remaining
+        delay = next(backoff, None)
+        if delay is None or error.retry_after is None:
+            return False
+        delay = max(delay, error.retry_after)
+        if delay > remaining:
+            return False
+        _diagnostic('github_release', started, error.code, page=error.page, http_status=error.status,
+                    retry_in_s=delay, rate_remaining=error.rate_remaining)
+        remaining -= delay
+        time.sleep(delay)
+        return True
+
+    try:
+        return release_versions.discover_release(channel, current_version, retry=retry)
+    except release_versions.ReleaseCheckError as error:
+        _diagnostic('github_release', started, error.code, page=error.page, http_status=error.status,
+                    retry_after_s=error.retry_after or None, rate_remaining=error.rate_remaining)
+        raise
 
 
 def regular_path(path):
@@ -133,7 +176,7 @@ class DockerUpdater:
         return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                               timeout=300, **kwargs)
 
-    def _run(self, args, *, check=True):
+    def _run(self, args, *, check=True, operation=None):
         # Do not let a shell or .env select another Docker context/project.
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith(('COMPOSE_', 'DOCKER_'))}
@@ -141,6 +184,7 @@ class DockerUpdater:
         for key in variables:
             environment.pop(key, None)
         prefix = ['docker'] + (['--host', self.endpoint] if self.endpoint else [])
+        self._last_operation = operation or args[0]
         return self.runner(prefix + list(args), cwd=self.project, env=environment, check=check)
 
     def _compose(self, *args, check=True):
@@ -150,7 +194,7 @@ class DockerUpdater:
                  '-f', str(self.compose_file)]
         if self.compose_name:
             fixed += ['--project-name', self.compose_name]
-        return self._run(fixed + list(args), check=check)
+        return self._run(fixed + list(args), check=check, operation='compose_' + args[0])
 
     def lock(self):
         regular_path(self.lock_file)
@@ -250,10 +294,37 @@ class DockerUpdater:
                         raise DockerUpdateError('Another container can write WebClock data.', code='shared_data')
 
     def preflight(self, recovery=None):
+        started = time.monotonic()
+        self._last_operation = None
+        try:
+            return self._preflight(recovery)
+        except DockerUpdateError as error:
+            _diagnostic('docker_preflight', started, error.code)
+            raise
+        except subprocess.CalledProcessError as error:
+            _diagnostic('docker_preflight', started, 'docker_command_failed',
+                        operation=self._last_operation, exit_code=error.returncode)
+            raise DockerUpdateError('Docker command failed.', code='docker_command_failed') from error
+        except subprocess.TimeoutExpired as error:
+            _diagnostic('docker_preflight', started, 'docker_command_timeout', operation=self._last_operation)
+            raise DockerUpdateError('Docker command timed out.', code='docker_command_timeout') from error
+        except OSError as error:
+            _diagnostic('docker_preflight', started, 'docker_io_error', errno=error.errno)
+            raise DockerUpdateError('Cannot access local installation or Docker.', code='docker_io_error') from error
+        except (ValueError, TypeError, LookupError, AttributeError, RecursionError) as error:
+            _diagnostic('docker_preflight', started, 'docker_invalid_response', operation=self._last_operation)
+            raise DockerUpdateError('Invalid Docker data.', code='docker_invalid_response') from error
+
+    def _preflight(self, recovery):
         migration = self.project / '.docker-migration.json'
         regular_path(migration)
-        if migration.exists() and json.loads(migration.read_text()).get('step') != 'rolled_back':
-            raise DockerUpdateError('Use the migrated installation or review migration recovery.', code='migration_pending')
+        if migration.exists():
+            try:
+                migrated = json.loads(migration.read_text())
+            except (ValueError, RecursionError) as error:
+                raise DockerUpdateError('Invalid migration record.', code='invalid_migration') from error
+            if not isinstance(migrated, dict) or migrated.get('step') != 'rolled_back':
+                raise DockerUpdateError('Use the migrated installation or review migration recovery.', code='migration_pending')
         for path in (self.compose_file, self.env_file, self.backup_dir, self.journal_file):
             regular_path(path)
         if not self.compose_file.is_file() or not self.env_file.is_file():
@@ -325,7 +396,10 @@ class DockerUpdater:
                 raise DockerUpdateError('Docker update CA must be under /app/tls.', code='invalid_tls')
             tls_config['WEBCLOCK_UPDATE_CA'] = str(self.project / 'tls' / ca.removeprefix('/app/tls/'))
             regular_path(Path(tls_config['WEBCLOCK_UPDATE_CA']))
-        self.tls_handler = update_clock.update_tls_handler(self.project, tls_config)
+        try:
+            self.tls_handler = update_clock.update_tls_handler(self.project, tls_config)
+        except (OSError, ValueError) as error:
+            raise DockerUpdateError('Invalid health check TLS settings.', code='invalid_tls') from error
         self.health_url = ('https' if tls else 'http') + '://127.0.0.1:' + port + '/api/health'
         if recovery:
             allowed_hashes = [recovery.get('config_hash'), recovery.get('applied_config_hash')]
@@ -340,7 +414,10 @@ class DockerUpdater:
         if not health or health.get('status') != 'ok' or health.get('deployment_mode') not in ('self', 'managed'):
             raise DockerUpdateError('Source service is not healthy.', code='unhealthy_source')
         version = health.get('version')
-        release_versions.release_version(version)
+        try:
+            release_versions.release_version(version)
+        except ValueError as error:
+            raise DockerUpdateError('Invalid source version.', code='invalid_version') from error
         if health['deployment_mode'] == 'managed' and not tls:
             raise DockerUpdateError('Managed updates require verified HTTPS.', code='invalid_tls')
         source = self._image(info['Image'], version)
@@ -540,7 +617,7 @@ class DockerUpdater:
                                         code='manual_recovery', rollback_succeeded=False)
             notify('checking')
             pre = self.preflight()
-            release = release_versions.discover_release(channel, pre['source_version'])
+            release = check_release(channel, pre['source_version'])
             target = release.get('latest_version')
             if expected_version is not None and target != expected_version:
                 raise DockerUpdateError('Release changed; check again.', code='release_changed')
@@ -750,8 +827,8 @@ def main():
     parser.add_argument('--operation', help='Transaction ID from --diagnose')
     parser.add_argument('--yes', action='store_true', help='Confirm recovery or backup cleanup')
     args = parser.parse_args()
-    updater = DockerUpdater(args.project)
     try:
+        updater = DockerUpdater(args.project)
         if args.recover:
             print(updater.recover(args.recover, args.operation, confirmed=args.yes))
         elif args.prune_backups is not None:
@@ -762,12 +839,16 @@ def main():
             print(json.dumps(updater.read_journal(), indent=2))
         elif args.check:
             pre = updater.preflight()
-            print(json.dumps(release_versions.discover_release(args.channel, pre['source_version']), indent=2))
+            print(json.dumps(check_release(args.channel, pre['source_version']), indent=2))
         else:
             print(updater.update(args.channel, args.version, lambda phase: print(phase, flush=True)))
     except Exception as error:
         # Docker errors can contain expanded private environment values.
-        print('Update failed: ' + getattr(error, 'code', 'preflight_failed'), file=sys.stderr)
+        if isinstance(error, (DockerUpdateError, release_versions.ReleaseCheckError)):
+            code = error.code
+        else:
+            code = 'docker_io_error' if isinstance(error, OSError) else 'preflight_failed'
+        print('Update failed: ' + code, file=sys.stderr)
         return 3 if getattr(error, 'rollback_succeeded', None) is False else 1
     return 0
 

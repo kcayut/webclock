@@ -5,7 +5,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
@@ -319,11 +319,59 @@ class UpdaterServiceTest(unittest.TestCase):
         updater = service.Updater(self.project, self.project / 'docker-state.json', kind='docker')
         with patch.object(service.docker_update.DockerUpdater, 'preflight', return_value={'source_version': '1.2.0'}):
             updater._discover()
-        self.discover.assert_called_with('stable', '1.2.0')
+        self.discover.assert_called_with('stable', '1.2.0', retry=ANY)
         self.assertEqual(updater.status()['current_version'], '1.2.0')
         with patch.object(updater, '_sync_channel') as sync:
             updater.dispatch({'action': 'configure', 'channel': 'beta', 'auto_update': False})
             sync.assert_not_called()
+
+    def test_docker_rate_limit_defers_scheduled_check_across_restart(self):
+        updater = service.Updater(self.project, self.state, kind='docker')
+        updater._record_release(self.release)
+        self.discover.side_effect = service.release_versions.ReleaseCheckError(
+            'private', 'github_rate_limited', status=403, retry_after=7200)
+        with patch.object(service.docker_update.DockerUpdater, 'preflight', return_value={'source_version': '1.1.0'}), \
+             patch.object(service.time, 'time', return_value=10000), \
+             patch.object(service.docker_update, 'update') as install:
+            updater._check(automatic=True)
+            install.assert_not_called()
+            resumed = service.Updater(self.project, self.state, kind='docker')
+            saved = resumed.status()
+            with patch.object(resumed, '_start') as start:
+                for request in ({'action': 'check'}, {'action': 'install', 'expected_version': '1.2.0'}):
+                    self.assertEqual(resumed.dispatch(request)['error'], 'github_retry_later')
+                self.assertTrue(resumed.dispatch({'action': 'configure', 'channel': 'beta', 'auto_update': False})['ok'])
+                self.assertEqual(resumed.status()['next_check'], 17200)
+                self.assertEqual(resumed.dispatch({'action': 'check'})['error'], 'github_retry_later')
+                start.assert_not_called()
+                with patch.object(service.time, 'time', return_value=17200):
+                    self.assertTrue(resumed.dispatch({'action': 'check'})['ok'])
+                start.assert_called_once_with(resumed._check, False)
+        self.assertEqual(saved['next_check'], 17200)
+        self.assertEqual(saved['error'], 'github_rate_limited')
+        self.assertFalse(saved['auto_update_paused'])
+        self.assertNotIn('private', self.state.read_text())
+
+    def test_docker_install_revalidation_failure_pauses_without_leaking_details(self):
+        updater = service.Updater(self.project, self.state, kind='docker')
+        error = service.docker_update.DockerUpdateError('private', code='unsupported_mounts')
+        with patch.object(service.docker_update.DockerUpdater, 'preflight', return_value={'source_version': '1.1.0'}), \
+             patch.object(service.docker_update, 'update', side_effect=error):
+            updater._install('1.2.0')
+        status = updater.status()
+        self.assertEqual(status['error'], 'unsupported_mounts')
+        self.assertEqual(status['result'], 'failed')
+        self.assertTrue(status['auto_update_paused'])
+        self.assertNotIn('private', self.state.read_text())
+
+    def test_docker_untrusted_exception_code_is_not_exposed(self):
+        error = RuntimeError('private')
+        error.code = 'private'
+        updater = service.Updater(self.project, self.state, kind='docker')
+        with patch.object(service.docker_update.DockerUpdater, 'preflight', side_effect=error):
+            updater._check()
+        self.assertEqual(updater.status()['error'], 'release_check_failed')
+        self.assertNotIn('private', self.state.read_text())
 
 
 if __name__ == '__main__':

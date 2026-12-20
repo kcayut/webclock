@@ -1,10 +1,13 @@
 """Release channels follow SemVer and only offer complete public releases."""
 import io
 import json
+import socket
+import ssl
 import unittest
+from unittest.mock import Mock, patch
 import urllib.error
 
-from scripts.release_versions import API_URL, REPOSITORY, discover_release, parse_version
+from scripts.release_versions import API_URL, REPOSITORY, ReleaseCheckError, discover_release, parse_version
 
 
 def release(version, **changes):
@@ -91,7 +94,7 @@ class ReleaseVersionsTest(unittest.TestCase):
         self.assertEqual(calls, [API_URL + '?per_page=100&page=1', API_URL + '?per_page=100&page=2'])
 
     def test_network_invalid_response_and_channel_errors_are_explicit(self):
-        error = urllib.error.HTTPError(API_URL, 403, 'rate limited', {}, io.BytesIO())
+        error = urllib.error.HTTPError(API_URL, 403, 'rate limited', {'X-RateLimit-Remaining': '0'}, io.BytesIO())
         self.addCleanup(error.close)
         def failed(request, timeout):
             raise error
@@ -101,6 +104,45 @@ class ReleaseVersionsTest(unittest.TestCase):
             discover_release('stable', '1.1.0', self.opener({}))
         with self.assertRaisesRegex(ValueError, 'channel'):
             discover_release('nightly', '1.1.0', self.opener([]))
+
+    @patch('scripts.release_versions.time.time', return_value=1000.25)
+    def test_http_classification_and_minimum_wait_without_implicit_retries(self, now):
+        for status, headers, code, delay in (
+                (401, {}, 'github_http_error', None),
+                (403, {}, 'github_http_error', None),
+                (404, {'Retry-After': '2'}, 'github_http_error', None),
+                (429, {}, 'github_rate_limited', 60),
+                (403, {'Retry-After': '4'}, 'github_rate_limited', 4),
+                (403, {'x-ratelimit-remaining': '0', 'X-RateLimit-Reset': '1009',
+                       'Retry-After': '2'}, 'github_rate_limited', 9),
+                (429, {'retry-after': 'Thu, 01 Jan 1970 00:16:45 GMT'}, 'github_rate_limited', 5),
+                (429, {'Retry-After': 'nonsense'}, 'github_rate_limited', 60),
+                (503, {'Retry-After': '20'}, 'github_http_error', 20),
+                (502, {}, 'github_http_error', 0)):
+            body = io.BytesIO(b'private')
+            opener = Mock(side_effect=urllib.error.HTTPError(API_URL, status, 'private', headers, body))
+            with self.subTest(status=status, headers=headers), self.assertRaises(ReleaseCheckError) as caught:
+                discover_release('stable', '1.1.0', opener)
+            error = caught.exception
+            self.assertEqual((error.code, error.status, error.retry_after), (code, status, delay))
+            self.assertNotIn('private', str(error))
+            self.assertTrue(body.closed)
+            opener.assert_called_once()
+
+    def test_temporary_network_errors_are_distinct_from_tls_and_invalid_data(self):
+        for failure, code, delay in (
+                (urllib.error.URLError(socket.gaierror(socket.EAI_AGAIN, 'private')), 'github_network_error', 0),
+                (urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, 'private')), 'github_network_error', None),
+                (ConnectionResetError('private'), 'github_network_error', 0),
+                (urllib.error.URLError(ssl.SSLCertVerificationError('private')), 'github_tls_error', None),
+                (PermissionError('private'), 'github_network_error', None),
+                (io.BytesIO(b'private'), 'github_invalid_response', None),
+                (io.BytesIO(b'[' * 5000), 'github_invalid_response', None),
+                (io.BytesIO(b'x' * (4 * 1024 * 1024 + 1)), 'github_response_too_large', None)):
+            with self.subTest(code=code), self.assertRaises(ReleaseCheckError) as caught:
+                discover_release('stable', '1.1.0', Mock(side_effect=[failure]))
+            self.assertEqual((caught.exception.code, caught.exception.retry_after), (code, delay))
+            self.assertNotIn('private', str(caught.exception))
 
 
 if __name__ == '__main__':
