@@ -56,6 +56,8 @@ class DisplayControlsTest(unittest.TestCase):
         choices = re.findall(r'\{"([^"]*)", "([^"]*)", "([^"]*)"\}', names)
         self.assertEqual(len(choices), 6)
         captions += choices
+        diagnostics = (RLCD / 'muse_diagnostics.h').read_text()
+        captions += re.findall(r'return \{"[^"]+", "([^"]+)", "([^"]+)", "([^"]+)"', diagnostics)
         characters = set(''.join(''.join(group) for group in captions)) - {' '}
         with Image.open(RLCD / 'ticker-native.png') as atlas:
             self.assertEqual(atlas.width, 24 * 128)
@@ -110,6 +112,13 @@ class DisplayControlsTest(unittest.TestCase):
 
         self.assertNotIn('解除', source)
         self.assertNotIn('Remove', source)
+        failures = re.findall(r'return \{"([^"]+)", "([^"]+)", "([^"]+)", "([^"]+)"',
+                              (RLCD / 'muse_diagnostics.h').read_text())
+        self.assertGreaterEqual(len(failures), 28)
+        for event, *titles in failures:
+            self.assertLessEqual(measure('4294967s  ' + event, 16), 376)
+            for title in titles:
+                self.assertLessEqual(measure(title, 22), 293, title)
         self.assertIn('MUSE_LOOKUP_REVOKED', source)
         self.assertIn('MUSE_LOOKUP_DENIED', source)
         for field, labels in re.findall(r'(title|detail|prompt) = language\(([^;]+)\);', source):

@@ -2,6 +2,7 @@
 
 #include "esphome/components/rlcd_muse/muse_transport.h"
 #include "muse_avatars.h"
+#include "muse_diagnostics.h"
 
 #include <atomic>
 #include <algorithm>
@@ -121,7 +122,7 @@ class Muse {
       pressed_ = false;
       live_request_ = 0;
       reply_view_.clear();
-      text_failed_ = false;
+      turn_issue_ = MUSE_LOOKUP_OK;
       if (screen != Token) screen = Home;
     }
     // The paired phone can deliver updated credentials over BLE even during Wi-Fi chat.
@@ -144,7 +145,7 @@ class Muse {
       log("BLE host ready");
     }
     const bool wifi_changed = wifi_seen_ != wifi;
-    const auto issue = text_status == MUSE_TEXT_UNAVAILABLE ? muse_text_lookup() : MUSE_LOOKUP_OK;
+    const auto issue = text_status == MUSE_TEXT_UNAVAILABLE ? muse_text_failure() : MUSE_LOOKUP_OK;
     const bool issue_changed = issue != issue_;
     issue_ = issue;
     const auto radio = muse_radio();
@@ -160,7 +161,7 @@ class Muse {
     if (text_status != text_status_ || issue_changed || (on_page && !was_open_ && text_mode())) {
       const char *events[] = {"Text off", "Text connecting", "Text ready", "Text unavailable"};
       log(events[text_status]);
-      if (text_status == MUSE_TEXT_UNAVAILABLE) log(muse_text_failure());
+      if (text_status == MUSE_TEXT_UNAVAILABLE) log(diagnostic(issue).event);
     }
     wifi_seen_ = wifi;
     was_open_ = on_page;
@@ -173,10 +174,12 @@ class Muse {
     const bool call_open = muse_call_poll();
     const auto call = muse_call_state();
     const bool live = call == MUSE_CALL_LIVE;
-    if (call != call_) {
-      const char *events[] = {"Call idle", "Call starting", "Call connecting", "Call live",
-                              "Call ended", "Call failed", "Call setup needed"};
-      log(events[call]);
+    const bool call_changed = call != call_;
+    if (call_changed) {
+      const auto failure = call_diagnostic(call);
+      if (failure.event) log(failure.event);
+      else log(call == MUSE_CALL_IDLE ? "Call idle" : call == MUSE_CALL_STARTING ? "Call starting" :
+               call == MUSE_CALL_CONNECTING ? "Call connecting" : live ? "Call live" : "Call ended");
       if (!call_open && is_call_active(call_)) end_talk(false, now);
       call_ = call;
       if (!live) caption_logged_ = false;
@@ -226,8 +229,8 @@ class Muse {
     frame_ = frame;
     const unsigned state = on_page ? unsigned(status) | (unsigned(assistant) << 8) |
         (unsigned(talking_) << 16) | (unsigned(playing_) << 17) | (unsigned(reply_until_ != 0) << 18) |
-        (unsigned(call) << 21) | (unsigned(text_mode()) << 24) |
-        (unsigned(text_status_) << 25) | (unsigned(text_failed_) << 27) |
+        (unsigned(text_mode()) << 24) |
+        (unsigned(text_status_) << 25) | (unsigned(turn_issue_ != MUSE_LOOKUP_OK) << 27) |
         (unsigned(live_mode()) << 28) | (unsigned(live_pending()) << 29) |
         (unsigned(link_prompt_.state()) << 30) : 0;
     const bool captions_changed = muse_captions(caption_width, &caption_version_, captions_);
@@ -238,7 +241,7 @@ class Muse {
     const int offset = on_page && screen == Home
         ? reply_view_.offset(now, ReplyView::viewport(banner_height)) : 0;
     const bool changed = frame_changed || state != displayed_ || captions_changed || text_changed ||
-        offset != reply_scroll_ || (on_page && (wifi_changed || issue_changed || radio_changed || countdown_changed));
+        offset != reply_scroll_ || (on_page && (wifi_changed || issue_changed || call_changed || radio_changed || countdown_changed));
     reply_scroll_ = offset;
     displayed_ = state;
     return changed;
@@ -282,7 +285,7 @@ class Muse {
     return "BLE status unknown";
   }
   bool wants_wifi(bool on_page) const { return on_page && text_mode() && screen != Token && screen != Forget && screen != Replace && !pairing(muse_status()); }
-  muse_lookup_t issue() const { return issue_; }
+  muse_lookup_t issue() const { return text_status_ == MUSE_TEXT_UNAVAILABLE ? issue_ : turn_issue_; }
   muse_text_status_t text_status() const { return text_status_; }
   bool talking() const { return talking_; }
   bool playing() const { return playing_; }
@@ -311,8 +314,8 @@ class Muse {
   Face face() const {
     if (talking_) return Listening;
     if (playing_) return Speaking;
-    if (text_mode() ? (text_failed_ || text_status_ == MUSE_TEXT_UNAVAILABLE) :
-        (muse_assistant() == MUSE_ASSISTANT_ERROR || call() == MUSE_CALL_FAILED || call() == MUSE_CALL_SETUP))
+    if (text_mode() ? (turn_issue_ != MUSE_LOOKUP_OK || text_status_ == MUSE_TEXT_UNAVAILABLE) :
+        (muse_assistant() == MUSE_ASSISTANT_ERROR || call_diagnostic(call()).event != nullptr))
       return Error;
     return waiting() ? Thinking : Idle;
   }
@@ -368,7 +371,7 @@ class Muse {
     if (mode_ != selection) {
       muse_text_network(false);
       mode_ = selection;
-      text_failed_ = false;
+      turn_issue_ = MUSE_LOOKUP_OK;
       reply_view_.clear();
     }
     if (live_mode() && !call_active()) live_request_ = now + 60000;
@@ -439,6 +442,15 @@ class Muse {
     return frames == 0;
   }
 
+  void turn_failed(muse_lookup_t issue, uint32_t now) {
+    // A cancelled turn may emit a second generic error after the timeout.
+    if (turn_issue_ != MUSE_LOOKUP_OK) return;
+    turn_issue_ = issue;
+    const auto event = diagnostic(issue).event;
+    console.add(now, event);
+    ESP_LOGW("muse", "%s", event);
+  }
+
   bool update_text(uint32_t now, bool active) {
     if (!active) return false;
     char text[160];
@@ -451,11 +463,14 @@ class Muse {
         changed = true;
       }
       if (event == MUSE_TEXT_DONE || event == MUSE_TEXT_ERROR) {
-        console.add(now, event == MUSE_TEXT_DONE ? "Text reply complete" : "Text reply failed");
-        ESP_LOGI("muse", "Wi-Fi text turn %s", event == MUSE_TEXT_DONE ? "complete" : "failed");
+        if (event == MUSE_TEXT_ERROR) turn_failed(MUSE_TURN_FAILED, now);
+        else if (turn_issue_ == MUSE_LOOKUP_OK) {
+          console.add(now, "Text reply complete");
+          ESP_LOGI("muse", "Wi-Fi text turn complete");
+        }
         if (talking_) end_talk(false, now);
         cancel_reply();
-        text_failed_ = event == MUSE_TEXT_ERROR;
+        changed = true;
       }
     }
     bool shortened = false;
@@ -471,7 +486,8 @@ class Muse {
     if (reply_until_ && int32_t(now - reply_until_) >= 0) {
       muse_text_end(false);
       cancel_reply();
-      text_failed_ = true;
+      turn_failed(MUSE_TURN_TIMEOUT, now);
+      changed = true;
     }
     return changed;
   }
@@ -485,7 +501,7 @@ class Muse {
     if (text_mode()) {
       reply_view_.clear();
       text_full_ = false;
-      text_failed_ = false;
+      turn_issue_ = MUSE_LOOKUP_OK;
     }
     if (talk_over_wifi_ ? muse_text_begin() : muse_talk_begin()) {
       talk_started_ = now;
@@ -494,7 +510,7 @@ class Muse {
       mic_on_.store(true);
     } else {
       link_prompt_.show_offline(now);
-      if (text_mode()) text_failed_ = true;
+      if (text_mode()) turn_failed(MUSE_TURN_START, now);
     }
     xSemaphoreGive(mic_lock_);
   }
@@ -502,7 +518,7 @@ class Muse {
   void finish_capture(bool send, uint32_t now, bool lost) {
     if (send) idle_return.touch(now);
     end_talk(send && (!talk_over_wifi_ || !lost), now);
-    if (talk_over_wifi_ && lost) text_failed_ = true;
+    if (talk_over_wifi_ && lost) turn_failed(MUSE_TURN_AUDIO, now);
   }
 
   void end_talk(bool send, uint32_t now) {
@@ -511,7 +527,7 @@ class Muse {
       xSemaphoreTake(mic_lock_, portMAX_DELAY);
       if (talk_over_wifi_ && mic_ended_.exchange(false)) {
         send = false;
-        text_failed_ = true;
+        turn_failed(MUSE_TURN_AUDIO, now);
       }
     }
     if (send) {
@@ -572,9 +588,9 @@ class Muse {
   bool caption_logged_ = false, ble_started_ = false;
   Row mode_ = BluetoothVoice;
   uint32_t live_request_ = 0;
-  bool hold_ready_ = false, text_failed_ = false, talk_over_wifi_ = false;
+  bool hold_ready_ = false, talk_over_wifi_ = false;
   muse_text_status_t text_status_ = MUSE_TEXT_OFF;
-  muse_lookup_t issue_ = MUSE_LOOKUP_OK;
+  muse_lookup_t issue_ = MUSE_LOOKUP_OK, turn_issue_ = MUSE_LOOKUP_OK;
   muse_status_t ble_status_ = MUSE_OFF;
   muse_radio_t radio_ = MUSE_RADIO_IDLE;
   unsigned pair_seconds_ = 0;

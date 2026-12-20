@@ -12,6 +12,7 @@
 #include "../components/rlcd_panel/panel_mode.h"
 #include "local_settings.h"
 #include "muse_avatars.h"
+#include "muse_diagnostics.h"
 #include "voice_ui.h"
 #include <cassert>
 #include <limits>
@@ -1106,6 +1107,17 @@ static void test_face_layout() {
                        "4294967s  Refresh HTTP 401", "4294967s  BLE pairing init failed (-1)"})
       assert(rlcd_home::message_width<16>(label) <= 360);
   }
+  assert(muse_classify_failure(MUSE_LOOKUP_REVOKED, "token timeout") == MUSE_LOOKUP_REVOKED);
+  assert(muse_classify_failure(MUSE_LOOKUP_SAVE, "HTTP") == MUSE_LOOKUP_SAVE);
+  assert(muse_classify_failure(MUSE_LOOKUP_OK, "Socket timeout") == MUSE_CHAT_TIMEOUT);
+  assert(muse_classify_failure(MUSE_LOOKUP_OK, "clock check failed") == MUSE_CHAT_CLOCK);
+  assert(muse_classify_failure(MUSE_LOOKUP_OK, "unreachable") == MUSE_CHAT_SERVICE);
+  for (auto issue : {MUSE_TURN_TIMEOUT, MUSE_TURN_START, MUSE_TURN_AUDIO, MUSE_TURN_FAILED})
+    assert(rlcd_muse::diagnostic(issue).event);
+  for (auto call : {MUSE_CALL_LIVE, MUSE_CALL_IDLE, MUSE_CALL_STARTING, MUSE_CALL_CONNECTING})
+    assert(!rlcd_muse::call_diagnostic(call).event);
+  for (auto call : {MUSE_CALL_NO_PHONE, MUSE_CALL_NO_CLIENT, MUSE_CALL_SETUP, MUSE_CALL_TIMEOUT, MUSE_CALL_FAILED})
+    assert(rlcd_muse::call_diagnostic(call).event);
   rlcd_muse::Console console;
   for (int i = 0; i <= 5; ++i) console.add(i * 1000, "Text ready");
   assert(console.lines.front() == "5s  Text ready" && console.lines.back() == "1s  Text ready");

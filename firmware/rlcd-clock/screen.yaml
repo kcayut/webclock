@@ -2128,30 +2128,25 @@
         prompt = nullptr;
       } else if (muse.text_status() != MUSE_TEXT_READY) {
         prompt = language("Hold to retry", "長按重試", "長押し再試行");
-        if (muse.issue() == MUSE_LOOKUP_REVOKED) {
-          title = language("Check Muse sign-in", "請確認 Muse 登入狀態", "Muse のログインを確認");
+        const auto problem = rlcd_muse::diagnostic(muse.issue());
+        title = language(problem.en, problem.zh, problem.ja);
+        if (muse.issue() == MUSE_LOOKUP_REVOKED || muse.issue() == MUSE_LOOKUP_DENIED ||
+            muse.issue() == MUSE_LOOKUP_AUTH || muse.issue() == MUSE_CHAT_PAIR || muse.issue() == MUSE_CHAT_DEVICE)
           detail = language("Open Muse on your phone.", "請開啟手機的 Muse App", "スマホで Muse を開く");
-        } else if (muse.issue() == MUSE_LOOKUP_DENIED || muse.issue() == MUSE_LOOKUP_AUTH) {
-          title = language("Access denied", "Muse 拒絕存取", "アクセス拒否");
-          detail = language("Check account in Muse.", "請到 Muse App 確認帳號", "Muse でアカウント確認");
-        } else if (muse.issue() == MUSE_LOOKUP_EMPTY || muse.issue() == MUSE_LOOKUP_TARGET) {
-          title = language("No Muse assistant", "找不到 Muse 助理", "Muse 未設定");
+        else if (muse.issue() == MUSE_LOOKUP_EMPTY || muse.issue() == MUSE_LOOKUP_TARGET)
           detail = language("Check setup in Muse.", "請到 Muse App 確認設定", "Muse で設定を確認");
-        } else {
-          title = language("Muse unavailable", "Muse 連線失敗", "Muse 接続失敗");
+        else
           detail = language("Muse menu > Console log", "Muse 選單 > 連線紀錄", "Muse メニュー > 接続ログ");
-        }
       } else if (face == Muse::Error) {
-        title = language("Muse reply unavailable", "桌鐘未收到回覆", "時計に応答が届きません");
+        const auto problem = rlcd_muse::diagnostic(muse.issue());
+        title = language(problem.en, problem.zh, problem.ja);
       }
     } else if (muse.live_pending() || call == MUSE_CALL_STARTING || call == MUSE_CALL_CONNECTING) {
       title = language("Starting live voice", "即時語音連線中", "音声通話に接続中");
       detail = language("Keep the Muse app open.", "請保持 Muse App 開啟。", "Muse アプリを開いたままに。");
-    } else if (call == MUSE_CALL_FAILED || call == MUSE_CALL_SETUP) {
-      title = language("Live voice unavailable", "無法開始即時語音", "音声通話を開始できません");
-      detail = call == MUSE_CALL_SETUP
-          ? language("Set up calls in the app.", "請在 Muse App 完成語音設定。", "Muse アプリで通話を設定。")
-          : language("Open Muse and try again.", "請開啟 Muse App 再試一次。", "Muse アプリを開いて再試行。");
+    } else if (const auto problem = rlcd_muse::call_diagnostic(call); problem.event) {
+      title = language(problem.en, problem.zh, problem.ja);
+      detail = language("Open Muse on your phone.", "請開啟手機的 Muse App", "スマホで Muse を開く");
     } else if (muse.live_mode() && !live) {
       title = call == MUSE_CALL_IDLE ? mode : language("Live voice ended", "即時語音已結束", "音声通話は終了しました");
       detail = language("Start from Mode.", "請從模式選單開啟。", "モードから開始できます。");
@@ -2171,7 +2166,10 @@
             title = language("Muse reply unavailable", "桌鐘未收到回覆", "時計に応答が届きません");
           break;
         case MUSE_ERROR:
-          title = language("Muse connection error", "Muse 連線或儲存錯誤", "Muse の接続または保存エラー");
+          title = muse_storage_failed() ?
+              language("Pairing storage error", "配對資料儲存錯誤", "登録の保存エラー") :
+              language("Bluetooth error", "藍牙連線錯誤", "Bluetooth 接続エラー");
+          detail = language("Muse menu > Console log", "Muse 選單 > 連線紀錄", "Muse メニュー > 接続ログ");
           break;
         default:
           if (link != Link::Connected) {

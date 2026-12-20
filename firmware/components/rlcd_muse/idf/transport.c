@@ -97,6 +97,7 @@ static void ble_failed(const char *stage, int code) {
            (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
 }
 
+bool muse_storage_failed(void) { return !atomic_load(&ble_error) && atomic_load(&storage_fault); }
 int muse_ble_error_code(void) { return atomic_load(&ble_error_code); }
 
 const char *muse_ble_failure(void) {
@@ -714,8 +715,12 @@ muse_call_t muse_call_state(void) { return atomic_load(&call_state); }
 
 void muse_call_start(void) {
   if (call_open(muse_call_state())) return;
-  if (!muse_paired() || !muse_voice_connected() || !mg_ble_live_call_client()) {
-    atomic_store(&call_state, MUSE_CALL_FAILED);
+  if (!muse_paired() || !muse_voice_connected()) {
+    atomic_store(&call_state, MUSE_CALL_NO_PHONE);
+    return;
+  }
+  if (!mg_ble_live_call_client()) {
+    atomic_store(&call_state, MUSE_CALL_NO_CLIENT);
     return;
   }
   if (captions) {
@@ -737,7 +742,7 @@ bool muse_call_poll(void) {
   unsigned state = atomic_load(&call_state);
   if ((state == MUSE_CALL_STARTING || state == MUSE_CALL_CONNECTING) &&
       (int32_t)(now_ms() - atomic_load(&call_deadline)) >= 0 &&
-      atomic_compare_exchange_strong(&call_state, &state, MUSE_CALL_FAILED)) {
+      atomic_compare_exchange_strong(&call_state, &state, MUSE_CALL_TIMEOUT)) {
     mg_ble_live_call(false);
     return false;
   }
@@ -997,39 +1002,10 @@ void muse_text_heartbeat(bool user_retry) {
   }
 }
 
-// Export categories only. SDK messages may contain endpoint or account details.
-const char *muse_text_failure(void) {
+muse_lookup_t muse_text_failure(void) {
   muse_hatch_status_t status;
   muse_hatch_status(&status);
-  const char *s = status.detail;
-  if (strstr(s, "pairing again") || strstr(s, "Not paired")) return "Pairing required";
-  if (strstr(s, "VM locked")) return "Unlock Muse in app";
-  if (strstr(s, "refused this device")) return "Device rejected";
-  if (strstr(s, "auth unavailable")) return "Auth unavailable";
-  if (strstr(s, "attestation") || strstr(s, "device-key")) return "Device check failed";
-  if (strstr(s, "memory")) return "Memory low";
-  if (strstr(s, "token") || strstr(s, "Token")) return "Authorization rejected";
-  if (strstr(s, "clock") || strstr(s, "time")) return "Time check failed";
-  if (strstr(s, "HTTP")) return "Service HTTP error";
-  if (strstr(s, "handshake")) return "Session setup failed";
-  if (strstr(s, "reach")) {
-    switch (muse_text_lookup()) {
-      case MUSE_LOOKUP_MEMORY: return "Lookup memory low";
-      case MUSE_LOOKUP_CREDENTIALS: return "Pairing read failed";
-      case MUSE_LOOKUP_API: return "VM lookup failed";
-      case MUSE_LOOKUP_AUTH: return "New access rejected";
-      case MUSE_LOOKUP_REVOKED: return "Refresh HTTP 401";
-      case MUSE_LOOKUP_DENIED: return "Refresh HTTP 403";
-      case MUSE_LOOKUP_REFRESH: return "Refresh failed";
-      case MUSE_LOOKUP_SAVE: return "Refresh save failed";
-      case MUSE_LOOKUP_EMPTY: return "No Muse VM";
-      case MUSE_LOOKUP_TARGET: return "VM not configured";
-      default: return "Chat TLS failed";
-    }
-  }
-  if (strstr(s, "Socket")) return "Socket error";
-  if (strstr(s, "Subscribe")) return "Subscription failed";
-  return "Muse session failed";
+  return muse_classify_failure(muse_text_lookup(), status.detail);
 }
 
 muse_text_status_t muse_text_status(void) {

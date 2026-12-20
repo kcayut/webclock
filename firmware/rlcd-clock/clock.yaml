@@ -78,6 +78,7 @@ esphome:
     - voice_ui.h
     - muse.h
     - muse_ui.h
+    - muse_diagnostics.h
     - muse_avatars.h
     - local_settings.h
     - <clock_tools.h>

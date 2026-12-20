@@ -23,6 +23,7 @@ typedef bool (*muse_speaker_t)(const int16_t *pcm, size_t frames);
 typedef enum {
   MUSE_CALL_IDLE, MUSE_CALL_STARTING, MUSE_CALL_CONNECTING, MUSE_CALL_LIVE,
   MUSE_CALL_ENDED, MUSE_CALL_FAILED, MUSE_CALL_SETUP,
+  MUSE_CALL_NO_PHONE, MUSE_CALL_NO_CLIENT, MUSE_CALL_TIMEOUT,
 } muse_call_t;
 enum { MUSE_CAPTION_LINES = 2, MUSE_CAPTION_BYTES = 160, MUSE_CAPTION_WIDTH = 287, MUSE_CAPTION_FONT = 22 };
 typedef int (*muse_caption_width_t)(void *ctx, const char *text, int len);
@@ -50,6 +51,7 @@ bool muse_forget(void);
 bool muse_ble_ready(void);
 muse_status_t muse_status(void);
 const char *muse_ble_failure(void);
+bool muse_storage_failed(void);
 int muse_ble_error_code(void);
 bool muse_paired(void);
 const char *muse_name(void);
@@ -71,11 +73,36 @@ typedef enum {
   MUSE_LOOKUP_OK, MUSE_LOOKUP_MEMORY, MUSE_LOOKUP_CREDENTIALS, MUSE_LOOKUP_API,
   MUSE_LOOKUP_AUTH, MUSE_LOOKUP_REVOKED, MUSE_LOOKUP_DENIED, MUSE_LOOKUP_REFRESH,
   MUSE_LOOKUP_SAVE, MUSE_LOOKUP_EMPTY, MUSE_LOOKUP_TARGET,
+  MUSE_CHAT_PAIR, MUSE_CHAT_LOCKED, MUSE_CHAT_DEVICE, MUSE_CHAT_CLOCK,
+  MUSE_CHAT_HTTP, MUSE_CHAT_SESSION, MUSE_CHAT_SOCKET, MUSE_CHAT_SUBSCRIBE,
+  MUSE_CHAT_TIMEOUT, MUSE_CHAT_SERVICE, MUSE_TURN_FAILED, MUSE_TURN_TIMEOUT,
+  MUSE_TURN_START, MUSE_TURN_AUDIO,
 } muse_lookup_t;
 muse_lookup_t muse_text_lookup(void);
 void muse_text_network(bool available);
 void muse_text_heartbeat(bool user_retry);
-const char *muse_text_failure(void);
+// Prefer structured errors. Only an unclassified SDK failure uses its detail
+// string. Never pass that string (which can contain credentials) to the UI.
+static inline muse_lookup_t muse_classify_failure(muse_lookup_t lookup, const char *detail) {
+  if (lookup != MUSE_LOOKUP_OK) return lookup;
+  if (!detail) return MUSE_CHAT_SERVICE;
+  if (strstr(detail, "pairing again") || strstr(detail, "Not paired")) return MUSE_CHAT_PAIR;
+  if (strstr(detail, "VM locked")) return MUSE_CHAT_LOCKED;
+  if (strstr(detail, "refused this device") || strstr(detail, "attestation") ||
+      strstr(detail, "device-key")) return MUSE_CHAT_DEVICE;
+  if (strstr(detail, "memory")) return MUSE_LOOKUP_MEMORY;
+  if (strstr(detail, "timeout") || strstr(detail, "timed out") || strstr(detail, "Timeout"))
+    return MUSE_CHAT_TIMEOUT;
+  if (strstr(detail, "auth unavailable") || strstr(detail, "token") || strstr(detail, "Token"))
+    return MUSE_LOOKUP_AUTH;
+  if (strstr(detail, "clock") || strstr(detail, "time check")) return MUSE_CHAT_CLOCK;
+  if (strstr(detail, "HTTP")) return MUSE_CHAT_HTTP;
+  if (strstr(detail, "handshake")) return MUSE_CHAT_SESSION;
+  if (strstr(detail, "Socket")) return MUSE_CHAT_SOCKET;
+  if (strstr(detail, "Subscribe")) return MUSE_CHAT_SUBSCRIBE;
+  return MUSE_CHAT_SERVICE;
+}
+muse_lookup_t muse_text_failure(void);
 muse_text_status_t muse_text_status(void);
 bool muse_text_begin(void);
 bool muse_text_pcm(const int16_t *pcm, size_t frames);
