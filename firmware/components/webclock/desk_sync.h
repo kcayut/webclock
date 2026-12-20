@@ -346,6 +346,17 @@ struct DeskAgenda {
 };
 
 struct DeskTicker {
+  static bool append(std::string &line, const std::string &entry, bool &truncated) {
+    if (truncated) return false;
+    if (line.size() + entry.size() + 3 > 8192) {
+      truncated = true;
+      return false;
+    }
+    if (!line.empty()) line += " / ";
+    line += entry;
+    return true;
+  }
+
   std::string all, reminders, calendar;
   std::array<CalendarDay, 7> week{};
   int32_t month_start{0};
@@ -357,6 +368,31 @@ struct DeskTicker {
   bool holiday{false};
 
   bool has_content() const { return !all.empty() || week.front().day || month_start || holiday || agenda.view; }
+
+  // Live rows have individual display deadlines. Expire only those rows,
+  // preserving agenda pages, calendar marks, public rows and formatting.
+  int64_t next_expiry() const {
+    int64_t next = 0;
+    for (const auto &item : messages)
+      if (item.visible_until && (!next || item.visible_until < next)) next = item.visible_until;
+    return next;
+  }
+
+  void expire_live(int64_t now_ms) {
+    messages.erase(std::remove_if(messages.begin(), messages.end(), [now_ms](const DeskMessage &item) {
+      return item.visible_until && item.visible_until <= now_ms;
+    }), messages.end());
+    all.clear();
+    reminders.clear();
+    calendar.clear();
+    bool a = false, r = false, c = false;
+    for (const auto &item : messages) {
+      const auto &entry = item.time.empty() ? item.text : item.time + " " + item.text;
+      append(all, entry, a);
+      if (item.kind == DeskMessage::Reminder) append(reminders, entry, r);
+      if (item.kind == DeskMessage::Calendar) append(calendar, entry, c);
+    }
+  }
 
   bool calendar_marked(int32_t first, int offset) const {
     if (first == month_start) return month_mask & (uint32_t{1} << offset);
@@ -391,9 +427,16 @@ inline int64_t desk_server_time(const JsonDocument &doc) {
   return milliseconds >= 1577836800000LL && milliseconds < 4102444800000LL ? milliseconds : 0;
 }
 
+// Only a complete snapshot (including events: []) replaces the display.
+// A transient failure neither deletes messages nor renews the prior lease.
+inline bool retry_display(int status, const JsonDocument &doc) {
+  return !status || status == 304 || status == 408 || status == 429 || status >= 500 ||
+         (status == 200 && (doc.overflowed() || !doc["events"].is<JsonArrayConst>()));
+}
+
 // Milliseconds from the start of the request, including transport and queue latency.
-inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &ticker, bool carousel = false) {
-  uint32_t duration = 60000;
+inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &ticker, bool carousel = false,
+                             uint32_t duration = 60000) {
   ticker = {};
   if (doc.overflowed() || !doc["events"].is<JsonArrayConst>()) return 0;
   if (scoped) {
@@ -412,16 +455,6 @@ inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &t
     ticker.holiday = doc["is_holiday"] == true;
   }
   bool all_truncated = false, reminders_truncated = false, calendar_truncated = false;
-  auto append = [](std::string &line, const std::string &entry, bool &truncated) {
-    if (truncated) return false;
-    if (line.size() + entry.size() + 3 > 8192) {
-      truncated = true;
-      return false;
-    }
-    if (!line.empty()) line += " / ";
-    line += entry;
-    return true;
-  };
   for (JsonObjectConst event : doc["events"].as<JsonArrayConst>()) {
     if (!event["text"].is<const char *>()) continue;
     std::string entry = event["text"].as<std::string>();
@@ -433,12 +466,12 @@ inline uint32_t ticker_lines(const JsonDocument &doc, bool scoped, DeskTicker &t
       while ((uint8_t(entry[end]) & 0xc0) == 0x80) --end;
       entry.resize(end);
     }
-    bool retained = append(ticker.all, entry, all_truncated);
+    bool retained = DeskTicker::append(ticker.all, entry, all_truncated);
     // Older servers omit the kind. Keep those entries in the combined view.
     const auto kind = event["kind"] == "reminder" ? DeskMessage::Reminder :
                       event["kind"] == "calendar" ? DeskMessage::Calendar : DeskMessage::Untyped;
-    if (kind == DeskMessage::Reminder) retained = append(ticker.reminders, entry, reminders_truncated) || retained;
-    if (kind == DeskMessage::Calendar) retained = append(ticker.calendar, entry, calendar_truncated) || retained;
+    if (kind == DeskMessage::Reminder) retained = DeskTicker::append(ticker.reminders, entry, reminders_truncated) || retained;
+    if (kind == DeskMessage::Calendar) retained = DeskTicker::append(ticker.calendar, entry, calendar_truncated) || retained;
     if (carousel && retained) {
       const size_t prefix = time.empty() ? 0 : time.size() + 1;
       if (prefix < entry.size())

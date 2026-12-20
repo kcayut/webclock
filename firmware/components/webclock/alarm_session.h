@@ -88,6 +88,19 @@ struct DeskSnooze {
         [](const Batch &batch) { return !batch.rings.ringing(); }), remote.end());
   }
 
+  // A clock correction or lease renewal can temporarily prevent ringing.
+  // Keep a future snooze only while the original assignment still exists.
+  // Never replay a deadline missed while authorization or time was invalid.
+  void unavailable(uint32_t tick, bool same_assignment) {
+    if (!same_assignment) {
+      remote.clear();
+      return;
+    }
+    remote.erase(std::remove_if(remote.begin(), remote.end(), [tick](const Batch &batch) {
+      return tick - batch.started >= batch.delay;
+    }), remote.end());
+  }
+
   bool resume(ActiveAlarms &active, AlarmSession &session, uint32_t tick) {
     bool resumed = false;
     for (auto it = remote.begin(); it != remote.end();) {

@@ -29,18 +29,17 @@ static void test_regions() {
   for (int x : {0, 1, 398, 399})
     for (int y : {0, 11, 12, 287, 288, 299}) {
       invert(p, x, y);
-      refresh(p, 12);
+      refresh(p, 150);
     }
-  // Native 400x300: replace and erase a ticker line without touching the
-  // adjacent alarm text or page counter, including the last partial batch.
+  // A ticker or status bar spanning the screen always uses full addressing.
   for (unsigned i = 0; i < 2; ++i) {
     for (int x = 12; x < 388; ++x)
       for (int y = 231; y <= 260; ++y) invert(p, x, y);
-    refresh(p, 1692);
+    refresh(p, 15000);
   }
   for (int x = 0; x < 400; ++x)
     for (int y = 0; y < 29; ++y) invert(p, x, y);
-  refresh(p, 1800);
+  refresh(p, 15000);
   invert(p, 0, 0);
   invert(p, 399, 299);
   refresh(p, 15000);
@@ -54,7 +53,7 @@ static void test_regions() {
   refresh(p, 0);
   for (unsigned i = 0; i < 120; ++i) {
     invert(p, 50, 50);
-    refresh(p, 12);
+    refresh(p, 150);
   }
   refresh(p, 0);
   invert(p, 50, 50);
@@ -67,7 +66,7 @@ static void test_modes_and_fallback(bool enabled, bool memory) {
   p.set_partial_updates(enabled);
   p.setup();
   refresh(p, 15000);
-  const unsigned small = enabled && memory ? 12 : 15000;
+  const unsigned small = enabled && memory ? 150 : 15000;
   invert(p, 40, 55);
   refresh(p, small);
   unsigned before = p.transfers;
@@ -88,7 +87,7 @@ static void test_modes_and_fallback(bool enabled, bool memory) {
   p.set_view({2});
   refresh(p, 15000);
   assert(p.low);
-  refresh(p, enabled && memory ? 0 : 15000);
+  refresh(p, memory ? 0 : 15000);
   p.desired.fill(0xff);
   refresh(p, 15000);
   assert(p.low);
@@ -151,7 +150,62 @@ static void test_default_minute_change() {
   }
 }
 
+static void test_in_flight_updates() {
+  struct SlowPanel : Panel {
+    bool waiting{};
+    void submit_() override { assert(!waiting); waiting = true; }
+    void complete() { assert(waiting); waiting = false; transmit_(); }
+  } p;
+  p.setup();
+  uint32_t wake = 0;
+  p.render = [&] {
+    if (wake) p.set_prompt(wake);
+    p.set_hints(wake ? 10 : 2);
+  };
+  p.update();
+  const auto first = p.desired;
+  for (int i = 0; i < 12; ++i) {
+    invert(p, i, i);
+    p.update();
+  }
+  assert(p.renders == 1 && p.pending() && p.pixels == first);
+  assert(p.set_idle(true) && !p.low);
+  p.complete();
+  assert(p.glass == first && p.sent_hints() == 2 && p.set_idle(true));
+  p.now += 20;
+  assert(p.set_idle(true) && p.low);
+  wake = 12;
+  p.update();
+  assert(!p.prompt_sent(wake) && !p.waiting);
+  p.now += 100;
+  assert(p.set_idle(false) && !p.low);
+  p.now += 300;
+  assert(p.set_idle(false));
+  p.now += 20;
+  assert(!p.set_idle(false) && p.waiting && !p.prompt_sent(wake));
+  assert(p.sent_hints() == 2);
+  p.complete();
+  assert(p.sent_hints() == 10);
+  assert(p.glass == p.desired && p.renders == 2 && p.prompt_sent(12));
+  p.update();
+  assert(!p.waiting && p.transfers == 2);
+  ++wake;
+  p.update();
+  assert(p.waiting && !p.prompt_sent(13));
+  p.complete();
+  assert(p.prompt_sent(13) && !p.prompt_sent(12));
+  p.now += 59999;
+  p.update();
+  assert(!p.waiting);
+  p.now += 1;
+  p.update();
+  assert(p.waiting);
+  p.complete();
+  assert(p.count == 15000);
+}
+
 int main() {
+  test_in_flight_updates();
   test_default_minute_change();
   test_regions();
   test_modes_and_fallback(true, true);

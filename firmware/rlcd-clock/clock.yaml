@@ -99,7 +99,8 @@ esphome:
               timeval current;
               gettimeofday(&current, nullptr);
               const int64_t delta = epoch_ms - (int64_t(current.tv_sec) * 1000 + current.tv_usec / 1000);
-              if (!source.applied || delta <= -1000 || delta >= 1000) {
+              const bool corrected = !source.applied || delta <= -1000 || delta >= 1000;
+              if (corrected) {
                 timeval value{static_cast<time_t>(epoch_ms / 1000), static_cast<suseconds_t>(epoch_ms % 1000 * 1000)};
                 if (settimeofday(&value, nullptr) != 0) return;
                 id(write_rtc).execute();
@@ -109,8 +110,9 @@ esphome:
               if (deskclock::manual.field != deskclock::ManualClock::Idle) {
                 deskclock::manual.field = deskclock::ManualClock::Idle;
                 rlcd_tools::tools.screen = rlcd_tools::Tools::ServerTime;
+                id(dirty) = true;
               }
-              id(dirty) = true;
+              if (corrected) id(dirty) = true;
             });
             rlcd_buttons::context = [] {
               using rlcd_buttons::Context;
@@ -594,6 +596,9 @@ esphome:
           const uint64_t now = esp_timer_get_time() / 1000;
           const auto wall_now = id(wall).now();
           auto &background = rlcd_power::background;
+          const auto hints = id(panel).sent_hints();
+          rlcd_buttons::drawn_hints = hints == rlcd_panel::Panel::NO_HINTS
+              ? rlcd_buttons::Context::Unavailable : rlcd_buttons::Context(hints);
           const int64_t minute = wall_now.is_valid() ? wall_now.timestamp / 60 : -1;
           const bool check = background.due(millis(), minute);
           if (check) id(desk_checks).update();
@@ -646,7 +651,7 @@ esphome:
           // Timer expiry, snooze and both alarm sources above stay on the fast
           // path. Only skip foreground features while the face is still idle.
           if (background.paused && !voice_enabled && !check && !key && !ble_active && !sound.active() &&
-              !blocked && !id(dirty) && id(power_prefs).balanced &&
+              !blocked && !id(dirty) && !id(panel).pending() && id(power_prefs).balanced &&
               deskclock::menu.page == Menu::Clock && !deskclock::menu.active() &&
               tools.screen == rlcd_tools::Tools::Closed) return;
           const bool connected = id(wifi_enabled) && id(desk_wifi).is_connected();

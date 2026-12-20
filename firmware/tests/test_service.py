@@ -456,6 +456,14 @@ class DeskServiceTest(unittest.TestCase):
         private = server.get(browser, headers=headers).json
         self.assertEqual(self.firmware(dict(display=public))["reminders"], "公開")
         self.assertEqual(self.firmware(dict(display=private, scoped=True))["reminders"], "公開 / 已配對")
+        for period in (30, 45, 60, 120, 180):
+            for payload, scoped in ((public, False), (private, True)):
+                refreshed = self.firmware(dict(display=payload, scoped=scoped, rlcd=True, period=period))
+                self.assertEqual(refreshed["ttl"], (period + 30) * 1000)
+                self.assertEqual(refreshed["reminders"], "公開 / 已配對" if scoped else "公開")
+        short = dict(private, lease=dict(issued_at=private["server_timestamp"],
+                                        expires_at=private["server_timestamp"] + 40000))
+        self.assertEqual(self.firmware(dict(display=short, scoped=True, rlcd=True, period=180))["ttl"], 40000)
         legacy = server.get(browser).json
         self.assertEqual(self.firmware(dict(display=legacy, scoped=True))["line"], "公開 / 已配對")
         self.assertEqual(self.firmware(dict(display=public, scoped=True))["ttl"], 0)

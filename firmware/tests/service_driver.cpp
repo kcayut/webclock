@@ -1,5 +1,6 @@
 // Run the firmware protocol against the Flask test client over stdin/stdout.
 #include "desk_sync.h"
+#include "desk_link.h"
 #include <cstdlib>
 #include <cassert>
 #include <iostream>
@@ -47,7 +48,9 @@ int main() {
     const bool scoped = input["scoped"].as<bool>();
     if (input["previous_display"].is<JsonObjectConst>())
       ticker_lines(JsonDocument(input["previous_display"]), scoped, ticker);
-    output["ttl"] = ticker_lines(display, scoped, ticker, input["rlcd"] == true);
+    DeskLink link;
+    link.set_interval(input["period"] | 30u);
+    output["ttl"] = ticker_lines(display, scoped, ticker, input["rlcd"] == true, link.freshness_seconds() * 1000);
     if (ticker.agenda.view) {
       const auto &list = ticker.agenda;
       output["pages"] = list.pages();

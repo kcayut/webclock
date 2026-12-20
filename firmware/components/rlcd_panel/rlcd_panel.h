@@ -4,6 +4,13 @@
 #include "panel_mode.h"
 #include <esp_heap_caps.h>
 #include <memory>
+#include <array>
+#include <atomic>
+#ifdef ESP_PLATFORM
+#include "esphome/core/application.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
 
 namespace esphome::rlcd_panel {
 
@@ -13,12 +20,18 @@ class Panel : public st7305_rlcd::ST7305RLCD {
 
   void setup() override {
     ST7305RLCD::setup();
-    if (is_failed() || !partial_) return;
+    if (is_failed()) return;
     if (width_ == 400 && height_ == 300 && buffer_size_ == FrameWindow::BYTES &&
         col_start_ == 0x12 && col_end_ == 0x2A && row_start_ == 0 && row_end_ == 0xC7) {
       previous_.reset(static_cast<uint8_t *>(heap_caps_malloc(buffer_size_, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
     }
-    if (!previous_) ESP_LOGW("rlcd_panel", "Partial updates unavailable, using full frames");
+    if (!previous_) ESP_LOGW("rlcd_panel", "No frame cache, sending every full frame");
+#ifdef ESP_PLATFORM
+    if (xTaskCreate(writer_, "rlcd_spi", 4096, this, 1, &worker_) != pdPASS) {
+      worker_ = nullptr;
+      ESP_LOGW("rlcd_panel", "No SPI worker, using synchronous updates");
+    }
+#endif
   }
 
   using View = std::array<uint8_t, 6>;
@@ -27,8 +40,25 @@ class Panel : public st7305_rlcd::ST7305RLCD {
     view_ = view;
   }
 
+  // The render lambda attaches a wake ID to the frame that actually
+  // contains the prompt. A queued frame is not yet a displayed prompt.
+  void set_prompt(uint32_t wake) { prompt_ = wake; }
+  static constexpr uint8_t NO_HINTS = 0xff;
+  void set_hints(uint8_t hints) { hints_ = hints; }
+  uint8_t sent_hints() const { return sent_hints_; }
+  bool prompt_sent(uint32_t wake) const {
+    return wake && wake == sent_prompt_ && mode_.phase == PanelMode::High;
+  }
+  bool pending() const { return pending_; }
+
   bool set_idle(bool idle) {
     if (is_failed()) return false;
+    // Only the owner of the framebuffer may touch SPI, including power commands.
+    if (busy_) {
+      const bool changing = idle != (mode_.phase == PanelMode::Low);
+      if (changing) pending_ = true;
+      return changing;
+    }
     mode_.tick(*this, idle, millis());
     if (mode_.switching()) {
       valid_ = false;
@@ -41,31 +71,52 @@ class Panel : public st7305_rlcd::ST7305RLCD {
 
   void update() override {
     if (is_failed()) return;
-    pending_ = mode_.switching();
+    // Render only on the main loop. While SPI owns the buffer, coalesce
+    // all requests into one redraw from the latest application state.
+    pending_ = busy_ || mode_.switching();
     if (pending_) return;
+    prompt_ = 0;
+    hints_ = NO_HINTS;
     do_update_();
-    FrameWindow window;
-    if (partial_ && valid_ && previous_) {
-      window = FrameWindow::changes(previous_.get(), buffer_);
-      if (window.empty()) return;
+    window_ = {};
+    // SPI has no panel acknowledgement. Even an identical redraw is a
+    // recovery opportunity after a minute. Do not schedule extra wakeups.
+    if (valid_ && previous_ && millis() - last_full_ < 60000) {
+      const auto diff = FrameWindow::changes(previous_.get(), buffer_);
+      if (diff.empty() && sent_prompt_ == prompt_ && sent_hints_ == hints_) return;
+      if (partial_ && !diff.empty() && diff.size() < FrameWindow::BYTES * 3 / 4 && partial_count_ < 120)
+        window_ = diff;
     }
-    // SPI has no panel acknowledgement. Periodically resynchronize a changing
-    // image without scheduling extra redraws on an otherwise static clock.
-    const bool full = window.empty() || window.size() >= FrameWindow::BYTES * 3 / 4 || partial_count_ >= 120;
-    if (full && mode_.phase == PanelMode::High) {
-      write_display_();
-    } else {
-      // Upstream write_display_ unconditionally enters high power mode.
-      // In 1 Hz mode even a full fallback must only write RAM.
-      write_ram_(full ? nullptr : &window);
+    if (window_.full()) last_full_ = millis();
+    busy_ = true;
+    submit_();
+  }
+
+ protected:
+  virtual void submit_() {
+#ifdef ESP_PLATFORM
+    if (worker_) {
+      xTaskNotifyGive(worker_);
+      return;
     }
-    partial_count_ = full ? 0 : partial_count_ + 1;
+#endif
+    transmit_();
+  }
+
+  void transmit_() {
+    if (window_.full() && mode_.phase == PanelMode::High) write_display_();
+    else write_ram_();
+    partial_count_ = window_.full() ? 0 : partial_count_ + 1;
     if (previous_) {
       std::memcpy(previous_.get(), buffer_, buffer_size_);
       valid_ = true;
     }
+    sent_prompt_ = mode_.phase == PanelMode::High ? prompt_ : 0;
+    sent_hints_ = hints_;
+    busy_ = false;
   }
 
+ public:
   // Reapply both voltage banks and their selector from the pinned
   // Waveshare 400x300 initialization, without changing the panel bias.
   void restore_voltages() {
@@ -79,25 +130,43 @@ class Panel : public st7305_rlcd::ST7305RLCD {
   }
 
  private:
-  void write_ram_(const FrameWindow *window) {
+#ifdef ESP_PLATFORM
+  static void writer_(void *arg) {
+    auto *panel = static_cast<Panel *>(arg);
+    while (true) {
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      panel->transmit_();
+      App.wake_loop_any_context();
+    }
+  }
+  TaskHandle_t worker_{nullptr};
+#endif
+
+  void write_ram_() {
+    // Upstream write_display_ enters high power mode. Stay in 1 Hz mode
+    // for idle writes and always send whole, contiguous RAM rows.
     send_command_(0x2A);
-    send_data_(window ? col_start_ + window->x0 : col_start_);
-    send_data_(window ? col_start_ + window->x1 - 1 : col_end_);
+    send_data_(col_start_);
+    send_data_(col_end_);
     send_command_(0x2B);
-    send_data_(window ? row_start_ + window->y0 : row_start_);
-    send_data_(window ? row_start_ + window->y1 - 1 : row_end_);
+    send_data_(window_.full() ? row_start_ : row_start_ + window_.first);
+    send_data_(window_.full() ? row_end_ : row_start_ + window_.end - 1);
     dc_pin_->digital_write(false);
     enable();
     write_byte(0x2C);
     dc_pin_->digital_write(true);
-    if (window) {
-      window->stream(buffer_, [this](const uint8_t *data, size_t size) { write_array(data, size); });
-    } else {
-      write_array(buffer_, buffer_size_);
-    }
+    if (window_.full()) write_array(buffer_, buffer_size_);
+    else write_array(buffer_ + window_.first * FrameWindow::STRIDE, window_.size());
     disable();
   }
 
+  std::atomic<bool> busy_{false};
+  FrameWindow window_;
+  uint32_t prompt_{0};
+  std::atomic<uint32_t> sent_prompt_{0};
+  uint8_t hints_{NO_HINTS};
+  std::atomic<uint8_t> sent_hints_{NO_HINTS};
+  uint32_t last_full_{0};
   std::unique_ptr<uint8_t, decltype(&heap_caps_free)> previous_{nullptr, heap_caps_free};
   View view_{};
   bool partial_{false}, valid_{false};

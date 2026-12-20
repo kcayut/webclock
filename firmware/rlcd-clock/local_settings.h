@@ -249,9 +249,9 @@ button{font-weight:600;color:white;background:#156354;border:0;padding:12px;marg
     };
     sync_options("normal_sync", t("Full sync interval", "完整模式同步間隔", "通常の同期間隔"), current.power.normal_seconds);
     sync_options("balanced_sync", t("Balanced sync interval", "平衡模式同步間隔", "バランスの同期間隔"), current.power.balanced_seconds);
-    note(t("Wi-Fi stays connected. New alarms take effect after sync. At 60 seconds or longer, reminders can disappear between syncs.",
-           "Wi-Fi 保持連線。新鬧鐘須同步後才生效。間隔達 60 秒時，提醒可能在下次同步前暫時消失。",
-           "Wi-Fi 接続を維持します。新しいアラームは同期後に有効になります。60 秒以上では次の同期まで通知が一時的に消えることがあります。"));
+    note(t("Wi-Fi stays connected. These intervals control memos and calendar updates. The clock checks server alarms about every 30 seconds when connected.",
+           "Wi-Fi 保持連線。以上間隔適用於備忘與行事曆。連線時，桌鐘約每 30 秒檢查伺服器鬧鐘。",
+           "Wi-Fi 接続を維持します。上の間隔はメモと予定の更新に適用されます。接続時は約30秒ごとにサーバーのアラームを確認します。"));
     h += "</details>";
     section("Muse", true);
     note(muse_linked ? t("Muse paired", "Muse 已配對", "Muse ペアリング済み") :

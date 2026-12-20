@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 
 #define ESP_LOGW(...) ((void)0)
 namespace esphome::st7305_rlcd {
@@ -11,6 +12,7 @@ namespace esphome::st7305_rlcd {
 // counter. Consume actual DC, CS and SPI calls from the production Panel.
 struct ST7305RLCD {
   using Image = std::array<uint8_t, 15000>;
+  std::function<void()> render;
   Image desired{}, glass{}, pixels{};
   uint32_t now = 0;
   unsigned renders = 0, transfers = 0, count = 0;
@@ -34,7 +36,7 @@ struct ST7305RLCD {
   } pin, *dc_pin_ = &pin;
   bool selected = false;
   unsigned command = 0, args = 0, x0 = 0, x1 = 0, y0 = 0, y1 = 0;
-  void do_update_() { ++renders; pixels = desired; }
+  void do_update_() { ++renders; pixels = desired; if (render) render(); }
   void write_display_() {
     assert(!selected && !low);
     ++transfers;
@@ -54,12 +56,12 @@ struct ST7305RLCD {
   void enable() { assert(!selected); selected = true; }
   void write_byte(uint8_t cmd) {
     assert(selected && !pin.data && cmd == 0x2C);
-    assert(18 <= x0 && x0 < x1 && x1 <= 42 && y0 < y1 && y1 <= 199);
+    assert(x0 == 18 && x1 == 42 && y0 < y1 && y1 <= 199);
     ++transfers;
     count = 0;
   }
   void write_array(const uint8_t *data, size_t length) {
-    assert(selected && pin.data && length && length % 3 == 0);
+    assert(selected && pin.data && length && length % 75 == 0 && count == 0);
     const unsigned stride = (x1 - x0 + 1) * 3;
     for (size_t i = 0; i < length; ++i, ++count) {
       unsigned row = y0 + count / stride;

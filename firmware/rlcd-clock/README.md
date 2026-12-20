@@ -160,13 +160,11 @@ firmware/.venv/bin/python tools/build_rlcd_update.py --output "$HOME/rlcd-$(cat 
 
 若螢幕畫面上下顛倒，可將本板 `clock.yaml` 的 `display.rotation` 由 `0°` 改為 `180°`。
 
-### 全畫面更新與局部更新實驗
+### 桌鐘排程與顯示傳輸
 
-`clock.yaml` 及驅動預設使用全畫面更新（`partial_updates: false`）。每次重繪會送出完整的 15,000 位元組，低功耗時維持 1 Hz 掃描。實機曾出現 12:49 與 12:52 的數字重疊。模擬面板通過比對仍無法證明實機位址順序與寫入時序正確。重新啟用前，須在實機確認一般與閒置模式的連續換分鐘、換頁及喚醒都能清除舊字。
+各功能的時間基準、連線失敗行為及驗收步驟見[韌體時序與實機驗收](TIMING.md)。顯示預設使用全畫面更新（`partial_updates: false`）。主迴圈產生畫面，由單一背景工作傳送。傳送期間的重繪要求會合併，完成後再畫最新狀態。當 PSRAM 可用時會保留前一張畫面，相同畫面可略過傳輸。換頁、面板功耗切換及距上次全畫面傳輸滿一分鐘後的下次重繪會完整重送。
 
-實驗性局部更新僅在明確開啟 `partial_updates` 時運作。韌體繪製完整畫面，和 PSRAM 裡上一張送出的畫面（15,000 位元組）比對。畫面相同就略過傳輸，有變化時只送出涵蓋新舊內容的矩形。位址依 [ST7305 §7.4](https://files.waveshare.com/wiki/common/ST_7305_V0_2.pdf#page=43) 與 [Waveshare 橫向排列](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2/blob/f7ba4c49773d4a285491916a797783b82cb8ef6f/examples/factory/components/port_bsp/display_bsp.cpp#L334-L353) 對齊到 2 × 12 像素的單位。這只減少 SPI 傳輸量，面板閒置時維持 1 Hz 掃描。
-
-開機、換頁、切換面板功耗模式，或更新矩形達全畫面 75% 時會整張重送。SPI 沒有回傳面板寫入結果，因此連續局部更新 120 次後，下一次畫面變動也會整張重送。若前一張畫面的記憶體配置失敗，會自動使用全畫面更新。
+`partial_updates: true` 僅供實驗，改用連續完整的控制器記憶體列。舊版縮小欄位範圍時曾發生時間重疊，請在實機驗收完成前維持預設值。
 
 ## 驗證
 

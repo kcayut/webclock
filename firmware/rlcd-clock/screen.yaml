@@ -75,6 +75,7 @@
   else if (portal.offers_local_unpair())
     portal_action = language("Clear pairing", "刪除本機配對", "端末だけ解除");
   const auto voice = rlcd_voice::capture.view(esp_timer_get_time() / 1000);
+  if (voice.listening) id(panel).set_prompt(voice.wakes);
   constexpr int status_height = 29;
   const bool device_settings = (menu.page == Menu::Settings || tools.voice_screen()) && !portal.active() && !usb_pairing &&
       controls != Context::Ringing && controls != Context::StopPrompt &&
@@ -85,7 +86,7 @@
   const bool show_button_hints = rlcd_buttons::alarm_hints(controls) || controls == Context::PairingReview ||
       ((tools.screen == Tools::Firmware || tools.voice_hints() || word_training) && device_settings && controls != Context::Unavailable && !voice_response) ||
       (rlcd_buttons::hints_visible && controls != Context::Unavailable && !(device_settings && voice_response));
-  rlcd_buttons::drawn_hints = show_button_hints ? controls : Context::Unavailable;
+  id(panel).set_hints(uint8_t(show_button_hints ? controls : Context::Unavailable));
   const bool watch_reset = watch_page && tools.stopwatch.paused();
   const bool two_hint_rows = (tap_left && hold_left) || watch_reset;
   // Reserve the same strip for preview and selection so the rows stay aligned.

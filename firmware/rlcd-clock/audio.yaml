@@ -187,7 +187,7 @@ interval:
                      int(current.state), int(current.confirmation), current.status);
           id(rlcd_alarm_speaker).set_paused(sounding && current.pause_alarm);
           const bool mic_running = id(rlcd_voice_mic).is_running();
-          if (current.listening != previous.listening) {
+          if (current.listening != previous.listening || (current.listening && current.wakes != previous.wakes)) {
             // The timer pages normally defer dirty redraws until their next displayed second.
             id(dirty) = false;
             id(panel).update();
@@ -195,7 +195,7 @@ interval:
                      (rlcd_tools::tools.voice_diagnostics() && (current != previous || mic_running != previous_mic_running))) {
             id(dirty) = true;
           }
-          if (current.listening && (!previous.listening || current.wakes != previous.wakes))
+          if (current.listening && (id(panel).is_failed() || id(panel).prompt_sent(current.wakes)))
             rlcd_voice::capture.prompt_shown();
           previous = current;
           previous_mic_running = mic_running;

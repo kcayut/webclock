@@ -103,7 +103,10 @@ class WebClock : public Component {
   void enable_rlcd_display() { rlcd_display_ = true; }
   void set_desk_time_handler(void (*handler)(int64_t, uint32_t)) { desk_time_handler_ = handler; }
   bool has_desk_time_source() const { return !server_url_.empty() && (!display_token_.empty() || !control_token_.empty()); }
-  void request_sync() { if (sync_worker_) xTaskNotifyGive(sync_worker_); }
+  void request_sync() {
+    display_requested_ = true;
+    if (sync_worker_) xTaskNotifyGive(sync_worker_);
+  }
   void set_desk_interval(uint32_t seconds) {
     if (link_.set_interval(seconds)) request_sync();
   }
@@ -219,7 +222,7 @@ class WebClock : public Component {
   void apply_retention_(const DeskRetention &policy, bool notify_clock, uint32_t received_at);
   void queue_ticker_(std::unique_ptr<DeskTicker> content, uint32_t deadline, int64_t server_time,
                      uint32_t received_at, bool retained = false, std::unique_ptr<DeskTicker> fallback = {});
-  void receive_ticker_(int64_t now_ms);
+  void receive_ticker_(ESPTime &now);
   void report_retention_();
   void observe_voice_error_(int status, const JsonDocument &doc) const;
   bool check_access_error_(int status, const JsonDocument &doc);
@@ -242,18 +245,20 @@ class WebClock : public Component {
   RetainedAlarmWindow retained_window_;
   std::atomic<uint32_t> retained_server_time_{0};
   uint32_t retained_tick_{0};
-  int64_t ticker_checked_ms_{0};
+  int64_t ticker_checked_ms_{0}, ticker_expiry_ms_{0};
   bool clear_bound_daily_();
   bool save_standalone_daily_(DailySetting setting);
   DailySetting standalone_daily_{420, 0};
   DeskLink link_;
   bool access_refused_{false};
   bool sync_phone_alarms_(bool &reported);
+  AlarmFetch fetch_phone_alarms_(bool &reported);
   void report_phone_status_(std::string &pending_sync, bool synced, bool &named);
   bool persist_desk_(const DeskJournal &journal, const char *key = "desk_alarm_v1");
   void restore_desk_(DeskAlarm &state, int legacy_value);
   std::atomic<bool> daily_sync_{false};
   AgendaSync agenda_;
+  std::atomic<bool> display_requested_{false};
   mutable std::mutex phrase_lock_;
   std::string phrase_receipts_[2];
   std::atomic<PhraseOffer> phrase_offer_{PhraseOffer::None};

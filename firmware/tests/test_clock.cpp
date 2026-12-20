@@ -75,7 +75,83 @@ static void test_ble_recovery() {
   assert(!ble::pending_wifi(restored, pending));
 }
 
+static void test_desk_poll_plan() {
+  using namespace esphome::webclock;
+  for (const auto next : {AlarmFetch::Applied, AlarmFetch::Ready, AlarmFetch::Failed, AlarmFetch::Changed}) {
+    int attempts = 0;
+    bool cleared = false;
+    const bool ready = refresh_alarm_offer([&] {
+      return ++attempts == 1 ? AlarmFetch::Changed : next;
+    }, [&] { cleared = true; });
+    assert(attempts == 2 && ready == (next == AlarmFetch::Ready));
+    assert(cleared == (next == AlarmFetch::Failed || next == AlarmFetch::Changed));
+  }
+  constexpr uint32_t start = UINT32_MAX - 17000;
+  for (const unsigned period : {30, 45, 60, 120, 180}) {
+    DeskLink link;
+    link.set_interval(period);
+    DeskPollPlan plan;
+    assert(plan.display_due(start));
+    const auto ttl = link.freshness_seconds() * 1000;
+    assert(ttl == (period + 30) * 1000);
+    uint32_t elapsed = 0;
+    int displays = 0;
+    while (elapsed <= 360000) {
+      const auto tick = start + elapsed;
+      if (plan.display_due(tick)) {
+        if (displays) {
+          assert(tick - plan.display_started >= period * 1000);
+          assert(tick - plan.display_started + 5000 < ttl);
+        }
+        ++displays;
+        plan.displayed(tick, tick + 5000, period, true);
+      }
+      // Account for HTTP work and the maximum random delay. A newly
+      // created next-minute alarm must be fetched within the 60s window.
+      const auto wait = plan.wait_ms(tick + 5000, tick);
+      assert(wait && wait + 5000 <= 30000);
+      elapsed += wait + 5000 + 999;
+    }
+    assert(displays >= 2);
+    plan.refresh = true;
+    assert(plan.display_due(start + elapsed));
+    for (uint32_t delay : {5000, 15000, 30000, 60000, 120000, 300000}) {
+      plan.displayed(start, start + 50, period, false);
+      plan.alarms_finished(true);
+      assert(plan.wait_ms(start + 50, start) == std::min(delay, 29950u));
+      assert(!plan.display_due(start + 49 + delay) && plan.display_due(start + 50 + delay));
+    }
+    plan.displayed(start, start + 50, period, true);
+    assert(!plan.display_retry.failures);
+    for (uint32_t delay : {5000, 15000, 29950, 29950}) {
+      plan.alarms_finished(false);
+      assert(plan.wait_ms(start + 50, start) == delay);
+    }
+    assert(plan.wait_ms(start + 32000, start) == 1000);
+  }
+  JsonDocument doc;
+  for (int status : {0, 200, 304, 408, 429, 500, 503}) assert(retry_display(status, doc));
+  for (int status : {401, 403, 404, 409}) assert(!retry_display(status, doc));
+  doc["events"].to<JsonArray>();
+  assert(!retry_display(200, doc));  // Explicit deletion
+  DeskTicker text;
+  assert(ticker_lines(doc, false, text, true, 150000) == 150000 && !text.has_content());
+  text.messages = {{DeskMessage::Reminder, "", "due", 1000},
+                   {DeskMessage::Reminder, "", "stay", 0},
+                   {DeskMessage::Calendar, "12:00", "meeting", 2000},
+                   {DeskMessage::Untyped, "", "legacy", 0}};
+  text.agenda.view = 3;
+  text.month_mask = 7;
+  assert(text.next_expiry() == 1000);
+  text.expire_live(1000);
+  assert(text.messages.size() == 3 && text.reminders == "stay" && text.calendar == "12:00 meeting");
+  assert(text.all == "stay / 12:00 meeting / legacy" && text.next_expiry() == 2000);
+  text.expire_live(2001);
+  assert(text.messages.size() == 2 && text.next_expiry() == 0 && text.agenda.view == 3 && text.month_mask == 7);
+}
+
 int main() {
+  test_desk_poll_plan();
   using namespace deskclock;
   test_ble_recovery();
   ble::Settings settings;
