@@ -91,44 +91,64 @@ static void test_desk_poll_plan() {
     DeskLink link;
     link.set_interval(period);
     DeskPollPlan plan;
-    assert(plan.display_due(start));
     const auto ttl = link.freshness_seconds() * 1000;
     assert(ttl == (period + 30) * 1000);
-    uint32_t elapsed = 0;
-    int displays = 0;
-    while (elapsed <= 360000) {
-      const auto tick = start + elapsed;
-      if (plan.display_due(tick)) {
-        if (displays) {
-          assert(tick - plan.display_started >= period * 1000);
-          assert(tick - plan.display_started + 5000 < ttl);
+    for (uint32_t jitter : {0u, 500u, 999u}) {
+      plan = {};
+      for (uint32_t elapsed = 0; elapsed < 3600000; ) {
+        const auto tick = start + elapsed;
+        const auto work = plan.due(tick, 0, true);
+        assert(work.alarms || work.display || work.status);
+        assert(work.local == bool(work.alarms));
+        if (work.display && plan.display.runs) {
+          assert(tick - plan.display.started >= period * 1000);
+          assert(tick - plan.display.started + 5000 < ttl);
         }
-        ++displays;
-        plan.displayed(tick, tick + 5000, period, true);
+        if (work.alarms && plan.alarms.runs)
+          assert(tick - plan.alarms.started >= 30000 && tick - plan.alarms.started < 36000);
+        plan.display.finish(work.display, tick, tick+5000, period*1000, true, 300000);
+        plan.alarms.finish(work.alarms, tick, tick+5000, 30000, true, 30000);
+        plan.status.finish(work.status, tick, tick+5000, 60000, true, 0);
+        elapsed += 5000 + plan.wait_ms(tick + 5000, true) + jitter;
       }
-      // Account for HTTP work and the maximum random delay. A newly
-      // created next-minute alarm must be fetched within the 60s window.
-      const auto wait = plan.wait_ms(tick + 5000, tick);
-      assert(wait && wait + 5000 <= 30000);
-      elapsed += wait + 5000 + 999;
+      assert(plan.alarms.runs <= 120 && plan.status.runs <= 60);
+      if (!jitter) {
+        assert(plan.alarms.runs == 120 && plan.status.runs == 60);
+        assert(plan.display.runs == 3600u / period);
+      }
     }
-    assert(displays >= 2);
-    plan.refresh = true;
-    assert(plan.display_due(start + elapsed));
-    for (uint32_t delay : {5000, 15000, 30000, 60000, 120000, 300000}) {
-      plan.displayed(start, start + 50, period, false);
-      plan.alarms_finished(true);
-      assert(plan.wait_ms(start + 50, start) == std::min(delay, 29950u));
-      assert(!plan.display_due(start + 49 + delay) && plan.display_due(start + 50 + delay));
-    }
-    plan.displayed(start, start + 50, period, true);
-    assert(!plan.display_retry.failures);
-    for (uint32_t delay : {5000, 15000, 29950, 29950}) {
-      plan.alarms_finished(false);
-      assert(plan.wait_ms(start + 50, start) == delay);
-    }
-    assert(plan.wait_ms(start + 32000, start) == 1000);
   }
+  DeskLink contact;
+  contact.finish(true, false, 10);
+  contact.finish(true, false, 21, false);
+  assert(contact.age(25) == 15);
+  contact.finish(false, true, 27, false);
+  contact.finish(true, false, 30, false);
+  assert(contact.restricted() && contact.age(30) == 20);
+  DeskPollPlan plan;
+  const auto first = plan.due(start, 0, true);
+  plan.alarms.finish(first.alarms, start, start, 30000, true, 30000);
+  plan.status.finish(first.status, start, start, 60000, true, 0);
+  plan.display.finish(first.display, start, start, 45000, true, 300000);
+  const auto local = plan.due(start + 1, DeskRequest::Local, true);
+  assert(local.local && !local.alarms && !local.status && !local.display);
+  const auto manual = plan.due(start + 1, DeskRequest::All, true);
+  assert(manual.local && manual.alarms && manual.status && manual.display);
+  const auto memo = plan.due(start + 1, DeskRequest::Display, true);
+  assert(memo.display && !memo.alarms && !memo.local && !memo.status);
+  assert(plan.wait_ms(start+32000,true) == 1);
+  for (uint32_t delay : {5000, 15000, 30000, 60000, 120000, 300000}) {
+    plan.display.finish(DeskJob::Requested, start, start+50, 45000, false, 300000);
+    assert(plan.wait_ms(start+50, true) == std::min(delay, 29950u));
+    assert(!plan.due(start+49+delay,0,true).display && plan.due(start+50+delay,0,true).display == DeskJob::Retry);
+    assert(plan.due(start+30000,0,true).alarms == DeskJob::Periodic);
+  }
+  for (uint32_t delay : {5000, 15000, 30000, 30000}) {
+    plan.alarms.finish(DeskJob::Requested, start, start+50, 30000, false, 30000);
+    assert(plan.wait_ms(start+50, true) == delay);
+  }
+  plan.display.finish(DeskJob::Requested, start, start, 45000, true, 300000);
+  assert(!plan.display.retry.failures && plan.alarms.retry.failures);
   JsonDocument doc;
   for (int status : {0, 200, 304, 408, 429, 500, 503}) assert(retry_display(status, doc));
   for (int status : {401, 403, 404, 409}) assert(!retry_display(status, doc));

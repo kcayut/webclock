@@ -92,7 +92,7 @@ class WebClock : public Component {
   void show_agenda(bool reminders, bool calendar) {
     const auto view = DeskAgenda::filter(reminders, calendar);
     if (!agenda_.select(view)) return;
-    if (view && voice_paired() && private_sync_allowed()) request_sync();
+    if (view && voice_paired() && private_sync_allowed()) request_sync(DeskRequest::Display);
     else ticker_dirty_ = true;
   }
   bool agenda_pending(uint32_t view) const {
@@ -103,12 +103,12 @@ class WebClock : public Component {
   void enable_rlcd_display() { rlcd_display_ = true; }
   void set_desk_time_handler(void (*handler)(int64_t, uint32_t)) { desk_time_handler_ = handler; }
   bool has_desk_time_source() const { return !server_url_.empty() && (!display_token_.empty() || !control_token_.empty()); }
-  void request_sync() {
-    display_requested_ = true;
+  void request_sync(uint8_t jobs = DeskRequest::All) {
+    requested_jobs_.fetch_or(jobs);
     if (sync_worker_) xTaskNotifyGive(sync_worker_);
   }
   void set_desk_interval(uint32_t seconds) {
-    if (link_.set_interval(seconds)) request_sync();
+    if (link_.set_interval(seconds)) request_sync(DeskRequest::Display);
   }
   const DeskLink &link() const { return link_; }
   void enable_phone_alarm_sync() { phone_alarm_sync_ = true; }
@@ -127,7 +127,7 @@ class WebClock : public Component {
   void request_voice_info() {
     if (!sync_worker_ || !voice_paired() || !private_sync_allowed()) return;
     ++voice_info_requested_;
-    request_sync();
+    request_sync(0);
   }
   bool voice_info_pending() const { return voice_info_requested_.load() != voice_info_finished_.load(); }
   using VoiceInfo = std::array<std::string, 7>;
@@ -253,12 +253,12 @@ class WebClock : public Component {
   bool access_refused_{false};
   bool sync_phone_alarms_(bool &reported);
   AlarmFetch fetch_phone_alarms_(bool &reported);
-  void report_phone_status_(std::string &pending_sync, bool synced, bool &named);
+  bool report_phone_status_(std::string &pending_sync, bool synced, bool &named);
   bool persist_desk_(const DeskJournal &journal, const char *key = "desk_alarm_v1");
   void restore_desk_(DeskAlarm &state, int legacy_value);
   std::atomic<bool> daily_sync_{false};
   AgendaSync agenda_;
-  std::atomic<bool> display_requested_{false};
+  std::atomic<uint8_t> requested_jobs_{0};
   mutable std::mutex phrase_lock_;
   std::string phrase_receipts_[2];
   std::atomic<PhraseOffer> phrase_offer_{PhraseOffer::None};

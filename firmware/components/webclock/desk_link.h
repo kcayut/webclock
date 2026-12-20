@@ -47,7 +47,8 @@ class DeskLink {
     if (seconds < 30 || seconds > 180) return false;
     return period_.exchange(seconds) != seconds;
   }
-  uint32_t finish(bool success, bool denied, uint32_t seconds) {
+  uint32_t finish(bool success, bool denied, uint32_t seconds, bool fetched = true) {
+    if (!fetched && !denied) return restricted_ ? 300000 : interval() * 1000;
     if (success && !denied) {
       retry_ = {};
       last_ = seconds;
@@ -72,37 +73,55 @@ class DeskLink {
   std::atomic<bool> restricted_{false};
 };
 
-// A reminder refresh must not determine when we can learn of an alarm
-// scheduled for the next minute. Keep one worker, but track two deadlines.
-struct DeskPollPlan {
-  static constexpr uint32_t ALARM_MS = 30000;
-  uint32_t display_started{0}, display_delay{0};
-  DeskRetry display_retry, alarm_retry;
-  uint32_t alarm_delay{ALARM_MS};
-  bool refresh{true};
+// All deadlines belong to the network worker. A notification only names
+// extra work and cannot move another job's deadline.
+struct DeskRequest {
+  static constexpr uint8_t Display = 1, Alarms = 2, Local = 4, Status = 8, All = Display | Alarms | Local | Status;
+};
 
-  bool display_due(uint32_t now) const {
-    return refresh || now - display_started >= display_delay;
+struct DeskJob {
+  enum Cause : uint8_t { Skip, First, Periodic, Retry, Requested };
+  uint32_t started{0}, delay{0}, runs{0};
+  DeskRetry retry;
+  Cause last{Skip};
+
+  Cause due(uint32_t now, bool requested) const {
+    if (requested) return Requested;
+    if (last == Skip) return First;
+    if (now - started < delay) return Skip;
+    return retry.failures ? Retry : Periodic;
   }
-  void displayed(uint32_t started, uint32_t now, uint32_t seconds, bool success) {
-    refresh = false;
-    // Successful intervals run start-to-start. Retry delays start on failure.
-    display_started = success ? started : now;
-    if (success) display_retry = {};
-    display_delay = success ? seconds * 1000 : display_retry.next();
+  void finish(Cause cause, uint32_t start, uint32_t now, uint32_t period, bool success, uint32_t limit) {
+    if (!cause) return;
+    last = cause;
+    ++runs;
+    started = success ? start : now;
+    if (success) retry = {};
+    delay = success ? period : std::min(limit, retry.next());
   }
-  void alarms_finished(bool success) {
-    if (success) alarm_retry = {};
-    alarm_delay = success ? ALARM_MS : std::min(ALARM_MS, alarm_retry.next());
+  uint32_t remaining(uint32_t now) const {
+    const auto elapsed = now - started;
+    // A different job may have used the rest of our time slice.
+    return elapsed >= delay ? 1u : delay - elapsed;
   }
-  // Independent deadlines: a display outage must not stop alarm renewal,
-  // and a successful alarm poll must not cancel display retry backoff.
-  uint32_t wait_ms(uint32_t now, uint32_t cycle_started) const {
-    auto remaining = [now](uint32_t started, uint32_t period) {
-      const auto elapsed = now - started;
-      return elapsed >= period ? 1000u : period - elapsed;
-    };
-    return std::min({remaining(display_started, display_delay), remaining(cycle_started, ALARM_MS), alarm_delay});
+};
+
+struct DeskPollPlan {
+  static constexpr uint32_t ALARM_MS = 30000, STATUS_MS = 60000;
+  DeskJob display, alarms, status;
+  struct Work {
+    DeskJob::Cause display, alarms, status;
+    bool local;
+  };
+  Work due(uint32_t now, uint8_t requests, bool paired) const {
+    const auto alarm = alarms.due(now, requests & DeskRequest::Alarms);
+    return {display.due(now, requests & DeskRequest::Display), alarm,
+            paired ? status.due(now, requests & DeskRequest::Status) : DeskJob::Skip,
+            paired && (alarm || (requests & DeskRequest::Local))};
+  }
+  uint32_t wait_ms(uint32_t now, bool paired) const {
+    const auto wait = std::min(display.remaining(now), alarms.remaining(now));
+    return paired ? std::min(wait, status.remaining(now)) : wait;
   }
 };
 

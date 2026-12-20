@@ -329,7 +329,7 @@ void WebClock::loop() {
     const auto first = local_alarms.rings.first;
     if (local_alarms.poll(tick, private_sync_allowed(), desk_access_.load() == DeskAccess::Revoked, sync))
       alarm_page_dirty_ = true;
-    if (sync && voice_paired() && private_sync_allowed() && sync_worker_) xTaskNotifyGive(sync_worker_);
+    if (sync && voice_paired() && private_sync_allowed()) request_sync(DeskRequest::Local);
     local_alarms.rings.tick(local_alarms.book(), now.is_valid() ? now.timestamp : -1, tick,
         local_alarms.duration, alarms_muted_, [this](int64_t stamp) { return local_alarms.record(stamp); });
     if (first != local_alarms.rings.first) alarm_page_dirty_ = true;
@@ -1384,7 +1384,7 @@ bool WebClock::forget_display_credential_() {
 
 void WebClock::apply_retention_(const DeskRetention &policy, bool notify_clock, uint32_t received_at) {
   const auto previous = desk_access_.exchange(policy.state);
-  if (policy.state == DeskAccess::Active) display_requested_ = true;
+  if (policy.state == DeskAccess::Active) requested_jobs_.fetch_or(DeskRequest::All);
   const auto apply_clock = notify_clock && !server_url_.empty() ? policy.server_ms : 0;
   if (policy.state == DeskAccess::Paused) {
     retained_server_time_ = policy.server_ms / 1000;
@@ -1760,24 +1760,24 @@ AlarmFetch WebClock::fetch_phone_alarms_(bool &reported) {
   return reported && ready ? AlarmFetch::Ready : AlarmFetch::Applied;
 }
 
-void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool &named) {
+bool WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool &named) {
   const auto body = json::build_json([&](JsonObject root) {
     if (!named) root["name"] = device_name_;
     root["device_type"] = rlcd_display_ ? "rlcd" : "ee04";
     if (synced && !pending_sync.empty()) root["acknowledged_commands"].to<JsonArray>().add(pending_sync);
   });
-  if (!private_sync_allowed()) return;
+  if (!private_sync_allowed()) return false;
   auto response = request(server_url_ + "/api/v2/device/status", display_token_, server_ca_,
                           std::string_view(body.data(), body.size()));
   auto doc = parse(response);
-  if (check_access_error_(response.status, doc)) return;
+  if (check_access_error_(response.status, doc)) return false;
   if (response.status == 401 || response.status == 403 || response.status == 409) {
     publish_(nullptr, false);
     access_refused_ |= response.status == 401 || response.status == 403;
     pending_sync.clear();
     named = false;
   }
-  if (response.status != 200) return;
+  if (response.status != 200) return false;
   named = true;
   pending_sync.clear();
   for (auto command : doc["commands"].as<JsonArrayConst>()) {
@@ -1786,6 +1786,7 @@ void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool
       break;
     }
   }
+  return true;
 }
 
 #ifdef USE_WEBCLOCK_MUSE
@@ -1975,43 +1976,54 @@ void WebClock::sync_task_() {
       if (retention_notice_) desk_access_ = DeskAccess::Checking;
       refresh_retention_(phone_reported, phone_named, pending_sync);
       if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) {
-        plan.refresh = true;
+        requested_jobs_.fetch_or(DeskRequest::All);
         if (!control_token_.empty() && phone_pair_state() != PhonePairState::UnpairedByServer) sync_desk_daily_();
         const bool acknowledged = !acknowledged_retention_.empty() && desk_access_.load() == DeskAccess::Paused;
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(acknowledged ? 30000 : 5000));
         continue;
       }
     }
+    const bool legacy = subscribe_legacy_schedules(usb_desk_only_, !display_token_.empty());
+    const bool scheduled = rlcd_display_ && (has_phone_alarms() || daily_sync_ || legacy);
+    const bool paired = voice_paired();
+    const auto jobs = requested_jobs_.exchange(0);
+    // Other boards retain the existing whole-cycle polling behaviour.
+    auto work = plan.due(cycle_started, scheduled && !link_.restricted() ? jobs : DeskRequest::All, paired);
+    if (!scheduled && millis() - last_status < DeskPollPlan::STATUS_MS) work.status = DeskJob::Skip;
     if (rlcd_display_ && has_phone_alarms()) send_observation_();
+    if (!private_sync_allowed()) continue;
     bool alarms_synced = !has_phone_alarms();
-    if (voice_paired()) {
-      const bool synced = has_phone_alarms() && sync_phone_alarms_(phone_reported);
+    if (paired) {
+      const bool synced = work.alarms && has_phone_alarms() && sync_phone_alarms_(phone_reported);
       alarms_synced |= synced;
       if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
-      if (millis() - last_status >= 60000 || (synced && !pending_sync.empty())) {
-        report_phone_status_(pending_sync, synced, phone_named);
+      if (work.status || (synced && !pending_sync.empty())) {
+        if (!work.status) work.status = DeskJob::Requested;
+        const auto prior_command = pending_sync;
+        const bool reported = report_phone_status_(pending_sync, synced, phone_named);
         last_status = millis();
+        plan.status.finish(work.status, cycle_started, last_status, DeskPollPlan::STATUS_MS, reported, DeskPollPlan::STATUS_MS);
+        if (prior_command != pending_sync && !pending_sync.empty()) {
+          // A command requires a fresh alarm fetch before its acknowledgement.
+          work.display = DeskJob::Requested;
+          if (scheduled) request_sync(DeskRequest::Alarms);
+        }
       }
       if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
     }
-    sync_desk_daily_();
-    const bool legacy = subscribe_legacy_schedules(usb_desk_only_, !display_token_.empty());
-    const bool alarm_poll = rlcd_display_ && (has_phone_alarms() || daily_sync_ || legacy);
-    const bool requested = display_requested_.exchange(false);
-    const bool refresh_display = !alarm_poll || requested || plan.display_due(cycle_started) ||
-                                 !pending_sync.empty() || access_refused_;
-    bool display_synced = true;
-    if (refresh_display) {
+    if (work.alarms) sync_desk_daily_();
+    if (access_refused_) work.display = DeskJob::Requested;
+    if (work.display) {
       const auto ticket = agenda_.requested.load();
-      display_synced = sync_desk_(AgendaSync::view(ticket));
-      plan.displayed(cycle_started, millis(), link_.interval(), display_synced);
+      const bool display_synced = sync_desk_(AgendaSync::view(ticket));
+      plan.display.finish(work.display, cycle_started, millis(), link_.interval() * 1000, display_synced, 300000);
       agenda_.finished = ticket;
       if (display_synced && have_private_display_ && private_sync_allowed() && retention_supported_)
         report_retention_();
     }
     if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
 #ifdef USE_WEBCLOCK_MUSE
-    sync_local_alarms_();
+    if (work.local) sync_local_alarms_();
     if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
 #endif
     const auto info_ticket = voice_info_requested_.load();
@@ -2033,13 +2045,21 @@ void WebClock::sync_task_() {
       voice_info_finished_ = info_ticket;
       if (!private_sync_allowed()) continue;
     }
-    plan.alarms_finished(alarms_synced);
-    const bool healthy = alarms_synced && display_synced && !plan.display_retry.failures;
-    const auto retry = link_.finish(healthy, access_refused_, esp_timer_get_time() / 1000000);
+    if (!legacy || !scheduled)
+      plan.alarms.finish(work.alarms, cycle_started, millis(), DeskPollPlan::ALARM_MS, alarms_synced, DeskPollPlan::ALARM_MS);
     auto desk_wait = [&]() {
-      return alarm_poll && !link_.restricted() ? plan.wait_ms(millis(), cycle_started) : retry;
+      const bool healthy = !plan.alarms.retry.failures && !plan.display.retry.failures;
+      // Status, BLE and voice notifications alone do not prove a
+      // successful display or alarm fetch. Preserve the last contact.
+      const auto retry = link_.finish(healthy, access_refused_, esp_timer_get_time() / 1000000,
+                                      work.display || work.alarms);
+      ESP_LOGD(TAG, "Sync jobs=%u display=%u/%u alarm=%u/%u status=%u/%u local=%d",
+               unsigned(jobs), unsigned(plan.display.runs), unsigned(plan.display.last),
+               unsigned(plan.alarms.runs), unsigned(plan.alarms.last),
+               unsigned(plan.status.runs), unsigned(plan.status.last), int(work.local));
+      return scheduled && !link_.restricted() ? plan.wait_ms(millis(), paired) : retry;
     };
-    if (!legacy) {
+    if (!legacy || !work.alarms) {
       ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(desk_wait() + esp_random() % 1000));
       continue;
     }
@@ -2132,9 +2152,14 @@ void WebClock::sync_task_() {
     else { ESP_LOGW(TAG, "Sync incomplete; retaining the previous valid snapshot where authorized"); retry_ms = std::min(retry_ms * 2, uint32_t(300000)); }
     uint32_t delay_ms = ok && !denied ? (force ? 1000 : 30000) : retry_ms;
 #ifdef USE_WEBCLOCK_DESK
-    // Preserve immediate command fetches and retry backoff even with longer idle polling.
-    if (ok && !denied && !force) delay_ms = link_.interval() * 1000;
-    delay_ms = std::min(delay_ms, desk_wait());
+    if (scheduled) {
+      plan.alarms.finish(work.alarms, cycle_started, millis(), force ? 1000u : DeskPollPlan::ALARM_MS,
+                         ok && !denied, DeskPollPlan::ALARM_MS);
+      delay_ms = desk_wait();
+    } else {
+      if (ok && !denied && !force) delay_ms = link_.interval() * 1000;
+      delay_ms = std::min(delay_ms, desk_wait());
+    }
 #endif
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(delay_ms + (esp_random() % 1000)));
   }
