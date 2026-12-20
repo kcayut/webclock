@@ -853,6 +853,8 @@ class DeviceManagementTest(unittest.TestCase):
         # A deletion and a new BLE creation can coalesce into a single POST.
         created = patch_slot(dict(change, rev=3, base=None, value=alarm))
         self.assertEqual(created.json['origins'][2], dict(created='server', modified='server'))
+        self.assertNotIn('deleted_revs', created.json)
+        self.assertEqual(native().json['deleted_revs'], [0, 0, 3, 0, 0, 0, 0, 0])
         bearer['X-WebClock-Alarm-Origins'] = 'uu' * 2 + 'Bb' + 'uu' * 5
         replaced = native(dict(change, rev=4, base=alarm, value=changed_alarm))
         self.assertEqual(replaced.json['origin_codes'][4:6], 'bb')

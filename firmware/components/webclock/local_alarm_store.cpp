@@ -117,7 +117,7 @@ bool Store::rebind() {
     ++slot.rev;
     slot.base = {};
     slot.server_rev = 0;
-    slot.conflict = false;
+    slot.server_replaced = slot.conflict = false;
     slot.pending = !slot.value.empty();
   }
   return save(next);
@@ -191,7 +191,7 @@ bool Store::poll(uint32_t now, bool allowed, bool revoked, bool &sync) {
     auto next = book_;
     next.scope.assign(64, '-');
     for (auto &slot : next.slots) {
-      slot.conflict = false;
+      slot.server_replaced = slot.conflict = false;
       slot.base = {};
       slot.pending = !slot.value.empty();
       slot.server_rev = 0;

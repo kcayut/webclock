@@ -74,10 +74,28 @@ struct Value {
 struct Slot {
   Value value, base; // base is the last observed server value, even on conflict
   uint32_t rev{}, server_rev{};
+  // Local only. A slot's revision never rewinds, even on a mirror rebind.
+  // Zero identifies an alarm already present before tone binding was added.
+  uint32_t created_rev{};
   bool conflict{}, pending{};
+  bool server_replaced{};  // A conflict after deletion may outlive a reboot.
   // Kept on disk across a mirror rebind. Older books have no provenance.
   char created{'u'}, modified{'u'};
   bool operator==(const Slot &) const = default;
+
+  uint64_t tone_setting(uint8_t tone) const { return (uint64_t(created_rev) << 8) | tone; }
+  uint8_t playback_tone(std::optional<uint64_t> setting) const {
+    if (value.empty()) return 0;
+    if (setting && (*setting >> 8) == created_rev && uint8_t(*setting) <= 6)
+      return uint8_t(*setting);  // Explicit zero follows the clock default.
+    return value.tone ? 3 : 0;   // The phone may have requested a short beep.
+  }
+
+  void advance_revision(bool was_empty) {
+    ++rev;
+    if (value.empty()) created_rev = 0;
+    else if (was_empty) created_rev = rev;
+  }
 
   // Only merge edits to disjoint fields. An absent row is a tombstone:
   // deleting vs editing and two different creations both require a choice.
@@ -128,9 +146,17 @@ struct Book {
         }
       }
       s.rev = row["rev"];
+      s.created_rev = 0;
+      if (!row["createdRev"].isUnbound()) {
+        if (!revision(row["createdRev"]) || row["createdRev"].as<uint32_t>() > s.rev) return false;
+        s.created_rev = row["createdRev"];
+      }
       s.server_rev = row["serverRev"];
       s.conflict = row["conflict"];
       s.pending = row["pending"];
+      if (!row["replaced"].isUnbound() && !row["replaced"].is<bool>()) return false;
+      s.server_replaced = row["replaced"] | false;
+      if (s.server_replaced && !s.conflict) return false;
       if (!s.pending && (s.conflict || s.value != s.base)) return false;
     }
     return true;
@@ -145,10 +171,12 @@ struct Book {
       row["rev"] = s.rev;
       s.value.put(row, "value");
       if (disk) {
+        if (s.created_rev) row["createdRev"] = s.created_rev;
         row["origin"] = std::string{s.created, s.modified};
         row["serverRev"] = s.server_rev;
         row["pending"] = s.pending;
         row["conflict"] = s.conflict;
+        if (s.server_replaced) row["replaced"] = true;
         s.base.put(row, "base");
       } else {
         row["state"] = !linked ? "local" : s.conflict ? "conflict" : s.pending ? "pending" : "synced";
@@ -170,7 +198,7 @@ struct Book {
     s.value.minute = minute;
     s.modified = 'b';
     s.pending = true;
-    ++s.rev;
+    s.advance_revision(create);
     return true;
   }
 
@@ -180,6 +208,7 @@ struct Book {
     auto &s = slots[request["slot"].as<unsigned>()];
     if (request["rev"].as<uint32_t>() != s.rev) return "stale";
     if (s.rev == MAX_REV) return "storage";
+    bool new_alarm = s.value.empty();
     if (request["op"] == "set") {
       if (linked && s.conflict) return "conflict";
       Value next;
@@ -192,15 +221,16 @@ struct Book {
       s.pending = true;
     } else if (request["op"] == "resolve" && linked && s.conflict) {
       if (request["use"] == "server") {
-        if (s.value.empty()) s.created = 'u';
+        new_alarm |= s.server_replaced;
+        if (new_alarm) s.created = 'u';
         s.value = s.base;
         s.modified = 's';
       }
       else if (request["use"] != "local") return "invalid";
       s.pending = s.value != s.base;
     } else return "invalid";
-    s.conflict = false;
-    ++s.rev;
+    s.server_replaced = s.conflict = false;
+    s.advance_revision(new_alarm);
     return "ok";
   }
 
@@ -231,6 +261,8 @@ struct Book {
   bool reconcile(const Book &sent, const JsonDocument &response) {
     const auto rows = response["slots"].as<JsonArrayConst>();
     if (response.overflowed() || rows.size() != COUNT || scope != sent.scope) return false;
+    const auto deleted = response["deleted_revs"].as<JsonArrayConst>();
+    if (!response["deleted_revs"].isUnbound() && deleted.size() != COUNT) return false;
     std::string codes;
     if (!response["origin_codes"].isUnbound()) {
       if (!response["origin_codes"].is<const char *>()) return false;
@@ -245,6 +277,9 @@ struct Book {
       if (!revision(row["rev"]) || row["value"].isUnbound() || !remote.decode(row["value"])) return false;
       const uint32_t rev = row["rev"];
       if (!rev && !remote.empty()) return false;
+      if (deleted.size() && (!revision(deleted[i]) || deleted[i].as<uint32_t>() > rev)) return false;
+      const bool replaced = s.server_replaced ||
+          (deleted.size() && deleted[i].as<uint32_t>() > s.server_rev && !s.base.empty());
       if (rev == s.server_rev && remote == s.base && (!s.pending || s.conflict || remote != s.value)) {
         if (!s.pending && !codes.empty()) {
           s.created = codes[2 * i];
@@ -257,7 +292,9 @@ struct Book {
       // Preserve local data and quarantine only this slot until a user chooses.
       const bool rewound = rev < s.server_rev || (rev == s.server_rev && remote != s.base);
       const bool reused = rev > s.server_rev && remote == s.base && s.pending;
-      if ((rewound || reused) && remote != s.value) {
+      // Never combine fields from two distinct alarms occupying the same slot.
+      // An empty ACK can be our own deletion with a newer creation in flight.
+      if ((rewound || reused || (replaced && s.pending && !remote.empty())) && remote != s.value) {
         s.pending = s.conflict = true;
       } else if (before.pending && !before.conflict && remote == before.value) {
         // The user may have edited the clock again while this POST was in flight.
@@ -274,12 +311,16 @@ struct Book {
         if (s.value.empty()) s.created = s.modified = 'u';
       }
       if (s.created == 'B' && !s.pending) s.created = 'b';
+      // A restored backup can predate the deletion history. When explicitly
+      // accepting a rewound mirror, don't bind the current alarm's tone to it.
+      s.server_replaced = s.conflict && (replaced || rewound);
+      const bool adopted = replaced && !s.pending && !remote.empty();
       s.base = std::move(remote);
       s.server_rev = rev;
       // An ACK of the exact value doesn't invalidate an open phone editor.
-      if (s.value != prior.value || s.conflict != prior.conflict || s.conflict) {
+      if (adopted || s.value != prior.value || s.conflict != prior.conflict || s.conflict) {
         if (s.rev == MAX_REV) return false;
-        ++s.rev;
+        s.advance_revision(prior.value.empty() || adopted);
       }
     }
     return true;

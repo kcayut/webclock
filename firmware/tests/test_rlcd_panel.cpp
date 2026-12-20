@@ -150,6 +150,37 @@ static void test_default_minute_change() {
   }
 }
 
+static void test_failed_transfer() {
+  Panel p;
+  p.setup();
+  p.set_partial_updates(true);
+  p.now = UINT32_MAX - 99;
+  p.render = [&] { p.set_hints(2); p.set_prompt(41); };
+  p.desired.fill(0xff);
+  p.drop_chunk = [](unsigned chunk) { return chunk == 3; };
+  p.update();
+  assert(p.chunks == 13 && p.wake_commands == 2 && p.glass != p.desired);
+  assert(p.pending() && p.sent_hints() == Panel::NO_HINTS && !p.prompt_sent(41));
+  p.now += 249;
+  p.set_idle(false);
+  p.update();
+  assert(p.transfers == 1 && p.pending());
+  p.drop_chunk = {};
+  ++p.now;
+  p.set_idle(false);
+  assert(!p.pending() && p.transfers == 2 && p.count == 15000 && p.glass == p.desired);
+  assert(p.sent_hints() == 2 && p.prompt_sent(41));
+  // A failed partial frame must not advance the cache or wake receipt.
+  invert(p, 8, 8);
+  p.drop_chunk = [](unsigned chunk) { return chunk == 1; };
+  p.update();
+  assert(!p.prompt_sent(41) && p.pending() && p.glass != p.desired);
+  p.drop_chunk = {};
+  p.now += 250;
+  refresh(p, 15000);
+  refresh(p, 0);
+}
+
 static void test_in_flight_updates() {
   struct SlowPanel : Panel {
     bool waiting{};
@@ -211,6 +242,7 @@ static void test_in_flight_updates() {
 }
 
 int main() {
+  test_failed_transfer();
   test_in_flight_updates();
   test_default_minute_change();
   test_regions();

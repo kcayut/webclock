@@ -91,9 +91,14 @@ class UpdatesApiTest(unittest.TestCase):
             self.assertTrue(state['writable'] and state['self_updates'])
             self.assertNotIn('project_path', state)
             self.assertNotIn(digest, str(state))
-            self.call(self.anonymous, '/api/updates/check', 'POST', {})
+            bare = self.call(self.anonymous, '/api/updates/check', 'POST', {}).json
+            self.assertTrue(0 < bare['self_check_in'] <= 60)
             self.helper.assert_called_with('check')
-            self.call(self.anonymous, '/api/updates/check', 'POST', {})
+            with patch.dict('os.environ', WEBCLOCK_DOCKER='1'):
+                self.helper.return_value['status'].update(update_provider='docker', github_retry_at=0)
+                cached = self.call(self.anonymous, '/api/updates/check', 'POST', {}).json
+                self.assertEqual(cached['github_retry_in'], 0)
+                self.assertTrue(0 < cached['self_check_in'] <= 60)
             self.helper.assert_called_with('status')
             self.helper.reset_mock()
             install = '/api/updates/install'
@@ -122,6 +127,23 @@ class UpdatesApiTest(unittest.TestCase):
                 response = self.call(self.anonymous, install, 'POST', dict(expected_version='1.2.0'), headers)
                 self.assertEqual((response.status_code, response.json['code']), (409, 'provider_mismatch'))
                 self.helper.assert_called_once_with('status')
+
+    def test_docker_github_deadline_on_status_and_rejected_command(self):
+        state = self.helper.return_value['status']
+        state.update(update_provider='docker', state='failed', error='github_rate_limited',
+                     github_retry_at=1045.2, next_check=9999, project_path='/private/project')
+        with patch.dict('os.environ', WEBCLOCK_DOCKER='1'), patch.object(updates, 'time', wraps=updates.time) as clock_time:
+            clock_time.time.return_value = 1000
+            self.assertEqual(self.call(self.admin).json['github_retry_in'], 46)
+            self.helper.return_value.update(ok=False, error='github_retry_later')
+            for path, data in [('check', {}), ('install', dict(expected_version='1.2.0'))]:
+                rejected = self.call(self.admin, '/api/updates/' + path, 'POST', data)
+                self.assertEqual((rejected.status_code, rejected.json['code']), (409, 'github_retry_later'))
+                self.assertEqual(rejected.json['status']['github_retry_in'], 46)
+            with patch.object(AuthService, 'mode', return_value='self'):
+                self.assertNotIn('project_path', self.call(self.anonymous).json)
+            clock_time.time.return_value = 1046
+            self.assertEqual(self.call(self.admin).json['github_retry_in'], 0)
 
     def test_ha_never_uses_bare_metal_helper(self):
         # HA App requests also require ingress; exercise the shared platform check directly.

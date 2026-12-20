@@ -1145,28 +1145,45 @@ bool WebClock::adjust_slot(unsigned slot, uint32_t rev, int minute, bool enabled
 
 // Keep device sound overrides outside the shared two-tone phone protocol.
 // Schedule keys are scoped to the paired server, never to list position.
+static const local::Slot *tone_slot(const local::Book &book, const std::string &key) {
+  if (key.size() != 2 || key[0] != 's' || size_t(key[1] - '0') >= local::COUNT) return nullptr;
+  return &book.slots[key[1] - '0'];
+}
+
 uint8_t WebClock::tone(const std::string &key) const {
-  // An untouched phone alarm retains its short beep. An explicit zero
-  // chooses the clock default, even if the phone originally chose a beep.
-  const bool slot = key.size() == 2 && key[0] == 's' && key[1] >= '0' && size_t(key[1] - '0') < local::COUNT;
-  const uint8_t fallback = slot && local_alarms.book().slots[key[1] - '0'].value.tone ? 3 : 0;
-  uint8_t value = fallback;
+  const auto *slot = tone_slot(local_alarms.book(), key);
+  std::optional<uint64_t> setting;
   nvs_handle_t handle;
   if (nvs_open_from_partition("webclock", "rlcd_tones", NVS_READONLY, &handle) == ESP_OK) {
-    const auto name = key.starts_with("r:") ? fingerprint(alarm_pref_scope_, key).substr(0, 15) : key;
-    if (nvs_get_u8(handle, name.c_str(), &value) != ESP_OK || value > 6) value = fallback;
+    if (slot && slot->created_rev) {
+      uint64_t packed;
+      if (nvs_get_u64(handle, (key + "v").c_str(), &packed) == ESP_OK) setting = packed;
+    } else {
+      const auto name = key.starts_with("r:") ? fingerprint(alarm_pref_scope_, key).substr(0, 15) : key;
+      uint8_t value;
+      if (nvs_get_u8(handle, name.c_str(), &value) == ESP_OK && value <= 6) setting = value;
+    }
     nvs_close(handle);
   }
+  if (slot) return slot->playback_tone(setting);
+  const uint8_t value = setting.value_or(0);
   return !value && key == "default" ? 1 : value;
 }
 
 bool WebClock::set_tone(const std::string &key, uint8_t value) {
   if (key.empty() || value > 6 || (key.starts_with("r:") && !private_sync_allowed())) return false;
+  const auto *slot = tone_slot(local_alarms.book(), key);
+  if (slot && slot->value.empty()) return false;
   nvs_handle_t handle;
   auto err = nvs_open_from_partition("webclock", "rlcd_tones", NVS_READWRITE, &handle);
   if (err == ESP_OK) {
-    const auto name = key.starts_with("r:") ? fingerprint(alarm_pref_scope_, key).substr(0, 15) : key;
-    err = nvs_set_u8(handle, name.c_str(), value);
+    if (slot && slot->created_rev) {
+      // One bounded key per slot. Commit the binding and tone together.
+      err = nvs_set_u64(handle, (key + "v").c_str(), slot->tone_setting(value));
+    } else {
+      const auto name = key.starts_with("r:") ? fingerprint(alarm_pref_scope_, key).substr(0, 15) : key;
+      err = nvs_set_u8(handle, name.c_str(), value);
+    }
     if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
   }

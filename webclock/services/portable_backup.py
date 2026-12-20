@@ -237,10 +237,13 @@ def validate(payload, validate_content=None):
                 _identifier(device_id)
                 if not isinstance(row, dict) or row.get('id') != device_id:
                     raise BackupError()
+                if 'local_alarm_deletions' in row and 'local_alarms' not in row:
+                    raise BackupError()
                 if 'local_alarms' in row:
                     credential = access['devices'].get(device_id)
                     mirror = row['local_alarms']
                     local_alarms.validate_mirror(mirror)
+                    local_alarms.deletion_revisions(row)
                     if (not credential or credential['credential_digest'] is None
                             or mirror['scope'] != local_alarms.scope(service._identity(credential))):
                         raise BackupError('invalid_owner_data')
@@ -483,6 +486,7 @@ def restore(payload, state_dir, notes_file, validate_content=None, *, target_cal
                 device['credential_digest'] = None
             for device in files.get('devices.json', {}).values():
                 device.pop('local_alarms', None)
+                device.pop('local_alarm_deletions', None)
         if 'device-access.json' in files:
             access = files['device-access.json']
             access['attempts'] = {}

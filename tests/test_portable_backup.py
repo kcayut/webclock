@@ -67,6 +67,12 @@ class PortableBackupTest(unittest.TestCase):
         expected = observations.exchange_local_alarms(self.identity, [dict(change, rev=1, base=change['value'], value=None)], native=True)
         payload = backup.capture(self.source, self.source_notes, calendar=self.calendar)
         forged = copy.deepcopy(payload)
+        deleted = forged['files']['devices.json'][self.identity['device_id']]['local_alarm_deletions']
+        self.assertEqual(deleted[7], 2)
+        deleted[7] = 3
+        with self.assertRaises(backup.BackupError):
+            backup.validate(forged)
+        deleted[7] = 2
         forged['files']['devices.json'][self.identity['device_id']]['local_alarms']['scope'] = '0' * 64
         with self.assertRaises(backup.BackupError):
             backup.validate(forged)
@@ -79,7 +85,9 @@ class PortableBackupTest(unittest.TestCase):
         self.assertFalse(backup.restore(payload, self.target, self.notes)['preserve_devices'])
         with self.assertRaises(AccessError):
             devices(self.target, restored_auth).authenticate(self.token, self.owner)
-        self.assertNotIn('local_alarms', load_json(restored_observations.path, {})[self.identity['device_id']])
+        row = load_json(restored_observations.path, {})[self.identity['device_id']]
+        self.assertNotIn('local_alarms', row)
+        self.assertNotIn('local_alarm_deletions', row)
 
     def test_legacy_retired_clock_styles_are_migrated_on_restore(self):
         payload = copy.deepcopy(self.payload)

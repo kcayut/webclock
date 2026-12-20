@@ -52,6 +52,10 @@ UPDATE_TRANSLATIONS = {
         'manual_recovery': '自動復原未完成，需要主機管理員處理。備份已保留，請先檢查主機更新紀錄。',
         'failed': '更新未完成，請檢查主機更新紀錄與目前服務狀態後重試。',
         'request_failed': '操作未完成，正在重新確認目前狀態。',
+        'github_limit': 'GitHub 已限制查詢次數，預計 {time} 解除。',
+        'github_wait': 'GitHub 暫時無法提供版本資訊，預計 {time} 恢復。',
+        'self_check_wait': '此主機每分鐘只檢查一次，{time} 後可再檢查版本。',
+        'github_retry': '上次檢查遇到 GitHub 流量限制，現在可以重新檢查。',
         'sign_in': '管理員登入已失效或權限不足，請重新載入頁面登入後再操作。',
     },
     'en': {
@@ -106,6 +110,10 @@ UPDATE_TRANSLATIONS = {
         'manual_recovery': 'Automatic recovery could not finish. The host administrator must check the update log. The backup was retained.',
         'failed': 'The update did not complete. Check the host update log and service status before retrying.',
         'request_failed': 'The request did not complete. Checking the current status again.',
+        'github_limit': 'GitHub has limited requests until {time}.',
+        'github_wait': 'GitHub is temporarily unavailable. Retry after {time}.',
+        'self_check_wait': 'This host checks once a minute. You can check again after {time}.',
+        'github_retry': 'GitHub limited the last request. You can check again now.',
         'sign_in': 'Your administrator session expired or lacks permission. Reload this page and sign in before continuing.',
     },
     'ja': {
@@ -160,6 +168,10 @@ UPDATE_TRANSLATIONS = {
         'manual_recovery': '自動復旧を完了できませんでした。ホスト管理者による更新ログの確認が必要です。バックアップは保持されています。',
         'failed': '更新が完了しませんでした。再試行前にホストの更新ログとサービス状態を確認してください。',
         'request_failed': '操作が完了しませんでした。現在の状態を再確認しています。',
+        'github_limit': 'GitHub のリクエスト上限に達しました。解除予定は {time} です。',
+        'github_wait': 'GitHub からバージョン情報を取得できません。再試行は {time} 以降です。',
+        'self_check_wait': 'このホストでは確認は 1 分に 1 回までです。{time} 以降に再確認できます。',
+        'github_retry': '前回は GitHub のリクエスト上限に達しました。もう一度確認できます。',
         'sign_in': '管理者セッションが期限切れか、権限がありません。ページを再読み込みしてログインしてください。',
     },
 }

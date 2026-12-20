@@ -20,7 +20,8 @@ function setup() {
             trigger(name) { this.listeners[name](); }});
     }
     element('update-i18n').textContent = JSON.stringify(Object.fromEntries(['en', 'ja', 'zh-TW'].map(language =>
-        [language, Object.fromEntries(keys.map(key => [key, language + ':' + key]))])));
+        [language, Object.fromEntries(keys.map(key => [key, language + ':' + key +
+            (['github_limit', 'github_wait', 'self_check_wait'].includes(key) ? ' {time}' : '')]))])));
     element('updates').attrs['data-api-url'] = '/api/updates'; element('csrf-token').content = 'csrf-secret';
     const requests = [], timers = new Map();
     let nextTimer = 0, confirm = true, now = 1000000;
@@ -156,6 +157,64 @@ const initial = {supported: true, writable: true, current_version: '1.1.0', late
     assert.equal(configuredDocker.ids['update-project-path'].value, '/srv/custom-clock');
     assert.ok(configuredDocker.ids['update-worker-cmd'].textContent.includes("--project '/srv/custom-clock'"));
     assert.equal(dockerApp.ids['update-enable-title'].textContent, 'en:docker_enable_title');
+
+    const limited = {...initial, installation_type: 'docker', state: 'failed', error: 'github_rate_limited',
+        github_retry_in: 12, github_retry_at: 42, next_check: 99999};
+    const wait = setup(), controls = wait.ids;
+    await wait.reply(limited);
+    for (const lang of ['zh-TW', 'en', 'ja']) {
+        wait.document.documentElement.lang = lang;
+        wait.window.applyManagementLanguage(lang);
+        assert.equal(controls['update-status'].textContent, lang + ':github_limit ' + new Date(1012000).toLocaleString(lang));
+    }
+    assert.equal(controls['update-check'].disabled, true);
+    assert.equal(controls['update-install'].disabled, true);
+    assert.equal(controls['update-channel'].disabled, false);
+    assert.equal(controls['update-auto'].disabled, false);
+    controls['update-check'].trigger('click');
+    controls['update-install'].trigger('click');
+    assert.equal(wait.requests.length, 0);
+    assert.equal([...wait.timers.values()][0].delay, 12000);
+    wait.advance(12000); wait.poll();
+    assert.equal(wait.requests[0].options.method, 'GET');
+    await wait.reply({...limited, github_retry_in: 0});
+    assert.equal(controls['update-status'].textContent, 'ja:github_retry');
+    assert.equal(controls['update-check'].disabled, false);
+    assert.equal(controls['update-install'].disabled, false);
+    controls['update-check'].trigger('click');
+    await wait.reply({code: 'github_retry_later', status: limited}, 409);
+    assert.equal(controls['update-install'].disabled, true);
+    assert.match(controls['update-status'].textContent, /^ja:github_limit /);
+    const bare = setup();
+    await bare.reply({...initial, installation_type: 'bare_metal', self_updates: true, self_check_in: 6});
+    assert.match(bare.ids['update-status'].textContent, /^en:available en:self_check_wait /);
+    assert.equal(bare.ids['update-check'].disabled, true);
+    assert.equal(bare.ids['update-install'].disabled, false);
+    assert.equal([...bare.timers.values()][0].delay, 6000);
+    const hosted = setup();
+    await hosted.reply({...limited, self_updates: true, self_check_in: 60, result: 'rolled_back'});
+    assert.match(hosted.ids['update-status'].textContent, /^en:rolled_back en:github_limit .* en:self_check_wait /);
+    hosted.advance(12000); hosted.poll();
+    await hosted.reply({...limited, self_updates: true, self_check_in: 48, github_retry_in: 0});
+    assert.match(hosted.ids['update-status'].textContent, /^en:self_check_wait /);
+    assert.equal(hosted.ids['update-install'].disabled, false);
+    assert.equal(hosted.ids['update-check'].disabled, true);
+    hosted.ids['update-check'].trigger('click');
+    assert.equal(hosted.requests.length, 0);
+    hosted.poll();
+    await hosted.reply({...initial, installation_type: 'docker', self_updates: true, self_check_in: 48});
+    assert.match(hosted.ids['update-status'].textContent, /^en:available en:self_check_wait /);
+    hosted.advance(48000); hosted.poll();
+    await hosted.reply({...limited, self_updates: true, self_check_in: 0, github_retry_in: 0});
+    assert.equal(hosted.ids['update-check'].disabled, false);
+    const race = setup();
+    await race.reply(initial);
+    race.poll();
+    race.ids['update-install'].trigger('click');
+    await race.reply({...limited, error: 'github_http_error'});
+    assert.match(race.ids['update-status'].textContent, /^en:github_wait /);
+    assert.equal(race.requests.length, 0, 'Do not submit an install queued during a cooldown');
+    assert.equal(race.timers.size, 1);
 
     const haApp = setup();
     await haApp.reply({...initial, installation_type: 'ha_app', supported: false, reason: 'unsupported', writable: false, management_url: '/config/updates'});

@@ -47,6 +47,118 @@ static Book restart(const Book &before) {
   return restored;
 }
 
+static void test_tone_binding() {
+  Book book;
+  assert(edit(book, work, 0) == "ok");
+  const auto first = book.slots[0].tone_setting(6);
+  assert(book.adjust(0, 1, 490, false));
+  book = restart(book);
+  assert(book.slots[0].playback_tone(first) == 6);
+  assert(edit(book, {}, 2) == "ok");
+  assert(book.slots[0].playback_tone(first) == 0);
+  book = restart(book);
+  auto beep = work;
+  beep.tone = 1;
+  assert(edit(book, beep, 3) == "ok");
+  assert(book.slots[0].playback_tone(first) == 3);
+  const auto follow_default = book.slots[0].tone_setting(0);
+  assert(book.slots[0].playback_tone(follow_default) == 0);
+  auto sent = book;
+  assert(book.reconcile(sent, snapshot(1, beep)));
+  assert(restart(book).slots[0].playback_tone(follow_default) == 0);
+  JsonDocument phone;
+  book.encode(phone, false, true);
+  assert(phone["slots"][0]["createdRev"].isUnbound());
+
+  // Existing nonempty alarms must keep their 1.9.8 byte settings.
+  JsonDocument old;
+  book.encode(old, true);
+  old["slots"][0].remove("createdRev");
+  Book legacy;
+  assert(legacy.restore(old) && legacy.slots[0].playback_tone(5) == 5);
+  assert(legacy.adjust(0, 4, 490, true));
+  assert(restart(legacy).slots[0].playback_tone(5) == 5);
+  assert(edit(legacy, {}, 5) == "ok");
+  assert(legacy.adjust(0, 6, 420, true, true));
+  assert(restart(legacy).slots[0].playback_tone(5) == 0);
+
+  // Multiple normal edits can also advance the mirror by two revisions.
+  auto remote = beep;
+  remote.name = "New";
+  auto revised = book;
+  assert(revised.reconcile(book, snapshot(3, remote)));
+  assert(restart(revised).slots[0].playback_tone(follow_default) == 0);
+
+  // A deletion and recreation missed while offline, even with identical fields.
+  auto replacement = snapshot(3, beep);
+  auto deleted = replacement["deleted_revs"].to<JsonArray>();
+  for (size_t i = 0; i < COUNT; ++i) deleted.add(i ? 0 : 2);
+  auto same = book;
+  assert(same.reconcile(book, replacement));
+  assert(restart(same).slots[0].playback_tone(follow_default) == 3);
+  const auto adopted = same;
+  assert(same.reconcile(adopted, replacement) && same == adopted);
+
+  // A local edit must be kept separate until the user picks which alarm to keep.
+  auto edited = book;
+  assert(edited.adjust(0, 4, 425, true));
+  sent = edited;
+  assert(edited.reconcile(sent, replacement) && edited.slots[0].conflict);
+  auto keep = restart(edited);
+  resolve(keep, "local");
+  assert(keep.slots[0].playback_tone(follow_default) == 0);
+  edited = restart(edited);
+  resolve(edited, "server");
+  assert(edited.slots[0].playback_tone(follow_default) == 3);
+  deleted[0] = 4;
+  assert(!edited.reconcile(edited, replacement));
+
+  // The server acknowledges our own deletion while a newer alarm is pending.
+  auto in_flight = book;
+  assert(edit(in_flight, {}, 4) == "ok");
+  sent = in_flight;
+  assert(edit(in_flight, work, 5) == "ok");
+  const auto newer_tone = in_flight.slots[0].tone_setting(5);
+  auto deletion = snapshot(2, {});
+  deleted[0] = 2;
+  deletion["deleted_revs"] = deleted;
+  assert(in_flight.reconcile(sent, deletion));
+  assert(in_flight.slots[0].pending && !in_flight.slots[0].conflict);
+  assert(in_flight.slots[0].value == work && in_flight.slots[0].rev == 6);
+  auto created = snapshot(3, work);
+  created["deleted_revs"] = deleted;
+  sent = in_flight;
+  assert(in_flight.reconcile(sent, created));
+  assert(!in_flight.slots[0].pending && in_flight.slots[0].playback_tone(newer_tone) == 5);
+
+  // A backup from before the replacement may have no deletion metadata.
+  sent = in_flight;
+  assert(in_flight.reconcile(sent, snapshot(1, beep)));
+  assert(in_flight.slots[0].conflict);
+  keep = restart(in_flight);
+  resolve(keep, "local");
+  assert(keep.slots[0].playback_tone(newer_tone) == 5);
+  in_flight = restart(in_flight);
+  resolve(in_flight, "server");
+  assert(in_flight.slots[0].playback_tone(newer_tone) == 3);
+
+  // Server deletion, including a conflict resolved in favour of deletion.
+  for (bool conflict : {false, true}) {
+    auto mirror = book;
+    if (conflict) assert(mirror.adjust(0, 4, 421, true));
+    sent = mirror;
+    assert(mirror.reconcile(sent, snapshot(2, {})));
+    if (conflict) {
+      assert(mirror.slots[0].conflict && mirror.slots[0].playback_tone(follow_default) == 0);
+      resolve(mirror, "server");
+    }
+    assert(mirror.slots[0].value.empty());
+    sent = mirror;
+    assert(mirror.reconcile(sent, snapshot(3, beep)));
+    assert(restart(mirror).slots[0].playback_tone(follow_default) == 3);
+  }
+}
+
 static void test_sync() {
   Book a;
   assert(edit(a, work, 0) == "ok" && edit(a, {}, 0) == "stale");
@@ -283,6 +395,7 @@ int main(int argc, char **) {
   assert(!updated.adjust(0, 2, 435, true));
   if (argc > 1) { round_trip(); return 0; }
   test_values();
+  test_tone_binding();
   test_sync();
   test_rings();
   std::cout << "Local alarm sync, persistence, conflicts and ringing passed\n";

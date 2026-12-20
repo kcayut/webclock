@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -95,6 +96,9 @@ def register_updates(app, auth, context):
                 if not supplied or not hmac.compare_digest(hashlib.sha256(supplied.encode()).hexdigest(), expected):
                     return failure('update_key_invalid')
 
+    # Self-mode browsers share one GitHub check per minute, including failed checks.
+    next_self_check = 0.0
+
     def status_view(state):
         state = dict(state)
         info = platform_info()
@@ -103,8 +107,14 @@ def register_updates(app, auth, context):
                 state.update(supported=False, reason='provider_mismatch')
             # Report the running image, never the host checkout or a staged .env value.
             state['current_version'] = __version__
+            # A browser need not have the same wall clock as the Docker host.
+            deadline = state.get('github_retry_at')
+            if isinstance(deadline, (int, float)) and math.isfinite(deadline):
+                state['github_retry_in'] = max(0, math.ceil(deadline - time.time()))
         state.update(info)
         state['self_updates'] = g.deployment_mode == 'self'
+        if state['self_updates'] and state.get('supported'):
+            state['self_check_in'] = max(0, math.ceil(next_self_check - time.monotonic()))
         state['writable'] = bool(state.get('supported') and (admin() or (state['self_updates'] and self_key_hash())))
         if not admin() or not state.get('supported'):
             state.pop('project_path', None)
@@ -159,11 +169,11 @@ def register_updates(app, auth, context):
         except (OSError, ValueError):
             return failure('updater_unavailable', 503)
         if not result.get('ok'):
+            if result.get('error') == 'github_retry_later':
+                return jsonify(error='github_retry_later', code='github_retry_later',
+                               status=status_view(result['status'])), 409
             return failure(result.get('error', 'updater_failed'), 409)
         return jsonify(status_view(result['status']))
-
-    # Self-mode browsers share one GitHub check per minute, including failed checks.
-    next_self_check = 0.0
 
     @api.route('/api/updates/check', methods=['POST'])
     def check():

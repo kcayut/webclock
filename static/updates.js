@@ -19,6 +19,18 @@
         return isNaN(parsed.getTime()) ? text('never') : parsed.toLocaleString(document.documentElement.lang);
     }
     function busy() { return snapshot && (snapshot.state === 'updating' || snapshot.state === 'checking'); }
+    var retryAt = 0, checkRetryAt = 0;
+    function setSnapshot(data) {
+        snapshot = data;
+        retryAt = checkRetryAt = 0;
+        if (data.supported && data.self_updates && Number.isFinite(data.self_check_in))
+            checkRetryAt = Date.now() + data.self_check_in * 1000;
+        if (data.supported && data.installation_type === 'docker') {
+            if (Number.isFinite(data.github_retry_in)) retryAt = Date.now() + data.github_retry_in * 1000;
+            else if (Number.isFinite(data.github_retry_at)) retryAt = data.github_retry_at * 1000;
+        }
+    }
+    function waitingForGitHub() { return retryAt > Date.now(); }
     function shellQuote(value) { return "'" + value.replace(/'/g, "'\\''") + "'"; }
     function maintenanceCommand() {
         var project = projectPath.value || '', version = snapshot && snapshot.current_version || '';
@@ -29,7 +41,11 @@
             'curl --proto \'=https\' --proto-redir \'=https\' -fsSL ' + shellQuote(url) + ' -o "$webclock_tool" &&\n' +
             'sudo bash "$webclock_tool" --project ' + shellQuote(project) + ' --version ' + shellQuote(version) + ' --refresh-worker';
     }
-    function message() {
+    function waitMessage() {
+        if (waitingForGitHub()) return snapshot.error === 'github_rate_limited' ? 'github_limit' : 'github_wait';
+        return checkRetryAt > Date.now() ? 'self_check_wait' : '';
+    }
+    function message(wait) {
         if (disconnected && Date.now() - disconnectedSince >= 120000) return 'reconnect_long';
         if (disconnected) return snapshot && snapshot.state === 'updating' ? 'reconnecting' : 'connection_lost';
         if (pending) return 'saving';
@@ -43,6 +59,8 @@
         if (snapshot.result === 'manual_recovery') return 'manual_recovery';
         if (snapshot.result === 'rolled_back') return 'rolled_back';
         if (snapshot.state === 'interrupted') return 'interrupted';
+        if (wait && wait !== 'self_check_wait') return wait;
+        if (snapshot.error === 'github_rate_limited') return wait || 'github_retry';
         if (snapshot.state === 'failed' || snapshot.error) return 'failed';
         if (snapshot.update_available) return 'available';
         if (snapshot.result === 'updated' || snapshot.result === 'success') return 'updated';
@@ -50,17 +68,25 @@
         return snapshot.last_checked ? 'up_to_date' : 'not_checked';
     }
     function render() {
-        var key = message();
+        var wait = waitMessage(), key = message(wait);
         localized(status, key);
+        // Keep the last check result and recovery instructions visible during a cooldown.
+        if (wait && !pending && !busy() && !disconnected && !notice) {
+            var deadline = wait === 'self_check_wait' ? checkRetryAt : retryAt;
+            var hint = text(wait).replace('{time}', date(deadline / 1000));
+            if (wait !== 'self_check_wait' && checkRetryAt > retryAt)
+                hint += ' ' + text('self_check_wait').replace('{time}', date(checkRetryAt / 1000));
+            status.textContent = key === wait ? hint : text(key) + ' ' + hint;
+        }
         status.classList.toggle('error', ['failed', 'manual_recovery', 'rolled_back', 'request_failed', 'update_key_invalid', 'reload_page', 'sign_in'].indexOf(key) !== -1);
         var ready = !!(!stopped && snapshot && snapshot.supported && !pending && !busy() && !disconnected);
         var enabled = ready && snapshot.writable;
         var selfUpdates = !!(snapshot && snapshot.self_updates);
         document.getElementById('update-key-field').hidden = !selfUpdates || !snapshot.writable;
         document.getElementById('update-key-setup').hidden = !selfUpdates || !snapshot.supported || snapshot.writable;
-        check.disabled = !(ready && (selfUpdates || snapshot.writable));
+        check.disabled = !!wait || !(ready && (selfUpdates || snapshot.writable));
         channel.disabled = automatic.disabled = !enabled || selfUpdates;
-        install.disabled = !enabled || !snapshot.update_available;
+        install.disabled = waitingForGitHub() || !enabled || !snapshot.update_available;
         var isDocker = snapshot && snapshot.installation_type === 'docker';
         var isHa = snapshot && snapshot.installation_type === 'ha_app';
         if (!projectPath.value && snapshot && typeof snapshot.project_path === 'string') projectPath.value = snapshot.project_path;
@@ -119,7 +145,13 @@
     }
     function schedule() {
         window.clearTimeout(timer);
-        if (!stopped) timer = window.setTimeout(refresh, busy() || disconnected ? 3000 : 30000);
+        var delay = busy() || disconnected ? 3000 : 30000;
+        if (!disconnected) {
+            var now = Date.now();
+            if (retryAt > now) delay = Math.min(delay, retryAt - now);
+            if (checkRetryAt > now) delay = Math.min(delay, checkRetryAt - now);
+        }
+        if (!stopped) timer = window.setTimeout(refresh, delay);
     }
     function request(path, data) {
         var headers = {'Content-Type': 'application/json', 'X-CSRF-Token': document.getElementById('csrf-token').content};
@@ -140,6 +172,12 @@
                     throw new Error('sign_in');
                 }, function () { throw new Error('sign_in'); });
             }
+            if (response.status === 409) {
+                return response.json().then(function (result) {
+                    if (result && result.code === 'github_retry_later' && result.status) return result.status;
+                    throw new Error('request_failed');
+                }, function () { throw new Error('request_failed'); });
+            }
             if (!response.ok) throw new Error('request_failed');
             return response.json();
         });
@@ -149,7 +187,7 @@
         if (pending || stopped) return;
         pending = true; render();
         return request('').then(function (data) {
-            snapshot = data; disconnected = false; disconnectedSince = 0; notice = '';
+            setSnapshot(data); disconnected = false; disconnectedSince = 0; notice = '';
         }).catch(function (error) {
             if (error.message === 'sign_in') { notice = 'sign_in'; disconnected = false; stopped = true; }
             else { if (!disconnected) disconnectedSince = Date.now(); disconnected = true; }
@@ -166,14 +204,18 @@
         });
     }
     function change(path, data) {
-        if (busy() || disconnected) return;
+        // A poll can discover a cooldown while an action is queued.
+        if ((path === '/install' && waitingForGitHub()) || (path === '/check' && waitMessage())) {
+            render(); schedule(); return;
+        }
+        if (busy() || disconnected) { render(); schedule(); return; }
         if (pending) {
             queuedChange = {path: path, data: data};
             return;
         }
         window.clearTimeout(timer); pending = true; notice = ''; render();
         return request(path, data).then(function (result) {
-            snapshot = result; disconnected = false; disconnectedSince = 0;
+            setSnapshot(result); disconnected = false; disconnectedSince = 0;
         }).catch(function (error) {
             if (error.message === 'sign_in' || error.message === 'reload_page') { notice = error.message; stopped = true; }
             else if (error.message === 'request_failed' || error.message === 'update_key_invalid') notice = error.message;

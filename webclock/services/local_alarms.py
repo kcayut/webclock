@@ -79,6 +79,16 @@ def validate_mirror(mirror):
         _validate_value(slot['value'])
 
 
+def deletion_revisions(device):
+    # Kept beside the mirror so older servers can still validate its exact shape.
+    deleted = device.get('local_alarm_deletions', [0] * SLOT_COUNT)
+    if (not isinstance(deleted, list) or len(deleted) != SLOT_COUNT
+            or any(not _valid_revision(rev) or rev > slot['rev']
+                   for rev, slot in zip(deleted, device['local_alarms']['slots']))):
+        raise ValueError('Invalid local alarm deletion revisions')
+    return deleted
+
+
 def decode_sources(codes):
     # One creator/editor pair per slot. A capital B means BLE replaced
     # a previously nonempty slot while offline (delete followed by create).
@@ -94,7 +104,7 @@ def encode_sources(origins):
                    for origin in origins for field in ('created', 'modified'))
 
 
-def apply_changes(slots, changes, *, strict, origins=None, sources=None):
+def apply_changes(slots, changes, *, strict, origins=None, sources=None, deleted=None):
     if not strict and sources is None:
         sources = decode_sources('uu' * SLOT_COUNT)
     updated = False
@@ -107,6 +117,9 @@ def apply_changes(slots, changes, *, strict, origins=None, sources=None):
                 raise LocalAlarmConflict()
             continue
         if current['value'] != value:
+            # A clock can miss both a deletion and the next creation while offline.
+            if value is None and deleted is not None:
+                deleted[index] = expected + 1
             if origins is not None:
                 creator, editor, replaced = ('server', 'server', False) if strict else sources[index]
                 if value is None:

@@ -234,15 +234,22 @@ class DeviceService:
                     device = devices[device_id] = {'id': device_id, 'reported_name': 'WebClock device',
                                                    'registered_at': _now(), 'commands': []}
                 mirror = device['local_alarms'] = {'scope': scope, 'slots': local_alarms.empty_slots()}
+                device.pop('local_alarm_deletions', None)
+            deleted = local_alarms.deletion_revisions(device)
             origins = mirror.get('origins', [None] * local_alarms.SLOT_COUNT)
-            updated = local_alarms.apply_changes(mirror['slots'], changes, strict=not native, origins=origins, sources=sources)
+            updated = local_alarms.apply_changes(mirror['slots'], changes, strict=not native,
+                                                 origins=origins, sources=sources, deleted=deleted)
             if updated:
                 mirror['origins'] = origins
+                if any(deleted):
+                    device['local_alarm_deletions'] = deleted
             if initialize or updated:
                 save_json(self.path, devices)
             result = {'slots': mirror['slots']}
             if native and sources is not None:
                 result['origin_codes'] = local_alarms.encode_sources(origins)
+                if any(deleted):
+                    result['deleted_revs'] = deleted
             elif include_origins and not native:
                 result['origins'] = origins
             return result
