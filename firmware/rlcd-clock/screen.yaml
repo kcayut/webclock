@@ -341,6 +341,8 @@
     auto next = rlcd_tools::next_desk_alarm(alarm.value, alarm.skip, id(last_minute), after,
                                            service.next_remote_alarm(after), id(server_skip).for_alarm(alarm));
     if (now.is_valid()) {
+      const auto extra = service.local_alarms.rings.next(service.local_alarms.book(), after);
+      if (extra.stamp && (!next.stamp || extra.stamp < next.stamp)) next = extra;
       const auto snoozed = service.next_snooze(now.timestamp, frame_time, after);
       if (snoozed && (!next.stamp || snoozed <= next.stamp))
         return esphome::webclock::AlarmOccurrence{snoozed, language("Snooze", "再睡", "二度寝")};
@@ -719,8 +721,24 @@
         ble_setup || (!portal.setting_wifi() && portal.stage == deskphone::Portal::Waiting));
     if (ble_setup) {
       const int top = header_y + 42;
-      if (!rlcd_wifi::draw_qr(it, ink, paper, portal.password, 200, top, 268 - top))
-        body_text(200, 150, "USB", 376, true);
+      const bool revoke = service.local_alarms.paired();
+      const bool rebind = service.local_alarms.rebind_required();
+      const bool actions = revoke || rebind;
+      const int center = actions ? 104 : 200;
+      const int width = std::min(266 - top, actions ? 184 : 376);
+      if (!rlcd_wifi::draw_qr(it, ink, paper, portal.password, center, top, width))
+        body_text(center, 150, "USB", 172, true);
+      auto tip = [&](int y, const char *text) {
+        rlcd_home::draw_clipped<16>(it, *id(ticker_atlas), rlcd_home::fit_message<16>(text, 180), 208, y, ink);
+      };
+      if (revoke) {
+        tip(120, language("Remove phone", "解除手機授權", "スマホ登録解除"));
+        tip(145, language("Hold right 3 s", "長按右鍵 3 秒", "右を3秒長押し"));
+      }
+      if (rebind) {
+        tip(191, language("New server sync", "同步到新伺服器", "新サーバーと同期"));
+        tip(216, language("Hold left 3 s", "長按左鍵 3 秒", "左を3秒長押し"));
+      }
       it.print(96, 282, id(compact_title), ink, TextAlign::CENTER,
                language("Scan in app", "用 App 掃碼", "アプリで読む"));
       pairing_guide_hint();
@@ -754,6 +772,28 @@
         }
         pairing_guide_hint();
       }
+      return;
+    }
+    using Action = deskphone::Portal::AlarmAction;
+    if (portal.stage == deskphone::Portal::Review && portal.alarm_action() != Action::None) {
+      const int shift = std::max(0, header_y + 46 - 112);
+      auto line = [&](int y, const std::string &value) {
+        rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), rlcd_home::fit_message<20>(value, 376), 12, y + shift, ink);
+      };
+      if (portal.alarm_action() == Action::Enroll) {
+        line(112, language("Allow alarm control?", "允許手機管理鬧鐘？", "アラームの操作を許可？"));
+        line(150, language("Check app code", "核對 App 識別碼", "アプリのコードを確認") + std::string("  ") + portal.alarm_code());
+        line(188, service.local_alarms.paired() ?
+             language("Replaces the previous phone", "將取代原本的手機", "以前のスマホを置き換えます") :
+             language("Access continues after setup", "授權後可持續存取", "次回からも操作できます"));
+      } else if (portal.alarm_action() == Action::Remove) {
+        line(112, language("Remove alarm access?", "解除手機鬧鐘授權？", "スマホの登録を解除？"));
+        line(156, language("Local alarms will remain", "保留本機鬧鐘", "時計のアラームは残ります"));
+      } else {
+        line(112, language("Sync with new server?", "與新伺服器同步？", "新しいサーバーと同期？"));
+        line(156, language("Share all 8 local alarm slots", "分享全部八組本機鬧鐘", "本体の全8件を共有します"));
+      }
+      line(231, language("Right saves, hold left to cancel", "右鍵儲存　長按左鍵取消", "右で保存　左長押しで取消"));
       return;
     }
     const auto *status = portal.status(lang);

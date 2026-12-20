@@ -228,6 +228,9 @@ void WebClock::setup() {
       alarms_muted_ = error != ESP_ERR_NVS_NOT_FOUND;
     }
     alarm_pref_scope_ = fingerprint(server_url_, display_token_.empty() ? api_token_ : display_token_);
+#ifdef USE_WEBCLOCK_MUSE
+    local_alarms.setup(desk_storage_ready_, voice_paired() ? alarm_pref_scope_ : "");
+#endif
   }
 #endif
   if (server_url_.empty()) return;
@@ -303,7 +306,13 @@ bool WebClock::record_fire_(int64_t stamp) {
   nvs_close(handle);
   return error == ESP_OK;
 }
-void WebClock::stop() { active_rings_.clear(); ringing_ = false; if (buzzer_) buzzer_->set_level(0); output_level_ = 0; }
+void WebClock::stop() {
+#ifdef USE_WEBCLOCK_MUSE
+  local_alarms.rings.stop();
+#endif
+  stop_remote_();
+}
+void WebClock::stop_remote_() { active_rings_.clear(); ringing_ = false; if (buzzer_) buzzer_->set_level(0); output_level_ = 0; }
 void WebClock::loop() {
   Update update;
   const bool updated = updates_ && xQueueReceive(updates_, &update, 0) == pdTRUE;
@@ -312,6 +321,18 @@ void WebClock::loop() {
   bool applied = true;
 #ifdef USE_WEBCLOCK_DESK
   const auto previous_ring_count = active_rings_.size();
+#ifdef USE_WEBCLOCK_MUSE
+  if (rlcd_display_) {
+    bool sync = false;
+    const auto first = local_alarms.rings.first;
+    if (local_alarms.poll(tick, private_sync_allowed(), desk_access_.load() == DeskAccess::Revoked, sync))
+      alarm_page_dirty_ = true;
+    if (sync && voice_paired() && private_sync_allowed()) request_sync();
+    local_alarms.rings.tick(local_alarms.book(), now.is_valid() ? now.timestamp : -1, tick,
+        local_alarms.duration, alarms_muted_, [this](int64_t stamp) { return local_alarms.record(stamp); });
+    if (first != local_alarms.rings.first) alarm_page_dirty_ = true;
+  }
+#endif
   receive_ticker_(now.is_valid() ? int64_t(now.timestamp) * 1000 : 0);
 #endif
   if (updated) {
@@ -346,7 +367,7 @@ void WebClock::loop() {
         daily_waiting_ = alarm_waiting_snapshot_;
         if (desk_in_) xQueueReset(desk_in_);
       }
-      if (!update.retained.valid()) stop();
+      if (!update.retained.valid()) stop_remote_();
       alarm_page_dirty_ = true;
     }
     if (update.wipe_daily) applied = clear_bound_daily_();
@@ -1050,6 +1071,9 @@ bool WebClock::set_alarms_muted(bool muted) {
   if (muted) {
     alarm_cancelled_ = true;
     snooze_ = {};
+#ifdef USE_WEBCLOCK_MUSE
+    local_alarms.rings.voices = {};
+#endif
     stop();
   }
   alarm_page_dirty_ = true;
@@ -1594,7 +1618,8 @@ void WebClock::send_observation_() {
 }
 
 void WebClock::observe_alarm(bool daily) {
-  const bool active = daily || is_ringing();
+  // Local BLE alarm slots are not managed alarm events.
+  const bool active = daily || ringing_;
   const bool cancelled = alarm_cancelled_;
   alarm_cancelled_ = false;
   if (active && !alarm_session_.active && alarm_session_.id.empty() && has_phone_alarms() &&
@@ -1618,7 +1643,10 @@ void WebClock::dismiss_alarm() {
 }
 
 void WebClock::snooze_alarm(uint8_t minutes, const DeskAlarm *daily, uint32_t duration) {
-  if (!DeskSnooze::valid(minutes) || (!daily && !ringing_)) return;
+  if (!DeskSnooze::valid(minutes) || (!daily && !is_ringing())) return;
+#ifdef USE_WEBCLOCK_MUSE
+  local_alarms.rings.snooze(millis(), minutes);
+#endif
   if (alarm_session_.finish()) record_observation_("alarm_snoozed", minutes);
   snooze_.defer(active_rings_, daily, duration, millis(), minutes, alarm_session_);
   alarm_session_ = {};
@@ -1721,6 +1749,24 @@ void WebClock::report_phone_status_(std::string &pending_sync, bool synced, bool
     }
   }
 }
+
+#ifdef USE_WEBCLOCK_MUSE
+void WebClock::sync_local_alarms_() {
+  if (!rlcd_display_ || !voice_paired() || !private_sync_allowed()) return;
+  auto sent = local_alarms.snapshot();
+  if (!sent) return;
+  JsonDocument data;
+  if (sent->scope.empty()) data["changes"].to<JsonArray>(); // Discover before the first upload.
+  else sent->changes(data);
+  std::string payload;
+  if (data.overflowed() || serializeJson(data, payload) != measureJson(data)) return;
+  const auto response = request(server_url_ + "/api/v2/device/local-alarms", display_token_, server_ca_, payload,
+                                "", HTTP_METHOD_POST, false, false, "application/json", 5000, nullptr, 8192);
+  auto doc = parse(response);
+  if (check_access_error_(response.status, doc) || !private_sync_allowed()) return;
+  if (response.status == 200) local_alarms.deliver(std::move(sent), std::move(doc));
+}
+#endif
 
 void WebClock::sync_desk_daily_() {
   DeskJournal journal;
@@ -1904,6 +1950,10 @@ void WebClock::sync_task_() {
     if (display_synced && have_private_display_ && private_sync_allowed() && retention_supported_)
       report_retention_();
     if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
+#ifdef USE_WEBCLOCK_MUSE
+    sync_local_alarms_();
+    if (!private_sync_allowed() || phone_pair_state() == PhonePairState::UnpairedByServer) continue;
+#endif
     const auto info_ticket = voice_info_requested_.load();
     if (info_ticket != voice_info_finished_ && voice_paired()) {
       const auto response = request(server_url_ + "/api/v2/device/voice?info=1", display_token_, server_ca_,

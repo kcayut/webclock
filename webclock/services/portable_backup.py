@@ -15,7 +15,7 @@ import tempfile
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import ringtones, voice
+from . import local_alarms, ringtones, voice
 from .auth_service import AuthService
 from .control_access_service import ControlAccessService
 from .control_service import read_control_requests
@@ -237,6 +237,13 @@ def validate(payload, validate_content=None):
                 _identifier(device_id)
                 if not isinstance(row, dict) or row.get('id') != device_id:
                     raise BackupError()
+                if 'local_alarms' in row:
+                    credential = access['devices'].get(device_id)
+                    mirror = row['local_alarms']
+                    local_alarms.validate_mirror(mirror)
+                    if (not credential or credential['credential_digest'] is None
+                            or mirror['scope'] != local_alarms.scope(service._identity(credential))):
+                        raise BackupError('invalid_owner_data')
             DeviceService(root / 'devices.json').list()
         for name, value in files.items():
             if name.endswith('manual_notes.json'):
@@ -474,6 +481,8 @@ def restore(payload, state_dir, notes_file, validate_content=None, *, target_cal
         if not summary['preserve_devices']:
             for device in files.get('unpaired-devices.json', {}).values():
                 device['credential_digest'] = None
+            for device in files.get('devices.json', {}).values():
+                device.pop('local_alarms', None)
         if 'device-access.json' in files:
             access = files['device-access.json']
             access['attempts'] = {}

@@ -1,0 +1,243 @@
+#include "local_alarms.h"
+#include <cassert>
+#include <iostream>
+using namespace esphome::webclock::local;
+using esphome::webclock::AlarmOccurrence;
+
+static const Value work{"起床", 420, 31, 0, true};
+
+static std::string edit(Book &book, const Value &value, unsigned rev, unsigned id = 0) {
+  JsonDocument doc;
+  auto request = doc.to<JsonObject>();
+  request["op"] = "set";
+  request["slot"] = id;
+  request["rev"] = rev;
+  value.put(request, "value");
+  return book.edit(request, true);
+}
+
+static JsonDocument snapshot(uint32_t rev, const Value &v) {
+  JsonDocument doc;
+  auto rows = doc["slots"].to<JsonArray>();
+  for (size_t i = 0; i < COUNT; ++i) {
+    auto row = rows.add<JsonObject>();
+    row["rev"] = i ? 0 : rev;
+    (i ? Value{} : v).put(row, "value");
+  }
+  return doc;
+}
+
+static void resolve(Book &a, const char *choice) {
+  JsonDocument cmd;
+  cmd["slot"] = 0;
+  cmd["op"] = "resolve";
+  cmd["rev"] = a.slots[0].rev;
+  cmd["use"] = choice;
+  assert(std::string(a.edit(cmd.as<JsonObjectConst>(), true)) == "ok");
+}
+
+static Book restart(const Book &before) {
+  JsonDocument doc;
+  before.encode(doc, true);
+  std::string text;
+  serializeJson(doc, text);
+  assert(!deserializeJson(doc, text));
+  Book restored;
+  assert(restored.restore(doc) && restored == before);
+  return restored;
+}
+
+static void test_sync() {
+  Book a;
+  assert(edit(a, work, 0) == "ok" && edit(a, {}, 0) == "stale");
+  assert(edit(a, work, 0, 8) == "invalid");
+  a = restart(a);
+  JsonDocument out;
+  a.changes(out);
+  assert(out["changes"].size() == 1 && out["changes"][0]["rev"] == 0);
+  auto sent = a;
+  assert(a.reconcile(sent, snapshot(1, work)));
+  auto &s = a.slots[0];
+  assert(s.rev == 1 && s.server_rev == 1 && !s.conflict && !s.pending);
+  // A server change to name and an offline time edit can coexist.
+  auto later = work;
+  later.minute = 450;
+  auto remote = work;
+  remote.name = "朝の予定";
+  assert(edit(a, later, 1) == "ok");
+  sent = a;
+  assert(a.reconcile(sent, snapshot(2, remote)));
+  assert(!s.conflict && s.pending && s.value.name == remote.name && s.value.minute == 450 && s.rev == 3);
+  sent = a;
+  remote.minute = 480;
+  assert(a.reconcile(sent, snapshot(3, remote)));
+  assert(s.conflict && s.base.minute == 480 && s.value.minute == 450);
+  assert(edit(a, {}, s.rev) == "conflict");
+  a.changes(out);
+  assert(!out["changes"].size());
+  a = restart(a);
+  JsonDocument phone;
+  a.encode(phone, false, true);
+  assert(phone["slots"][0]["state"] == "conflict" && phone["slots"][0]["server"]["time"] == "08:00");
+  auto b = a;
+  resolve(b, "server");
+  assert(!b.slots[0].pending && !b.slots[0].conflict && b.slots[0].value == remote);
+  resolve(a, "local");
+  assert(s.pending && !s.conflict && s.value.minute == 450 && s.server_rev == 3);
+  // Server deletion vs pending local edit must never resurrect automatically.
+  sent = a;
+  assert(a.reconcile(sent, snapshot(4, {})) && s.conflict && s.base.empty());
+  resolve(a, "server");
+  assert(s.value.empty() && !s.pending && s.server_rev == 4);
+  assert(edit(a, work, s.rev) == "ok");
+  sent = a;
+  // Newer edit while the POST is in flight must survive its ACK.
+  assert(edit(a, later, s.rev) == "ok");
+  assert(a.reconcile(sent, snapshot(5, work)));
+  assert(s.value == later && s.base == work && s.pending && !s.conflict);
+  sent = a;
+  assert(a.reconcile(sent, snapshot(6, later)) && !s.pending);
+  assert(edit(a, {}, s.rev) == "ok");
+  sent = a;
+  assert(a.reconcile(sent, snapshot(7, work)) && s.conflict && s.value.empty());
+  auto restored = a;
+  auto previous = snapshot(6, later);
+  previous["slots"][1]["rev"] = 1;
+  work.put(previous["slots"][1].as<JsonObject>(), "value");
+  assert(restored.reconcile(sent, previous));
+  assert(restored.slots[0].conflict && restored.slots[0].value.empty() && restored.slots[0].base == later);
+  assert(restored.slots[1].value == work && !restored.slots[1].conflict);
+  assert(a.reconcile(sent, snapshot(7, remote)) && s.conflict && s.base == remote);
+  auto chosen = a;
+  resolve(chosen, "local");
+  chosen.changes(out);
+  assert(out["changes"][0]["base"]["time"] == "08:00" && out["changes"][0]["value"].isNull());
+  auto malformed = snapshot(8, later);
+  malformed["slots"][7].remove("value");
+  auto copy = a;
+  assert(!copy.reconcile(sent, malformed));
+  Book fresh;
+  assert(fresh.reconcile(Book{}, snapshot(1, work)));
+  assert(fresh.slots[0].value == work && !fresh.slots[0].pending);
+  auto stale = fresh;
+  stale.scope.assign(64, 'f');
+  assert(!fresh.reconcile(stale, snapshot(2, later)));
+}
+
+static void test_values() {
+  for (const auto *str : {R"({"op":"set","slot":0,"rev":0})",
+                           R"({"op":"set","slot":0,"rev":0,"value":{}})",
+                           R"({"op":"set","slot":0,"rev":0,"value":{"name":"","time":"24:00","tone":0,"days":1,"enabled":true}})",
+                           R"({"op":"set","slot":0,"rev":0,"value":{"name":"a\u0000b","time":"00:00","tone":0,"days":1,"enabled":true}})"}) {
+    JsonDocument request;
+    assert(!deserializeJson(request, str));
+    Book book;
+    assert(std::string(book.edit(request.as<JsonObjectConst>(), false)) == "invalid");
+    assert(book == Book{});
+  }
+  Book a;
+  for (size_t i = 0; i < COUNT; ++i) {
+    Value item{std::string(48, '"'), 1439, 127, 1, true};
+    assert(edit(a, item, 0, i) == "ok");
+    a.slots[i].conflict = true;
+    a.slots[i].base = item;
+    a.slots[i].base.minute--;
+  }
+  JsonDocument phone;
+  a.encode(phone, false, true);
+  assert(measureJson(phone) < 6100);
+  restart(a);
+  auto invalid = work;
+  invalid.days = 128;
+  assert(edit(a, invalid, 0, 0) == "stale");
+  Book b;
+  assert(edit(b, invalid, 0) == "invalid");
+  invalid = work;
+  invalid.name = std::string(49, 'a');
+  assert(edit(b, invalid, 0) == "invalid");
+  assert(valid_name("朝🌤") && !valid_name("\xc2\x81") && !valid_name("\xed\xa0\x80") && !valid_name("\xff"));
+}
+
+static void test_rings() {
+  constexpr int64_t monday = 1736118000; // 2025-01-06 07:00 Taipei
+  Book book;
+  assert(edit(book, work, 0) == "ok");
+  auto weekend = work;
+  weekend.days = 96;
+  weekend.tone = 1;
+  assert(edit(book, weekend, 0, 1) == "ok");
+  Rings rings;
+  auto count = 0;
+  auto save = [&](int64_t stamp) { ++count; return stamp == monday; };
+  assert(rings.next(book, monday - 30).stamp == monday);
+  assert(rings.next(book, monday + 4 * 86400 + 1).stamp == monday + 5 * 86400);
+  rings.tick(book, -1, 0, 60000, false, save);
+  assert(!count && rings.first == -1);
+  rings.tick(book, monday, 100, 60000, false, save);
+  assert(rings.first == 0 && count == 1);
+  const auto marker = rings.last;
+  rings.snooze(UINT32_MAX - 100, 5);
+  assert(rings.first == -1 && rings.next_snooze(monday, UINT32_MAX - 100, monday) == monday + 300);
+  rings.tick(book, monday + 300, 300000, 60000, false, save);
+  assert(rings.first == 0);
+  rings.tick(book, monday + 360, 360000, 60000, false, save);
+  assert(rings.first == -1);
+  Rings reboot;
+  reboot.last = marker;
+  reboot.tick(book, monday + 22, 1, 60000, false, save);
+  assert(count == 1 && reboot.first == -1);
+  Rings full;
+  full.tick(book, monday, 0, 60000, false, [](int64_t) { return false; });
+  assert(full.first == 0);
+  full.stop();
+  full.tick(book, monday + 2, 2000, 60000, false, save);
+  assert(full.first == -1);
+  Rings overlap;
+  assert(edit(book, work, 0, 2) == "ok");
+  overlap.tick(book, monday, 0, 60000, false, save);
+  assert(count == 2 && overlap.voices[0].active && overlap.voices[2].active);
+  assert(edit(book, {}, 1, 0) == "ok");
+  overlap.tick(book, monday, 10, 60000, false, save);
+  assert(overlap.first == 2);
+  overlap.tick(book, monday, 20, 60000, true, save);
+  assert(overlap.first == -1 && count == 2);
+}
+
+// The host runner routes these real wire messages through the Python server.
+static void round_trip() {
+  Book book;
+  auto exchange = [&]() {
+    JsonDocument request, response;
+    book.changes(request);
+    std::string text;
+    serializeJson(request, text);
+    std::cout << text << std::endl;
+    assert(std::getline(std::cin, text) && !deserializeJson(response, text));
+    Book sent = book;
+    assert(book.reconcile(sent, response));
+    book = restart(book);
+  };
+  for (unsigned i = 0; i < COUNT; ++i) assert(edit(book, work, 0, i) == "ok");
+  exchange();
+  for (const auto &s : book.slots) assert(s.server_rev == 1 && !s.pending);
+  Value later = work;
+  later.minute += 15;
+  assert(edit(book, later, 1, 0) == "ok");
+  assert(edit(book, {}, 1, 1) == "ok");
+  assert(edit(book, {}, 1, 2) == "ok");
+  exchange();
+  const auto &a = book.slots[0], &b = book.slots[1], &c = book.slots[2];
+  assert(a.value.name == "平日" && a.value.minute == 435 && !a.conflict && a.pending);
+  assert(b.conflict && b.value.empty() && b.base.minute == 480);
+  assert(c.value.empty() && !c.pending && c.server_rev == 2);
+  exchange();
+  assert(!a.pending && a.server_rev == 3 && b.conflict);
+}
+
+int main(int argc, char **) {
+  if (argc > 1) { round_trip(); return 0; }
+  test_values();
+  test_sync();
+  test_rings();
+  std::cout << "Local alarm sync, persistence, conflicts and ringing passed\n";
+}

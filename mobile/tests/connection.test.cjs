@@ -57,12 +57,17 @@ async function phone(linked = true, memoAudiences, { initial, decision, configur
                 result = req.method === 'GET' ? { invite: this.invite } : this.invite;
             } else result = req.route === '/targets' ? targets : { schedules: [], groups: [], devices: [] };
         }
+        if (req.op === 'scanDeskSettings' && req.mode === 'alarmAccess')
+            this.deskKeys.push({ name: 'WA345678', pending: true });
         if (req.op.startsWith('scanDesk') && this.scanFailure)
             return window.clockReply(req.id, { ok: false, code: this.scanFailure });
         if (req.op === 'scanDeskPairing' && this.lost) {
             this.lost = false;
             return window.clockReply(req.id, { ok: false, code: 'desk_portal_failed' });
         }
+        if (req.op === 'deskAlarmKeys') result = this.deskKeys || [];
+        if (req.op === 'deskAlarmForget') this.deskKeys = this.deskKeys.filter(key => key.name !== req.name);
+        if (req.op === 'deskAlarm') result = this.deskAlarm?.(req);
         if (req.op === 'unlink' && !req.localOnly && !this.unlinkSuccess) return window.clockReply(req.id, { ok: false, code: 'network' });
         window.clockReply(req.id, { ok: true, result });
     } };
@@ -516,3 +521,96 @@ test('a failed remote unlink retains the link until the user explicitly removes 
     assert.match(p.node.innerHTML, /未連結。手機鬧鐘可獨立使用/);
     assert.deepEqual(p.requests.filter(r => r.op === 'unlink').map(r => r.localOnly), [false, true]);
 });
+
+for (const ios of [false, true]) {
+    test(`local clock alarms use explicit BLE requests without a server (${ios ? 'iOS' : 'Android'} bridge)`, async () => {
+        const alarm = { name: '第一組', time: '07:35', days: 65, enabled: true, tone: 1 };
+        const slots = Array.from({ length: 8 }, () => ({ rev: 0, value: null, state: 'local' }));
+        const name = 'WA345678';
+        const p = await phone(false, null, { ios, configure(bridge) {
+            bridge.deskKeys = [{ name: 'WA123ABC', pending: false }];
+            bridge.deskAlarm = ({ command }) => {
+                if (command.op === 'unlink') {
+                    bridge.deskKeys = bridge.deskKeys.filter(key => key.name !== name);
+                    return { status: 'ok' };
+                }
+                if (command.op === 'list') bridge.deskKeys.find(key => key.name === name).pending = false;
+                if (command.op === 'set') {
+                    const row = slots[command.slot];
+                    if (command.rev !== row.rev) return { status: 'stale', linked: false, slots };
+                    row.value = command.value;
+                    row.rev++;
+                } else if (command.op === 'resolve') {
+                    const row = slots[command.slot];
+                    row.value = row[command.use === 'server' ? 'server' : 'value'];
+                    row.state = 'synced';
+                    row.rev++;
+                    delete row.server;
+                }
+                return { status: 'ok', linked: false, slots, rebind: true };
+            };
+        }});
+        await p.click('screen', 'devices');
+        assert.match(p.node.innerHTML, /桌鐘本機鬧鐘/);
+        await p.click('desk-alarm-open');
+        await p.window.clockResume();
+        assert.equal(p.requests.some(req => req.op === 'deskAlarm' || req.op.startsWith('scanDesk')), false);
+        p.bridge.scanFailure = 'desk_ble_unavailable';
+        await p.click('desk-alarm-pair');
+        assert.match(p.node.innerHTML, /核對桌鐘畫面上的驗證碼 WA345678/);
+        assert.match(p.node.innerHTML, /請允許相機與藍牙權限/);
+        assert.equal(p.requests.find(req => req.op === 'scanDeskSettings').mode, 'alarmAccess');
+        await p.click('desk-alarm-list');
+        assert.match(p.node.innerHTML, /桌鐘獨立運作/);
+        assert.match(p.node.innerHTML, /長按左鍵 3 秒後確認/);
+        await p.click('desk-alarm-edit', '0');
+        await p.submit('desk-alarm', { name: '中文字'.repeat(6), time: '07:35', days: ['1', '7'], enabled: 'on', tone: '1' });
+        assert.match(p.node.innerHTML, /最多 48 位元組/);
+        assert.equal(p.requests.filter(req => req.op === 'deskAlarm').length, 1);
+        await p.submit('desk-alarm', { name: alarm.name, time: alarm.time, days: ['1', '7'], enabled: 'on', tone: '1' });
+        assert.deepEqual(p.requests.filter(req => req.op === 'deskAlarm').at(-1).command,
+            { op: 'set', slot: 0, rev: 0, value: alarm });
+        assert.match(p.node.innerHTML, /第一組/);
+        await p.click('desk-alarm-edit', '0');
+        slots[0].rev++;
+        await p.submit('desk-alarm', { name: 'Too late', time: '08:00', days: ['1'], tone: '0' });
+        assert.match(p.node.innerHTML, /桌鐘資料已變更/);
+        assert.match(p.node.innerHTML, /你要儲存的版本 · Too late/);
+        assert.match(p.node.innerHTML, /桌鐘目前的版本 · 第一組/);
+        let writes = p.requests.filter(req => req.command?.op === 'set');
+        assert.equal(writes.length, 2);
+        await p.click('desk-alarm-reapply');
+        writes = p.requests.filter(req => req.command?.op === 'set');
+        assert.equal(writes.length, 3);
+        assert.deepEqual(writes.at(-1).command, { op: 'set', slot: 0, rev: 2,
+            value: { name: 'Too late', time: '08:00', days: 1, enabled: false, tone: 0 } });
+        await p.click('desk-alarm-edit', '0');
+        slots[0].rev++;
+        await p.submit('desk-alarm', { name: 'Discard me', time: '08:00', days: ['1'], tone: '0' });
+        await p.click('desk-alarm-cancel-edit');
+        assert.doesNotMatch(p.node.innerHTML, /Discard me/);
+        assert.equal(p.requests.filter(req => req.command?.op === 'set').length, 4);
+        slots[7] = { rev: 9, value: null, state: 'conflict', server: { ...alarm, name: '伺服器名稱' } };
+        await p.click('desk-alarm-list');
+        assert.match(p.node.innerHTML, /第 8 組 · 同步衝突/);
+        assert.match(p.node.innerHTML, /伺服器名稱/);
+        await p.click('desk-alarm-resolve-server', '7');
+        assert.deepEqual(p.requests.filter(req => req.op === 'deskAlarm').at(-1).command,
+            { op: 'resolve', slot: 7, rev: 9, use: 'server' });
+        await p.click('desk-alarm-edit', '0');
+        await p.click('desk-alarm-confirm-delete');
+        await p.click('desk-alarm-delete');
+        assert.deepEqual(p.requests.filter(req => req.op === 'deskAlarm').at(-1).command,
+            { op: 'set', slot: 0, rev: 4, value: null });
+        await p.click('desk-alarm-confirm', 'unlink');
+        await p.click('desk-alarm-unlink');
+        assert.deepEqual(p.requests.filter(req => req.op === 'deskAlarm').at(-1).command, { op: 'unlink' });
+        assert.match(p.node.innerHTML, /已解除這支手機的授權/);
+        assert.deepEqual(p.bridge.deskKeys, [{ name: 'WA123ABC', pending: false }]);
+        await p.click('desk-alarm-confirm', 'forget');
+        await p.click('desk-alarm-forget');
+        assert.equal(p.requests.filter(req => req.op === 'deskAlarm').at(-1).name, name);
+        assert.equal(p.requests.some(req => req.op === 'api'), false);
+        assert.deepEqual(p.bridge.journal.alarms, []);
+    });
+}

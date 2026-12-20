@@ -39,6 +39,7 @@ struct ClockView: UIViewRepresentable {
         weak var web: WKWebView?
         var entry: URL?
         private var deskPairing: DeskPairing?
+        private var alarmLink: DeskAlarmBluetooth?
         private let serverPages: Set<String> = [
             "https://github.com/kcayut/webclock/releases/latest",
             "https://github.com/kcayut/webclock/blob/main/doc/development/source-installation.md#source-install",
@@ -57,7 +58,7 @@ struct ClockView: UIViewRepresentable {
             web?.evaluateJavaScript("window.clockResume?.()")
         }
 
-        func cancelDeskPairing() { deskPairing?.cancel() }
+        func cancelDeskPairing() { deskPairing?.cancel(); alarmLink?.cancel() }
 
         @objc private func appDidEnterBackground(_ notification: Notification) { cancelDeskPairing() }
 
@@ -101,6 +102,28 @@ struct ClockView: UIViewRepresentable {
             }
         }
 
+        private func requestDeskAlarm(_ input: [String: Any]) async throws -> [String: Any] {
+            guard deskPairing == nil, alarmLink == nil else { throw DeskPairingFailure.unavailable }
+            guard let name = input["name"] as? String, let command = input["command"] as? [String: Any],
+                  let op = command["op"] as? String, ["list", "set", "resolve", "unlink"].contains(op),
+                  let request = try? JSONSerialization.data(withJSONObject: command), request.count <= 512 else {
+                throw ClockFailure(code: "desk_alarm_invalid")
+            }
+            guard let entry = try DeskAlarmKeys.list().first(where: { $0.name == name }),
+                  entry.key.count == 32, entry.name == DeskAlarmProtocol.name(for: entry.key),
+                  !entry.pending || op == "list" else { throw ClockFailure(code: "desk_alarm_key") }
+            let link = DeskAlarmBluetooth(entry: entry, request: request)
+            alarmLink = link
+            defer { alarmLink = nil }
+            let result = try await link.run()
+            if result["status"] as? String == "ok" {
+                if op == "list", entry.pending, result["linked"] is Bool,
+                   (result["slots"] as? [[String: Any]])?.count == 8 { try DeskAlarmKeys.confirm(name) }
+                if op == "unlink" { try DeskAlarmKeys.remove(name) }
+            }
+            return result
+        }
+
         private func perform(_ input: [String: Any]) async throws -> Any {
             switch input["op"] as? String {
             case "appearance":
@@ -127,8 +150,18 @@ struct ClockView: UIViewRepresentable {
                 return try await PhoneWake.status(ask: true)
             case "clock":
                 return ClockStamp.now().reply
+            case "deskAlarmKeys":
+                return try DeskAlarmKeys.list().map(\.publicValue)
+            case "deskAlarmForget":
+                guard deskPairing == nil, alarmLink == nil, let name = input["name"] as? String else {
+                    throw DeskPairingFailure.unavailable
+                }
+                try DeskAlarmKeys.remove(name)
+                return NSNull()
+            case "deskAlarm":
+                return try await requestDeskAlarm(input)
             case "scanLocalServer":
-                guard deskPairing == nil, let presenter = web?.window?.rootViewController else {
+                guard deskPairing == nil, alarmLink == nil, let presenter = web?.window?.rootViewController else {
                     throw DeskPairingFailure.unavailable
                 }
                 let scanner = DeskPairing()
@@ -137,7 +170,7 @@ struct ClockView: UIViewRepresentable {
                 let raw = try await scanner.run(from: presenter)
                 return ["url": try ClockServer.localProfile(raw)["url"] ?? "", "value": raw]
             case "scanDeskSettings":
-                guard deskPairing == nil, let presenter = web?.window?.rootViewController else {
+                guard deskPairing == nil, alarmLink == nil, let presenter = web?.window?.rootViewController else {
                     throw DeskPairingFailure.unavailable
                 }
                 let pairing = DeskPairing(settings: try DeskBluetoothSettings(input, pairing: false))
@@ -147,7 +180,7 @@ struct ClockView: UIViewRepresentable {
                 return [String: Any]()
             case "scanDeskPairing":
                 let details = try DeskPairingInvite(value: input["value"], expires: input["expires"])
-                guard deskPairing == nil, let scope = input["scope"] as? [String: Any],
+                guard deskPairing == nil, alarmLink == nil, let scope = input["scope"] as? [String: Any],
                       let presenter = web?.window?.rootViewController else { throw DeskPairingFailure.unavailable }
                 let ca = try ClockServer.deskPairingCA(scope, url: details.url)
                 let invite = try DeskPairingInvite(value: input["value"], expires: input["expires"], ca: ca)

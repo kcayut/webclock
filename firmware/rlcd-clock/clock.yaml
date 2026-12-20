@@ -29,6 +29,12 @@ esp32:
   framework:
     sdkconfig_options:
       CONFIG_ESP_WIFI_SOFTAP_SUPPORT: "y"
+      # ESP32-S3 power_save, main crystal (no external 32 kHz source required).
+      CONFIG_ESP_PHY_MAC_BB_PD: "y"
+      CONFIG_BT_CTRL_MODEM_SLEEP: "y"
+      CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1: "y"
+      CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL: "y"
+      CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP: "y"
       CONFIG_LWIP_DHCPS: "y"
       CONFIG_LWIP_DHCPS_ADD_DNS: "y"
       # Bluetooth coexists with Wi-Fi and the RLCD's full-frame SPI DMA transfer.
@@ -563,6 +569,7 @@ esphome:
             if (!rlcd_power::keys.setup()) ESP_LOGW("rlcd_power", "Key wake unavailable, keeping 16 ms loop");
             rlcd_power::idle.last_active = millis();
             rlcd_muse::muse.setup();
+            id(service_clock).local_alarms.start_radio();
             rlcd_muse::muse.set_preference(id(muse_mode));
             // Only the health check below may confirm a trial image.
             id(boot_guard).disable_loop();
@@ -840,9 +847,12 @@ esphome:
           const bool paged = power.paged;
           const bool key = rlcd_power::keys.active();
           const auto cadence = power.update(millis(), id(power_prefs).balanced, key || !quiet_home);
+          // A verified BLE exchange needs a responsive loop, but neither a
+          // periodic advertisement nor the phone forces the panel into HPM.
+          const bool ble_active = id(service_clock).local_alarms.active();
           const bool wake_ready = rlcd_power::keys.arm(cadence > 16);
           const bool switching = id(panel).set_idle(power.paged);
-          App.set_loop_interval(wake_ready && !switching ? cadence : 16);
+          App.set_loop_interval(wake_ready && !switching && !ble_active ? cadence : 16);
           if (paged != power.paged) id(dirty) = true;
           if (alert == Menu::Clock) {
             const auto page = deskclock::menu.page;
@@ -917,6 +927,7 @@ interval:
       - lambda: |-
           const auto &tools = rlcd_tools::tools;
           using deskclock::Menu;
+          id(service_clock).local_alarms.duration = std::clamp<int>(id(daily_ring_minutes), 1, 60) * 60000u;
           const uint32_t sample_ms = id(power_prefs).balanced ? 300000 : 60000;
           if (id(environment_sensor).get_update_interval() != sample_ms) {
             id(environment_sensor).stop_poller();
@@ -1039,6 +1050,15 @@ binary_sensor:
     on_release:
       - lambda: |-
           const auto controls = rlcd_buttons::context();
+          auto &left = rlcd_buttons::key_press;
+          if (left.down && left.context_at_press == controls && controls == rlcd_buttons::Context::PairingGuide &&
+              deskphone::portal.stage == deskphone::Portal::BleWaiting && millis() - left.started >= 3000 &&
+              id(service_clock).local_alarms.rebind_required()) {
+            left = {};
+            deskphone::portal.review_alarm_action(deskphone::Portal::AlarmAction::Rebind);
+            id(dirty) = true;
+            return;
+          }
           if (rlcd_buttons::key_press.down) {
             const bool editor = rlcd_tools::tools.screen == rlcd_tools::Tools::VoicePhrase;
             id(onboard_button).execute(int(rlcd_buttons::key_press.release(millis(), false, controls, editor)));
@@ -1083,7 +1103,13 @@ binary_sensor:
           auto &press = rlcd_buttons::boot_press;
           const auto controls = rlcd_buttons::context();
           const auto now = millis();
-          if (deskclock::menu.page == deskclock::Menu::Stopwatch && press.reset_requested(now, controls)) {
+          if (press.down && press.context_at_press == controls && controls == rlcd_buttons::Context::PairingGuide &&
+              deskphone::portal.stage == deskphone::Portal::BleWaiting && now - press.started >= 3000 &&
+              id(service_clock).local_alarms.paired()) {
+            press = {};
+            deskphone::portal.review_alarm_action(deskphone::Portal::AlarmAction::Remove);
+            id(dirty) = true;
+          } else if (deskclock::menu.page == deskclock::Menu::Stopwatch && press.reset_requested(now, controls)) {
             press = {};
             rlcd_tools::tools.stopwatch_reset_prompt();
             id(refresh_button_hints).execute();

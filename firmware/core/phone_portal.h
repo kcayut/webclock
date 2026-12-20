@@ -16,6 +16,11 @@
 #include "esphome/components/webclock/ble_settings.h"
 #include "esphome/components/webclock/qr_packet.h"
 
+#ifdef USE_WEBCLOCK_MUSE
+#include "esphome/components/webclock/alarm_ble_protocol.h"
+#include <mbedtls/platform_util.h>
+#endif
+
 namespace deskphone {
 using esphome::webclock::PhonePairing;
 using esphome::webclock::PhonePairState;
@@ -60,6 +65,20 @@ class Portal {
   bool setting_wifi() const { return wifi_ && !bluetooth_; }
   bool setting_device() const { return form_.html != nullptr; }
   bool ble_review() const { return bluetooth_ && stage == Review && pairing_.url.empty(); }
+#ifdef USE_WEBCLOCK_MUSE
+  enum class AlarmAction { None, Enroll, Remove, Rebind };
+  AlarmAction alarm_action() const { return alarm_action_; }
+  std::string alarm_code() const { return {alarm_code_.data(), alarm_code_.size()}; }
+
+  void review_alarm_action(AlarmAction action) {
+    if (stage != BleWaiting) return;
+    ble::close();
+    password.clear();
+    alarm_action_ = action;
+    deadline_ = millis() + 120000;
+    stage = Review;
+  }
+#endif
   bool manual_pairing() const { return pairing_mode_ == PairingMode::Manual; }
   const char *heading(deskclock::Language lang, const char *phone_title = nullptr) const {
     if (unpair_) return unpair_title(lang);
@@ -330,7 +349,23 @@ class Portal {
     if (stage != Review || !bluetooth_ || review_has_more()) return confirm(clock);
     ble::close();
     stage = BleResult;
-    if (int32_t(millis() - deadline_) >= 0) return true;
+    if (int32_t(millis() - deadline_) >= 0) {
+#ifdef USE_WEBCLOCK_MUSE
+      clear_alarm_key_();
+#endif
+      return true;
+    }
+#ifdef USE_WEBCLOCK_MUSE
+    if (alarm_action_ != AlarmAction::None) {
+      const bool rebind = alarm_action_ == AlarmAction::Rebind;
+      const bool saved = rebind ? clock.local_alarms.rebind() :
+          clock.local_alarms.authorize(alarm_action_ == AlarmAction::Enroll ? alarm_key_.data() : nullptr);
+      if (saved && rebind) clock.request_sync();
+      result = saved ? PhonePairState::Saved : PhonePairState::Storage;
+      clear_alarm_key_();
+      return true;
+    }
+#endif
     if (ble_alarm_ != ble::KEEP_ALARM) {
       // Repeating a received edit must preserve any pending skip.
       result = alarm.matches(ble_alarm_) || clock.save_desk_alarm(alarm, ble_alarm_, 0, esphome::webclock::DeskEdit::Set)
@@ -400,6 +435,9 @@ class Portal {
       ble::close();
       bluetooth_ = false;
       next_wifi_ = {};
+#ifdef USE_WEBCLOCK_MUSE
+      clear_alarm_key_();
+#endif
       ble_time_ = 0;
       ble_alarm_ = ble::KEEP_ALARM;
     }
@@ -442,6 +480,19 @@ class Portal {
         stage = BleResult;
         return true;
       }
+#ifdef USE_WEBCLOCK_MUSE
+      if (!settings.alarm_key.empty()) {
+        memcpy(alarm_key_.data(), settings.alarm_key.data(), alarm_key_.size());
+        mbedtls_platform_zeroize(body.data(), body.size());
+        if (!ble::alarm_name(alarm_key_, alarm_code_)) {
+          clear_alarm_key_();
+          stage = BleResult;
+          return true;
+        }
+        review_alarm_action(AlarmAction::Enroll);
+        return true;
+      }
+#endif
       ble_alarm_ = settings.alarm;
       ble_time_ = settings.timestamp;
       if (!settings.ssid.empty()) {
@@ -630,6 +681,15 @@ class Portal {
 
  private:
   bool usb_{false}, unpair_{false}, remote_storage_alert_{false}, bluetooth_{false};
+#ifdef USE_WEBCLOCK_MUSE
+  AlarmAction alarm_action_{AlarmAction::None};
+  esphome::webclock::QrKey alarm_key_{};
+  std::array<char, 8> alarm_code_{};
+  void clear_alarm_key_() {
+    alarm_action_ = AlarmAction::None;
+    mbedtls_platform_zeroize(alarm_key_.data(), alarm_key_.size());
+  }
+#endif
   uint16_t ble_alarm_{ble::KEEP_ALARM};
   uint32_t ble_time_{0}, received_at_{0};
   bool restart_pending() const {

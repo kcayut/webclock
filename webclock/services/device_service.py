@@ -7,6 +7,7 @@ import re
 import time
 from uuid import uuid4
 
+from . import local_alarms
 from .storage import load_json, save_json, storage_lock
 
 REPORT_FIELDS = {"firmware", "config_revision", "schedule_revision", "holiday_revision"}
@@ -193,17 +194,50 @@ class DeviceService:
             save_json(self.path, devices)
             return self._public(device)
 
-    def list(self):
+    def list(self, local_alarm_identities=None):
         with storage_lock:
             rows = []
             for device in self._load().values():
                 row = self._public(device)
+                identity = (local_alarm_identities or {}).get(row['id'])
+                mirror = device.get('local_alarms')
+                if identity and isinstance(mirror, dict) and mirror.get('scope') == local_alarms.scope(identity):
+                    row['local_alarms_available'] = True
                 # Keep connection metadata out of the firmware registration and status responses.
                 used_shared_key = device.get("used_shared_key")
                 if type(used_shared_key) is bool:
                     row["used_shared_key"] = used_shared_key
                 rows.append(row)
             return rows
+
+    def exchange_local_alarms(self, identity, changes, *, native=False, authorized_ids=None):
+        # The caller holds storage_lock from identity validation through this exchange.
+        local_alarms.validate_changes(changes)
+        with storage_lock:
+            devices = self._load()
+            device_id = identity['device_id']
+            device = devices.get(device_id)
+            mirror = device.get('local_alarms') if device is not None else None
+            scope = local_alarms.scope(identity)
+            if mirror is not None:
+                local_alarms.validate_mirror(mirror)
+            initialize = mirror is None or mirror['scope'] != scope
+            if initialize and not native:
+                raise KeyError(device_id)
+            if initialize:
+                if device is None:
+                    if len(devices) >= 100 and authorized_ids is not None:
+                        allowed_ids = authorized_ids()
+                        devices = {key: row for key, row in devices.items() if key in allowed_ids}
+                    if len(devices) >= 100:
+                        raise ValueError('Device limit reached (100)')
+                    device = devices[device_id] = {'id': device_id, 'reported_name': 'WebClock device',
+                                                   'registered_at': _now(), 'commands': []}
+                mirror = device['local_alarms'] = {'scope': scope, 'slots': local_alarms.empty_slots()}
+            updated = local_alarms.apply_changes(mirror['slots'], changes, strict=not native)
+            if initialize or updated:
+                save_json(self.path, devices)
+            return {'slots': mirror['slots']}
 
     def transport_summary(self, paired, *, exclude):
         with storage_lock:

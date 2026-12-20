@@ -71,6 +71,13 @@ static uint16_t link_tx;
 static bool link_subscribed, advertising_pairing, provisioned;
 static uint32_t disconnect_after_forget;
 
+// The shared NimBLE event wakes the host on a page transition or a WebClock transaction.
+extern bool webclock_ble_register(void);
+extern bool webclock_ble_poll(bool available);
+extern uint32_t webclock_ble_poll_delay(void);
+extern void webclock_ble_synced(void (*poll)(struct ble_npl_event *));
+extern void webclock_ble_wake(void);
+
 static void log_heap(const char *stage) {
   ESP_LOGI("rlcd_muse", "%s: internal heap %u, largest DMA block %u", stage,
            (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -176,7 +183,10 @@ static int erase(void *ctx) {
 }
 
 static void proof_clear(void) {
-  if (atomic_load(&paired) && !pairing_open()) atomic_store(&forget_requested, true);
+  if (atomic_load(&paired) && !pairing_open()) {
+    atomic_store(&forget_requested, true);
+    webclock_ble_wake();
+  }
 }
 
 static bool get_credentials(mg_session_creds_t *out) {
@@ -298,12 +308,17 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         connection = event->connect.conn_handle;
         mgls_connected(&link_setup, now_ms());
       }
+      webclock_ble_wake();
+      break;
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+      webclock_ble_wake();
       break;
     case BLE_GAP_EVENT_DISCONNECT:
       connection = BLE_HS_CONN_HANDLE_NONE;
       link_subscribed = false;
       atomic_store(&assistant_state, 0);
       mgls_disconnected(&link_setup);
+      webclock_ble_wake();
       break;
     case BLE_GAP_EVENT_SUBSCRIBE:
       if (event->subscribe.attr_handle == link_tx) link_subscribed = event->subscribe.cur_notify;
@@ -316,35 +331,35 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
   return rc;
 }
 
-// Share the one NimBLE host. A WebClock session has its own GAP callback and never owns a Muse link.
-extern bool webclock_ble_register(void);
-extern bool webclock_ble_poll(bool available);
-
-static void advertise(void) {
+// Return whether an advertising operation needs a retry.
+static bool advertise(void) {
   const bool pairing = pairing_open();
   const bool visible = atomic_load(&page_on) && (pairing || atomic_load(&paired));
   if (connection != BLE_HS_CONN_HANDLE_NONE) {
     if (!visible) setup_disconnect(NULL);
-    return;
+    return false;
   }
-  if (webclock_ble_poll(!visible)) return;
+  if (webclock_ble_poll(!visible)) return false;
   if (ble_gap_adv_active()) {
-    if (visible && advertising_pairing == pairing) return;
-    if (ble_gap_adv_stop() != 0) return;
+    if (visible && advertising_pairing == pairing) return false;
+    const int rc = ble_gap_adv_stop();
+    if (rc != 0 && rc != BLE_HS_EALREADY) return true;
+    webclock_ble_wake();
+    return false;
   }
-  if (!visible) return;
+  if (!visible) return false;
   uint8_t adv[31];
   size_t size = mgls_adv_build(adv, sizeof(adv), sdk_set_up());
   if (!pairing) memcpy(adv + 5, mg_ble_adv_uuid128(), 16);
-  int rc = ble_gap_adv_set_data(adv, size);
-  if (rc != 0) return;
+  if (ble_gap_adv_set_data(adv, size) != 0) return true;
   const struct ble_hs_adv_fields response = {
     .name = (const uint8_t *)device_name, .name_len = strlen(device_name), .name_is_complete = 1,
   };
-  if (ble_gap_adv_rsp_set_fields(&response) != 0) return;
+  if (ble_gap_adv_rsp_set_fields(&response) != 0) return true;
   const struct ble_gap_adv_params parameters = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
-  if (ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &parameters, gap_event, NULL) == 0)
-    advertising_pairing = pairing;
+  if (ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &parameters, gap_event, NULL) != 0) return true;
+  advertising_pairing = pairing;
+  return false;
 }
 
 static void host_poll(struct ble_npl_event *event) {
@@ -386,8 +401,17 @@ static void host_poll(struct ble_npl_event *event) {
     atomic_store(&confirm_armed, false);
     atomic_store(&registering, false);
   }
-  advertise();
-  ble_npl_callout_reset(&poll_event, ble_npl_time_ms_to_ticks32(25));
+  const bool retry = advertise();
+  // Keep Muse's active cadence. In standby, sleep until an action or WebClock's next deadline.
+  uint32_t delay = webclock_ble_poll_delay();
+  if (pairing_open() || connection != BLE_HS_CONN_HANDLE_NONE) delay = 25;
+  else if (retry && (!delay || delay > 250)) delay = 250;
+  if (delay) {
+    const ble_npl_time_t ticks = ble_npl_time_ms_to_ticks32(delay);
+    ble_npl_callout_reset(&poll_event, ticks ? ticks : 1);
+  } else {
+    ble_npl_callout_stop(&poll_event);
+  }
 }
 
 static void synced(void) {
@@ -395,10 +419,12 @@ static void synced(void) {
     atomic_store(&failed, true);
     return;
   }
-  ble_npl_callout_init(&poll_event, nimble_port_get_dflt_eventq(), host_poll, NULL);
-  atomic_store(&host_ready, true);
+  if (!atomic_load(&host_ready)) {
+    ble_npl_callout_init(&poll_event, nimble_port_get_dflt_eventq(), host_poll, NULL);
+    atomic_store(&host_ready, true);
+  }
   log_heap("BLE ready");
-  ble_npl_callout_reset(&poll_event, 0);
+  webclock_ble_synced(host_poll);
 }
 
 static void host(void *arg) {
@@ -593,6 +619,7 @@ void muse_page(bool active) {
     atomic_store(&confirm_requested, false);
     atomic_store(&reset_requested, true);
   }
+  webclock_ble_wake();
 }
 
 void muse_pair(void) {
@@ -600,14 +627,21 @@ void muse_pair(void) {
     atomic_store(&confirm_requested, false);
     atomic_store(&pair_until, now_ms() + PAIR_MS);
     atomic_store(&reset_requested, true);
+    webclock_ble_wake();
   }
 }
 
 void muse_confirm(void) {
-  if (pairing_open() && atomic_load(&confirm_armed)) atomic_store(&confirm_requested, true);
+  if (pairing_open() && atomic_load(&confirm_armed)) {
+    atomic_store(&confirm_requested, true);
+    webclock_ble_wake();
+  }
 }
 void muse_forget(void) {
-  if (atomic_load(&host_ready) && atomic_load(&page_on)) atomic_store(&local_forget_requested, true);
+  if (atomic_load(&host_ready) && atomic_load(&page_on)) {
+    atomic_store(&local_forget_requested, true);
+    webclock_ble_wake();
+  }
 }
 bool muse_paired(void) { return atomic_load(&paired); }
 const char *muse_name(void) { return device_name; }
@@ -952,6 +986,9 @@ const char *muse_text_reply(uint32_t *revision, bool *shortened) {
 void muse_restart_set_pre(void (*fn)(void)) {}
 bool muse_restart_boot_intentional(muse_restart_why_t *why, uint32_t *core) { return false; }
 void muse_restart_soon(muse_restart_why_t why) {
-  if (why == MUSE_RESTART_LINK_STALL) atomic_store(&reset_requested, true);
+  if (why == MUSE_RESTART_LINK_STALL) {
+    atomic_store(&reset_requested, true);
+    webclock_ble_wake();
+  }
 }
 void muse_boot_mark(const char *stage) {}

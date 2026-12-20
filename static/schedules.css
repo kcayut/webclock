@@ -298,3 +298,11 @@ button.schedule-toggle { position: relative; flex: 0 0 54px; width: 54px; min-he
     .device-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .device-sections a { text-align: center; }
 }
+
+.device-local-alarms details { border-top: 1px solid var(--line); padding-block: 10px; min-width: 0; }
+.device-local-alarms summary { cursor: pointer; overflow-wrap: anywhere; }
+.device-local-alarms form { margin-top: 12px; }
+.device-local-alarms fieldset { border: 0; padding: 0; min-width: 0; }
+.device-local-alarms form > fieldset { display: grid; gap: 12px; }
+.device-local-alarms fieldset fieldset, .device-local-alarms .actions { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.device-local-alarms fieldset fieldset label { display: flex; align-items: center; gap: 5px; }

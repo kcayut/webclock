@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import app as clock
+from webclock.services import retention
 from webclock.services.auth_service import AuthService
 from webclock.services.device_access_service import DeviceAccessService, _RATE_WINDOWS
 from webclock.services.device_service import DeviceService
@@ -790,6 +791,185 @@ class DeviceManagementTest(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         self.assertNotIn('ETag', response.headers)
         self.assertNotIn('settings', response.json)
+
+    def test_local_alarm_mirror_does_not_feed_managed_alarms_and_keeps_tombstones(self):
+        device = self.device(observed=False)
+        device_id = device['identity']['device_id']
+        route = '/api/v1/devices/' + device_id + '/local-alarms'
+        bearer = {'Authorization': 'Bearer ' + device['attempt']['token']}
+        alarm = {'name': '吃藥 🌿', 'time': '07:05', 'days': 5, 'enabled': True, 'tone': 1}
+
+        def native(*changes):
+            return self.device_call(device, 'local-alarms', 'POST', json={'changes': list(changes)}, headers=bearer)
+
+        self.assertEqual(self.call(route).status_code, 404)
+        empty = native()
+        self.assertEqual(empty.status_code, 200, empty.text)
+        self.assertEqual(empty.json, {'slots': [{'rev': 0, 'value': None}] * 8})
+        self.assertEqual(empty.headers['Cache-Control'], 'no-store')
+        self.assertTrue(self.rows()[device_id]['local_alarms_available'])
+        self.assertNotIn('local_alarms', self.rows()[device_id])
+        scope = self.call(route).json['scope']
+        change = {'slot': 2, 'rev': 0, 'base': None, 'value': alarm}
+
+        def patch_slot(change):
+            return self.call(route, 'PATCH', json=dict(change, scope=scope), headers=self.headers)
+        self.assertEqual(native(change).json['slots'][2], {'rev': 1, 'value': alarm})
+        with patch('webclock.services.device_service.save_json', side_effect=AssertionError('No write expected')):
+            self.assertEqual(native(change).json['slots'][2]['rev'], 1)
+            self.assertEqual(native(dict(change, rev=1, base=alarm)).json['slots'][2]['rev'], 1)
+            self.assertEqual(native().json['slots'], self.call(route).json['slots'])
+        self.assertEqual(self.call(route, 'PATCH', json=dict(change, value=None)).status_code, 403)
+        missing_scope = self.call(route, 'PATCH', json=dict(change, value=None), headers=self.headers)
+        self.assertEqual(missing_scope.status_code, 400)
+        conflict = patch_slot(dict(change, value=None))
+        self.assertEqual((conflict.status_code, conflict.json['code']), (409, 'revision_conflict'))
+        changed_alarm = dict(alarm, time='09:30')
+        wrong_base = dict(change, rev=1, base=dict(alarm, tone=0), value=changed_alarm)
+        self.assertEqual(patch_slot(wrong_base).status_code, 409)
+        mixed = native(wrong_base, dict(change, slot=7))
+        self.assertEqual(mixed.json['slots'][2], {'rev': 1, 'value': alarm})
+        self.assertEqual(mixed.json['slots'][7], {'rev': 1, 'value': alarm})
+        changed = patch_slot(dict(change, rev=1, base=alarm, value=changed_alarm))
+        self.assertEqual(changed.json['slots'][2], {'rev': 2, 'value': changed_alarm})
+        with (self.assertLogs(clock.app.logger, level="ERROR"),
+              patch('webclock.services.device_service.save_json', side_effect=OSError('disk full'))):
+            failed = patch_slot(dict(change, rev=2, base=changed_alarm, value=None))
+        self.assertEqual(failed.status_code, 500)
+        self.assertEqual(self.call(route).json, changed.json)
+        self.assertEqual(native(dict(change, rev=1, base=alarm, value=None)).json['slots'][2],
+                         changed.json['slots'][2])
+        deleted = patch_slot(dict(change, rev=2, base=changed_alarm, value=None))
+        self.assertEqual(deleted.json['slots'][2], {'rev': 3, 'value': None})
+        self.assertEqual(native(dict(change, rev=2, base=changed_alarm)).json['slots'], deleted.json['slots'])
+        managed = self.device_call(device, 'alarm-sync', headers=bearer)
+        self.assertEqual(managed.status_code, 200)
+        self.assertEqual(managed.json['schedules'], [])
+        self.assertNotIn('slots', managed.json)
+        self.assertNotIn(alarm['name'], self.call('/api/v1/schedules').text)
+
+    def test_local_alarm_mirror_checks_transport_owner_device_and_revocation(self):
+        device = self.device()
+        peer = self.device('Peer')
+        foreign_owner = self.auth.create_account('foreign', 'foreign account password')['owner_id']
+        foreign = self.device('Foreign', owner=foreign_owner)
+        bearer = {'Authorization': 'Bearer ' + device['attempt']['token']}
+        alarm = {'name': 'Private', 'time': '13:15', 'days': 127, 'enabled': True, 'tone': 0}
+        payload = {'changes': [{'slot': 0, 'rev': 0, 'base': None, 'value': alarm}]}
+        device_id = device['identity']['device_id']
+        route = '/api/v1/devices/' + device_id + '/local-alarms'
+        self.assertEqual(self.device_call(device, 'local-alarms', 'POST', json=payload).status_code, 403)
+        self.assertEqual(self.client.post('/api/v2/device/local-alarms', json=payload, base_url='https://localhost',
+                                          headers=self.headers).status_code, 401)
+        self.assertEqual(device['client'].post('/api/v2/device/local-alarms', json=payload, base_url='http://localhost',
+                                               headers=bearer).status_code, 403)
+        self.assertEqual(self.device_call(device, 'local-alarms', 'POST', json=payload,
+                                          headers=dict(bearer, Origin='https://elsewhere.invalid')).status_code, 403)
+        self.assertEqual(self.device_call(device, 'local-alarms', 'POST', json=payload, headers=bearer).status_code, 200)
+        peer_auth = {'Authorization': 'Bearer ' + peer['attempt']['token']}
+        self.assertIsNone(self.device_call(peer, 'local-alarms', 'POST', json={'changes': []},
+                                           headers=peer_auth).json['slots'][0]['value'])
+        self.assertEqual(self.device_call(peer, 'local-alarms', 'POST', json=dict(payload, id=device_id),
+                                          headers=peer_auth).status_code, 400)
+        foreign_auth = {'Authorization': 'Bearer ' + foreign['attempt']['token']}
+        self.assertEqual(self.device_call(foreign, 'local-alarms', 'POST', json=payload, headers=foreign_auth).status_code, 200)
+        foreign_route = '/api/v1/devices/' + foreign['identity']['device_id'] + '/local-alarms'
+        self.assertEqual(self.call(foreign_route).status_code, 404)
+        foreign_write = dict(payload['changes'][0], scope=self.call(route).json['scope'])
+        self.assertEqual(self.call(foreign_route, 'PATCH', json=foreign_write, headers=self.headers).status_code, 404)
+
+        session = self.auth.state()
+        AuthService._preserve_control(session)
+        subject = self.service()._load()['devices'][device_id]
+        session.setdefault('mode_policy', {})[retention.key(subject)] = retention.decision(subject, 'device', 'paused')
+        save_json(self.auth.path, session)
+        paused = self.device_call(device, 'local-alarms', 'POST', json={'changes': []}, headers=bearer)
+        self.assertEqual((paused.status_code, paused.json['code']), (403, 'sync_paused'))
+        self.assertEqual(self.call(route).status_code, 403)
+        session['mode_policy'][retention.key(subject)] = retention.decision(subject, 'device', 'revoked')
+        save_json(self.auth.path, session)
+        revoked = self.device_call(device, 'local-alarms', 'POST', json={'changes': []}, headers=bearer)
+        self.assertEqual((revoked.status_code, revoked.json['code']), (403, 'sync_revoked'))
+        self.assertEqual(self.call(route).status_code, 403)
+        self.assertEqual(self.call(route.replace('/local-alarms', '/unpair'), 'POST', headers=self.headers).status_code, 200)
+        self.assertEqual(self.device_call(device, 'local-alarms', 'POST', json=payload, headers=bearer).json['code'],
+                         'device_unpaired')
+        self.assertNotIn(device_id, load_json(self.devices.path, {}))
+
+    def test_local_alarm_management_scope_cannot_follow_rebinding(self):
+        device = self.device()
+        device_id = device['identity']['device_id']
+        bearer = {'Authorization': 'Bearer ' + device['attempt']['token']}
+        route = '/api/v1/devices/' + device_id + '/local-alarms'
+        alarm = {'name': 'Wake', 'time': '07:00', 'days': 127, 'enabled': True, 'tone': 0}
+
+        def initialize():
+            response = self.device_call(device, 'local-alarms', 'POST', json={'changes': []}, headers=bearer)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json['slots'][0], {'rev': 0, 'value': None})
+
+        initialize()
+        original = self.call(route).json['scope']
+        service = self.service()
+        state = service._load()
+        state['devices'][device_id]['credential_generation'] += 1
+        save_json(service.path, state)
+        initialize()
+        current = self.call(route).json['scope']
+        self.assertNotEqual(original, current)
+        change = {'slot': 0, 'rev': 0, 'base': None, 'value': alarm, 'scope': original}
+        stale = self.call(route, 'PATCH', json=change, headers=self.headers)
+        self.assertEqual((stale.status_code, stale.json['code']), (409, 'revision_conflict'))
+        self.assertEqual(self.call(route).json['slots'][0], {'rev': 0, 'value': None})
+
+        foreign = self.auth.create_account('foreign', 'foreign account password')['owner_id']
+        # Simulate the same device ID now registered to a different owner after a restore.
+        state['devices'][device_id].update(owner_id=foreign, group_id=None)
+        state['attempts'].pop(device['attempt']['attempt_id'])
+        save_json(service.path, state)
+        initialize()
+        self.assertEqual(self.call(route).status_code, 404)
+
+        client = clock.app.test_client()
+        base_url = 'https://localhost'
+        csrf = client.get('/api/csrf', base_url=base_url).json['csrf_token']
+        client.post('/login', base_url=base_url, data={
+            'username': 'foreign', 'password': 'foreign account password', 'csrf_token': csrf})
+        csrf = client.get('/api/csrf', base_url=base_url).json['csrf_token']
+        headers = {'X-CSRF-Token': csrf}
+        newest = client.get(route, base_url=base_url).json['scope']
+        self.assertNotEqual(current, newest)
+        stale = client.patch(route, base_url=base_url, json=dict(change, scope=current), headers=headers)
+        self.assertEqual((stale.status_code, stale.json['code']), (409, 'revision_conflict'))
+        self.assertEqual(client.get(route, base_url=base_url).json['slots'][0], {'rev': 0, 'value': None})
+        accepted = client.patch(route, base_url=base_url, json=dict(change, scope=newest), headers=headers)
+        self.assertEqual(accepted.json['slots'][0], {'rev': 1, 'value': alarm})
+
+    def test_local_alarm_mirror_validate_whole_batch_before_writing(self):
+        device = self.device()
+        bearer = {'Authorization': 'Bearer ' + device['attempt']['token']}
+        alarm = {'name': 'あ' * 16, 'time': '00:00', 'days': 64, 'enabled': False, 'tone': 0}
+        change = {'slot': 0, 'rev': 0, 'base': None, 'value': alarm}
+        invalid_values = [dict(alarm, **fields) for fields in (
+            {'name': 'あ' * 17}, {'name': 'bad\u0085'}, {'name': '\ud800'}, {'time': '24:00'},
+            {'days': 0}, {'days': True}, {'enabled': 1}, {'tone': 2}, {'tone': False}, {'target': 'peer'})]
+        invalid = [dict(change, slot=5, **{field: value}) for value in invalid_values
+                   for field in ('base', 'value')] + [
+            {key: value for key, value in dict(change, slot=1).items() if key != 'base'},
+            dict(change, slot=False), dict(change, slot=8), dict(change, slot=1, rev=True),
+            dict(change, slot=1, rev=2147483648), dict(change, slot=1, rev=-1), change]
+        original = self.devices.path.read_bytes()
+        for invalid_change in invalid:
+            response = self.device_call(device, 'local-alarms', 'POST',
+                json={'changes': [change, invalid_change]}, headers=bearer)
+            self.assertEqual(response.status_code, 400, invalid_change)
+            self.assertEqual(self.devices.path.read_bytes(), original)
+        oversize = self.device_call(device, 'local-alarms', 'POST',
+            json={'changes': [dict(change, value=dict(alarm, name='a' * 8192))]}, headers=bearer)
+        self.assertEqual(oversize.status_code, 413)
+        response = self.device_call(device, 'local-alarms', 'POST', json={'changes': [change]}, headers=bearer)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['slots'][0], {'rev': 1, 'value': alarm})
 
 
 if __name__ == '__main__':

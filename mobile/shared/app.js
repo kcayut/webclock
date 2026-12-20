@@ -23,6 +23,8 @@
     let deviceDetail = null;
     let tool = null;
     let nearbyMode = 'wifi';
+    let deskKeys = [];
+    let deskAlarmName, deskAlarmSnapshot, deskAlarmEdit, deskAlarmConfirm;
     let localServer = null;
     let notice = '';
     let syncNotice = '';
@@ -131,6 +133,11 @@
         scope: t('這個伺服器或帳號與目前連結不同。'),
         transport: t('請輸入有效的 HTTPS 伺服器網址。'),
         invalid_login: t('帳號、密碼或手機憑證無法驗證。'),
+        desk_alarm_key: t('找不到這組桌鐘授權。請重新掃描桌鐘 QR Code。'),
+        desk_alarm_bluetooth: t('請開啟藍牙並允許 WebClock 使用附近裝置。'),
+        desk_alarm_unreachable: t('無法連線桌鐘。請靠近桌鐘，並確認桌鐘上的授權仍有效。'),
+        desk_alarm_invalid: t('桌鐘未接受這項操作。'),
+        desk_scan_cancelled: t('已取消操作。'),
         desk_scan_unavailable: t(state?.profile?.local_https ? '目前無法使用相機掃碼。請允許相機權限，或改用電腦和 USB 配對。' :
             '目前無法使用相機掃碼。請允許相機權限，或使用瀏覽器配對。'),
         desk_ble_unavailable: t('請允許相機與藍牙權限，再掃描桌鐘的 BLE 設定 QR Code。'),
@@ -180,7 +187,7 @@
         deskPairManual = existingDeskInvite = false;
         reminderDraft = reminderDate = '';
         reminderRevision = undefined;
-        if (screen === 'devices' && tool !== 'nearby') tool = null;
+        if (screen === 'devices' && !['nearby', 'desk-alarms'].includes(tool)) tool = null;
         if (editor?.existing && !editor.original.phone) editor = null;
         if (editor) {
             editor.serverEdit = false;
@@ -837,6 +844,226 @@
         }
     }
 
+    const deskDays = [1, 2, 3, 4, 5, 6, 7];
+    const deskDayMask = day => 1 << (day - 1);
+    const deskValueLabel = value => value ? [value.name || t('鬧鐘'), value.time,
+        dayLabel({ weekdays: deskDays.filter(day => value.days & deskDayMask(day)) }),
+        t(value.enabled ? '啟用響鈴' : '停用響鈴'), t(value.tone === 1 ? '短嗶聲' : '一般鈴聲')].join(' · ') : t('無鬧鐘');
+
+    const deskAlarmConflict = (row, slot) =>
+        '<p class="meta">' + t('桌鐘版本') + ' · ' + safe(deskValueLabel(row.value)) + '</p>' +
+        '<p class="meta">' + t('伺服器版本') + ' · ' + safe(deskValueLabel(row.server)) + '</p><div class="actions">' +
+        button(t('採用桌鐘版本'), 'desk-alarm-resolve-local', slot) +
+        button(t('採用伺服器版本'), 'desk-alarm-resolve-server', slot) + '</div>';
+
+    function deskAlarmEditor() {
+        const { slot, remove, review } = deskAlarmEdit;
+        const current = deskAlarmSnapshot?.slots[slot];
+        if (review) return '<section class="panel"><h2>' + t('核對過期的編輯') + '</h2><p class="meta">' +
+            t('你要儲存的版本') + ' · ' + safe(deskValueLabel(review.value)) + '</p>' +
+            (current?.state === 'conflict' ?
+                '<p class="meta">' + t('請先處理桌鐘與伺服器的同步衝突。') + '</p>' + deskAlarmConflict(current, slot) :
+                current ? '<p class="meta">' + t('桌鐘目前的版本') + ' · ' + safe(deskValueLabel(current.value)) + '</p>' : '') +
+            '<div class="actions">' + (current ? (current.state === 'conflict' ? '' :
+                button(t('重套我的變更'), 'desk-alarm-reapply', '', 'primary')) : button(t('讀取鬧鐘'), 'desk-alarm-list')) +
+            button(t('取消這次編輯'), 'desk-alarm-cancel-edit') + '</div></section>';
+        const existing = current.value;
+        const value = existing || { name: '', time: '07:00', days: 127, enabled: true, tone: 0 };
+        if (remove) return '<section class="panel"><h2>' + t('刪除鬧鐘') + '</h2><p>' +
+            safe(deskValueLabel(existing)) + '</p><div class="actions">' +
+            button(t('確認刪除'), 'desk-alarm-delete', '', 'link danger') +
+            button(t('取消'), 'desk-alarm-keep') + '</div></section>';
+        return '<form class="panel" data-form="desk-alarm"><h2>' + t(existing ? '編輯' : '新增鬧鐘') + '</h2>' +
+            '<label>' + t('名稱') + '<input name="name" maxlength="48" value="' + safe(value.name) + '"></label>' +
+            '<label>' + t('鬧鐘時間') + '<input name="time" type="time" required value="' + safe(value.time) + '"></label>' +
+            '<fieldset class="days" aria-label="' + t('響鈴日期') + '">' + deskDays.map(day =>
+                '<label><input type="checkbox" name="days" value="' + day + '" aria-label="' +
+                I.weekday(locale, day, 'long') + '"' + checked(value.days & deskDayMask(day)) + '><span aria-hidden="true">' +
+                I.weekday(locale, day, locale === 'en' ? 'short' : 'narrow') + '</span></label>').join('') +
+            '</fieldset><label>' + t('啟用響鈴') + '<input type="checkbox" name="enabled"' + checked(value.enabled) + '></label>' +
+            '<label>' + t('鈴聲') + '<select name="tone"><option value="0">' + t('一般鈴聲') + '</option>' +
+            '<option value="1"' + (value.tone === 1 ? ' selected' : '') + '>' + t('短嗶聲') + '</option></select></label>' +
+            '<div class="actions"><button type="submit" class="primary">' + t('儲存') + '</button>' +
+            button(t('取消'), 'desk-alarm-cancel-edit') +
+            (existing ? button(t('刪除鬧鐘'), 'desk-alarm-confirm-delete', '', 'link danger') : '') + '</div></form>';
+    }
+
+    function deskAlarmsView() {
+        const current = deskKeys.find(entry => entry.name === deskAlarmName);
+        const actions = '<div class="actions">' + button(t('掃描桌鐘 QR Code'), 'desk-alarm-pair') +
+            button(t('返回裝置'), 'desk-alarm-close') + '</div>';
+        const progress = '<p class="meta" data-desk-alarm-progress role="status" hidden>' + t('正在連線桌鐘…') + '</p>';
+        if (deskAlarmEdit) return deskAlarmEditor() + progress;
+        const intro = '<section class="panel"><h2>' + t('桌鐘本機鬧鐘') + '</h2>' + (deskKeys.length === 0 ?
+            '<p class="meta">' + t('在 RLCD 開啟「用手機藍牙設定」，掃描桌鐘 QR Code。') + '</p>' : '') + actions +
+            deskKeys.map(entry => '<button type="button" class="link" data-task="desk-alarm-select" data-value="' +
+                safe(entry.name) + '" aria-pressed="' + (entry === current) + '">' + safe(entry.name) +
+                (entry.pending ? ' · ' + t('待核對') : '') + '</button>').join('') + progress + '</section>';
+        if (!current) return intro;
+        const name = safe(current.name);
+        if (deskAlarmConfirm) {
+            const unlink = deskAlarmConfirm === 'unlink';
+            return intro + '<section class="panel"><h2>' + name + '</h2><p>' +
+                t(unlink ? '要解除這支手機在桌鐘上的授權嗎？鬧鐘會保留。' :
+                    '要從這支手機移除儲存的授權嗎？如需撤銷桌鐘上的授權，請在桌鐘操作。') +
+                '</p><div class="actions">' + button(t(unlink ? '解除授權' : '僅清除此手機'),
+                    unlink ? 'desk-alarm-unlink' : 'desk-alarm-forget', '', 'link danger') +
+                button(t('取消'), 'desk-alarm-cancel') + '</div></section>';
+        }
+        const reload = button(t(current.pending ? '已在桌鐘確認，讀取鬧鐘' : '讀取鬧鐘'), 'desk-alarm-list', '', 'primary');
+        const forget = button(t('僅清除此手機'), 'desk-alarm-confirm', 'forget');
+        const manage = '<div class="actions">' + reload +
+            (!current.pending ? button(t('解除授權'), 'desk-alarm-confirm', 'unlink') : '') + forget + '</div>';
+        if (current.pending) return intro + '<section class="panel"><h2>' + name + '</h2><p>' +
+            t('請核對桌鐘畫面上的驗證碼 {name}，並在桌鐘確認授權。', { name }) + '</p>' + manage + '</section>';
+        if (!deskAlarmSnapshot) return intro + '<section class="panel"><h2>' + name + '</h2>' + manage + '</section>';
+        const labels = { local: '僅桌鐘', pending: '等待同步到伺服器', synced: '與伺服器一致', conflict: '同步衝突' };
+        const add = deskAlarmSnapshot.slots.findIndex(row => row.value === null && row.state !== 'conflict');
+        const rows = deskAlarmSnapshot.slots.map((row, slot) => {
+            if (!row.value && !['conflict', 'pending'].includes(row.state)) return '';
+            const details = '<p class="meta">' + safe(deskValueLabel(row.value)) + '</p>';
+            return '<article class="panel"><h3>' + t('第 {index} 組', { index: slot + 1 }) + ' · ' + t(labels[row.state]) + '</h3>' +
+                (row.state === 'conflict' ? deskAlarmConflict(row, slot) : details + (row.value ? button(t('編輯'), 'desk-alarm-edit', slot) : '')) + '</article>';
+        }).join('');
+        return intro + '<section class="panel"><h2>' + name + '</h2><p class="meta">' +
+            t(deskAlarmSnapshot.linked ? '桌鐘已設定伺服器同步' : '桌鐘獨立運作') + '</p>' +
+            (deskAlarmSnapshot.rebind === true ? '<p class="notice" role="status">' +
+                t('要同步到新伺服器，請在桌鐘藍牙掃碼頁長按左鍵 3 秒後確認。') + '</p>' : '') + manage +
+            (add < 0 ? '<p class="meta">' + t('最多可儲存 8 組鬧鐘。') + '</p>' : button(t('新增鬧鐘'), 'desk-alarm-edit', add)) +
+            '</section>' + rows;
+    }
+
+    function validDeskAlarmValue(value) {
+        return value === null || (value && Object.keys(value).length === 5 && typeof value.name === 'string' &&
+            new TextEncoder().encode(value.name).length <= 48 && !/\p{Cc}/u.test(value.name) &&
+            /^([01]\d|2[0-3]):[0-5]\d$/.test(value.time) && Number.isInteger(value.days) && value.days >= 1 &&
+            value.days <= 127 && typeof value.enabled === 'boolean' && [0, 1].includes(value.tone));
+    }
+
+    function validDeskAlarmSnapshot(result) {
+        return typeof result?.linked === 'boolean' && Array.isArray(result.slots) && result.slots.length === 8 &&
+            result.slots.every(row => row && Number.isInteger(row.rev) && row.rev >= 0 && row.rev <= 2147483647 &&
+                ['local', 'pending', 'synced', 'conflict'].includes(row.state) && validDeskAlarmValue(row.value) &&
+                (row.state !== 'conflict' || validDeskAlarmValue(row.server)));
+    }
+
+    async function readDeskKeys() {
+        deskKeys = (await call('deskAlarmKeys')).filter(entry => /^WA[A-F0-9]{6}$/.test(entry.name));
+        if (!deskKeys.some(entry => entry.name === deskAlarmName)) deskAlarmName = deskKeys[0]?.name;
+    }
+
+    async function deskAlarmCommand(command) {
+        const progress = app.querySelector('[data-desk-alarm-progress]');
+        if (progress) progress.hidden = false;
+        let result;
+        try { result = await call('deskAlarm', { name: deskAlarmName, command }); }
+        finally { if (progress) progress.hidden = true; }
+        if (command.op === 'unlink' && result?.status === 'ok') {
+            deskAlarmConfirm = deskAlarmSnapshot = null;
+            deskAlarmName = null;
+            await readDeskKeys();
+            notice = t('桌鐘已解除這支手機的授權。');
+            return;
+        }
+        const snapshotValid = validDeskAlarmSnapshot(result);
+        if (snapshotValid) deskAlarmSnapshot = result;
+        if (result?.status === 'stale' || result?.status === 'conflict') {
+            if (!snapshotValid) deskAlarmSnapshot = null;
+            if ((command.op === 'set' && deskAlarmEdit) || deskAlarmEdit?.review) {
+                if (command.op === 'set') deskAlarmEdit.review = { value: command.value };
+                notice = t('桌鐘資料已變更。請核對後選擇重套或取消。');
+            } else {
+                deskAlarmEdit = null;
+                notice = t('桌鐘資料已變更。請核對清單再操作。');
+            }
+            return;
+        }
+        if (result?.status !== 'ok' || !snapshotValid) {
+            throw new Error(t(result?.status === 'storage' ? '桌鐘無法儲存變更。' : '桌鐘未接受這項操作。'));
+        }
+        if (command.op === 'list') await readDeskKeys();
+        if (command.op === 'set' || !deskAlarmEdit?.review) deskAlarmEdit = null;
+    }
+
+    async function deskAlarmAction(task, value) {
+        switch (task) {
+        case 'desk-alarm-open':
+            tool = 'desk-alarms';
+            deskAlarmEdit = deskAlarmConfirm = deskAlarmSnapshot = null;
+            await readDeskKeys();
+            break;
+        case 'desk-alarm-close':
+            tool = deskAlarmEdit = deskAlarmConfirm = deskAlarmSnapshot = null;
+            break;
+        case 'desk-alarm-pair': {
+            const before = new Set(deskKeys.map(entry => entry.name));
+            let scanCode;
+            try { await call('scanDeskSettings', { mode: 'alarmAccess' }); }
+            catch (error) { scanCode = error.code || 'desk_scan_unavailable'; }
+            await readDeskKeys();
+            const pending = deskKeys.find(entry => entry.pending && !before.has(entry.name));
+            if (pending) {
+                deskAlarmName = pending.name;
+                deskAlarmSnapshot = deskAlarmConfirm = null;
+            }
+            if (scanCode && scanCode !== 'desk_scan_cancelled') {
+                notice = scanCode === 'desk_portal_failed' ? t('請先查看桌鐘是否收到設定，再決定是否重試。') :
+                    scanCode === 'desk_scan_unavailable' ? t('請允許相機與藍牙權限，並在 RLCD 開啟「用手機藍牙設定」。') :
+                    message(scanCode);
+            }
+            break;
+        }
+        case 'desk-alarm-select':
+            if (!deskKeys.some(entry => entry.name === value)) return;
+            deskAlarmName = value;
+            deskAlarmSnapshot = deskAlarmConfirm = null;
+            break;
+        case 'desk-alarm-list': await deskAlarmCommand({ op: 'list' }); break;
+        case 'desk-alarm-edit': {
+            const slot = Number(value), row = deskAlarmSnapshot?.slots[slot];
+            if (row && row.state !== 'conflict') deskAlarmEdit = { slot, rev: row.rev, remove: false };
+            break;
+        }
+        case 'desk-alarm-cancel-edit': deskAlarmEdit = null; break;
+        case 'desk-alarm-reapply': {
+            const draft = deskAlarmEdit;
+            const row = draft && deskAlarmSnapshot?.slots[draft.slot];
+            if (draft?.review && row && row.state !== 'conflict')
+                await deskAlarmCommand({ op: 'set', slot: draft.slot, rev: row.rev, value: draft.review.value });
+            break;
+        }
+        case 'desk-alarm-confirm-delete': deskAlarmEdit.remove = true; break;
+        case 'desk-alarm-keep': deskAlarmEdit.remove = false; break;
+        case 'desk-alarm-delete':
+            await deskAlarmCommand({ op: 'set', slot: deskAlarmEdit.slot, rev: deskAlarmEdit.rev, value: null });
+            break;
+        case 'desk-alarm-resolve-local':
+        case 'desk-alarm-resolve-server': {
+            const slot = Number(value), row = deskAlarmSnapshot?.slots[slot];
+            if (row?.state === 'conflict') await deskAlarmCommand({
+                op: 'resolve', slot, rev: row.rev, use: task === 'desk-alarm-resolve-local' ? 'local' : 'server'
+            });
+            break;
+        }
+        case 'desk-alarm-confirm': deskAlarmConfirm = value; break;
+        case 'desk-alarm-cancel': deskAlarmConfirm = null; break;
+        case 'desk-alarm-unlink': await deskAlarmCommand({ op: 'unlink' }); break;
+        case 'desk-alarm-forget':
+            await call('deskAlarmForget', { name: deskAlarmName });
+            deskAlarmName = deskAlarmConfirm = deskAlarmSnapshot = null;
+            await readDeskKeys();
+            break;
+        }
+    }
+
+    async function saveDeskAlarm(data) {
+        const value = { name: data.get('name').trim(), time: data.get('time'), enabled: data.has('enabled'),
+            days: data.getAll('days').reduce((mask, day) => mask | deskDayMask(Number(day)), 0), tone: Number(data.get('tone')) };
+        if (!value.days) throw new Error(t('請至少選擇一個響鈴日。'));
+        if (!validDeskAlarmValue(value)) throw new Error(t('請輸入有效時間，名稱最多 48 位元組且不可含控制字元。'));
+        await deskAlarmCommand({ op: 'set', slot: deskAlarmEdit.slot, rev: deskAlarmEdit.rev, value });
+    }
+
     const memoAudiences = () => state.cache.targets.memo_audiences || [];
     const reminderRoute = (task = tool) => task === 'new-reminder' ? '/reminders' : '/devices/' + encode(deviceDetail.id) + '/reminders';
     const reminderDeadline = () => t(tool === 'new-reminder' ? '顯示到 {date} 當天結束（依管理端時區）。' :
@@ -866,8 +1093,10 @@
 
     function devicesView() {
         if (tool === 'nearby') return nearbyView();
+        if (tool === 'desk-alarms') return deskAlarmsView();
+        const localAlarms = button(t('桌鐘本機鬧鐘'), 'desk-alarm-open');
         const nearby = button(t('附近桌鐘設定'), 'nearby', 'wifi');
-        if (!connected()) return '<div class="panel"><h2>' + t('連結 WebClock Server') + '</h2><p class="meta">' +
+        if (!connected()) return '<div class="actions">' + localAlarms + '</div><div class="panel"><h2>' + t('連結 WebClock Server') + '</h2><p class="meta">' +
             (retentionMode() === 'paused' ? message('sync_paused') : t('連結後可管理桌鐘與群組。')) + '</p>' +
             button(t('前往設定'), 'screen', 'settings') + nearby + '</div>';
         if (tool === 'pair-desk') return deskPairingView();
@@ -905,7 +1134,7 @@
                     button(t('查看'), 'device', type + ':' + item.id)) + '</article>';
         }).join('');
         return (networkFailures ? '<p class="meta">' + t('連線恢復後會自動同步。') + '</p>' : '') +
-            '<div class="actions">' + button(t('新增裝置'), 'pair-desk') +
+            '<div class="actions">' + localAlarms + button(t('新增裝置'), 'pair-desk') +
             (memoAudiences().includes('paired') ? button(t('新增備忘'), 'new-reminder') : '') + button(t('重新整理'), 'refresh') +
             button(t('新增群組'), 'new-group') + (networkFailures ? nearby : '') + '</div>' +
             (tool === 'new-group' ? '<form class="panel" data-form="group"><label>' + t('群組名稱') + '<input name="name" required maxlength="60"></label>' +
@@ -1236,7 +1465,7 @@
         if (!state) return;
         const views = { alarms: alarmsView, world: worldView, watch: watchView, timer: timerView, devices: devicesView, settings: settingsView };
         const mode = retentionMode();
-        const serverNotice = syncNotice || (mode === 'paused' && screen === 'alarms' ? message('sync_paused') :
+        const serverNotice = tool === 'desk-alarms' ? '' : syncNotice || (mode === 'paused' && screen === 'alarms' ? message('sync_paused') :
             mode === 'revoked' && screen !== 'settings' ? message('sync_revoked') :
             mode === 'blocked' && ['alarms', 'devices'].includes(screen) ? message('sync_unavailable') : '');
         const manage = ['devices', 'settings'].map(key => '<button type="button" class="link" data-task="screen" data-value="' + key +
@@ -1541,6 +1770,7 @@
             await toggle(ref, true, { localDate, remoteAt });
         } else if (task === 'permission') await status(true);
         else if (task === 'refresh') void sync(true);
+        else if (task.startsWith('desk-alarm-')) await deskAlarmAction(task, value);
         else if (task === 'nearby') {
             tool = task;
             nearbyMode = value;
@@ -1698,7 +1928,8 @@
     async function submit(form, submitter) {
         const data = new FormData(form);
         const kind = form.dataset.form;
-        if (kind === 'timer') {
+        if (kind === 'desk-alarm') await saveDeskAlarm(data);
+        else if (kind === 'timer') {
             const duration = inputDuration(data);
             if (!duration) throw new Error(t('倒數時間至少要 1 秒。'));
             const choice = presets().find(item => item.id === selectedPresetId && item.durationMs === duration);
@@ -2000,6 +2231,9 @@
         if (presetDrag) { finishPresetDrag(false); return true; }
         if (editor) void run(() => activate('close', ''));
         else if (tool === 'send-reminder' || tool === 'new-reminder') void run(() => activate('close-reminder', ''));
+        else if (tool === 'desk-alarms') void run(() => activate(deskAlarmEdit ?
+            (deskAlarmEdit.remove && !deskAlarmEdit.review ? 'desk-alarm-keep' : 'desk-alarm-cancel-edit') :
+            deskAlarmConfirm ? 'desk-alarm-cancel' : 'desk-alarm-close', ''));
         else if (tool === 'nearby') void run(() => activate('close-nearby', ''));
         else if (tool === 'pair-desk') void run(() => activate('close-desk-pair', ''));
         else if (cityQuery !== null) void run(() => activate('city-close', ''));

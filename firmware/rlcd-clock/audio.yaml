@@ -145,7 +145,8 @@ script:
               // Late alarms use the built-in tone immediately, without waiting for the card.
               const bool immediate = (service.ring_volume() > 0 && service.server_ring_late()) ||
                   (id(ringing) && rlcd_tools::tools.alert_page == deskclock::Menu::Clock && id(wall).now().second >= 55);
-              return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview, immediate);
+              return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview, immediate,
+                                              !id(ringing) && service.short_local_tone());
           then:
             - delay: 20ms
 

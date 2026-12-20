@@ -14,6 +14,22 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class DeskPairingProtocolTest {
+    @Test public void matchesThePersistentAlarmRequestAndResponse() throws Exception {
+        var hex = HexFormat.of();
+        byte[] key = hex.parseHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        byte[] challenge = hex.parseHex("202122232425262728292a2b2c2d2e2f");
+        byte[] nonce = hex.parseHex("303132333435363738393a3b");
+        byte[] request = "{\"op\":\"list\"}".getBytes(StandardCharsets.UTF_8);
+        byte[] envelope = hex.parseHex("3c3d3e3f40414243444546470cfc4a84953ba0c48e984d434568016e8edbe2a936568b081f844b4175b337");
+        assertEquals("WA630DCD", DeskAlarmProtocol.name(key));
+        assertEquals("010000fffe00000000" + hex.formatHex(key), hex.formatHex(DeskAlarmProtocol.provision(key)));
+        assertEquals("0029303132333435363738393a3bc8175eb0cb55686f4340face6f9b261ef07e88abbe5db95a0171e2741d",
+            hex.formatHex(DeskAlarmProtocol.frame(key, challenge, nonce, request)));
+        assertEquals("{\"status\":\"ok\"}", new String(DeskAlarmProtocol.open(key, challenge, nonce, envelope), StandardCharsets.UTF_8));
+        nonce[0] ^= 1;
+        assertThrows(java.security.GeneralSecurityException.class, () -> DeskAlarmProtocol.open(key, challenge, nonce, envelope));
+    }
+
     @Test public void sealsBluetoothSettingsAndValidatesTheBinaryReceipt() throws Exception {
         String qr = "WEBCLOCK-BLE:1:WCAB2345:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         assertEquals("WCAB2345", DeskPairingProtocol.bleName(qr));

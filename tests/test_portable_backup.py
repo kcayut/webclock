@@ -11,6 +11,7 @@ from webclock.services import portable_backup as backup
 from webclock.services.auth_service import AuthService
 from webclock.services.control_access_service import ControlAccessService
 from webclock.services.device_access_service import AccessError, DeviceAccessService
+from webclock.services.device_service import DeviceService
 from webclock.services.display_settings import DEFAULT_NIGHT, migrate_clock_style, validate_settings
 from webclock.services.storage import load_json, save_json
 
@@ -57,6 +58,28 @@ class PortableBackupTest(unittest.TestCase):
         self.target.mkdir()
         self.notes = self.root / 'external-target-notes.json'
         save_json(self.target / 'options.json', {'language': 'zh-TW', 'display_port': 5000})
+
+    def test_local_alarm_mirrors_follow_restored_device_credentials(self):
+        observations = DeviceService(self.source / 'devices.json')
+        change = {'slot': 7, 'rev': 0, 'base': None, 'value': {
+            'name': 'Wake', 'time': '06:00', 'days': 31, 'enabled': True, 'tone': 1}}
+        observations.exchange_local_alarms(self.identity, [change], native=True)
+        expected = observations.exchange_local_alarms(self.identity, [dict(change, rev=1, base=change['value'], value=None)], native=True)
+        payload = backup.capture(self.source, self.source_notes, calendar=self.calendar)
+        forged = copy.deepcopy(payload)
+        forged['files']['devices.json'][self.identity['device_id']]['local_alarms']['scope'] = '0' * 64
+        with self.assertRaises(backup.BackupError):
+            backup.validate(forged)
+
+        self.assertTrue(backup.restore(payload, self.target, self.notes)['preserve_devices'])
+        restored_auth = AuthService(self.target / 'auth.json')
+        restored_identity = devices(self.target, restored_auth).authenticate(self.token, self.owner)
+        restored_observations = DeviceService(self.target / 'devices.json')
+        self.assertEqual(restored_observations.exchange_local_alarms(restored_identity, []), expected)
+        self.assertFalse(backup.restore(payload, self.target, self.notes)['preserve_devices'])
+        with self.assertRaises(AccessError):
+            devices(self.target, restored_auth).authenticate(self.token, self.owner)
+        self.assertNotIn('local_alarms', load_json(restored_observations.path, {})[self.identity['device_id']])
 
     def test_legacy_retired_clock_styles_are_migrated_on_restore(self):
         payload = copy.deepcopy(self.payload)

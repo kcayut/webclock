@@ -369,7 +369,9 @@ extension DeskPairing: @preconcurrency CBCentralManagerDelegate, @preconcurrency
               let value = service.characteristics?.first(where: { $0.uuid == Self.packetID }),
               value.properties.contains([.read, .write]) else { finish(.failure(.bluetooth)); return }
         do {
-            let payload = try settings.payload(invite: invite?.payload ?? Data())
+            let payload = try settings.enrollAlarm
+                ? DeskAlarmProtocol.provision(DeskAlarmKeys.stage().key)
+                : settings.payload(invite: invite?.payload ?? Data())
             let packet = try DeskPairingPacket(payload: payload, password: qr)
             self.packet = packet
             bluetoothFrame = packet.frame

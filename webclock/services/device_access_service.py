@@ -1214,7 +1214,9 @@ class DeviceAccessService:
         with storage_lock:
             self._owner(owner_id)
             state = self._load()
-            observed = {row['id']: row for row in DeviceService(self.path.with_name('devices.json')).list()}
+            identities = {row['id']: self._identity(row) for row in state['devices'].values()
+                          if row['owner_id'] == owner_id}
+            observed = {row['id']: row for row in DeviceService(self.path.with_name('devices.json')).list(identities)}
             auth = self.auth_state() if self.auth_state else None
             result = [dict(observed.get(row['id'], dict(DeviceService._public({'id': row['id']}), online=None)),
                            **self._public_authorization(state, row, auth), can_revoke=True, reported=row['id'] in observed,

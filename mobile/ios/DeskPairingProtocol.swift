@@ -48,9 +48,11 @@ struct DeskPairingInvite {
 struct DeskBluetoothSettings {
     let ssid, psk: Data
     let alarm: UInt16
+    let enrollAlarm: Bool
 
     init(_ input: [String: Any], pairing: Bool) throws {
         let mode = pairing ? "pair" : input["mode"] as? String
+        enrollAlarm = mode == "alarmAccess"
         if mode == "wifi" || (pairing && (input["ssid"] != nil || input["psk"] != nil)) {
             guard let name = input["ssid"] as? String, let password = input["psk"] as? String,
                   (1...32).contains(name.utf8.count), !name.utf8.contains(where: { [0, 10, 13].contains($0) }),
@@ -61,7 +63,7 @@ struct DeskBluetoothSettings {
             ssid = Data(name.utf8)
             psk = Data(password.utf8)
         } else {
-            guard pairing || mode == "clock" || mode == "alarm" else { throw DeskPairingFailure.bluetooth }
+            guard pairing || enrollAlarm || mode == "clock" || mode == "alarm" else { throw DeskPairingFailure.bluetooth }
             ssid = Data()
             psk = Data()
         }
@@ -186,5 +188,34 @@ struct DeskPairingPacket {
             throw DeskPairingFailure.portal
         }
         return true
+    }
+}
+
+enum DeskAlarmProtocol {
+    static let chunk = 20
+    static let maxReply = 6144 + 28
+
+    static func name(for key: Data) -> String {
+        "WA" + SHA256.hash(data: key).prefix(3).map { String(format: "%02X", $0) }.joined()
+    }
+
+    static func provision(_ key: Data) -> Data {
+        Data([1, 0, 0, 255, 254, 0, 0, 0, 0]) + key
+    }
+
+    static func frame(key: Data, challenge: Data, nonce: AES.GCM.Nonce, request: Data) throws -> Data {
+        guard key.count == 32, challenge.count == 16, (1...512).contains(request.count) else {
+            throw DeskPairingFailure.bluetooth
+        }
+        let sealed = try AES.GCM.seal(request, using: SymmetricKey(data: key), nonce: nonce,
+                                      authenticating: Data("WC-A1-Q".utf8) + challenge)
+        guard let body = sealed.combined else { throw DeskPairingFailure.bluetooth }
+        return Data([UInt8(body.count >> 8), UInt8(body.count & 255)]) + body
+    }
+
+    static func open(key: Data, challenge: Data, requestNonce: Data, response: Data) throws -> Data {
+        guard (29...maxReply).contains(response.count) else { throw DeskPairingFailure.bluetooth }
+        return try AES.GCM.open(AES.GCM.SealedBox(combined: response), using: SymmetricKey(data: key),
+                                authenticating: Data("WC-A1-R".utf8) + challenge + requestNonce)
     }
 }

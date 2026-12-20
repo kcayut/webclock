@@ -13,6 +13,9 @@ namespace esphome::webclock::ble {
 constexpr size_t HEADER = 9;
 constexpr size_t MAX_PLAIN = HEADER + 32 + 64 + max_pairing_payload;
 constexpr uint16_t KEEP_ALARM = 0xffff;
+#ifdef USE_WEBCLOCK_MUSE
+constexpr uint16_t ALARM_ENROLL = 0xfffe;
+#endif
 constexpr size_t NONCE = 12, TAG = 16;
 
 inline bool valid_wifi(std::string_view ssid, std::string_view psk) {
@@ -82,10 +85,14 @@ bool commit_wifi(Wifi &wifi, const PhonePairing &pairing, Fingerprint fingerprin
 
 struct Settings {
   std::string_view ssid, psk, pairing;
+#ifdef USE_WEBCLOCK_MUSE
+  std::string_view alarm_key;
+#endif
   uint16_t alarm{KEEP_ALARM};
   uint32_t timestamp{0};
 
   bool decode(std::string_view body) {
+    *this = {};
     const auto *p = reinterpret_cast<const uint8_t *>(body.data());
     if (body.size() < HEADER || p[0] != 1 || body.size() < HEADER + p[1] + p[2]) return false;
     ssid = body.substr(HEADER, p[1]);
@@ -93,6 +100,14 @@ struct Settings {
     pairing = body.substr(HEADER + p[1] + p[2]);
     alarm = uint16_t(p[3]) << 8 | p[4];
     timestamp = uint32_t(p[5]) << 24 | uint32_t(p[6]) << 16 | uint32_t(p[7]) << 8 | p[8];
+#ifdef USE_WEBCLOCK_MUSE
+    if (alarm == ALARM_ENROLL) {
+      if (!ssid.empty() || !psk.empty() || timestamp || pairing.size() != 32) return false;
+      alarm_key = pairing;
+      pairing = {};
+      return true;
+    }
+#endif
     // A pairing or Wi-Fi change must never edit the daily alarm as a side effect.
     if (alarm != KEEP_ALARM) return alarm < 2880 && body.size() == HEADER && !timestamp;
     if ((!ssid.empty() || !psk.empty()) && !valid_wifi(ssid, psk)) return false;
@@ -102,8 +117,8 @@ struct Settings {
 };
 
 // One length-prefixed GCM envelope per QR. ATT writes with response are ordered.
-struct Frame {
-  std::array<uint8_t, NONCE + MAX_PLAIN + TAG> data{};
+template <size_t MaxPlain, size_t MinPlain> struct EnvelopeFrame {
+  std::array<uint8_t, NONCE + MaxPlain + TAG> data{};
   size_t size{0}, expected{0};
 
   bool append(const uint8_t *chunk, size_t length) {
@@ -111,7 +126,7 @@ struct Frame {
     if (!size) {
       if (length < 3) return false;
       expected = size_t(chunk[0]) << 8 | chunk[1];
-      if (expected < NONCE + HEADER + TAG || expected > data.size()) return false;
+      if (expected < NONCE + MinPlain + TAG || expected > data.size()) return false;
       chunk += 2;
       length -= 2;
     }
@@ -123,8 +138,17 @@ struct Frame {
   bool complete() const { return size && size == expected; }
 };
 
+using Frame = EnvelopeFrame<MAX_PLAIN, HEADER>;
+
 bool open(std::string &qr);
 void close();
 bool take(std::string &body);
+
+#ifdef USE_WEBCLOCK_MUSE
+bool set_alarm_key(const uint8_t *key);
+bool alarm_active();
+bool take_alarm_request(std::string &json, uint32_t &ticket);
+void reply_alarm(uint32_t ticket, const std::string &json);
+#endif
 
 }  // namespace esphome::webclock::ble

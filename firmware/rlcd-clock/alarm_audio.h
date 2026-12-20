@@ -23,7 +23,7 @@ class AlarmAudio {
   bool playing_builtin() const { return pcm_ == FALLBACK.data(); }
 
   bool update(float level, uint32_t now, esphome::speaker::Speaker &speaker, esphome::switch_::Switch &amp,
-              bool preview, bool immediate = false) {
+              bool preview, bool immediate = false, bool beep = false) {
     if (active_ && preview_ && !preview && level > 0.0f) {
       // Discard queued preview audio so the real alarm starts with its own gain and the first sample.
       amp.turn_off();
@@ -32,7 +32,10 @@ class AlarmAudio {
       offset_ = 0;
     }
     preview_ = preview;
-    if (level <= 0.0f) {
+    // Overlapping schedules may switch tones without an intervening silent tick.
+    const bool change_tone = active_ && beep_ != beep;
+    beep_ = beep;
+    if (level <= 0.0f || change_tone) {
       if (active_) {
         if (loading_) cancel_read_.store(true);
         amp.turn_off();
@@ -47,7 +50,8 @@ class AlarmAudio {
           locked_ = false;
         }
       }
-    } else if (!active_) {
+    }
+    if (!active_ && level > 0.0f) {
       active_ = true;
       started_ = now;
       offset_ = 0;
@@ -55,7 +59,7 @@ class AlarmAudio {
       locked_ = lock_ && esp_pm_lock_acquire(lock_) == ESP_OK;
       speaker.set_audio_stream_info(esphome::audio::AudioStreamInfo(16, 1, SAMPLE_RATE));
       speaker.set_volume(0.75f);  // ES8311 unity gain; volume is applied once to PCM below.
-      if (immediate) {
+      if (immediate || beep) {
         use_fallback();
       } else if (!loading_) {
         if (!results_) results_ = xQueueCreate(1, sizeof(Clip));
@@ -97,7 +101,9 @@ class AlarmAudio {
       const float gain = std::min(level, 0.25f);
       size_t next = offset_;
       for (auto &sample : frame) {
-        sample = static_cast<int16_t>(pcm_[next++] * gain);
+        // Tone 1 plays only the first 200 ms beat of the one-second chime.
+        sample = beep && next >= SAMPLE_RATE / 5 ? 0 : static_cast<int16_t>(pcm_[next] * gain);
+        ++next;
         if (next == sample_count_) next = 0;
       }
       const size_t written = speaker.play(reinterpret_cast<const uint8_t *>(frame), sizeof(frame), 0);
@@ -181,6 +187,7 @@ class AlarmAudio {
   uint32_t started_{0};
   bool active_{false};
   bool preview_{false};
+  bool beep_{false};
   bool loading_{false};
   bool locked_{false};
   bool wait_for_stop_{false};

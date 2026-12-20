@@ -73,6 +73,7 @@ final class DeskPairing {
         String qr, ssid = "", psk = "";
         int alarm = DeskPairingProtocol.KEEP_ALARM;
         DeskBluetooth bluetooth;
+        boolean enrollAlarm;
         Runnable timeout;
         Runnable pendingForegroundAction;
         ConnectivityManager.NetworkCallback callback;
@@ -98,6 +99,7 @@ final class DeskPairing {
 
     private final Activity activity;
     private final ClockServer server;
+    private final DeskAlarmKeys alarmKeys;
     private final ExecutorService executor;
     private final ConnectivityManager connectivity;
     private final PowerManager power;
@@ -138,9 +140,10 @@ final class DeskPairing {
         }
     };
 
-    DeskPairing(Activity activity, ClockServer server, ExecutorService executor) {
+    DeskPairing(Activity activity, ClockServer server, ExecutorService executor, DeskAlarmKeys alarmKeys) {
         this.activity = activity;
         this.server = server;
+        this.alarmKeys = alarmKeys;
         this.executor = executor;
         connectivity = activity.getSystemService(ConnectivityManager.class);
         power = activity.getSystemService(PowerManager.class);
@@ -202,6 +205,7 @@ final class DeskPairing {
                     local.alarm = alarm;
                 }
                 case "clock" -> {}
+                case "alarmAccess" -> local.enrollAlarm = true;
                 default -> { reply.accept(BLE); return; }
             }
             begin(local);
@@ -344,14 +348,19 @@ final class DeskPairing {
         session.bluetooth = new DeskBluetooth(activity, main, () -> {
             if (!scopeMatches(session)) throw new IllegalStateException();
             long seconds = session.alarm == DeskPairingProtocol.KEEP_ALARM ? System.currentTimeMillis() / 1000 : 0;
-            byte[] data = DeskPairingProtocol.blePayload(session.ssid, session.psk, session.alarm, seconds, session.payload);
+            byte[] data = null;
             try {
+                if (session.enrollAlarm) {
+                    byte[] key = alarmKeys.stage();
+                    try { data = DeskAlarmProtocol.provision(key); }
+                    finally { java.util.Arrays.fill(key, (byte) 0); }
+                } else data = DeskPairingProtocol.blePayload(session.ssid, session.psk, session.alarm, seconds, session.payload);
                 byte[] nonce = new byte[12];
                 new SecureRandom().nextBytes(nonce);
                 return DeskPairingProtocol.seal(data, session.qr, nonce);
-            } catch (java.security.GeneralSecurityException failure) {
+            } catch (Exception failure) {
                 throw new IllegalStateException(failure);
-            } finally { java.util.Arrays.fill(data, (byte) 0); }
+            } finally { if (data != null) java.util.Arrays.fill(data, (byte) 0); }
         }, () -> current(session) && canInteract(), success -> finish(session, success ? null : BLE));
         try { session.bluetooth.start(name); }
         catch (RuntimeException unavailable) { finish(session, BLE); }
@@ -517,6 +526,8 @@ final class DeskPairing {
         finish(active, CANCELLED);
         return true;
     }
+
+    boolean busy() { return active != null; }
 
     void close() {
         cancel();

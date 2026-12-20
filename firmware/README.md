@@ -101,4 +101,4 @@ RLCD 和 EE04 可透過手機 App 加入 WebClock 群組。配對後可接收群
 
 ## 共用元件測試
 
-完成任一板型的編譯後，使用已安裝專案根目錄 `requirements.txt` 依賴的 Python，從專案根目錄執行 `python3 firmware/tests/run_tests.py`，驗證鬧鐘排程與同步資料解析。裝置端選單、配對與服務整合測試見 [RLCD 驗證](rlcd-clock/README.md#驗證)與 [EE04 驗證](ee04-clock/README.md#驗證)。
+完成任一板型的編譯後，使用已安裝專案根目錄 `requirements.txt` 依賴的 Python，從專案根目錄執行 `python3 firmware/tests/run_tests.py`，驗證鬧鐘排程、桌鐘與伺服器雙向同步及衝突處理。若有為電腦編譯的 mbedTLS 3.x，可加上 `--mbedtls-include /path/to/include --mbedcrypto /path/to/libmbedcrypto.a` 驗證 BLE 授權和封包。裝置端選單、配對與服務整合測試見 [RLCD 驗證](rlcd-clock/README.md#驗證)與 [EE04 驗證](ee04-clock/README.md#驗證)。

@@ -5,6 +5,7 @@ from pathlib import Path
 import base64
 import ipaddress
 import os
+import re
 import uuid
 
 from cryptography import x509
@@ -19,7 +20,7 @@ from webclock.services.device_service import DeviceService
 from webclock.services.desk_operations import read_history
 from webclock.services.display_service import browser_alarm_payload
 from webclock.services.schedule_service import BROWSER_SOUNDS, TAIPEI, available_alarm_sound, read_schedules, read_legacy_schedules, save_schedules, validate_schedule, next_occurrence, prefetch_calendar_sources
-from webclock.services import ringtones
+from webclock.services import local_alarms, ringtones
 from webclock.services.storage import revision, storage_lock
 from webclock.translations.schedules import SCHEDULE_TRANSLATIONS
 
@@ -427,6 +428,34 @@ def management_api(state_directory, holidays, template_context, calendar_events=
         if request.method == 'PATCH':
             return jsonify(access.update_device_content(owner_id(), device_id, request.get_json()))
         return jsonify(access.get_device_content(owner_id(), device_id))
+
+    @api.route('/api/v1/devices/<device_id>/local-alarms', methods=['GET', 'PATCH'])
+    def device_local_alarms(device_id):
+        if device_access is None:
+            abort(503, description='Device authorization is unavailable')
+        if request.args:
+            raise ValueError('Unexpected local alarm query')
+        changes = []
+        expected_scope = None
+        if request.method == 'PATCH':
+            request.max_content_length = local_alarms.MAX_BODY
+            body = request.get_json()
+            if (not isinstance(body, dict) or not isinstance(body.get('scope'), str)
+                    or not re.fullmatch(r'[a-f0-9]{64}', body['scope'])):
+                raise ValueError('Expected the last observed device scope')
+            expected_scope = body.pop('scope')
+            changes = [body]
+        with storage_lock:
+            identity = device_access().management_identity(owner_id(), device_id)
+            scope = local_alarms.scope(identity)
+            try:
+                if expected_scope is not None and expected_scope != scope:
+                    raise local_alarms.LocalAlarmConflict()
+                return jsonify(scope=scope, **devices().exchange_local_alarms(identity, changes))
+            except KeyError as error:
+                raise AccessError('Local alarms are unavailable for this device', 404, 'not_found') from error
+            except local_alarms.LocalAlarmConflict as error:
+                raise AccessError('Reload before retrying this change', 409, 'revision_conflict') from error
 
     @api.route('/api/v1/devices/<device_id>/commands', methods=['POST'])
     def device_command(device_id):

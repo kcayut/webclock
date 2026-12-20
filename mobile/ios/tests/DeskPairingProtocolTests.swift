@@ -90,7 +90,34 @@ enum DeskPairingProtocolTests {
         rejects(.portal) { try packet.verifiedResponse(Data((responseHeader + ack.uppercased()).utf8), complete: true) }
         rejects(.portal) { try packet.verifiedResponse(Data(("HTTP/1.1 302 Found\r\n\r\n" + ack).utf8), complete: true) }
         rejects(.portal) { try packet.verifiedResponse(Data(("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + ack).utf8), complete: true) }
+        try persistentAlarmFrames()
         print("DeskPairingProtocolTests passed")
+    }
+
+    private static func persistentAlarmFrames() throws {
+        let key = Data((0..<32).map(UInt8.init))
+        let challenge = Data((32..<48).map(UInt8.init))
+        let nonce = try AES.GCM.Nonce(data: Data((48..<60).map(UInt8.init)))
+        let settings = try DeskBluetoothSettings(["mode": "alarmAccess"], pairing: false)
+        precondition(settings.enrollAlarm)
+        precondition(DeskAlarmProtocol.name(for: key) == "WA630DCD")
+        precondition(DeskAlarmProtocol.provision(key) == Data([1, 0, 0, 255, 254, 0, 0, 0, 0]) + key)
+        let frame = try DeskAlarmProtocol.frame(key: key, challenge: challenge, nonce: nonce,
+                                               request: Data(#"{"op":"list"}"#.utf8))
+        precondition(frame.map { String(format: "%02x", $0) }.joined() ==
+            "0029303132333435363738393a3bc8175eb0cb55686f4340face6f9b261ef07e88abbe5db95a0171e2741d")
+        let hex = Array("3c3d3e3f40414243444546470cfc4a84953ba0c48e984d434568016e8edbe2a936568b081f844b4175b337")
+        let envelope = Data(stride(from: 0, to: hex.count, by: 2).map { UInt8(String(hex[$0..<$0 + 2]), radix: 16)! })
+        let opened = try DeskAlarmProtocol.open(key: key, challenge: challenge, requestNonce: Data(nonce),
+                                                response: (Data([0, UInt8(envelope.count)]) + envelope).dropFirst(2))
+        precondition(opened == Data(#"{"status":"ok"}"#.utf8))
+        do {
+            _ = try DeskAlarmProtocol.open(key: key, challenge: challenge, requestNonce: Data(repeating: 0, count: 12),
+                                           response: envelope)
+            preconditionFailure("Expected authentication failure")
+        } catch let error as CryptoKitError {
+            precondition(error == .authenticationFailure)
+        }
     }
 
     private static func rejects<T>(_ expected: DeskPairingFailure, _ operation: () throws -> T) {

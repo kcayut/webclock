@@ -8,7 +8,7 @@ from webclock import __version__
 
 from webclock.auth import client_transport_allowed
 from webclock.csrf import same_origin
-from webclock.services import retention as mode_retention
+from webclock.services import local_alarms, retention as mode_retention
 from webclock.services.alarm_events import event_scope
 from webclock.services.auth_service import AuthStateError
 from webclock.services.control_service import ControlError
@@ -327,6 +327,24 @@ def managed_device_api(access_provider, device_provider, auth_provider, display_
             except ControlError as error:
                 return jsonify(code=error.code), error.status
             return jsonify(result), status, {'Cache-Control': 'no-store'}
+
+    @api.post('/local-alarms')
+    def local_alarm_mirrors():
+        if not g.device_bearer_authenticated:
+            raise AccessError('A device credential is required', 401, 'device_authentication_required')
+        if not request.is_secure:
+            raise AccessError('HTTPS is required for local alarms', 403, 'https_required')
+        request.max_content_length = local_alarms.MAX_BODY
+        if request.args:
+            raise ValueError('Unexpected local alarm query')
+        data = body(('changes',), ('changes',))
+        with storage_lock:
+            access = access_provider()
+            identity = access.authenticate(g.device_token, owner())
+            authorized = access.device_ids if g.deployment_mode == 'managed' else None
+            result = device_provider().exchange_local_alarms(identity, data['changes'], native=True,
+                                                             authorized_ids=authorized)
+            return jsonify(result)
 
     @api.post('/alarm-events')
     def alarm_event():

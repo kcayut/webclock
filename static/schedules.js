@@ -50,6 +50,13 @@
             } finally { ++deviceRequest; }
         }
     }) : null;
+    const deviceLocalAlarms = window.WebClockDeviceLocalAlarms?.create({
+        t,
+        request(id, method, data) {
+            return api('/devices/' + encodeURIComponent(id) + '/local-alarms',
+                data === undefined ? {method} : json(method, data));
+        }
+    });
     const capabilityFields = ["display", "audio", "notifications", "background", "calendar"];
     let serverSynced = 0, previewTimer, previewRequest = 0, previewTime = null, previewDraft = null;
     let pauseRequest = 0, nextPauseEnd = null, editorPausedUntil = null, saving = false;
@@ -1192,7 +1199,7 @@
         } catch (error) { return null; }
     }
     function deviceRoute() {
-        return window.location.hash.match(/^#devices\/([A-Za-z0-9_-]{1,64})(?:\/(display|content))?$/);
+        return window.location.hash.match(/^#devices\/([A-Za-z0-9_-]{1,64})(?:\/(display|content|local-alarms))?$/);
     }
     function capabilityText(capabilities) {
         if (!capabilities) return t("unknown");
@@ -1321,6 +1328,9 @@
         }
         const shown = route ? devices.filter(device => device.id === route[1]) : devices;
         const section = route && (route[2] || "info");
+        const showLocalAlarms = device => !!(deviceLocalAlarms && manageableDevice(device) && device.local_alarms_available);
+        const alarmDevice = section === "local-alarms" && shown.find(showLocalAlarms);
+        if (!alarmDevice || !alarmDevice.enabled || !alarmDevice.group_enabled || deviceDataStale) deviceLocalAlarms?.leave();
         const body = node("div", undefined, "device-page-body");
         const back = node("a", t("device_back"), "device-back");
         back.href = "#devices";
@@ -1364,11 +1374,20 @@
             const nav = node("nav", undefined, "management-tabs device-page-nav");
             nav.setAttribute("aria-label", t("device_manage"));
             const sections = [["info", "device_info"], ["display", "device_display_title"], ["content", "device_content_title"]];
+            if (showLocalAlarms(device)) sections.push(["local-alarms", "device_local_alarms_title"]);
             for (const [key, label] of sections.slice(0, manageableDevice(device) ? sections.length : 1)) {
                 const link = control(node("a", t(label)), "section-" + key);
                 link.href = destination + (key === "info" ? "" : "/" + key);
                 if (key === section) link.setAttribute("aria-current", "page");
                 nav.append(link);
+            }
+            if (section === "local-alarms") {
+                const editor = alarmDevice && alarmDevice.enabled && alarmDevice.group_enabled && !deviceDataStale
+                    ? deviceLocalAlarms.render(device) : node("p", t("local_alarm_unavailable"), "help");
+                if (active && editor.contains(active)) refocus = active;
+                body.append(editor);
+                page.replaceChildren(back, heading, nav, body);
+                return;
             }
             if (section !== "info" && manageableDevice(device)) {
                 const component = section === "display" ? deviceSettings : deviceContent;

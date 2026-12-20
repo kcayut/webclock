@@ -2,6 +2,9 @@
 
 #include "esphome/core/defines.h"
 #include "alarm_core.h"
+#ifdef USE_WEBCLOCK_MUSE
+#include "local_alarm_store.h"
+#endif
 #ifdef USE_WEBCLOCK_DESK
 #include "desk_retention.h"
 #include "alarm_session.h"
@@ -38,14 +41,27 @@ class WebClock : public Component {
   float get_setup_priority() const override { return setup_priority::AFTER_WIFI; }
   void draw(display::Display &screen);
   void stop();
-  float ring_volume() const { return ringing_ ? ring_level_ : 0.0f; }
-  bool is_ringing() const { return ringing_; }
+  float ring_volume() const { return local_ringing_() ? volume_limit_ : ringing_ ? ring_level_ : 0.0f; }
+  bool is_ringing() const { return ringing_ || local_ringing_(); }
+#ifdef USE_WEBCLOCK_MUSE
+  local::Store local_alarms;
+  bool short_local_tone() const {
+    return local_ringing_() && !ringing_ && local_alarms.book().slots[local_alarms.rings.first].value.tone;
+  }
+#endif
 
 #ifdef USE_WEBCLOCK_DESK
   void observe_alarm(bool daily);
   void dismiss_alarm();
   void snooze_alarm(uint8_t minutes, const DeskAlarm *daily, uint32_t duration);
-  int64_t next_snooze(int64_t now, uint32_t tick, int64_t after) const { return snooze_.next(now, tick, after); }
+  int64_t next_snooze(int64_t now, uint32_t tick, int64_t after) const {
+    auto next = snooze_.next(now, tick, after);
+#ifdef USE_WEBCLOCK_MUSE
+    const auto local = local_alarms.rings.next_snooze(now, tick, after);
+    if (local && (!next || local < next)) next = local;
+#endif
+    return next;
+  }
   bool resume_daily(const DeskAlarm &daily, int minute, uint32_t &duration);
   void set_desk_tokens(const std::string &control, const std::string &display) {
     control_token_ = control; display_token_ = display;
@@ -115,7 +131,12 @@ class WebClock : public Component {
   VoiceInfo voice_info() const {
     return voice_info_pending() || !private_sync_allowed() || !voice_paired() ? VoiceInfo{} : voice_info_;
   }
-  uint32_t server_ring_start() const { return ring_started_; }
+  uint32_t server_ring_start() const {
+#ifdef USE_WEBCLOCK_MUSE
+    if (local_ringing_() && !ringing_) return local_alarms.rings.started;
+#endif
+    return ring_started_;
+  }
   std::string training_ticket(int &status, const std::string &current, bool recording) const;
   int upload_training(const char *ticket, std::string_view body, const std::atomic<bool> &allowed,
                       const char *part, std::string &next) const;
@@ -145,13 +166,27 @@ class WebClock : public Component {
   bool set_alarms_muted(bool muted);
   const std::vector<Schedule> &remote_alarms() const;
   std::string_view ringing_alarm_name() const {
+#ifdef USE_WEBCLOCK_MUSE
+    if (local_ringing_()) return local_alarms.book().slots[local_alarms.rings.first].value.name;
+#endif
     return remote_alarms_ready_ ? active_rings_.name(remote_alarms()) : std::string_view{};
   }
   bool remote_alarms_ready() const { return remote_alarms_ready_; }
   bool toggle_remote_alarm(const std::string &id);
-  bool server_ring_late() const { return server_ring_late_; }
+  bool server_ring_late() const { return ringing_ && server_ring_late_; }
 #endif
  protected:
+  bool local_ringing_() const {
+#ifdef USE_WEBCLOCK_MUSE
+    return local_alarms.rings.first >= 0;
+#else
+    return false;
+#endif
+  }
+  void stop_remote_();
+#ifdef USE_WEBCLOCK_MUSE
+  void sync_local_alarms_();
+#endif
 #ifdef USE_WEBCLOCK_DESK
   DeskSnooze snooze_;
   AlarmSession alarm_session_;
