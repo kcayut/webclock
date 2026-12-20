@@ -1,0 +1,85 @@
+|-
+  if (tools.screen == Tools::Firmware) {
+    header(settings_label(Menu::CheckUpdate), Menu::Settings);
+    const int top = header_y + 41;
+    const auto state = firmware.state;
+    auto current = std::string(language("Installed", "目前版本", "現在のバージョン")) + "  v${webclock_version}";
+    if (firmware.restored) current = std::string(language("Restored", "已回復", "復元済み")) + "  v${webclock_version}";
+    centered_line(current, top + 26);
+    const char *status = language("Update failed", "更新失敗", "更新できませんでした");
+    const char *note = "GitHub   kcayut/webclock";
+    switch (state) {
+      case Update::Checking: status = language("Checking GitHub", "正在檢查更新", "更新を確認中"); break;
+      case Update::Offline: status = language("Connect to Wi-Fi", "請先連上 Wi-Fi", "Wi-Fi に接続してください"); break;
+      case Update::NeedTime: status = language("Waiting for clock sync", "請先完成校時", "時刻の同期をお待ちください"); break;
+      case Update::Missing: status = language("No firmware published", "尚無裝置韌體檔", "更新ファイルは未公開です"); break;
+      case Update::Current: status = language("Up to date", "已是最新版本", "最新バージョンです"); break;
+      case Update::Available: status = language("Update available", "有可用更新", "更新があります"); break;
+      case Update::Confirm:
+        status = language("Install and restart?", "安裝更新並重開機？", "更新して再起動しますか？");
+        note = language("Keep power connected", "請接上電源並保持供電", "電源をつないだままにしてください");
+        break;
+      case Update::Transfer:
+        status = language("Downloading", "正在下載並驗證", "ダウンロード中");
+        note = language("Do not power off", "請勿關機", "電源を切らないでください");
+        break;
+      case Update::Restart: status = language("Restarting", "驗證完成，重新啟動中", "再起動します"); break;
+      case Update::Busy: status = language("Device busy", "裝置使用中", "使用中です");
+        note = language("Finish timers first", "請結束計時或響鈴後再試", "計時やアラームを終了してください"); break;
+      case Update::LowPower: status = language("Connect power", "電量不足，請接上電源", "電源を接続してください"); break;
+      case Update::NeedUSB: status = language("USB upgrade needed", "請先透過 USB 升級", "USB で更新してください"); break;
+      case Update::Booting: status = language("Startup check in progress", "開機檢查中，請稍後再試", "起動確認中です"); break;
+      case Update::Private: status = language("Custom server settings", "這台使用專用伺服器設定", "サーバー設定が専用です");
+        note = language("Use your own build", "請用原本的韌體工具更新", "専用のファイルをご利用ください"); break;
+      case Update::NetworkError: status = language("Check connection", "連線失敗，請稍後再試", "接続できませんでした"); break;
+      case Update::Invalid: status = language("Verification failed", "更新檔驗證失敗", "更新を確認できませんでした"); break;
+      case Update::WriteError: status = language("Install failed", "安裝失敗", "更新できませんでした"); break;
+    }
+    centered_line(status, top + 68);
+    if (state == Update::Available || state == Update::Confirm || state == Update::Private) {
+      it.printf(200, top + 106, id(compact_label), ink, TextAlign::CENTER, "v%s", firmware.release.version.c_str());
+      #ifdef USE_OTA_VERSION
+      if (state == Update::Confirm)
+        centered_line(language("Disables password OTA", "通用版會關閉密碼 OTA", "パスワード OTA は無効になります"), top + 137);
+      #endif
+    } else if (state == Update::Transfer) {
+      it.rectangle(35, top + 100, 260, 16, ink);
+      if (firmware.percent) it.filled_rectangle(37, top + 102, 256 * firmware.percent / 100, 12, ink);
+      it.printf(369, top + 107, id(compact_title), ink, TextAlign::CENTER_RIGHT, "%u%%", firmware.percent);
+    } else if (state == Update::NetworkError || state == Update::WriteError || state == Update::Invalid) {
+      centered_line(language("Kept current firmware", "保留目前版本", "現在のまま使えます"), top + 106);
+    }
+    centered_line(note, 267);
+    return;
+  }
+
+  if (tools.screen == Tools::About) {
+    header("WebClock RLCD", Menu::Settings, false, "v${webclock_version}");
+    const auto &link = rlcd_tools::support_links[tools.row];
+    const int top = header_y + 46;
+    const int side = std::min(180, 294 - top);
+    const int middle = (top + 294) / 2;
+    // The longest donation URL needs version 5 at medium error correction.
+    if (!rlcd_wifi::draw_qr(it, ink, paper, link.url, 103, middle - side / 2, side, 5))
+      it.print(103, middle, id(compact_title), ink, TextAlign::CENTER,
+               language("QR unavailable", "無法顯示 QR", "QR 表示失敗"));
+    it.print(208, middle - 54, id(compact_title), ink, TextAlign::CENTER_LEFT, "by kcayut");
+    it.print(208, middle - 20, id(compact_title), ink, TextAlign::CENTER_LEFT,
+             language("Scan to donate", "掃碼支持開發", "開発を支援"));
+    const auto *name = lang == deskclock::Language::TraditionalChinese ? link.zh_name : link.name;
+    it.print(208, middle + 16, id(label), ink, TextAlign::CENTER_LEFT, name);
+    it.printf(208, middle + 55, id(compact_title), ink, TextAlign::CENTER_LEFT, "%u / %u",
+              unsigned(tools.row + 1), unsigned(std::size(rlcd_tools::support_links)));
+    return;
+  }
+  if (tools.screen == rlcd_tools::Tools::GetServer) {
+    header(rlcd_tools::server_download_title(lang));
+    it.image(200 - id(server_download_qr).get_width() / 2, 44 + header_y, id(server_download_qr), paper, ink);
+    it.print(200, 278, id(portal_url), ink, TextAlign::CENTER, "github.com/kcayut/webclock/releases/latest");
+    return;
+  }
+  if (tools.screen == Tools::ServerTime) {
+    header(tr(Text::SetTime), Menu::Clock);
+    body_text(200, 155, language("Time set by the server", "時間已由server設定", "時刻はサーバーで設定済み"), 376, true);
+    return;
+  }

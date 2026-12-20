@@ -6,6 +6,11 @@ import unittest
 from PIL import ImageFont
 
 
+if __package__:
+    from .rlcd_source import screen_source
+else:
+    from rlcd_source import screen_source
+
 ROOT = Path(__file__).resolve().parents[1]
 RLCD = ROOT / 'rlcd-clock'
 LABELS = json.loads(next(line.split(': ', 1)[1] for line in (RLCD / 'clock.yaml').read_text().splitlines()
@@ -15,7 +20,7 @@ LABELS = json.loads(next(line.split(': ', 1)[1] for line in (RLCD / 'clock.yaml'
 class AlarmScreenTest(unittest.TestCase):
     def test_history_notice(self):
         face = ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), 14)
-        screen = (RLCD / 'screen.yaml').read_text()
+        screen = screen_source()
         self.assertLess(screen.index('} else if (write_failed)'), screen.index('} else if (show_alarm)'))
         for text in ('Alarm skipped (log failed)', '鬧鐘未響 (紀錄失敗)', 'アラーム停止 (記録失敗)',
                      'Alarm log failed', '響鈴紀錄失敗', 'アラーム記録失敗'):
@@ -28,7 +33,7 @@ class AlarmScreenTest(unittest.TestCase):
                 self.assertTrue(0 <= center - 11 and center + 11 < 300)
 
     def test_alarm_settings_and_timer_header(self):
-        screen = (RLCD / 'screen.yaml').read_text()
+        screen = screen_source()
         self.assertRegex(screen, r'tools\.page, true,\s+side\.c_str\(\)')
         labels = screen + (ROOT / 'core/ui_language.h').read_text() + (RLCD / 'alarm_menu.h').read_text()
         self.assertIn('timers.title(target, lang)', screen)
@@ -66,7 +71,7 @@ class AlarmScreenTest(unittest.TestCase):
                     self.assertLessEqual(fonts[20].getbbox(state)[3] - fonts[20].getbbox(state)[1], height - 2)
 
     def test_delete_confirmation(self):
-        screen = (RLCD / 'screen.yaml').read_text()
+        screen = screen_source()
         fonts = {size: ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), size)
                  for size in (14, 20, 24, 30)}
         def width(text, size):
@@ -91,7 +96,7 @@ class AlarmScreenTest(unittest.TestCase):
                 self.assertLess(top + step * 3, 258)
 
     def test_alarm_list_columns(self):
-        screen = (RLCD / 'screen.yaml').read_text()
+        screen = screen_source()
         self.assertIn('if (height >= 32) render.operator()<30>(id(label))', screen)
         self.assertIn('else render.operator()<24>(id(compact_label))', screen)
         fonts = {size: ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), size)
@@ -117,7 +122,7 @@ class AlarmScreenTest(unittest.TestCase):
                         self.assertGreaterEqual(remaining, size * 3 + 4, (state, time, size))
 
     def test_native_rows(self):
-        screen = (RLCD / 'screen.yaml').read_text()
+        screen = screen_source()
         self.assertIn('draw_option(158, 52, label.c_str()', screen)
         self.assertIn('timer_alarm ? 201 : 193', screen)
         for title, prefix, suffix, question, stop, confirm in (

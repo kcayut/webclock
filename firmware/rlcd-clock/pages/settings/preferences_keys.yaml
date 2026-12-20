@@ -1,0 +1,101 @@
+|-
+  if (tools.screen == Tools::ServerTime) {
+    if (key == Menu::Back) tools.screen = Tools::Closed;
+    return true;
+  }
+  if (tools.screen == Tools::PageList) {
+    if (key == Menu::Back) tools.screen = Tools::Closed;
+    else if (key == Menu::Select) tools.row = (tools.row + 1) % Menu::configurable_pages;
+    else {
+      tools.visibility_page = Menu::configurable_page(tools.row);
+      tools.row = menu.page_visible(tools.visibility_page) ? 0 : 1;
+      tools.screen = Tools::PageVisibility;
+    }
+    return true;
+  }
+  if (tools.screen == Tools::PageVisibility) {
+    if (key == Menu::Select) {
+      tools.row ^= 1;
+    } else {
+      if (key == Menu::Confirm) {
+        menu.set_page_visible(tools.visibility_page, tools.row == 0);
+        id(visible_pages) = static_cast<uint8_t>(menu.visible_pages());
+        id(show_muse_page) = menu.page_visible(Menu::Muse);
+      }
+      tools.row = std::find(Menu::page_order.begin(), Menu::page_order.end(), tools.visibility_page) -
+                  Menu::page_order.begin();
+      tools.screen = Tools::PageList;
+    }
+    return true;
+  }
+  if (tools.screen == Tools::LanguageSettings) {
+    const auto selected = static_cast<deskclock::Language>(tools.row);
+    if (key == Menu::Select) tools.row = static_cast<uint8_t>(deskclock::next_language(selected));
+    else {
+      if (key == Menu::Confirm) id(ui_language) = selected;
+      tools.screen = Tools::Closed;
+    }
+    return true;
+  }
+  if (tools.screen == Tools::StatusBar) {
+    if (key == Menu::Back) tools.screen = Tools::Closed;
+    else if (key == Menu::Select) tools.row = (tools.row + 1) % Tools::StatusRowCount;
+    else {
+      auto &prefs = id(display_options);
+      switch (tools.row) {
+        case Tools::BatteryStatus: prefs.battery = !prefs.battery; break;
+        case Tools::WifiStatus: id(show_wifi) = !id(show_wifi); break;
+        case Tools::EnvironmentStatus: id(show_environment) = !id(show_environment); break;
+        case Tools::AlarmStatus: prefs.alarms = !prefs.alarms; break;
+      }
+    }
+    return true;
+  }
+  if (tools.link_screen()) {
+    const auto action = tools.link_key(key, id(service_clock).has_desk_time_source());
+    if (tools.screen == Tools::ServerInfo && tools.row == 1 && key == Menu::Confirm)
+      id(service_clock).request_voice_info();
+    switch (action) {
+      case Tools::LinkAction::DisconnectWifi:
+        id(wifi_enabled) = !id(wifi_enabled);
+        if (id(wifi_enabled)) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
+        else id(desk_wifi).disable();
+        break;
+      case Tools::LinkAction::ReconnectWifi:
+        if (!id(wifi_enabled) || !id(desk_wifi).is_connected() || !id(service_clock).has_desk_time_source()) {
+          id(wifi_enabled) = true;
+          id(desk_wifi).disable();
+          deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
+        } else {
+          id(service_clock).request_sync();
+          tools.sync_requested = millis();
+        }
+        break;
+      case Tools::LinkAction::TogglePower:
+        id(power_prefs).balanced = !id(power_prefs).balanced;
+        break;
+      case Tools::LinkAction::CycleInterval:
+        id(power_prefs).cycle();
+        break;
+      case Tools::LinkAction::SetupWifi: id(begin_wifi_settings).execute(); break;
+      case Tools::LinkAction::SetupDevice: id(begin_local_settings).execute(); break;
+      case Tools::LinkAction::SetupBle:
+        tools.pairing_guide_page = 0;
+        deskphone::portal.open_ble(millis());
+        break;
+      case Tools::LinkAction::PairUsb:
+        tools.pairing_guide_page = 0;
+        id(begin_usb_pairing).execute();
+        break;
+      case Tools::LinkAction::PairPhone:
+      case Tools::LinkAction::PairManually:
+        tools.pairing_guide_page = 0;
+        deskphone::portal.open(id(desk_wifi).is_connected(), id(ui_language), millis(),
+            action == Tools::LinkAction::PairPhone ? deskphone::Portal::PairingMode::App :
+                                                   deskphone::Portal::PairingMode::Manual);
+        break;
+      case Tools::LinkAction::Unpair: deskphone::portal.open_unpair(); break;
+      case Tools::LinkAction::None: break;
+    }
+    return true;
+  }

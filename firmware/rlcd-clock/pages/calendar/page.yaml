@@ -1,0 +1,169 @@
+|-
+  if (calendar_face) {
+    constexpr int sidebar = 120;
+    const int top = header_y;
+    it.line(0, top, 399, top, ink);
+    if (!now.is_valid()) {
+      body_text(200, 143, time_wait, 376, true);
+      return;
+    }
+
+    const rlcd_calendar::Month month(now.year, now.month);
+    const auto &memos = list.memos;
+    const int32_t month_start = month.first.time_since_epoch().count();
+    const char *empty = memo_view ? language("No memos", "無備忘", "メモなし") : tr(Text::Hidden);
+    auto *empty_font = memo_view ? id(calendar_label) : id(portal_url);
+    if (memo_list) {
+      auto draw_memo = [&](int x, int y, int right, std::string_view text, std::string_view time) {
+        if (!time.empty()) {
+          rlcd_home::draw_clipped(it, *id(ticker_atlas), time, x, y - 12, ink, 0, right);
+          x += rlcd_home::message_width(time) + rlcd_home::advance_width(' ');
+        }
+        if (x >= right) return;
+        const int offset = memo_scroll.offset(rlcd_home::message_width(text), right - x, frame_time);
+        rlcd_home::draw_clipped(it, *id(ticker_atlas), text, x - offset, y - 12, ink, 0, right, x);
+      };
+      const auto &agenda = content.agenda;
+      constexpr size_t rows = webclock::DeskAgenda::page_size;
+      const auto pages = list.pages, total = list.total;
+      tools.show_memo_pages(pages);
+      const size_t page = tools.memo_page;
+      if (!total && !syncing) it.print(200, 149, empty_font, ink, TextAlign::CENTER, empty);
+      const int step = std::min(32, (272 - top) / int(rows));
+      for (size_t i = page * rows; i < std::min(total, (page + 1) * rows); ++i) {
+        const int y = top + step / 2 + int(i % rows) * step;
+        if (list.remote) {
+          const auto &item = agenda.rows[i];
+          int x = 20;
+          if (item.date.empty()) it.filled_circle(11, y, 2, ink);
+          else {
+            std::string date = item.date;
+            if (date.compare(0, 4, std::to_string(now.year)) == 0) date.erase(0, 5);
+            std::replace(date.begin(), date.end(), '-', '/');
+            it.print(10, y, id(calendar_label), ink, TextAlign::CENTER_LEFT, date.c_str());
+            x = 16 + status_width(date.c_str(), id(calendar_label));
+          }
+          draw_memo(x, y, 389, item.text, rlcd_home::reminder_time(item.time, prefs, lang));
+        } else if (i < memos.size()) {
+          it.filled_circle(11, y, 2, ink);
+          draw_memo(20, y, 389, memos[i]->text, rlcd_home::reminder_time(memos[i]->time, prefs, lang));
+        } else {
+          const auto &entry = *list.upcoming[i - memos.size()];
+          const auto date = std::chrono::year_month_day{std::chrono::sys_days{std::chrono::days{entry.day}}};
+          it.printf(10, y, id(calendar_label), ink, TextAlign::CENTER_LEFT, "%02u/%02u",
+                    unsigned(date.month()), unsigned(date.day()));
+          const std::string extra = entry.count > 1 ? "+" + std::to_string(entry.count - 1) : "";
+          const int right = 387 - (extra.empty() ? 0 : 54);
+          // Weekly summaries include the time in the text. Keep the prefix verbatim.
+          const std::string_view summary = entry.text;
+          const bool timed = summary.size() > 6 && summary[5] == ' ' && rlcd_home::reminder_hour(summary.substr(0, 5)) >= 0;
+          draw_memo(57, y, right, summary.substr(timed ? 6 : 0), summary.substr(0, timed ? 5 : 0));
+          if (!extra.empty())
+            it.print(389, y, id(calendar_label), ink, TextAlign::CENTER_RIGHT, extra.c_str());
+        }
+      }
+      if (pages > 1)
+        it.printf(200, 285, id(calendar_label), ink, TextAlign::CENTER, "%u/%u%s",
+                  unsigned(page + 1), unsigned(pages), list.more ? "+" : "");
+      return;
+    }
+
+    it.filled_rectangle(0, top + 1, sidebar, 299 - top, ink);
+    char date[16];
+    const int date_length = snprintf(date, sizeof(date), "%04d/%02d/%02d", now.year, now.month, now.day_of_month);
+    auto *date_font = id(status_reading);
+    constexpr int date_margin = 5;
+    const int date_width = status_width(date, date_font) + date_font->find_glyph(date[0])->offset_x;
+    const int spacing = sidebar - 2 * date_margin - date_width;
+    int date_x = date_margin;
+    for (int i = 0; i < date_length; ++i) {
+      const char character[] = {date[i], '\0'};
+      it.print(date_x + i * spacing / (date_length - 1), top + 18,
+               date_font, paper, TextAlign::CENTER_LEFT, character);
+      date_x += date_font->find_glyph(date[i])->advance;
+    }
+    if (prefs.time_style != deskclock::DisplayPrefs::HideTime) {
+      char time[8];
+      snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(now.hour), now.minute);
+      if (prefs.time_style == deskclock::DisplayPrefs::H12) {
+        const char *period = tr(now.hour < 12 ? Text::Am : Text::Pm);
+        it.print(9, top + 52, id(portal_url), paper, TextAlign::CENTER_LEFT, period);
+        const int time_x = 9 + status_width(period, id(portal_url)) + 6;
+        const int height = id(calendar_time)->find_glyph('0')->height;
+        rlcd_home::draw_time(it, *id(reading), time, time_x, top + 52 - height / 2, height, paper);
+      } else {
+        it.print(9, top + 52, id(calendar_time), paper, TextAlign::CENTER_LEFT, time);
+      }
+    }
+    std::string today_label = rlcd_home::weekday(now.day_of_week, lang);
+    const auto lunar_today = rlcd_calendar::almanac(now.year, now.month, now.day_of_month);
+    if (lang == deskclock::Language::TraditionalChinese && lunar_today.day)
+      today_label += " · " + rlcd_calendar::lunar_label(lunar_today);
+    it.print(9, top + 85, id(calendar_label), paper, TextAlign::CENTER_LEFT, today_label.c_str());
+    it.line(9, top + 100, sidebar - 9, top + 100, paper);
+    it.print(9, top + 115, id(calendar_label), paper, TextAlign::CENTER_LEFT, language("Memos", "備忘錄", "メモ"));
+    it.printf(sidebar - 9, top + 115, id(calendar_label), paper, TextAlign::CENTER_RIGHT,
+              "(%u)", unsigned(memos.size()));
+    if (memos.empty()) it.print(9, top + 137, empty_font, paper, TextAlign::CENTER_LEFT, empty);
+    for (size_t i = 0; i < std::min(size_t{3}, memos.size()); ++i) {
+      const int y = top + 137 + i * 22;
+      it.filled_circle(10, y, 1, paper);
+      int x = 16;
+      constexpr int right = sidebar - 2;
+      const auto time = rlcd_home::reminder_time(memos[i]->time, prefs, lang);
+      if (!time.empty()) {
+        int tx, ty, width, height;
+        it.get_text_bounds(x, y, time.c_str(), id(calendar_subtitle), TextAlign::CENTER_LEFT,
+                           &tx, &ty, &width, &height);
+        it.start_clipping(x, y - 8, right, y + 8);
+        it.print(x, y, id(calendar_subtitle), paper, TextAlign::CENTER_LEFT, time.c_str());
+        it.end_clipping();
+        x += width + 3;
+      }
+      if (x >= right) continue;
+      const auto &title = memos[i]->text;
+      const int offset = memo_scroll.offset(rlcd_home::message_width<16>(title), right - x, frame_time);
+      it.start_clipping(x, y - 8, right, y + 8);
+      rlcd_home::draw_clipped<16>(it, *id(ticker_atlas), title, x - offset, y - 8, paper, 0, right);
+      it.end_clipping();
+    }
+    constexpr int grid_x = 124, grid_width = 273;
+    const char *weekdays[][7] = {
+        {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
+        {"日", "一", "二", "三", "四", "五", "六"},
+        {"日", "月", "火", "水", "木", "金", "土"}};
+    for (int column = 0; column < 7; ++column)
+      it.print(grid_x + (2 * column + 1) * grid_width / 14, top + 14,
+               id(calendar_label), ink, TextAlign::CENTER, weekdays[static_cast<int>(lang)][column]);
+    it.line(grid_x, top + 27, grid_x + grid_width - 1, top + 27, ink);
+    const int grid_y = top + 32;
+    const int cell_height = (295 - grid_y) / month.rows();
+    for (int day = 1; day <= month.days; ++day) {
+      const int slot = month.weekday + day - 1, column = slot % 7;
+      const int left = grid_x + column * grid_width / 7;
+      const int right = grid_x + (column + 1) * grid_width / 7;
+      const int x = (left + right) / 2;
+      const int y = grid_y + slot / 7 * cell_height;
+      const bool current = day == now.day_of_month;
+      const auto color = current ? paper : ink;
+      if (current) it.filled_rectangle(left + 2, y + 1, right - left - 4, cell_height - 2, ink);
+      it.printf(x, y + (cell_height < 34 ? 8 : cell_height / 3), cell_height >= 40 ? id(reading) : id(calendar_label),
+                color, TextAlign::CENTER, "%d", day);
+      if ((current && !memos.empty()) || (prefs.calendar && content.calendar_marked(month_start, day - 1)))
+        it.filled_circle(right - 5, y + 4, 2, color);
+      const auto lunar = rlcd_calendar::almanac(now.year, now.month, day);
+      const int below = y + cell_height * 3 / 4 - (cell_height >= 34 && cell_height < 40 ? 2 : 0);
+      if (current) {
+        const auto &face = lang == deskclock::Language::English ? id(calendar_today) : id(calendar_subtitle);
+        it.print(x, below, face, color, TextAlign::CENTER, language("Today", "今日", "今日"));
+      } else if (lang == deskclock::Language::TraditionalChinese) {
+        const auto label = lunar.term ? std::string(lunar.term) : now.month == 12 && day == 25 ? "聖誕" :
+            rlcd_calendar::lunar_label(lunar);
+        it.print(x, below, id(calendar_subtitle), color, TextAlign::CENTER, label.c_str());
+      } else if (lunar.day) {
+        it.printf(x, below, id(calendar_subtitle), color, TextAlign::CENTER,
+                  "%d/%d%s", std::abs(lunar.month), lunar.day, lunar.month < 0 ? "*" : "");
+      }
+    }
+    return;
+  }

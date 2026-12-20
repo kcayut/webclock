@@ -1,0 +1,127 @@
+|-
+  if (hint_height) it.filled_rectangle(0, 0, 400, hint_height, ink);
+  auto draw_button_hints = [&]() {
+    const int left_x = center_hint ? 80 : 100;
+    const int right_x = 400 - left_x;
+    const int first_y = button_hint_top;
+    const char *tap = language("Tap", "短按", "短押し");
+    auto hint = [&](int x, int y, const std::string &label) {
+      if ((tools.voice_hints() || word_training) && !two_hint_rows && !center_hint && device_settings) {
+        int left, top, width, height;
+        it.get_text_bounds(0, 0, label.c_str(), id(portal_url), TextAlign::TOP_LEFT, &left, &top, &width, &height);
+        if (width <= 176) {
+          it.print(x, 14, id(portal_url), paper, TextAlign::CENTER, label.c_str());
+          return;
+        }
+      }
+      constexpr int size = 12;
+      const auto line = rlcd_home::fit_message<size>(label, center_hint ? 136 : 176);
+      x -= rlcd_home::message_width<size>(line) / 2;
+      rlcd_home::draw_clipped<size>(it, *id(ticker_atlas), line, x, y, paper);
+    };
+    // The two guides meet the buttons above x=156 and x=244.
+    const int guide_y = button_hint_top / 2;
+    if (tap_left || hold_left) {
+      it.line(156, 0, 156, guide_y, paper);
+      it.line(left_x, guide_y, 156, guide_y, paper);
+    }
+    if (tap_left) {
+      const char *label = controls == Context::Alarm ? language("Snooze", "貪睡", "二度寝") :
+          controls == Context::Snooze ? language("Minutes", "調整分鐘", "分を変更") :
+          calendar_face ? (memo_list ? language("Next page", "下一頁", "次へ") :
+          language("All memos", "全部備忘", "メモ一覧")) :
+          controls == Context::MusePage && muse_status() == MUSE_UNPAIRED
+              ? language("Pair phone", "配對手機", "スマホと登録") :
+          controls == Context::MusePage && muse_status() == MUSE_CONFIRM
+              ? language("Confirm pairing", "確認配對", "ペアリング") :
+          rlcd_buttons::in_page(controls) && menu.page == Menu::Timer && tools.timers.count() > 1
+              ? language("Select timer", "選擇倒數", "タイマー選択") :
+          watch_page ? watch_action :
+          rlcd_buttons::in_page(controls) ? language("Setup", "設定", "設定") :
+          controls == Context::Adjust ? language("Adjust", "調整", "調整") :
+          tools.screen == Tools::About ? language("Next code", "切換收款方式", "次のコード") :
+          language("Next item", "下一項", "次へ");
+      hint(left_x, button_hint_top, std::string(tap) + "  " + label);
+    }
+    if (hold_left) {
+      const char *label = muse_talk_hint && muse_status() == MUSE_UNPAIRED ?
+          language("Muse menu", "Muse 選單", "Muse メニュー") :
+          muse_talk_hint && rlcd_muse::muse.text_status() == MUSE_TEXT_UNAVAILABLE ?
+          language("Retry", "重試", "再試行") :
+          muse_talk_hint ? language("Talk", "說話", "話す") :
+          controls == Context::Settings ? language("Exit setup", "退出設定", "設定終了") :
+          controls == Context::StopPrompt ? language("Keep ringing", "繼續響鈴", "鳴り続ける") :
+          controls == Context::Snooze ? language("Back", "返回", "戻る") :
+          unpair_confirmation || (tools.screen == Tools::Firmware && (firmware.state == Update::Transfer ||
+              firmware.state == Update::Confirm || firmware.state == Update::Checking)) ?
+              language("Cancel", "取消", "キャンセル") :
+          language("Back", "返回", "戻る");
+      const int y = first_y + (tap_left ? button_hint_step : 0);
+      hint(left_x, y, std::string(language("Hold", "長按", "長押し")) + "  " + label);
+    }
+    if (tap_right) {
+      const char *label = calendar_face && memo_list ? language("Setup", "設定", "設定") :
+          (controls == Context::Page || controls == Context::MusePage) ? language("Next page", "下一頁", "次へ") :
+          controls == Context::Snooze ? language("Confirm", "確認", "決定") :
+          (controls == Context::Alarm || controls == Context::Ringing) ? language("Stop alarm", "停止", "停止") :
+          controls == Context::StopPrompt ? language("Confirm stop", "確認停止", "停止する") :
+          word_training && rlcd_voice::words.step == rlcd_voice::PersonalWords::Next ?
+              language("Start recording", "開始錄音", "録音開始") :
+          tools.screen == Tools::VoicePhrase && rlcd_voice::words.action == rlcd_voice::PersonalWords::Test &&
+              rlcd_voice::words.step == rlcd_voice::PersonalWords::Next ? test_again :
+          controls == Context::Recording ? language("End recording", "結束錄音", "録音終了") :
+          controls == Context::MuseConfirmBack && rlcd_muse::muse.screen == rlcd_muse::Muse::Replace
+              ? language("Pair again", "重新配對", "再ペアリング") :
+          controls == Context::MuseConfirmBack
+              ? language("Remove pairing", "確認解除", "登録解除") :
+          guide_action ? guide_action :
+          portal_action ? portal_action :
+          tools.editing_time() ? (tools.last_digit() ? language("Save", "儲存", "保存") :
+                                                       language("Next digit", "下一位", "次へ")) :
+          tools.screen == Tools::PickPreset && tools.preset_row && tools.preset_row <= id(time_tools).presets.count(tools.page == Menu::Pomodoro)
+              ? language("Start", "開始", "開始") :
+          tools.screen == Tools::VoiceTraining ? (rlcd_voice::training.recording() ?
+              language("Finish & send", "結束並送出", "終了して送信") :
+              rlcd_voice::training.state() == rlcd_voice::Training::Sending ? language("Sending", "傳送中", "送信中") :
+              language("Start recording", "開始錄音", "録音開始")) :
+          (tools.screen == Tools::VoiceGuide || tools.screen == Tools::ServerInfo) ? language("Next page", "下一頁", "次へ") :
+          tools.screen == Tools::Firmware ? update_action :
+          (tools.screen == Tools::About || (tools.screen == Tools::VoicePhrase && rlcd_voice::words.pulling &&
+              !rlcd_voice::words.editing() && !rlcd_voice::download.can_skip_conflict())) ? language("Back", "返回", "戻る") :
+          (tools.screen == Tools::VoiceWake || (tools.screen == Tools::VoicePhrase && rlcd_voice::words.selectable() &&
+              rlcd_voice::words.action == rlcd_voice::PersonalWords::Replay)) ? (rlcd_voice::speech.replaying()
+              ? language("Stop playback", "停止重播", "再生停止") : language("Replay", "重播錄音", "録音を再生")) :
+          tr(Text::Confirm);
+      it.line(244, 0, 244, guide_y, paper);
+      it.line(244, guide_y, right_x, guide_y, paper);
+      hint(right_x, first_y, std::string(tap) + "  " + label);
+    }
+    if (watch_reset)
+      hint(right_x, button_hint_top + button_hint_step, language("Hold  Reset", "長按  重設", "長押し  リセット"));
+  };
+  if (show_button_hints) draw_button_hints();
+  if (center_hint || voice_response) {
+    using Capture = rlcd_voice::Capture;
+    const char *status = voice.listening && voice.state != Capture::Recording && !voice.pause_alarm ?
+        language("Local only", "僅本機，不上傳", "端末のみ・送信なし") :
+        voice.listening ? language("Listening", "聆聽中", "聴取中") :
+        voice_response ? voice.feedback.data() : language("Syncing", "同步中", "同期中");
+    if (!*status) {
+      status = voice.confirmation == Capture::Uploading ? language("Sending", "傳送中", "送信中") :
+          voice.confirmation == Capture::TooQuiet ? language("Too quiet", "聲音太小，未送出", "音が小さく送信なし") :
+          voice.confirmation == Capture::HeardStop ? language("Stop word", "聽到停鈴詞，未送出", "停止語のため送信なし") :
+          voice.confirmation == Capture::UploadFailed ? language("Upload failed", "上傳失敗", "送信失敗") :
+          voice.confirmation == Capture::NotApplied ? language("Not applied", "指令未執行", "指示を実行できません") :
+          voice.confirmation == Capture::TimedOut ? (voice.state == Capture::Sending ?
+              language("Reply delayed", "仍在等待回覆", "応答待ち") :
+              language("Recording timed out", "錄音逾時，未送出", "録音時間切れ")) :
+          voice.confirmation == Capture::ItemSaved ? language("Saved", "已儲存", "保存しました") :
+          voice.confirmation == Capture::CommandQueued ? language("Sent", "已送出", "送信しました") :
+          language("Done", "已完成", "完了");
+    }
+    constexpr int voice_size = 20;
+    const auto line = rlcd_home::fit_message<voice_size>(status, 376);
+    const int x = (400 - rlcd_home::message_width<voice_size>(line)) / 2;
+    const int y = voice_response ? button_hint_height + 4 : (hint_height - voice_size) / 2;
+    rlcd_home::draw_clipped<voice_size>(it, *id(ticker_atlas), line, x, y, paper);
+  }

@@ -1,0 +1,40 @@
+|-
+  if (tools.page == Menu::World && (tools.screen == Tools::Actions || tools.editing_world())) {
+    const auto city_name = [&](unsigned i) { return rlcd_tools::cities[world.slots[i]].name(lang); };
+    const char *arrange = language("Cities and order", "城市與排序", "都市と並び順");
+    const char *move = language("Move to position", "移動位置", "表示位置を変更");
+    const char *remove = language("Remove city", "移除城市", "都市を削除");
+    const int count = tools.world_rows(world);
+    if (tools.screen == Tools::ConfirmCity) {
+      header(city_name(tools.world_slot), Menu::World);
+      ui_text(200, header_y + 81, language("Remove this city?", "移除此城市？", "削除しますか？"), 376, TextAlign::CENTER, ink);
+      draw_option(header_y + 122, 54, remove, true, nullptr, true);
+    } else if (tools.screen == Tools::WorldList || tools.screen == Tools::MoveCity || tools.screen == Tools::PickCity) {
+      const bool pick = tools.screen == Tools::PickCity;
+      header(pick ? world.region_name(tools.region, lang) : tools.screen == Tools::MoveCity ? move : arrange, Menu::World);
+      const auto choices = tools.city_choices(world);
+      for (int i = 0; i < count; ++i) {
+        const std::string label = pick ? rlcd_tools::cities[choices[i]].name(lang) :
+            i == world.count ? language("+ Add city", "+ 新增城市", "+ 都市を追加") :
+            std::to_string(i + 1) + "  " + city_name(i);
+        choice_cell(i, count, label.c_str(), i == tools.row);
+      }
+    } else {
+      const bool region = tools.screen == Tools::PickRegion;
+      const bool actions = tools.screen == Tools::CityActions;
+      header(region ? language("Region", "選擇地區", "地域を選択") :
+             actions ? city_name(tools.world_slot) : rlcd_tools::title(Menu::World, lang), Menu::World);
+      const char *labels[] = {arrange, language("Show date", "顯示日期", "日付を表示"),
+          language("Time difference", "顯示時差", "時差を表示")};
+      const char *city_actions[] = {language("Change city", "更換城市", "都市を変更"), move, remove};
+      const auto total = std::to_string(world.count) + " / 6";
+      const int step = std::min(62, (298 - grid_top) / count);
+      for (int i = 0; i < count; ++i) {
+        const char *label = region ? world.region_name(i, lang) : actions ? city_actions[i] : labels[i];
+        const char *state = region || actions ? nullptr : !i ? total.c_str() :
+            tr((i == 1 ? world.date : world.difference) ? Text::Enabled : Text::Disabled);
+        draw_option(grid_top + i * step, step - 3, label, tools.row == i, state, true);
+      }
+    }
+    return;
+  }

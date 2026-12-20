@@ -1,0 +1,24 @@
+|-
+  if (frame.timer_alarm || frame.alarms.active()) {
+    const bool timer_alarm = frame.timer_alarm;
+    if (timer_alarm && tools.alert_page == Menu::Timer)
+      header(timers.title(tools.alert_slot, lang).c_str(), Menu::Timer, false, timer_status(Countdown::Finished));
+    else if (timer_alarm) tool_header(tools.alert_page);
+    else header(tr(Text::AlarmRinging));
+    if (controls == Context::Snooze) {
+      const auto minutes = std::to_string(rlcd_buttons::snooze_minutes);
+      const auto label = language("Snooze ", "貪睡 ", "") + minutes + language(" min", " 分鐘", " 分後に再開");
+      draw_option(158, 52, label.c_str(), true, nullptr, true);
+      centered_line(language("5 / 10 / 15 min", "5 / 10 / 15 分鐘", "5 / 10 / 15 分"), 244);
+    } else if (stop.open) {
+      text(16, 53, tr(Text::StopQuestion));
+      option(132, language("Confirm stop", "確認停止", "停止する"), true, nullptr, 52, true);
+    } else {
+      if (timer_alarm) timer_face(0, 0);
+      else time_face(now.is_valid() ? now.hour : -1, now.minute);
+      option(timer_alarm ? 201 : 193, language("Stop alarm", "停止響鈴", "アラーム停止"), true, nullptr, 48, true);
+      if (!timer_alarm)
+        centered_line(local_alarm_sounding ? std::string_view(tr(Text::DailyAlarm)) : service.ringing_alarm_name(), 277);
+    }
+    return;
+  }

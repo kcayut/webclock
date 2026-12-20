@@ -1,0 +1,79 @@
+|-
+  const int battery = prefs.battery ? rlcd_home::battery_bars(id(cell_voltage).state) : -1;
+  const int64_t minute_stamp = now.is_valid() ? now.timestamp - now.second : 0;
+  const bool local_alarm_sounding = frame.alarms.daily;
+  const auto upcoming = [&](int64_t after) {
+    if (service.alarms_muted()) return esphome::webclock::AlarmOccurrence{};
+    auto next = rlcd_tools::next_desk_alarm(alarm.value, alarm.skip, id(last_minute), after,
+                                           service.next_remote_alarm(after), id(server_skip).for_alarm(alarm),
+                                           &service.daily_history());
+    if (now.is_valid()) {
+      const auto extra = service.local_alarms.rings.next(service.local_alarms.book(), after);
+      if (extra.stamp && (!next.stamp || extra.stamp < next.stamp)) next = extra;
+      const auto snoozed = service.next_snooze(now.timestamp, frame_time, after);
+      if (snoozed && (!next.stamp || snoozed <= next.stamp))
+        return esphome::webclock::AlarmOccurrence{snoozed, language("Snooze", "貪睡", "二度寝")};
+    }
+    return next;
+  };
+  const auto first_alarm = upcoming(minute_stamp);
+  const bool armed = prefs.alarms && (first_alarm.stamp || local_alarm_sounding || service.ring_volume() > 0);
+  auto stroke = [&](int x1, int y1, int x2, int y2) {
+    it.line(x1, y1, x2, y2, ink);
+    const bool horizontal = std::abs(x2 - x1) >= std::abs(y2 - y1);
+    it.line(x1 + !horizontal, y1 + horizontal, x2 + !horizontal, y2 + horizontal, ink);
+  };
+  if (battery >= 0) {
+    it.rectangle(battery_x, status_y - 7, 22, 15, ink);
+    it.rectangle(battery_x + 1, status_y - 6, 20, 13, ink);
+    it.filled_rectangle(battery_x + 22, status_y - 3, 3, 7, ink);
+    for (int bar = 0; bar < battery; ++bar)
+      it.filled_rectangle(battery_x + 3 + bar * 4, status_y - 4, 3, 9, ink);
+  }
+  const uint32_t uptime = esp_timer_get_time() / 1000000;
+  const auto &link = service.link();
+  if (rlcd_tools::wifi_icon.shown && id(show_wifi) && (tools.screen != Tools::Firmware || wifi_connected)) {
+    stroke(wifi_x + 1, status_y - 3, wifi_x + 5, status_y - 6);
+    it.filled_rectangle(wifi_x + 5, status_y - 7, 10, 2, ink);
+    stroke(wifi_x + 14, status_y - 6, wifi_x + 18, status_y - 3);
+    stroke(wifi_x + 4, status_y + 1, wifi_x + 7, status_y - 2);
+    it.filled_rectangle(wifi_x + 7, status_y - 3, 6, 2, ink);
+    stroke(wifi_x + 12, status_y - 2, wifi_x + 15, status_y + 1);
+    if (service.has_desk_time_source() && !link.recent(uptime))
+      it.circle(wifi_x + 9, status_y + 4, 2, ink);
+    else it.filled_circle(wifi_x + 9, status_y + 4, 2, ink);
+  }
+  if (armed) page_icon(Menu::NextAlarms, 22, status_y);
+  const int status_text_x = armed ? 44 : 12;
+  if (!home_clock && (!calendar_face || memo_list)) {
+    char time[16] = "--:--";
+    if (now.is_valid()) snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(now.hour), now.minute);
+    it.print(status_text_x, status_y, id(status_reading), ink, TextAlign::CENTER_LEFT, time);
+  }
+  auto status_width = [&](const char *s, const auto &font) {
+    int x, y, width, height;
+    it.get_text_bounds(0, 0, s, font, TextAlign::TOP_LEFT, &x, &y, &width, &height);
+    return width;
+  };
+  int status_start = battery_x - 7;
+  if (id(show_environment)) {
+    char temperature[16] = "--°C", humidity[16] = "--%";
+    if (std::isfinite(id(air_temperature).state))
+      snprintf(temperature, sizeof(temperature), "%.1f°C", id(air_temperature).state);
+    if (std::isfinite(id(air_humidity).state))
+      snprintf(humidity, sizeof(humidity), "%.0f%%", id(air_humidity).state);
+    const int humidity_x = status_start - status_width(humidity, id(status_reading));
+    const int temperature_x = humidity_x - 28 - status_width(temperature, id(status_reading));
+    const int bulb = temperature_x - 15, drop = humidity_x - 15;
+    it.filled_circle(bulb, status_y + 2, 7, ink);
+    it.filled_circle(bulb, status_y - 9, 4, ink);
+    it.filled_rectangle(bulb - 4, status_y - 9, 9, 11, ink);
+    it.filled_rectangle(bulb - 1, status_y - 9, 3, 9, paper);
+    it.draw_pixel_at(bulb + 3, status_y + 4, paper);
+    it.filled_triangle(drop, status_y - 11, drop - 8, status_y - 1, drop + 8, status_y - 1, ink);
+    it.filled_circle(drop, status_y + 1, 8, ink);
+    it.filled_circle(drop - 3, status_y + 1, 2, paper);
+    it.print(temperature_x, status_y, id(status_reading), ink, TextAlign::CENTER_LEFT, temperature);
+    it.print(humidity_x, status_y, id(status_reading), ink, TextAlign::CENTER_LEFT, humidity);
+    status_start = bulb - 7;
+  }

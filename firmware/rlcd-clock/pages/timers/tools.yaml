@@ -1,0 +1,132 @@
+|-
+  const auto &presets = id(time_tools).presets;
+  const bool focus = tools.page == Menu::Pomodoro;
+  const auto target = tools.choosing_preset() || tools.editing_time() ? tools.draft_slot : timers.selected;
+  const auto &slot = timers.slots[target];
+  const char *edit_presets = language("Edit presets", "編輯常用時間", "プリセット編集");
+  const char *stages[] = {language("Focus", "專注", "集中"), language("Short", "短休", "短い休憩"),
+                          language("Long", "長休", "長い休憩")};
+  if (tools.choosing_preset()) {
+    const bool edit = tools.screen == Tools::EditPresets;
+    const int count = presets.count(focus);
+    const int rows = tools.preset_rows(presets);
+    const int per_page = rows <= 4 ? rows : (rows + 1) / 2;
+    const int first = tools.preset_row / per_page * per_page;
+    const int shown = std::min(per_page, rows - first);
+    std::string side = focus ? language("Minutes", "分鐘", "分") :
+                       timers.title(target, lang);
+    if (rows > 4) side += first ? "  2/2" : "  1/2";
+    header(edit ? edit_presets : language("Presets", "常用時間", "プリセット"), tools.page, true,
+           side.c_str());
+    const int top = header_y + (focus ? 72 : 45);
+    const int step = std::min(68, (298 - top) / shown);
+    if (focus)
+      for (int j = 0; j < 3; ++j)
+        it.print(144 + 96 * j, top - 16, id(compact_title), ink, TextAlign::CENTER, stages[j]);
+    for (int i = first; i < first + shown; ++i) {
+      const int y = top + (i - first) * step;
+      const bool selected = i == tools.preset_row;
+      const int index = edit ? i : i - 1;
+      if (index < 0 || index >= count) {
+        const char *label = edit ? language("+ Add preset", "+ 新增常用時間", "+ プリセット追加") :
+            !focus && i == 0 ? language("Set manually", "手動設定", "手動設定") :
+            count < int(presets.capacity) ? language("Add / edit presets", "新增或編輯常用時間", "追加・編集") : edit_presets;
+        draw_option(y, step - 2, label, selected, nullptr, true, step < 36 ? id(compact_title) : nullptr);
+        continue;
+      }
+      const auto color = selected ? paper : ink;
+      const char *action = edit ? language("Edit", "編輯", "編集") : language("Start", "開始", "開始");
+      if (focus) {
+        draw_option(y, step - 2, action, selected, nullptr, true, id(compact_title));
+        for (int j = 0; j < 3; ++j)
+          it.printf(144 + 96 * j, y + (step - 2) / 2 - 1, step < 40 ? id(compact_label) : id(label),
+                    color, TextAlign::CENTER, "%02d", presets.profiles[index][j]);
+      } else {
+        char duration[12];
+        snprintf(duration, sizeof(duration), "%02d:%02d", presets.seconds[index] / 60, presets.seconds[index] % 60);
+        draw_option(y, step - 2, duration, selected, action, true);
+      }
+    }
+    return;
+  }
+  if (tools.screen == Tools::EditTimerPreset || tools.screen == Tools::EditFocus)
+    header((std::string(lang == deskclock::Language::English ? "Edit preset" : edit_presets) +
+            "  " + std::to_string(tools.preset_row + 1)).c_str(), tools.page);
+  else if (tools.page == Menu::Timer)
+    header(slot.used ? timers.title(target, lang).c_str() : tools.add_label(lang), Menu::Timer, false,
+           tools.screen == Tools::TimerName ? language("Select a name", "選擇名稱", "名前を選択") : nullptr);
+  else tool_header(tools.page);
+  if (tools.screen == Tools::TimerName) {
+    constexpr unsigned names = esphome::webclock::timer_labels.size();
+    int cell = 0;
+    for (unsigned i = 0; i < names; ++i) {
+      if (!timers.label_available(i)) continue;
+      const char *name = i ? Timers::name(i, lang) : language("Number only", "只用編號", "番号のみ");
+      choice_cell(cell++, names, name, tools.draft_label == i);
+    }
+  } else if (tools.screen == Tools::ConfirmTimer) {
+    const bool remove = tools.timer_action(tools.row) == Tools::RemoveTimer;
+    ui_text(200, header_y + 82, remove ? language("Remove this timer?", "移除此組倒數？", "削除しますか？")
+                                    : language("Reset this timer?", "重設此組倒數？", "リセットしますか？"),
+            376, TextAlign::CENTER, ink);
+    draw_option(header_y + 122, 54, tools.action_label(tools.row, lang), true, nullptr, true);
+  } else if (tools.screen == Tools::EditFocus) {
+    const int top = header_y + 84;
+    for (int i = 0; i < 3; ++i) {
+      const int x = 74 + 126 * i;
+      it.print(x, top - 23, id(compact_label), ink, TextAlign::CENTER, stages[i]);
+      for (int j = 0; j < 2; ++j) {
+        const int left = x + (j ? 2 : -54);
+        const bool selected = 2 * i + j == tools.field;
+        if (selected) it.filled_rectangle(left, top, 52, 64, ink);
+        else it.rectangle(left, top, 52, 64, ink);
+        it.printf(left + 26, top + 32, id(world_digits), selected ? paper : ink, TextAlign::CENTER, "%d",
+                  j ? tools.focus_draft[i] % 10 : tools.focus_draft[i] / 10);
+      }
+    }
+    it.print(200, top + 87, id(compact_label), ink, TextAlign::CENTER,
+             language("1-99 minutes", "1-99 分鐘", "1-99 分"));
+  } else if (tools.editing_time()) {
+    const int value = tools.duration_draft;
+    const int numbers[] = {value / 600, value / 60 % 10, value % 60 / 10, value % 10};
+    constexpr int boxes[] = {52, 122, 218, 288};
+    for (int i = 0; i < 4; ++i) {
+      const int x = boxes[i];
+      const int top = body_y(96);
+      if (i == tools.field) it.filled_rectangle(x, top, 60, 68, ink);
+      else it.rectangle(x, top, 60, 68, ink);
+      it.printf(x + 30, top + 34, id(world_digits), i == tools.field ? paper : ink, TextAlign::CENTER, "%d", numbers[i]);
+    }
+    it.print(200, body_y(96) + 34, id(world_digits), ink, TextAlign::CENTER, ":");
+    const int caption = body_y(96) + 93;
+    if (value) {
+      it.print(117, caption, id(compact_label), ink, TextAlign::CENTER, language("Minutes", "分鐘", "分"));
+      it.print(283, caption, id(compact_label), ink, TextAlign::CENTER, language("Seconds", "秒", "秒"));
+    } else ui_text(200, caption, language("Minimum 00:01", "最短 00:01", "最短 00:01"), 376, TextAlign::CENTER, ink);
+  } else if (tools.page == Menu::Timer || focus) {
+    const int top = header_y + 45;
+    const int step = std::min(68, int((298 - top) / tools.row_count()));
+    char duration[12];
+    const int seconds = focus ? tools.pomodoro.duration() : slot.duration(tools_config);
+    snprintf(duration, sizeof(duration), "%02d:%02d", seconds / 60, seconds % 60);
+    char summary[24];
+    const auto &m = tools.pomodoro.minutes;
+    if (focus) snprintf(summary, sizeof(summary), "%d / %d / %d", m[0], m[1], m[2]);
+    for (unsigned i = 0; i < tools.row_count(); ++i) {
+      const char *state = nullptr;
+      if (focus) {
+        if (!i && !tools.pomodoro.countdown.active()) state = duration;
+        if (i && tools.pomodoro.ready()) state = summary;
+      } else {
+        const auto action = tools.timer_action(i);
+        if (action == Tools::SetName) state = Timers::name(slot.label, lang);
+        if (action == Tools::SetDuration) state = duration;
+        if (action == Tools::ToggleTimer && !slot.clock.active()) state = duration;
+      }
+      draw_option(top + i * step, step - 2, tools.action_label(i, lang), tools.row == i, state, true);
+    }
+  } else {
+    for (unsigned i = 0; i < tools.row_count(); ++i)
+      option(53 + i * 59, tools.action_label(i, lang), tools.row == i);
+  }
+  return;

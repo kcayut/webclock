@@ -1,0 +1,89 @@
+|-
+  auto header = [&](const char *title, Menu::Page page = Menu::PageCount, bool compact = false,
+                    const char *side = nullptr) {
+    const bool has_icon = page != Menu::PageCount;
+    const int x = has_icon ? 43 : 12;
+    if (has_icon) page_icon(page, 23, 21 + header_y);
+    if (*title) {
+      constexpr int title_right = 388;
+      const auto &face = compact ? id(compact_label) : fit(title, title_right - x);
+      int tx, ty, width, height;
+      it.get_text_bounds(0, 0, title, face, TextAlign::TOP_LEFT, &tx, &ty, &width, &height);
+      const auto &title_font = width <= title_right - x ? face : id(compact_title);
+      it.start_clipping(x, header_y, title_right, 41 + header_y);
+      const bool descender = title_font == id(label) && std::string_view(title).find_first_of("gjpqy") != std::string_view::npos;
+      const int center = lang == deskclock::Language::English || descender ? 19 : 21;
+      it.print(x, center + header_y, title_font, ink, TextAlign::CENTER_LEFT, title);
+      if (side) {
+        const int side_x = x + status_width(title, title_font) + 17;
+        auto *side_font = side_x + status_width(side, id(compact_title)) <= title_right ? id(compact_title) : id(portal_url);
+        it.print(side_x, 21 + header_y, side_font, ink, TextAlign::CENTER_LEFT, side);
+      }
+      it.end_clipping();
+    }
+    if (*title || has_icon) it.line(12, 41 + header_y, 387, 41 + header_y, ink);
+  };
+  auto draw_save_error = [&] {
+    if (service.desk_save_error())
+      ui_text(200, 279, tr(Text::AlarmNotSaved), 376, TextAlign::CENTER, ink);
+  };
+  constexpr int settings_rows = std::size(Menu::rlcd_items);
+  const int settings_top = header_y + 44;
+  const int settings_step = (283 - settings_top) / settings_rows;
+  auto draw_option = [&](int y, int height, const char *s, bool selected, const char *state,
+                         bool fit_height, esphome::font::Font *preferred_font = nullptr) {
+    if (selected) it.filled_rectangle(12, y, 376, height, ink);
+    else it.rectangle(12, y, 376, height, ink);
+    const auto color = selected ? paper : ink;
+    int title_width = 344;
+    if (state) {
+      int x, state_y, width, state_height;
+      it.get_text_bounds(0, 0, state, id(compact_title), TextAlign::TOP_LEFT, &x, &state_y, &width, &state_height);
+      title_width -= width + 12;
+      const int center = y + height / 2 - (height < state_height ? 2 : 0);
+      it.print(372, center, id(compact_title), color, TextAlign::CENTER_RIGHT, state);
+    }
+    if (!fit_height && !device_settings) {
+      ui_text(28, y + height / 2, s, title_width, TextAlign::CENTER_LEFT, color);
+      return;
+    }
+    if (device_settings && hint_height && !preferred_font) preferred_font = id(compact_label);
+    const std::string label(s);
+    for (auto *font : {preferred_font ? preferred_font : fit(s, title_width), id(compact_label), id(compact_title)}) {
+      if (state && font != id(compact_title) && status_width(s, font) > title_width) continue;
+      int ink_top = font->get_height(), ink_bottom = 0;
+      for (size_t i = 0; i < label.size();) {
+        const auto *glyph = font->find_glyph(deskclock::next_char(label, i));
+        if (!glyph || !glyph->height) continue;
+        ink_top = std::min(ink_top, glyph->offset_y);
+        ink_bottom = std::max(ink_bottom, glyph->offset_y + glyph->height);
+      }
+      const int ink_height = std::max(0, ink_bottom - ink_top);
+      if (ink_height > height - 2 && font != id(compact_title)) continue;
+      const int centered_y = y + (height - ink_height) / 2 - ink_top;
+      it.print(28, centered_y, font, color, TextAlign::TOP_LEFT, s);
+      break;
+    }
+  };
+  auto option = [&](int top, const char *s, bool selected, const char *state = nullptr, int row_height = 48,
+                    bool fit_height = false) {
+    const int y = body_y(top);
+    draw_option(y, body_y(top + row_height) - y, s, selected, state, fit_height);
+  };
+  auto time_face = [&](int hour, int minute, int center_y = 117) {
+    center_y = body_y(center_y);
+    const auto &face = !home_clock && hint_height ? id(tool_digits) : id(digits);
+    if (hour < 0) it.print(200, center_y, face, ink, TextAlign::CENTER, "--:--");
+    else it.printf(200, center_y, face, ink, TextAlign::CENTER, "%02d:%02d", hour, minute);
+  };
+  // Center the actual ink in fixed cells. Hints may shrink the font, never move the columns.
+  auto fixed_digits = [&](int x, int baseline, auto *face, auto color, const char *s, int width, int colon) {
+    for (; *s; ++s) {
+      const auto &glyph = *face->find_glyph(*s);
+      const int cell = *s == ':' ? colon : width;
+      const char character[] = {*s, '\0'};
+      it.print(x + (cell - glyph.width) / 2 - glyph.offset_x, baseline, face, color, TextAlign::BASELINE_LEFT, character);
+      x += cell;
+    }
+    return x;
+  };

@@ -1,4 +1,34 @@
 substitutions:
+  # Page modules are composed at build time. Dispatch order lives in screen.yaml and tool_key.
+  rlcd_muse_keys: !include pages/muse/keys.yaml
+  rlcd_settings_menu_keys: !include pages/settings/menu_keys.yaml
+  rlcd_voice_keys: !include pages/voice/keys.yaml
+  rlcd_settings_preferences_keys: !include pages/settings/preferences_keys.yaml
+  rlcd_alarms_keys: !include pages/alarms/keys.yaml
+  rlcd_draw_common_hints: !include pages/common/hints.yaml
+  rlcd_draw_common_text_icons: !include pages/common/text_icons.yaml
+  rlcd_draw_common_status: !include pages/common/status.yaml
+  rlcd_draw_common_options: !include pages/common/options.yaml
+  rlcd_draw_timers_digits: !include pages/timers/digits.yaml
+  rlcd_draw_common_content: !include pages/common/content.yaml
+  rlcd_draw_timers_list: !include pages/timers/list.yaml
+  rlcd_draw_alarms_ringing: !include pages/alarms/ringing.yaml
+  rlcd_draw_settings_enrollment: !include pages/settings/enrollment.yaml
+  rlcd_draw_clock_time_editor: !include pages/clock/time_editor.yaml
+  rlcd_draw_alarms_time_editor: !include pages/alarms/time_editor.yaml
+  rlcd_draw_alarms_menu: !include pages/alarms/menu.yaml
+  rlcd_draw_settings_update_about: !include pages/settings/update_about.yaml
+  rlcd_draw_settings_preferences: !include pages/settings/preferences.yaml
+  rlcd_draw_voice_menu: !include pages/voice/menu.yaml
+  rlcd_draw_world_menu: !include pages/world/menu.yaml
+  rlcd_draw_timers_tools: !include pages/timers/tools.yaml
+  rlcd_draw_settings_menu: !include pages/settings/menu.yaml
+  rlcd_draw_muse_page: !include pages/muse/page.yaml
+  rlcd_draw_world_page: !include pages/world/page.yaml
+  rlcd_draw_timers_page: !include pages/timers/page.yaml
+  rlcd_draw_calendar_page: !include pages/calendar/page.yaml
+  rlcd_draw_alarms_page: !include pages/alarms/page.yaml
+  rlcd_draw_clock_page: !include pages/clock/page.yaml
   webclock_version: !include ../../VERSION
   core_src: "../core"
   view_src: "../views"
@@ -244,350 +274,13 @@ esphome:
               using Tools = rlcd_tools::Tools;
               auto &tools = rlcd_tools::tools;
               auto &menu = deskclock::menu;
-              auto &muse = rlcd_muse::muse;
-              using Muse = rlcd_muse::Muse;
-              if (menu.page == Menu::Muse && !menu.active() && tools.screen == Tools::Closed) {
-                if (muse.screen == Muse::Token) {
-                  if (key == Menu::Back) {
-                    muse.close_token();
-                    id(wifi_setup).enable_loop();
-                  }
-                } else if (muse.screen == Muse::Forget || muse.screen == Muse::Replace) {
-                  const bool replace = muse.screen == Muse::Replace;
-                  if (key == Menu::Confirm) {
-                    muse.forget_failed = !muse_forget() && muse_paired();
-                    if (!muse.forget_failed) {
-                      muse.screen = Muse::Home;
-                      if (replace) muse_pair();
-                    }
-                  } else if (key == Menu::Back) {
-                    if (replace) muse.open_settings(Muse::PairPhone);
-                    else muse.open_menu(Muse::Pairing, 1);
-                  }
-                } else if (muse.screen == Muse::Debug) {
-                  if (key == Menu::Back) muse.open_settings(Muse::DebugMenu);
-                } else if (muse.screen == Muse::PairState) {
-                  if (key == Menu::Back) muse.open_menu(Muse::Pairing);
-                } else if (muse.screen == Muse::Avatars) {
-                  if (key == Menu::Select) {
-                    muse.row = (muse.row + 1) % rlcd_muse::avatar_count;
-                  } else if (key == Menu::Confirm || key == Menu::Back) {
-                    if (key == Menu::Confirm) {
-                      muse.avatar = rlcd_muse::avatar_at(muse.row);
-                      id(muse_avatar) = static_cast<uint8_t>(muse.avatar);
-                    }
-                    muse.open_settings(Muse::AvatarMenu);
-                  }
-                } else if (const auto rows = Muse::rows(muse.screen, muse_paired()); !rows.empty()) {
-                  if (key == Menu::Back) {
-                    if (muse.screen == Muse::Settings) muse.screen = Muse::Home;
-                    else muse.open_settings(muse.screen == Muse::Pairing ? Muse::PairMenu : Muse::ModeMenu);
-                  } else if (key == Menu::Select) {
-                    muse.row = (muse.row + 1) % rows.size();
-                  } else {
-                    const auto item = rows[muse.row];
-                    switch (item) {
-                      case Muse::ModeMenu: muse.open_menu(Muse::Modes); break;
-                      case Muse::AvatarMenu: muse.open_menu(Muse::Avatars, static_cast<size_t>(muse.avatar)); break;
-                      case Muse::PairMenu: muse.open_menu(Muse::Pairing); break;
-                      case Muse::DebugMenu: muse.open_menu(Muse::Debug); break;
-                      case Muse::IdleMenu:
-                        if (menu.page_visible(Menu::Clock))
-                          id(muse_idle_minutes) = rlcd_muse::IdleReturn::next_minutes(id(muse_idle_minutes));
-                        break;
-                      case Muse::TextVoice:
-                      case Muse::BluetoothVoice:
-                      case Muse::LiveVoice:
-                        if (item == Muse::BluetoothVoice || muse_paired()) {
-                          muse.choose_mode(item, millis());
-                          id(muse_mode) = muse.preference();
-                        } else muse.open_menu(Muse::Pairing, muse_status() == MUSE_NO_TOKEN ? 2 : 1);
-                        break;
-                      case Muse::PairStatus: muse.open_menu(Muse::PairState); break;
-                      case Muse::SetToken:
-                        id(wifi_setup).disable_loop();
-                        muse.open_token(millis());
-                        break;
-                      case Muse::PairPhone:
-                        if (muse_status() == MUSE_NO_TOKEN) muse.open_menu(Muse::Pairing, 2);
-                        else if (muse_status() == MUSE_ERROR) id(restart_when_quiet).execute();
-                        else if (muse_paired()) {
-                          muse.forget_failed = false;
-                          muse.open_menu(Muse::Replace);
-                        } else {
-                          muse_pair();
-                          muse.screen = Muse::Home;
-                        }
-                        break;
-                      case Muse::ForgetPhone:
-                        muse.forget_failed = false;
-                        muse.open_menu(Muse::Forget);
-                        break;
-                    }
-                  }
-                } else if (key == Menu::Confirm) {
-                  muse.open_settings(muse_paired() ? Muse::ModeMenu : Muse::PairPhone);
-                } else {
-                  return false;
-                }
-                return true;
-              }
-              if (menu.screen == Menu::Preferences && menu.option > Menu::Battery && key == Menu::Confirm) {
-                id(face_prefs).change(menu.option, id(power_prefs).balanced);
-                return true;
-              }
-              if (tools.screen == Tools::Closed && key == Menu::Confirm && menu.active() && !menu.preferences()) {
-                if (menu.item == Menu::StatusBar) tools.screen = Tools::StatusBar;
-                else if (menu.item == Menu::Connection) tools.screen = Tools::Connection;
-                else if (menu.item == Menu::VoiceSettings) tools.screen = Tools::VoiceSettings;
-                else if (menu.item == Menu::PageVisibility) tools.screen = Tools::PageList;
-                else if (menu.item == Menu::LanguageSelection) tools.screen = Tools::LanguageSettings;
-                else if (menu.item == Menu::CheckUpdate) {
-                  tools.screen = Tools::Firmware;
-                  rlcd_update::updater.check("${webclock_version}", id(wifi_enabled) && id(desk_wifi).is_connected(),
-                                             id(wall).now().is_valid());
-                }
-                else if (menu.item == Menu::About) tools.screen = Tools::About;
-                else if (menu.item == Menu::Time && id(wifi_enabled) &&
-                         rlcd_tools::server_clock.active(id(desk_wifi).is_connected(), millis()))
-                  tools.screen = Tools::ServerTime;
-                if (tools.screen != Tools::Closed) {
-                  tools.row = tools.screen == Tools::LanguageSettings ? static_cast<uint8_t>(id(ui_language)) :
-                      tools.screen == Tools::Connection && id(service_clock).has_desk_time_source() ? Tools::WifiEntry : 0;
-                  return true;
-                }
-              }
-              if (tools.screen == Tools::Firmware) {
-                auto &update = rlcd_update::updater;
-                using State = rlcd_update::State;
-                if (key == Menu::Back) {
-                  update.cancel();
-                  tools.screen = Tools::Closed;
-                } else if (key == Menu::Confirm) {
-                  const bool online = id(wifi_enabled) && id(desk_wifi).is_connected();
-                  if (update.state == State::Available) update.state = State::Confirm;
-                  else if (update.state == State::Confirm) {
-                    // The last background measurement may be five minutes old.
-                    id(cell_voltage).update();
-                    const float volts = id(cell_voltage).state;
-                    update.install(online, tools.has_timer_progress() || id(ringing) || id(service_clock).is_ringing(),
-                                   volts >= 2.5f && volts < 3.55f);
-                  } else update.check("${webclock_version}", online, id(wall).now().is_valid());
-                }
-                return true;
-              }
-              if (tools.screen == Tools::About) {
-                tools.about_key(key);
-                return true;
-              }
-              if (tools.voice_screen()) {
-                if (tools.screen == Tools::VoiceSettings && tools.row == Tools::ChimeEntry && key == Menu::Confirm) {
-                  id(wake_chime) = !id(wake_chime);
-                  return true;
-                }
-                if (tools.screen == Tools::VoiceSettings && tools.row == Tools::VoiceWebEntry && key == Menu::Confirm) {
-                  id(begin_local_settings).execute();
-                  return true;
-                }
-                using namespace rlcd_voice;
-                if (tools.screen == Tools::VoiceMode) {
-                  rlcd_settings::voice_mode_key(tools, key, id(wake_mode));
-                  if (key == Menu::Confirm && id(wake_mode) != rlcd_settings::Paired) capture.suspend(true);
-                  return true;
-                }
-                if (tools.screen == Tools::VoiceTraining) {
-                  if (key == Menu::Confirm) training.press();
-                  if (key == Menu::Back) training.cancel();
-                  tools.voice_key(key, 0, false);
-                  return true;
-                }
-                const bool phrase = tools.screen == Tools::VoicePhrase;
-                const bool was_replaying = speech.replaying();
-                if (was_replaying && (key == Menu::Back || key == Menu::Confirm)) {
-                  speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
-                  id(mix_audio).execute();
-                  if (key == Menu::Confirm) return true;
-                }
-                const uint64_t now = esp_timer_get_time() / 1000;
-                bool replay = false;
-                auto pull_results = [&](bool more) {
-                  download.pull(*id(service_clock), id(wake_mode) == rlcd_settings::Paired,
-                                id(wifi_enabled) && id(desk_wifi).is_connected(), more);
-                  if (words.editing()) capture.suspend(true);
-                };
-                if (phrase) {
-                  const bool popup = !menu.active();
-                  if (key == Menu::Confirm && download.can_skip_conflict()) {
-                    pull_results(true);
-                    return true;
-                  }
-                  if (words.review() && (id(wake_mode) != rlcd_settings::Paired ||
-                      !id(service_clock).private_sync_allowed() || !id(service_clock).voice_paired())) {
-                    words.cancel_download();
-                    if (popup) tools.screen = Tools::Closed;
-                    return true;
-                  }
-                  replay = key == Menu::Confirm && words.selectable() && words.action == PersonalWords::Replay;
-                  const bool accepting = key == Menu::Confirm && words.review() && !words.trained;
-                  if (words.key(key, now, id(wake_mode) != rlcd_settings::Off, save_word)) {
-                    if (accepting) id(service_clock).phrase_saved(words.stop, download.receipt());
-                    if (accepting && words.pulling) {
-                      id(service_clock).take_phrase_offer();
-                      if (download.has_next()) pull_results(true);
-                      return true;
-                    }
-                    tools.screen = Tools::VoiceTrainingMenu;
-                  }
-                  if (words.editing()) capture.suspend(true);
-                  if (!words.pulling && key == Menu::Confirm && words.step == PersonalWords::Download) {
-                    const bool offline = !id(wifi_enabled) || !id(desk_wifi).is_connected();
-                    if (words.action == PersonalWords::ServerRecord && id(wake_mode) != rlcd_settings::Paired)
-                      words.cancel_download();
-                    else if (offline || !download.start(*id(service_clock)))
-                      words.cancel_download(true);
-                  }
-                  if (popup && !words.incoming()) tools.screen = Tools::Closed;
-                } else {
-                  replay = tools.voice_key(key, capture.wake_entry(tools.row).id, capture.wake_entry(tools.row + 1).id != 0);
-                  if (tools.screen == Tools::VoiceMode) tools.field = id(wake_mode);
-                  if (tools.screen == Tools::VoicePhrase) {
-                    if (tools.row == Tools::ReceiveTrainingEntry) {
-                      pull_results(false);
-                      return true;
-                    }
-                    words.open(tools.row == Tools::StopPhraseEntry,
-                        id(wake_mode) == rlcd_settings::Paired && id(wifi_enabled) && id(desk_wifi).is_connected() &&
-                        id(service_clock).voice_paired() && id(service_clock).private_sync_allowed());
-                  }
-                }
-                if (replay && !speech.active() && !id(rlcd_alarm_i2s).is_failed()) {
-                  const auto current = capture.view(now);
-                  if (current.listening || current.state == Capture::Queued) return true;
-                  auto pcm = phrase ? words.replay() : capture.replay(tools.selected_wake);
-                  if (phrase) words.notice = pcm.data ? PersonalWords::None : PersonalWords::PlaybackError;
-                  else tools.wake_replay_failed = !pcm.data;
-                  if (pcm.data) {
-                    const auto started = millis();
-                    rlcd_audio::alarm.update(0.0f, started, *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), false);
-                    if (speech.begin(std::move(pcm), started, *id(rlcd_alarm_speaker), false, true)) id(mix_audio).execute();
-                  }
-                }
-                return true;
-              }
-              if (tools.screen == Tools::ServerTime) {
-                if (key == Menu::Back) tools.screen = Tools::Closed;
-                return true;
-              }
-              if (tools.screen == Tools::PageList) {
-                if (key == Menu::Back) tools.screen = Tools::Closed;
-                else if (key == Menu::Select) tools.row = (tools.row + 1) % Menu::configurable_pages;
-                else {
-                  tools.visibility_page = Menu::configurable_page(tools.row);
-                  tools.row = menu.page_visible(tools.visibility_page) ? 0 : 1;
-                  tools.screen = Tools::PageVisibility;
-                }
-                return true;
-              }
-              if (tools.screen == Tools::PageVisibility) {
-                if (key == Menu::Select) {
-                  tools.row ^= 1;
-                } else {
-                  if (key == Menu::Confirm) {
-                    menu.set_page_visible(tools.visibility_page, tools.row == 0);
-                    id(visible_pages) = static_cast<uint8_t>(menu.visible_pages());
-                    id(show_muse_page) = menu.page_visible(Menu::Muse);
-                  }
-                  tools.row = std::find(Menu::page_order.begin(), Menu::page_order.end(), tools.visibility_page) -
-                              Menu::page_order.begin();
-                  tools.screen = Tools::PageList;
-                }
-                return true;
-              }
-              if (tools.screen == Tools::LanguageSettings) {
-                const auto selected = static_cast<deskclock::Language>(tools.row);
-                if (key == Menu::Select) tools.row = static_cast<uint8_t>(deskclock::next_language(selected));
-                else {
-                  if (key == Menu::Confirm) id(ui_language) = selected;
-                  tools.screen = Tools::Closed;
-                }
-                return true;
-              }
-              if (tools.screen == Tools::StatusBar) {
-                if (key == Menu::Back) tools.screen = Tools::Closed;
-                else if (key == Menu::Select) tools.row = (tools.row + 1) % Tools::StatusRowCount;
-                else {
-                  auto &prefs = id(display_options);
-                  switch (tools.row) {
-                    case Tools::BatteryStatus: prefs.battery = !prefs.battery; break;
-                    case Tools::WifiStatus: id(show_wifi) = !id(show_wifi); break;
-                    case Tools::EnvironmentStatus: id(show_environment) = !id(show_environment); break;
-                    case Tools::AlarmStatus: prefs.alarms = !prefs.alarms; break;
-                  }
-                }
-                return true;
-              }
-              if (tools.link_screen()) {
-                const auto action = tools.link_key(key, id(service_clock).has_desk_time_source());
-                if (tools.screen == Tools::ServerInfo && tools.row == 1 && key == Menu::Confirm)
-                  id(service_clock).request_voice_info();
-                switch (action) {
-                  case Tools::LinkAction::DisconnectWifi:
-                    id(wifi_enabled) = !id(wifi_enabled);
-                    if (id(wifi_enabled)) deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
-                    else id(desk_wifi).disable();
-                    break;
-                  case Tools::LinkAction::ReconnectWifi:
-                    if (!id(wifi_enabled) || !id(desk_wifi).is_connected() || !id(service_clock).has_desk_time_source()) {
-                      id(wifi_enabled) = true;
-                      id(desk_wifi).disable();
-                      deskphone::Portal::enable_saved_wifi(*id(desk_wifi));
-                    } else {
-                      id(service_clock).request_sync();
-                      tools.sync_requested = millis();
-                    }
-                    break;
-                  case Tools::LinkAction::TogglePower:
-                    id(power_prefs).balanced = !id(power_prefs).balanced;
-                    break;
-                  case Tools::LinkAction::CycleInterval:
-                    id(power_prefs).cycle();
-                    break;
-                  case Tools::LinkAction::SetupWifi: id(begin_wifi_settings).execute(); break;
-                  case Tools::LinkAction::SetupDevice: id(begin_local_settings).execute(); break;
-                  case Tools::LinkAction::SetupBle:
-                    tools.pairing_guide_page = 0;
-                    deskphone::portal.open_ble(millis());
-                    break;
-                  case Tools::LinkAction::PairUsb:
-                    tools.pairing_guide_page = 0;
-                    id(begin_usb_pairing).execute();
-                    break;
-                  case Tools::LinkAction::PairPhone:
-                  case Tools::LinkAction::PairManually:
-                    tools.pairing_guide_page = 0;
-                    deskphone::portal.open(id(desk_wifi).is_connected(), id(ui_language), millis(),
-                        action == Tools::LinkAction::PairPhone ? deskphone::Portal::PairingMode::App :
-                                                               deskphone::Portal::PairingMode::Manual);
-                    break;
-                  case Tools::LinkAction::Unpair: deskphone::portal.open_unpair(); break;
-                  case Tools::LinkAction::None: break;
-                }
-                return true;
-              }
+              ${rlcd_muse_keys}
+              ${rlcd_settings_menu_keys}
+              ${rlcd_voice_keys}
+              ${rlcd_settings_preferences_keys}
               auto &service = *id(service_clock);
               const bool was_preview = tools.screen == Tools::AlarmPreview;
-              if (rlcd_tools::AlarmMenu::active(tools.screen)) {
-                auto &alarm = id(daily_alarm);
-                const int saved = rlcd_tools::daily_alarm_value(alarm.value, id(alarm_value));
-                const auto rows = rlcd_tools::AlarmItem::list(service, saved, id(ui_language));
-                const auto now = id(wall).now();
-                rlcd_tools::alarms.key(tools, key, service, rows, alarm.skip, now.is_valid() ? now.timestamp / 60 : 0,
-                    std::clamp<int>(id(daily_ring_minutes), 1, 60), esp_timer_get_time() / 1000,
-                    [&](int value) { service.save_desk_alarm(alarm, value, 0, webclock::DeskEdit::Set); },
-                    [] { id(begin_local_settings).execute(); });
-                if (tools.screen == Tools::AlarmPreview) id(mix_audio).execute();
-                return true;
-              }
+              ${rlcd_alarms_keys}
               const bool handled = tools.key(menu, key, esp_timer_get_time() / 1000, id(tool_prefs), id(time_tools));
               // The shared Back action already refreshes the mixer.
               if (key != deskclock::Menu::Back && was_preview != (tools.screen == rlcd_tools::Tools::AlarmPreview))

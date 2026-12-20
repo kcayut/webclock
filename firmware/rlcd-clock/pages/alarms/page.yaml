@@ -1,0 +1,37 @@
+|-
+  if (menu.page == deskclock::Menu::NextAlarms) {
+    const auto first = first_alarm;
+    header(tr(Text::Alarm), Menu::NextAlarms, false,
+           tr(first.stamp || local_alarm_sounding || service.ring_volume() > 0 ? Text::Enabled : Text::Disabled));
+    char time[16] = "--:--";
+    auto next = now;
+    if (first.stamp) {
+      next = ESPTime::from_epoch_local(first.stamp);
+      snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(next.hour), next.minute);
+    }
+    const int next_y = first.name.empty() ? body_y(193) : std::min(207, body_y(193));
+    const int top = header_y + 49, bottom = next_y - 15;
+    const int height = std::min(106, bottom - top);
+    const auto &face = *id(digits);
+    const int width = rlcd_home::time_width(face, time) * std::max(80, height) / 106;
+    rlcd_home::draw_time(it, face, time, (400 - width) / 2, (top + bottom - height) / 2, height, ink, width);
+    if (first.stamp) {
+      std::string label = std::string(language("Next", "下一次", "次回")) + "  " + next.strftime("%m/%d");
+      if (prefs.time_style == deskclock::DisplayPrefs::H12) label += std::string("  ") + tr(next.hour < 12 ? Text::Am : Text::Pm);
+      it.print(200, next_y, id(compact_label), ink, TextAlign::CENTER, label.c_str());
+      centered_line(first.name, std::min(234, body_y(224)));
+      const auto second = upcoming(first.stamp + 1);
+      if (second.stamp) {
+        auto after = ESPTime::from_epoch_local(second.stamp);
+        const auto later_time = rlcd_home::reminder_time(after.strftime("%H:%M"), prefs, lang);
+        const std::string line = std::string(language("Then", "下下一次", "次の次")) + "  " +
+                                 after.strftime("%m/%d") + " " + later_time;
+        it.print(200, body_y(258), id(compact_label), ink, TextAlign::CENTER, line.c_str());
+      }
+    } else {
+      body_text(200, 202, now.is_valid() ? language("No upcoming alarm", "沒有待響的鬧鐘", "次回アラームなし") : time_wait,
+                376, true);
+    }
+    page_dots();
+    return;
+  }

@@ -1,0 +1,56 @@
+|-
+  const auto &duration_editor = deskclock::ring_duration_editor;
+  if (duration_editor.field != deskclock::RingDurationEditor::Closed) {
+    const auto &override = id(desk_ring_override);
+    const bool from_server = override.applies(id(daily_alarm));
+    header(tr(Text::AlarmDuration));
+    char duration[6];
+    snprintf(duration, sizeof(duration), "%02d", from_server ? override.minutes : duration_editor.value);
+    const int height = std::min(97, body_y(184) - header_y - 52);
+    const int hidden = !from_server && alarms.blink_off ? int(duration_editor.field) - 1 : -1;
+    rlcd_home::draw_time(it, *id(digits), duration, 110, header_y + 50, height, ink, 160, hidden);
+    it.print(282, header_y + 50 + height / 2, id(compact_label), ink, TextAlign::CENTER_LEFT, tr(Text::MinutesUnit));
+    const auto field = duration_editor.field == deskclock::RingDurationEditor::Tens ? Text::MinuteTens : Text::MinuteOnes;
+    it.print(200, std::max(body_y(204), body_y(121) + 64), id(label), ink, TextAlign::CENTER, from_server ? language("Shared duration", "共用時長", "共有の鳴動時間") : tr(field));
+    return;
+  }
+  if (editor.field != deskclock::Editor::Clock) {
+    header(tr(slot_time ? Text::SetAlarmTime : Text::DailyAlarm), Menu::PageCount, false,
+           slot_time && alarms.creating ? tr(Text::DailyAlarm) : nullptr);
+    const int hour = editor.draft % 1440 / 60, minute = editor.draft % 60;
+    if (editor.field == deskclock::Editor::Enabled && editor.original >= 1440) {
+      const int top = header_y + 44;
+      const int step = ((service.desk_save_error() ? 258 : 298) - top) / 3;
+      auto *face = step < 34 ? id(compact_title) : step < 42 ? id(compact_label) : id(label);
+      it.printf(20, top + step / 2 - 2, face, ink, TextAlign::CENTER_LEFT,
+                "%s  %02d:%02d", tr(Text::AlarmTime), hour, minute);
+      draw_option(top + step, step - 3, tr(Text::SetAlarmTime), editor.action == deskclock::Editor::EditTime, nullptr, true);
+      if (editor.target) {
+        auto when = ESPTime::from_epoch_local(int64_t(editor.target) * 60);
+        const auto s = std::string(tr(editor.target == editor.original_skip ? Text::Resume : Text::SkipNext)) +
+                       "  " + when.strftime("%m/%d %H:%M");
+        draw_option(top + 2 * step, step - 3, s.c_str(),
+                    editor.action == deskclock::Editor::Skip || editor.action == deskclock::Editor::Resume, nullptr, true);
+      } else {
+        it.print(28, top + 2 * step + step / 2 - 2, face, ink, TextAlign::CENTER_LEFT,
+                 now.is_valid() ? tr(Text::SkippedThis) : time_wait);
+      }
+    } else {
+      const Text fields[] = {Text::AlarmSwitch, Text::Hour, Text::MinuteTens, Text::MinuteOnes};
+      const bool error = service.desk_save_error();
+      char value[16];
+      snprintf(value, sizeof(value), "%02d:%02d", hour, minute);
+      const int digits_top = header_y + 50;
+      const int hidden = !alarms.blink_off ? -1 : editor.field == deskclock::Editor::Hour ? 5 :
+                         editor.field == deskclock::Editor::Tens ? 3 : editor.field == deskclock::Editor::Units ? 4 : -1;
+      const int height = std::min(103, (error ? 191 : body_y(184)) - digits_top - 4);
+      rlcd_home::draw_time(it, *id(digits), value, 22, digits_top, height, ink, 356, hidden);
+      auto *face = error ? id(compact_label) : id(label);
+      const int top = error ? 191 : body_y(184);
+      it.print(16, top, face, ink, TextAlign::TOP_LEFT, tr(editor.draft >= 1440 ? Text::AlarmOn : Text::AlarmOff));
+      it.printf(16, top + (error ? 31 : 34), face, ink, TextAlign::TOP_LEFT, "%s  %s",
+                tr(Text::Adjust), tr(fields[editor.field - 1]));
+    }
+    draw_save_error();
+    return;
+  }

@@ -1,0 +1,108 @@
+|-
+  if (!home_clock) return;
+  auto &carousel = rlcd_home::carousel;
+  const bool save_error = service.desk_save_error();
+  if (!save_error) carousel.update(content, service.reminder_revision(), prefs, lang, millis(), style.pages(rlcd_power::idle.paged), style.memos);
+  const bool show_message = !save_error && !carousel.visible.empty();
+  const bool show_time = prefs.time_style != deskclock::DisplayPrefs::HideTime;
+  const bool show_date = prefs.rlcd_show_date() || prefs.rlcd_show_weekday();
+  const bool valid = now.is_valid();
+  const bool show_clock_caption = show_date || (!valid && (show_time || waiting_server_time));
+  const bool show_alarm = style.alarm && !service.alarms_muted() && (first_alarm.stamp || (!valid && alarm_enabled));
+  const bool skipped = valid && alarm_enabled && alarm.skip >= now.timestamp / 60;
+  const bool show_time_wait = valid && waiting_server_time;
+  const bool write_failed = rlcd_tools::alarm_write_notice.show(frame_time);
+  const bool show_rule_change = rlcd_tools::alarm_change_notice.show(frame_time);
+  const bool notice = save_error || write_failed || show_rule_change || show_time_wait;
+  const int alarm_height = style.alarm_height(header_y, show_message, show_time && show_clock_caption);
+  const rlcd_home::Layout layout(style, header_y, show_time, show_clock_caption, show_message,
+                                  notice ? 28 : show_alarm ? alarm_height + 6 : 0);
+  if (show_time) {
+    char time[16] = "--:--";
+    if (valid) snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(now.hour), now.minute);
+    const auto &face = *id(digits);
+    const bool period = valid && prefs.time_style == deskclock::DisplayPrefs::H12;
+    const auto marker = tr(now.hour < 12 ? Text::Am : Text::Pm);
+    const int margin = period ? status_width(marker, id(compact_title)) + 9 : 0;
+    const int height = std::min(170, layout.time.height);
+    const int width = std::min(386 - margin, height * 4);
+    const int left = (400 - width - margin) / 2;
+    if (period) {
+      const rlcd_home::Run run(*id(compact_title), marker);
+      run.draw(it, *id(compact_title), marker, left, layout.time.center(), run.width,
+               std::min(height, run.height()), ink);
+    }
+    rlcd_home::draw_time(it, face, time, left + margin, layout.time.center() - height / 2, height, ink, width);
+  }
+  if (show_clock_caption) {
+    const int center = layout.date.center();
+    if (!valid) {
+      it.print(200, center, id(compact_title), ink, TextAlign::CENTER, time_wait);
+    } else {
+      std::string date, day;
+      if (prefs.rlcd_show_date()) {
+        if (prefs.rlcd_show_year()) date = std::to_string(now.year) + "/";
+        date += std::to_string(now.month) + "/" + std::to_string(now.day_of_month);
+      }
+      if (prefs.rlcd_show_weekday()) day = rlcd_home::weekday(now.day_of_week, lang);
+      const bool english = lang == deskclock::Language::English;
+      const auto &day_font = english ? id(home_date) : id(weekday_face);
+      const auto &date_font = id(home_date);
+      const rlcd_home::Run numbers(*date_font, date);
+      if (english && day.size() > 3 && numbers.width + rlcd_home::Run(*day_font, day).width > 362) day.resize(3);
+      const rlcd_home::Run weekday(*day_font, day);
+      const int gap = !date.empty() && !day.empty() ? 14 : 0;
+      const int natural = numbers.width + weekday.width;
+      const int target = std::min(140, layout.date.height - 6);
+      const int width = std::min(376 - gap, natural * target / 36);
+      const int height = std::min(target, width * 64 / std::max(1, natural));
+      const int w = width * numbers.width / std::max(1, natural);
+      const int x = (400 - width - gap) / 2;
+      numbers.draw(it, *date_font, date, x, center, w, height, ink);
+      if (!day.empty()) {
+        if (content.holiday) it.filled_rectangle(x + w + gap - 5, center - height / 2 - 3, width - w + 10, height + 6, ink);
+        weekday.draw(it, *day_font, day, x + w + gap, center, width - w, height, content.holiday ? paper : ink);
+      }
+    }
+  }
+  const int y = layout.status.center();
+  if (save_error) {
+    it.print(200, y, id(compact_title), ink, TextAlign::CENTER, tr(Text::AlarmNotSaved));
+  } else if (write_failed) {
+    const char *notice = rlcd_tools::alarm_write_skipped
+        ? language("Alarm skipped (log failed)", "鬧鐘未響 (紀錄失敗)", "アラーム停止 (記録失敗)")
+        : language("Alarm log failed", "響鈴紀錄失敗", "アラーム記録失敗");
+    it.print(200, y, id(portal_url), ink, TextAlign::CENTER, notice);
+  } else if (show_rule_change) {
+    it.print(200, y, id(portal_url), ink, TextAlign::CENTER,
+             language("Alarm updated", "鬧鐘已更新", "アラーム更新"));
+  } else if (show_time_wait) {
+    it.print(200, y, id(compact_title), ink, TextAlign::CENTER, time_wait);
+  } else if (show_alarm) {
+    auto next = first_alarm.stamp ? ESPTime::from_epoch_local(first_alarm.stamp) : now;
+    const int hour = first_alarm.stamp ? next.hour : saved_alarm % 1440 / 60;
+    char time[16];
+    snprintf(time, sizeof(time), "%02d:%02d", prefs.hour(hour), first_alarm.stamp ? next.minute : saved_alarm % 60);
+    const int left = 388 - alarm_height * 3;
+    rlcd_home::draw_time(it, *id(digits), time, left, y - alarm_height / 2, alarm_height, ink, alarm_height * 3);
+    int x = left - 5;
+    if (prefs.time_style == deskclock::DisplayPrefs::H12) {
+      const auto period = tr(hour < 12 ? Text::Am : Text::Pm);
+      it.print(x, y, id(compact_title), ink, TextAlign::CENTER_RIGHT, period);
+      x -= status_width(period, id(compact_title)) + 3;
+    }
+    page_icon(Menu::NextAlarms, x - 14, y);
+    if (skipped) {
+      auto skip = ESPTime::from_epoch_local(int64_t(alarm.skip) * 60);
+      const auto value = std::string(tr(Text::Skipped)) + " " + skip.strftime("%m/%d %H:%M");
+      const auto text = rlcd_home::fit_message<14>(value, x - 44);
+      rlcd_home::draw_clipped<14>(it, *id(ticker_atlas), text, 12, y - 7, ink);
+    }
+  }
+  if (show_message) {
+    const auto &message = content.messages[carousel.visible[carousel.current]];
+    rlcd_home::draw_message(it, *id(ticker_atlas), carousel, message.text, ink, paper);
+    it.printf(388, 277, id(reading), ink, TextAlign::CENTER_RIGHT, "%u / %u",
+              unsigned(carousel.current + 1), unsigned(carousel.visible.size()));
+  }
+  page_dots();

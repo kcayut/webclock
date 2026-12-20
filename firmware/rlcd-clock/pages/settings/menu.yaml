@@ -1,0 +1,61 @@
+|-
+  if (menu.page == Menu::Settings && (menu.screen == Menu::Home || menu.screen == Menu::List)) {
+    tool_header(menu.page);
+    for (int i = 0; i < settings_rows; ++i) {
+      const auto item = Menu::rlcd_items[i];
+      draw_option(settings_top + i * settings_step, settings_step - (hint_height ? 1 : 2), settings_label(item),
+                  menu.active() && menu.item == item, nullptr, true, hint_height ? id(compact_title) : id(compact_label));
+    }
+    page_dots();
+    return;
+  }
+
+  if (menu.active()) {
+    constexpr int rows_per_page = 4;
+    const int page = menu.selected() / rows_per_page;
+    const int count = menu.row_count();
+    if (menu.screen == deskclock::Menu::CalendarPreferences) header(tr(Text::Calendar), Menu::Week);
+    else if (menu.preferences()) {
+      const auto title = std::string(tr(Text::Display)) + " " + std::to_string(page + 1) + "/" +
+                         std::to_string((count + rows_per_page - 1) / rows_per_page);
+      header(title.c_str(), Menu::Settings);
+    } else if (menu.screen == deskclock::Menu::ClockList) header(tr(Text::Time), Menu::Clock);
+    else tool_header(deskclock::Menu::Settings);
+    for (int slot = 0, i = page * rows_per_page; slot < rows_per_page && i < count; ++slot, ++i) {
+      const int top = 44 + slot * 53;
+      const auto item = menu.preferences() ? Menu::Count : menu.list_item(i);
+      if (const auto *label = settings_label(item)) option(top, label, i == menu.selected(), nullptr, 48, true);
+      else if (menu.preferences() && menu.preference(i) > Menu::Battery) {
+        const char *name = "", *value = "";
+        switch (menu.preference(i)) {
+          case Menu::Order:
+            name = language("Top row", "上排顯示", "上段");
+            value = tr(style.date_first ? Text::Date : Text::Time); break;
+          case Menu::Sizes:
+            name = language("Time / date", "時間 / 日期", "時刻 / 日付");
+            value = style.sizes == 0 ? language("Large / small", "大 / 小", "大 / 小") :
+                    style.sizes == 1 ? language("Small / large", "小 / 大", "小 / 大") :
+                                       language("Both medium", "中 / 中", "中 / 中"); break;
+          case Menu::AlarmSize:
+            name = tr(Text::AlarmTime);
+            value = !style.alarm ? tr(Text::Hidden) : style.alarm == 1 ? language("Small", "小", "小") :
+                    style.alarm == 2 ? language("Medium", "中", "中") : language("Large", "大", "大"); break;
+          case Menu::HomeMemos:
+            name = language("Clock memos", "時鐘頁備忘", "時計のメモ");
+            value = tr(style.memos ? Text::Shown : Text::Hidden); break;
+          case Menu::Motion:
+            name = language("Memo motion", "備忘切換", "メモ切替");
+            value = style.motion == 0 ? language("Auto", "自動", "自動") :
+                    style.motion == 1 ? language("Scroll", "連續跑馬", "スクロール") :
+                                        language("By line", "逐行切換", "行ごと"); break;
+          case Menu::Power:
+            name = language("Power mode", "電源模式", "電源モード");
+            value = id(power_prefs).balanced ? language("Balanced", "平衡", "バランス") :
+                                               language("Full", "完整", "通常"); break;
+          default: break;
+        }
+        option(top, name, i == menu.selected(), value, 48, true);
+      } else option(top, menu.row_label(i, prefs, lang).c_str(), i == menu.selected(), nullptr, 48, true);
+    }
+    return;
+  }

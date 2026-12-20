@@ -5,8 +5,13 @@ import unittest
 
 from PIL import ImageFont
 
+if __package__:
+    from .rlcd_source import screen_source
+else:
+    from rlcd_source import screen_source
+
 RLCD = Path(__file__).resolve().parents[1] / "rlcd-clock"
-SCREEN = (RLCD / "screen.yaml").read_text()
+SCREEN = screen_source()
 PORTAL = (RLCD.parent / "core/phone_portal.h").read_text()
 METRICS = (RLCD / "ticker_metrics.h").read_text().split("ascii_widths[] = {")[1].split("}")[0]
 ASCII = list(map(int, re.findall(r"\d+", METRICS)))

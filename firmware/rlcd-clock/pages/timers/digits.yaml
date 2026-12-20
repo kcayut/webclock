@@ -1,0 +1,22 @@
+|-
+  auto timer_face = [&](int minutes, int seconds, int hundredths = -1) {
+    const bool watch = hundredths >= 0;
+    const int baseline = watch && hint_height > 52 ? 226 : hint_height > 28 ? 206 : 203;
+    auto *face = watch || hint_height > 28 ? id(tool_digits) : id(digits);
+    char time[24];
+    snprintf(time, sizeof(time), "%02d:%02d", minutes, seconds);
+    const int end = watch ? fixed_digits(14, baseline, face, ink, time, 66, 34)
+                          : fixed_digits(12, baseline, face, ink, time, 84, 40);
+    if (watch) {
+      it.filled_circle(end + 6, baseline - 4, 5, ink);
+      char fraction[] = {char('0' + hundredths / 10), tools.stopwatch.running ? '\0' : char('0' + hundredths % 10), '\0'};
+      fixed_digits(end + 14, baseline, id(world_digits), ink, fraction, 30, 0);
+    }
+  };
+  auto centered_line = [&](std::string_view name, int center_y) {
+    if (name.empty()) return;
+    constexpr int size = 22;
+    const auto label = rlcd_home::fit_message<size>(std::string(name), 376);
+    const int x = (400 - rlcd_home::message_width<size>(label)) / 2;
+    rlcd_home::draw_clipped<size>(it, *id(ticker_atlas), label, x, center_y - size / 2, ink);
+  };

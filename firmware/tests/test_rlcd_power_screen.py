@@ -6,8 +6,13 @@ import unittest
 
 from PIL import ImageFont
 
+if __package__:
+    from .rlcd_source import screen_source
+else:
+    from rlcd_source import screen_source
+
 RLCD = Path(__file__).resolve().parents[1] / 'rlcd-clock'
-SCREEN = (RLCD / 'screen.yaml').read_text()
+SCREEN = screen_source()
 GLYPHS = json.loads(next(line.split(': ', 1)[1] for line in (RLCD / 'clock.yaml').read_text().splitlines()
                         if line.startswith('  label_glyphs: ')))
 

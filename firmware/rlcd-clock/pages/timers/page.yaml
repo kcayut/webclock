@@ -1,0 +1,36 @@
+|-
+  if (const auto shown = tools.timer_page_seconds(menu.page, tick, tools_config)) {
+    if (menu.page == Menu::Timer && timers.count() > 1) {
+      timer_list(tick, false);
+      return;
+    }
+    const auto &slot = timers.slots[timers.selected];
+    const bool stopwatch = menu.page == deskclock::Menu::Stopwatch;
+    const uint64_t seconds = *shown;
+    if (menu.page == Menu::Timer && (slot.label || timers.selected))
+      header(timers.title(timers.selected, lang).c_str(), Menu::Timer);
+    else if (stopwatch && seconds >= 3600)
+      header(rlcd_tools::title(menu.page, lang), menu.page, false, (std::to_string(seconds / 3600) + " h").c_str());
+    else tool_header(menu.page);
+    const bool pomodoro = menu.page == deskclock::Menu::Pomodoro;
+    const auto &countdown = pomodoro ? tools.pomodoro.countdown : slot.clock;
+    const uint64_t elapsed = tools.stopwatch.elapsed(tick);
+    tools.drawn_timer_page = menu.page;
+    tools.drawn_timer_seconds = seconds;
+    const bool running = tools.timer_page_running(menu.page);
+    if (stopwatch) tools.drawn_stopwatch_at = tick;
+    timer_face((stopwatch ? seconds % 3600 : seconds) / 60, seconds % 60,
+               stopwatch ? int(elapsed / 10 % 100) : -1);
+    if (pomodoro) {
+      const std::string stage = std::string(tools.pomodoro.stage_name(lang)) + "  " +
+          std::to_string(tools.pomodoro.round) + "/" + std::to_string(rlcd_tools::Pomodoro::Rounds);
+      ui_text(200, 223, stage.c_str(), 376, TextAlign::CENTER, ink);
+    } else if (stopwatch && !show_button_hints)
+      it.print(200, 224, id(compact_title), ink, TextAlign::CENTER,
+               (std::string(language("Left", "左鍵", "左ボタン")) + "  " + watch_action).c_str());
+    const auto phase = !stopwatch ? countdown.phase : running ? Countdown::Running :
+        tools.stopwatch.begun ? Countdown::Paused : Countdown::Ready;
+    ui_text(200, 256, timer_status(phase), 376, TextAlign::CENTER, ink);
+    page_dots();
+    return;
+  }

@@ -1,0 +1,95 @@
+|-
+  if (tools.voice_screen()) {
+    if (tools.screen == Tools::VoiceSettings && tools.row == Tools::ChimeEntry && key == Menu::Confirm) {
+      id(wake_chime) = !id(wake_chime);
+      return true;
+    }
+    if (tools.screen == Tools::VoiceSettings && tools.row == Tools::VoiceWebEntry && key == Menu::Confirm) {
+      id(begin_local_settings).execute();
+      return true;
+    }
+    using namespace rlcd_voice;
+    if (tools.screen == Tools::VoiceMode) {
+      rlcd_settings::voice_mode_key(tools, key, id(wake_mode));
+      if (key == Menu::Confirm && id(wake_mode) != rlcd_settings::Paired) capture.suspend(true);
+      return true;
+    }
+    if (tools.screen == Tools::VoiceTraining) {
+      if (key == Menu::Confirm) training.press();
+      if (key == Menu::Back) training.cancel();
+      tools.voice_key(key, 0, false);
+      return true;
+    }
+    const bool phrase = tools.screen == Tools::VoicePhrase;
+    const bool was_replaying = speech.replaying();
+    if (was_replaying && (key == Menu::Back || key == Menu::Confirm)) {
+      speech.update(true, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp));
+      id(mix_audio).execute();
+      if (key == Menu::Confirm) return true;
+    }
+    const uint64_t now = esp_timer_get_time() / 1000;
+    bool replay = false;
+    auto pull_results = [&](bool more) {
+      download.pull(*id(service_clock), id(wake_mode) == rlcd_settings::Paired,
+                    id(wifi_enabled) && id(desk_wifi).is_connected(), more);
+      if (words.editing()) capture.suspend(true);
+    };
+    if (phrase) {
+      const bool popup = !menu.active();
+      if (key == Menu::Confirm && download.can_skip_conflict()) {
+        pull_results(true);
+        return true;
+      }
+      if (words.review() && (id(wake_mode) != rlcd_settings::Paired ||
+          !id(service_clock).private_sync_allowed() || !id(service_clock).voice_paired())) {
+        words.cancel_download();
+        if (popup) tools.screen = Tools::Closed;
+        return true;
+      }
+      replay = key == Menu::Confirm && words.selectable() && words.action == PersonalWords::Replay;
+      const bool accepting = key == Menu::Confirm && words.review() && !words.trained;
+      if (words.key(key, now, id(wake_mode) != rlcd_settings::Off, save_word)) {
+        if (accepting) id(service_clock).phrase_saved(words.stop, download.receipt());
+        if (accepting && words.pulling) {
+          id(service_clock).take_phrase_offer();
+          if (download.has_next()) pull_results(true);
+          return true;
+        }
+        tools.screen = Tools::VoiceTrainingMenu;
+      }
+      if (words.editing()) capture.suspend(true);
+      if (!words.pulling && key == Menu::Confirm && words.step == PersonalWords::Download) {
+        const bool offline = !id(wifi_enabled) || !id(desk_wifi).is_connected();
+        if (words.action == PersonalWords::ServerRecord && id(wake_mode) != rlcd_settings::Paired)
+          words.cancel_download();
+        else if (offline || !download.start(*id(service_clock)))
+          words.cancel_download(true);
+      }
+      if (popup && !words.incoming()) tools.screen = Tools::Closed;
+    } else {
+      replay = tools.voice_key(key, capture.wake_entry(tools.row).id, capture.wake_entry(tools.row + 1).id != 0);
+      if (tools.screen == Tools::VoiceMode) tools.field = id(wake_mode);
+      if (tools.screen == Tools::VoicePhrase) {
+        if (tools.row == Tools::ReceiveTrainingEntry) {
+          pull_results(false);
+          return true;
+        }
+        words.open(tools.row == Tools::StopPhraseEntry,
+            id(wake_mode) == rlcd_settings::Paired && id(wifi_enabled) && id(desk_wifi).is_connected() &&
+            id(service_clock).voice_paired() && id(service_clock).private_sync_allowed());
+      }
+    }
+    if (replay && !speech.active() && !id(rlcd_alarm_i2s).is_failed()) {
+      const auto current = capture.view(now);
+      if (current.listening || current.state == Capture::Queued) return true;
+      auto pcm = phrase ? words.replay() : capture.replay(tools.selected_wake);
+      if (phrase) words.notice = pcm.data ? PersonalWords::None : PersonalWords::PlaybackError;
+      else tools.wake_replay_failed = !pcm.data;
+      if (pcm.data) {
+        const auto started = millis();
+        rlcd_audio::alarm.update(0.0f, started, *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), false);
+        if (speech.begin(std::move(pcm), started, *id(rlcd_alarm_speaker), false, true)) id(mix_audio).execute();
+      }
+    }
+    return true;
+  }

@@ -1,0 +1,13 @@
+|-
+  if (rlcd_tools::AlarmMenu::active(tools.screen)) {
+    auto &alarm = id(daily_alarm);
+    const int saved = rlcd_tools::daily_alarm_value(alarm.value, id(alarm_value));
+    const auto rows = rlcd_tools::AlarmItem::list(service, saved, id(ui_language));
+    const auto now = id(wall).now();
+    rlcd_tools::alarms.key(tools, key, service, rows, alarm.skip, now.is_valid() ? now.timestamp / 60 : 0,
+        std::clamp<int>(id(daily_ring_minutes), 1, 60), esp_timer_get_time() / 1000,
+        [&](int value) { service.save_desk_alarm(alarm, value, 0, webclock::DeskEdit::Set); },
+        [] { id(begin_local_settings).execute(); });
+    if (tools.screen == Tools::AlarmPreview) id(mix_audio).execute();
+    return true;
+  }

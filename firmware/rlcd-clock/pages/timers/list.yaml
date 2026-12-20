@@ -1,0 +1,44 @@
+|-
+  const auto &timers = tools.timers;
+  const auto &world = id(time_tools).world;
+  auto timer_status = [&](Countdown::Phase phase) {
+    return phase == Countdown::Running ? language("Running", "計時中", "計測中")
+        : phase == Countdown::Finished ? language("Time is up", "時間到", "時間です")
+        : phase == Countdown::Paused ? language("Paused", "已暫停", "一時停止")
+        : language("Ready", "待開始", "準備完了");
+  };
+  auto timer_list = [&](uint64_t tick, bool choosing) {
+    if (choosing) header(language("Select timer", "選擇倒數", "タイマー選択"), Menu::Timer);
+    else tool_header(Menu::Timer);
+    tools.drawn_timer_page = Menu::Timer;
+    tools.drawn_timer_seconds = *tools.timer_page_seconds(Menu::Timer, tick, tools_config);
+    const bool add = choosing && timers.vacant() != Timers::capacity;
+    int y = header_y + 45;
+    const int step = ((choosing ? 294 : 278) - y) / (timers.count() + add);
+    for (unsigned i = 0; i < Timers::capacity; ++i) {
+      const auto &slot = timers.slots[i];
+      if (!slot.used) continue;
+      const bool selected = choosing && tools.row == i;
+      const auto color = selected ? paper : ink;
+      const int center = y + step / 2;
+      if (selected) it.filled_rectangle(12, y, 376, step - 2, ink);
+      else if (choosing) it.rectangle(12, y, 376, step - 2, ink);
+      else if (y > header_y + 45) it.line(12, y, 387, y, ink);
+      it.filled_rectangle(21, center - 16, 32, 32, color);
+      it.printf(37, center - 1, id(compact_label), selected ? ink : paper, TextAlign::CENTER, "%u", i + 1);
+      const bool compact = step < 58;
+      it.print(compact ? 60 : 65, center - (compact ? 1 : 14), compact ? id(compact_title) : id(compact_label), color,
+               TextAlign::CENTER_LEFT, Timers::name(slot.label, lang));
+      const char *status = compact && lang == deskclock::Language::English && slot.clock.phase == Countdown::Finished
+          ? "Done" : timer_status(slot.clock.phase);
+      it.print(compact ? 232 : 65, center + (compact ? -1 : 11), id(compact_title), color,
+               compact ? TextAlign::CENTER_RIGHT : TextAlign::CENTER_LEFT, status);
+      const int seconds = slot.clock.seconds(tick, slot.duration(tools_config));
+      char time[24];
+      snprintf(time, sizeof(time), "%02d:%02d", seconds / 60, seconds % 60);
+      fixed_digits(239, center + 17, id(world_digits), color, time, 30, 18);
+      y += step;
+    }
+    if (add) draw_option(y, step - 2, tools.add_label(lang), tools.row == Timers::capacity, nullptr, true);
+    if (!choosing) page_dots();
+  };

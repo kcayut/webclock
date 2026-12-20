@@ -1,0 +1,10 @@
+|-
+  if (manual.field != deskclock::ManualClock::Idle) {
+    const Text fields[] = {Text::Year, Text::Month, Text::Day, Text::Hour, Text::MinuteTens, Text::MinuteOnes};
+    header(tr(Text::SetTime));
+    time_face(manual.hour, manual.minute);
+    const int date_y = body_y(185);
+    it.printf(16, date_y, id(label), ink, TextAlign::TOP_LEFT, "%04d / %02d / %02d", manual.year, manual.month, manual.day);
+    it.printf(16, date_y + 33, id(label), ink, TextAlign::TOP_LEFT, "%s  %s", tr(Text::Adjust), tr(fields[manual.field - 1]));
+    return;
+  }

@@ -1,0 +1,59 @@
+|-
+  auto body_text = [&](int x, int y, const std::string &s, int max_width = 376, bool centered = false) {
+    ui_text(x, body_y(y), s.c_str(), max_width, centered ? TextAlign::CENTER : TextAlign::CENTER_LEFT, ink);
+  };
+  constexpr int pairing_footer_y = 266;
+  auto pairing_guide_hint = [&] {
+    if (!guide_action) return;
+    const auto line = std::string(language("Right", "右鍵", "右")) + "  " + guide_action;
+    it.filled_rectangle(182, pairing_footer_y, 206, 32, ink);
+    it.print(285, pairing_footer_y + 16, id(compact_title), paper, TextAlign::CENTER, line.c_str());
+  };
+  auto pairing_text = [&](int x, int y, const char *s, int row_height = 34) {
+    int bx, by, width, height;
+    it.get_text_bounds(0, 0, s, id(compact_label), TextAlign::TOP_LEFT, &bx, &by, &width, &height);
+    const auto &font = width <= 388 - x && row_height >= 28 ? id(compact_label) : id(compact_title);
+    it.print(x, y, font, ink, TextAlign::CENTER_LEFT, s);
+  };
+  auto phone_pairing_text = [&](int offset, std::initializer_list<const char *> lines) {
+    for (const char *line : lines) {
+      it.print(186, header_y + offset, id(compact_title), ink, TextAlign::CENTER_LEFT, line);
+      offset += 26;
+    }
+  };
+  auto server_address = [&](std::string_view address, int y, int max_lines, bool centered = false) {
+    constexpr int width = 352;
+    const int x = centered ? 200 : 12;
+    const auto align = centered ? TextAlign::CENTER : TextAlign::CENTER_LEFT;
+    if (address.empty()) {
+      it.print(x, y, id(compact_title), ink, align,
+          language("Server URL unavailable", "無法取得伺服器網址", "サーバーのURLを取得できません"));
+      return 1;
+    }
+    auto draw_lines = [&]<int Size>(auto *font) {
+      int lines = 0;
+      for (; !address.empty() && lines < max_lines; ++lines) {
+        const auto line = lines + 1 == max_lines ? rlcd_home::fit_message<Size>(std::string(address), width) :
+            std::string(rlcd_home::take_ascii_line<Size>(address, width));
+        it.print(x, y + lines * 24, font, ink, align, line.c_str());
+      }
+      return lines;
+    };
+    return rlcd_home::message_width<20>(std::string(address)) > (width - 20) * max_lines
+        ? draw_lines.operator()<14>(id(portal_url)) : draw_lines.operator()<20>(id(compact_title));
+  };
+  auto tool_header = [&](deskclock::Menu::Page page) {
+    header(rlcd_tools::title(page, lang), page);
+  };
+  auto page_dots = [&] {
+    int dot = 0;
+    const int count = menu.visible_page_count() + !menu.page_visible(menu.page);
+    for (const auto page : Menu::page_order) {
+      if (page != menu.page && !menu.page_visible(page)) continue;
+      const int x = 200 + 6 * (2 * dot++ + 1 - count);
+      it.filled_circle(x, 285, page == menu.page ? 2 : 1, ink);
+    }
+  };
+
+  using Timers = rlcd_tools::Timers;
+  using Countdown = rlcd_tools::Countdown;

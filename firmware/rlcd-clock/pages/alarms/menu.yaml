@@ -1,0 +1,108 @@
+|-
+  if (tools.screen == Tools::AlarmPreview) {
+    header(tr(Text::Alarm), Menu::NextAlarms);
+    option(70, language("Testing alarm", "試響中", "テスト中"), false, rlcd_tools::tone_label(lang, alarms.preview_tone), 48, true);
+    option(140, language("Stop test", "停止試響", "停止"), true, nullptr, 48, true);
+    return;
+  }
+
+  if (tools.screen == Tools::AlarmActions || tools.screen == Tools::AlarmSound ||
+      tools.screen == Tools::AlarmList || tools.screen == Tools::AlarmDetail || tools.screen == Tools::AlarmDelete) {
+    const auto &rows = alarm_rows;
+    const auto selected = alarms.index(rows);
+    const bool muted = service.alarms_muted();
+    const auto list_title = language("Alarm list", "鬧鐘清單", "アラーム一覧");
+    const auto sounds = language("Sound & duration", "鈴聲與時長", "音と鳴動時間");
+    const auto tone = language("Sound", "鈴聲", "アラーム音");
+    const auto locked = language("Read only", "唯讀", "読取専用");
+    const auto remove_label = language("Delete alarm", "刪除鬧鐘", "アラーム削除");
+    const int first_option = tools.screen == Tools::AlarmDetail && tools.row == 4 ? 1 : 0;
+    const int top = header_y + 45;
+    const int step = std::min(52, (258 - top) / 4);
+    auto entry = [&](int i, const char *name, const char *state = nullptr) {
+      if (i >= first_option && i < first_option + 4)
+        draw_option(top + step * (i - first_option), step - 2, name, tools.row == i, state, true);
+    };
+    const char *note = muted ? language("All alarms paused", "鬧鐘已全部暫停", "全アラーム停止中") : nullptr;
+    if (tools.screen == Tools::AlarmActions) {
+      header(tr(Text::Alarm), Menu::NextAlarms);
+      const bool enabled = rlcd_tools::AlarmMenu::any_enabled(rows);
+      entry(0, muted ? language("Resume alarms", "恢復鬧鐘", "アラーム再開") :
+               enabled ? language("Pause all alarms", "暫停全部鬧鐘", "全アラーム停止") :
+                         language("Enable daily alarm", "啟用每日鬧鐘", "毎日アラームをオン"));
+      entry(1, list_title);
+      entry(2, sounds);
+      const auto snooze = service.next_snooze(now.timestamp, frame_time, 1);
+      if (snooze) entry(3, language("Cancel all snoozes", "取消所有貪睡", "全スヌーズ解除"),
+                        ESPTime::from_epoch_local(snooze).strftime("%H:%M").c_str());
+    } else if (tools.screen == Tools::AlarmSound) {
+      header(sounds, Menu::NextAlarms);
+      entry(0, language("Default sound", "預設鈴聲", "既定音"), rlcd_tools::tone_label(lang, service.tone("default")));
+      entry(1, rlcd_tools::test_alarm_label(lang));
+      const auto &override = id(desk_ring_override);
+      const int minutes = override.applies(alarm) ? override.minutes : id(daily_ring_minutes);
+      entry(2, tr(Text::AlarmDuration), (std::to_string(minutes) + tr(Text::MinutesUnit)).c_str());
+      entry(3, language("Import from phone", "從手機匯入鈴聲", "スマホから取込"));
+    } else if (tools.screen == Tools::AlarmDelete) {
+      const auto &row = rows[selected];
+      char side[32];
+      snprintf(side, sizeof(side), "%d  %02d:%02d", row.slot + 1, row.minute / 60, row.minute % 60);
+      header(remove_label, Menu::NextAlarms, false, side);
+      const std::string name = row.name.empty() ? tr(Text::Alarm) : std::string(row.name);
+      const auto fitted = rlcd_home::fit_message<20>(name, 352);
+      rlcd_home::draw_clipped<20, true>(it, *id(ticker_atlas), fitted, 24, top + (step - 20) / 2, ink, 0, 376, 24);
+      draw_option(top + step, step - 2, language("Cancel", "取消", "キャンセル"), !tools.row, nullptr, true);
+      draw_option(top + 2 * step, step - 2, language("Confirm delete", "確定刪除", "削除する"), tools.row, nullptr, true);
+      note = language("Cannot be undone", "刪除後無法復原", "元に戻せません");
+    } else if (tools.screen == Tools::AlarmList || selected == rows.size()) {
+      const size_t first = selected < rows.size() ? selected / 4 * 4 : 0;
+      const auto page = std::to_string(first / 4 + 1) + "/" + std::to_string((rows.size() + 3) / 4);
+      header(list_title, Menu::NextAlarms, false, page.c_str());
+      for (size_t i = first; i < std::min(first + 4, rows.size()); ++i) {
+        const auto &row = rows[i];
+        const int y = top + int(i - first) * step;
+        const auto color = i == selected ? paper : ink;
+        const int height = step - 2;
+        if (i == selected) it.filled_rectangle(12, y, 376, height, ink);
+        else it.rectangle(12, y, 376, height, ink);
+        const auto prefix = !row.vacant && row.slot >= 0 ? std::to_string(row.slot + 1) + "  " : std::string{};
+        const auto name = prefix + (row.name.empty() ? tr(Text::Alarm) : std::string(row.name));
+        const std::string state = row.vacant ? std::to_string(row.slot + 1) + "/8" :
+            row.locked ? locked : tr(row.enabled ? Text::Enabled : Text::Disabled);
+        std::string display_time;
+        if (!row.vacant) {
+          char time[16];
+          snprintf(time, sizeof(time), "%02d:%02d", row.minute / 60, row.minute % 60);
+          display_time = rlcd_home::reminder_time(time, prefs, lang);
+        }
+        auto render = [&]<int Size>(const auto &face) {
+          rlcd_tools::draw_alarm_row<Size>(it, *face, *id(compact_title), *id(ticker_atlas),
+                                            name, display_time, state, y, height, color);
+        };
+        if (height >= 32) render.operator()<30>(id(label));
+        else render.operator()<24>(id(compact_label));
+        if (i == selected && row.assigned() && !service.remote_alarms_ready())
+          note = language("Schedule unavailable", "排程暫時無法使用", "予定は現在無効です");
+      }
+    } else {
+      const auto &row = rows[selected];
+      char time[16];
+      snprintf(time, sizeof(time), "%02d:%02d", row.minute / 60, row.minute % 60);
+      const auto side = row.removable() ? std::string(time) + "  " + std::to_string(tools.row + 1) + "/5" : std::string(time);
+      header(tr(Text::Alarm), Menu::NextAlarms, false, side.c_str());
+      entry(0, tr(Text::AlarmSwitch), row.locked ? locked : tr(row.enabled ? Text::Enabled : Text::Disabled));
+      const auto time_action = row.daily() && row.enabled ? language("Time / skip", "時間 / 跳過", "時刻 / スキップ") :
+                               row.assigned() ? language("Shared time", "共用時間", "共有時刻") : tr(Text::SetAlarmTime);
+      entry(1, time_action, row.assigned() || row.locked ? locked : time);
+      entry(2, tone, row.assigned() && !service.private_sync_allowed() ? locked :
+                     rlcd_tools::tone_label(lang, service.tone(row.key)));
+      entry(3, rlcd_tools::test_alarm_label(lang));
+      if (row.removable()) entry(4, remove_label);
+      if (row.locked && !row.assigned()) note = language("Resolve on phone", "請在手機確認變更", "スマホで変更を確認");
+      else if (row.assigned() && !muted) note = language("Edit shared time on phone", "共用時間請在手機調整", "共有時刻はスマホで変更");
+    }
+    if (tools.alarm_changed) note = language("Alarm changed. Select again.", "鬧鐘已更新，請重新選擇", "アラームが変更されました");
+    if (service.desk_save_error()) draw_save_error();
+    else if (note) it.print(200, 278, id(compact_title), ink, TextAlign::CENTER, note);
+    return;
+  }

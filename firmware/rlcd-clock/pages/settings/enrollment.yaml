@@ -1,0 +1,219 @@
+|-
+  if (guide_action && guide_page) {
+    const char *page_title = ble_setup ?
+        (guide_page == 1 ? language("Get your phone ready", "手機準備", "スマホの準備") :
+         guide_page == 2 ? language("Wi-Fi, time or alarm", "連網、校時或設鬧鐘", "Wi-Fi・時刻・アラーム") :
+                           language("Pair with server", "配對伺服器", "サーバー登録")) :
+        usb_pairing ? tr(Text::UsbPair) :
+        manual_pairing ? language("Manual pairing page", "手動配對網頁", "手動ペアリングページ") : phone_app_pairing_title;
+    auto title = std::string(page_title);
+    if (usb_pairing || ble_setup) title += "  " + std::to_string(guide_page) + "/" + std::to_string(guide_steps);
+    header(title.c_str(), Menu::PageCount, true);
+    auto steps = [&](std::initializer_list<const char *> lines) {
+      const int spacing = std::min(34, (pairing_footer_y - header_y - 52) / int(lines.size()));
+      int y = header_y + 46 + spacing / 2;
+      for (const char *line : lines) {
+        pairing_text(16, y, line, spacing);
+        y += spacing;
+      }
+    };
+    if (ble_setup && guide_page == 1) {
+      steps({language("1. Turn on Bluetooth", "1. 開啟手機藍牙", "1. Bluetooth をオンにします"),
+             language("2. Open the WebClock app", "2. 開啟 WebClock App", "2. WebClock アプリを開きます"),
+             language("3. Allow camera and Bluetooth", "3. 允許相機和藍牙", "3. カメラと Bluetooth を許可します"),
+             language("4. Tap Devices", "4. 點「裝置」", "4. 「端末」を選びます"),
+             language("Scan in 5 min. Keep QR private", "請在 5 分鐘內掃碼，勿分享", "QRは5分有効。人に見せないでください")});
+    } else if (ble_setup && guide_page == 2) {
+      steps({language("1. Tap Set up a nearby clock", "1. 點「附近桌鐘設定」", "1. 「近くの時計を設定」を選びます"),
+             language("2. Choose a setting", "2. 選要改的設定", "2. 設定する項目を選びます"),
+             language("3. Scan the QR in the app", "3. 用 App 掃桌鐘的 QR Code", "3. アプリで時計の QR を読みます"),
+             language("4. Press right to save", "4. 桌鐘按右鍵儲存", "4. 時計の右ボタンで保存します")});
+    } else if (ble_setup) {
+      steps({language("1. Link the app to your server", "1. 先用 App 連結伺服器", "1. アプリをサーバーに接続します"),
+             language("2. Devices > Add device", "2. 裝置 → 新增裝置", "2. 端末 →「端末を追加」を選びます"),
+             language("3. Set Wi-Fi if offline, scan QR", "3. 未連網先設定 Wi-Fi，再掃碼", "3. Wi-Fi に接続し、QR を読みます"),
+             language("4. Check URL, press right", "4. 核對網址，按右鍵確認", "4. URL を確認し、右で登録します")});
+    } else if (usb_pairing && guide_page == 1) {
+      it.image(12, 44 + header_y, id(server_download_qr), paper, ink);
+      pairing_text(186, header_y + 62, language("1. Scan to download", "1. 掃碼下載", "1. QRでダウンロード"));
+      pairing_text(186, header_y + 96, "WebClock");
+      pairing_text(186, header_y + 124, language("USB pairing tool", "USB 配對工具", "USB 設定ツール"));
+      pairing_text(186, header_y + 154, "webclock-pairing.zip");
+    } else if (usb_pairing && guide_page == 2) {
+      steps({language("2. Unzip the download", "2. 解壓縮", "2. ファイルを解凍します"),
+             language("3. Run WebClock-Pairing.pyw", "3. 開啟 WebClock-Pairing.pyw", "3. WebClock-Pairing.pyw を開きます"),
+             language("Needs Python 3.10+, Tk and PySerial", "需 Python 3.10+、Tk 和 PySerial", "Python 3.10+、Tk、PySerialが必要です"),
+             language("4. Download the server pairing file", "4. 下載伺服器配對檔", "4. ペアリングファイルを取得します"),
+             "tls/pairing/pairing.json"});
+    } else if (usb_pairing) {
+      steps({language("5. Connect the clock to home Wi-Fi", "5. 桌鐘連上家用 Wi-Fi", "5. 時計を自宅の Wi-Fi に接続します"),
+             language("6. Connect the USB-C data cable", "6. 用 USB-C 資料線接電腦", "6. USB-CでPCに接続します"),
+             language("7. Pick the file and USB port", "7. 選配對檔和序列埠", "7. ファイルとポートを選びます"),
+             language("8. Enter code and start", "8. 輸入配對碼，開始配對", "8. コードを入力して開始します"),
+             language("9. Check the URL. Tap right to confirm", "9. 核對網址，按右鍵確認", "9. URL を確認し、右で確定します")});
+    } else if (manual_pairing) {
+      const auto url = std::string("http://") + portal.address();
+      rlcd_wifi::draw_qr(it, ink, paper, url, 94, header_y + 44, 136);
+      it.print(94, header_y + 191, id(portal_url), ink, TextAlign::CENTER, url.c_str());
+      phone_pairing_text(60, {language("4. Scan to open page", "4. 掃碼開配對網頁", "4. QRで入力ページへ"),
+          language("5. Paste and send", "5. 貼上資料並送出", "5. 貼り付けて送信"),
+          language("6. Confirm on clock", "6. 桌鐘按右鍵確認", "6. 時計の右で確定")});
+    } else {
+      steps({language("1. Connect the clock to home Wi-Fi", "1. 桌鐘連上家用 Wi-Fi", "1. 時計を自宅の Wi-Fi に接続します"),
+             language("2. Link the app to your server", "2. 用 App 連結伺服器", "2. アプリをサーバーに接続します"),
+             language("3. App: Devices > Add device", "3. App 裝置 → 新增裝置", "3. 端末 →「端末を追加」を選びます"),
+             language("4. Scan the clock QR code in the app", "4. 用 App 掃桌鐘 QR Code", "4. アプリで時計の QR を読みます"),
+             language("5. Check server URL. Tap right", "5. 核對伺服器網址，按右鍵確認", "5. URL を確認し、右で確定します")});
+    }
+    pairing_guide_hint();
+    return;
+  }
+  if (portal.active()) {
+    header(ble_setup ? language("Wi-Fi, time, alarm or pairing", "設定 Wi-Fi、校時、鬧鐘或配對", "Wi-Fi、時刻、アラーム、登録") :
+        portal.setting_device() ? rlcd_settings::web_title(lang) :
+        portal.setting_wifi() ? language("Set up Wi-Fi", "設定 Wi-Fi", "Wi-Fi を設定") :
+        portal.heading(lang, phone_app_pairing_title), Menu::PageCount,
+        ble_setup || (!portal.setting_wifi() && portal.stage == deskphone::Portal::Waiting));
+    if (ble_setup) {
+      const int top = header_y + 42;
+      const bool revoke = service.local_alarms.paired();
+      const bool rebind = service.local_alarms.rebind_required();
+      const bool actions = revoke || rebind;
+      const int center = actions ? 104 : 200;
+      const int width = std::min(266 - top, actions ? 184 : 376);
+      if (!rlcd_wifi::draw_qr(it, ink, paper, portal.password, center, top, width))
+        body_text(center, 150, "USB", 172, true);
+      auto tip = [&](int y, const char *text) {
+        rlcd_home::draw_clipped<16>(it, *id(ticker_atlas), rlcd_home::fit_message<16>(text, 180), 208, y, ink);
+      };
+      if (revoke) {
+        tip(120, language("Remove phone", "解除手機授權", "スマホ登録解除"));
+        tip(145, language("Hold right 3 s", "長按右鍵 3 秒", "右を3秒長押し"));
+      }
+      if (rebind) {
+        tip(191, language("New server sync", "同步到新伺服器", "新サーバーと同期"));
+        tip(216, language("Hold left 3 s", "長按左鍵 3 秒", "左を3秒長押し"));
+      }
+      it.print(96, 282, id(compact_title), ink, TextAlign::CENTER,
+               language("Scan in app", "用 App 掃碼", "アプリで読む"));
+      pairing_guide_hint();
+      return;
+    }
+    if (portal.stage == deskphone::Portal::Waiting) {
+      const auto payload = rlcd_wifi::wifi_payload(portal.network_name(), portal.password);
+      if (portal.setting_wifi()) {
+        const int top = 104 + hint_height;
+        it.print(200, 87 + hint_height, id(compact_label), ink, TextAlign::CENTER,
+                 language("Scan to join Wi-Fi", "用手機掃 QR Code", "QR コードで接続"));
+        if (!rlcd_wifi::draw_qr(it, ink, paper, payload, 200, top, 269 - top)) {
+          body_text(200, 124, portal.network_name(), 376, true);
+          body_text(200, 166, portal.password, 376, true);
+        }
+        it.printf(200, 283, id(portal_url), ink, TextAlign::CENTER, "http://%s", portal.address());
+      } else {
+        if (!rlcd_wifi::draw_qr(it, ink, paper, payload, 94, header_y + 44, 164)) {
+          it.print(94, header_y + 90, id(portal_url), ink, TextAlign::CENTER, portal.network_name());
+          it.print(94, header_y + 124, id(portal_url), ink, TextAlign::CENTER, portal.password.c_str());
+        }
+        if (manual_pairing) {
+          phone_pairing_text(60, {language("1. Web: Add device", "1. 網頁新增裝置", "1. ウェブで端末を追加"),
+              language("2. Copy details", "2. 複製配對資料", "2. 情報をコピー"),
+              language("3. Scan for Wi-Fi", "3. 相機掃碼連 Wi-Fi", "3. QRでWi-Fiに接続")});
+        } else {
+          phone_pairing_text(60, {language("1. App: Devices", "1. 開 WebClock App", "1. アプリの端末"),
+              language("2. Add device", "2. 裝置 → 新增裝置", "2. 端末を追加"),
+              language("3. Scan this QR", "3. 掃這個 QR Code", "3. QRを読み取る"),
+              language("4. Confirm on clock", "4. 桌鐘按右鍵確認", "4. 時計の右で確定")});
+        }
+        pairing_guide_hint();
+      }
+      return;
+    }
+    using Action = deskphone::Portal::AlarmAction;
+    if (portal.stage == deskphone::Portal::Review && portal.alarm_action() != Action::None) {
+      const int shift = std::max(0, header_y + 46 - 112);
+      auto line = [&](int y, const std::string &value) {
+        rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), rlcd_home::fit_message<20>(value, 376), 12, y + shift, ink);
+      };
+      if (portal.alarm_action() == Action::Enroll) {
+        line(112, language("Allow alarm control?", "允許手機管理鬧鐘？", "アラームの操作を許可？"));
+        line(150, language("Check app code", "核對 App 識別碼", "アプリのコードを確認") + std::string("  ") + portal.alarm_code());
+        line(188, service.local_alarms.paired() ?
+             language("Replaces the previous phone", "將取代原本的手機", "以前のスマホを置き換えます") :
+             language("Access continues after setup", "授權後可持續存取", "次回からも操作できます"));
+      } else if (portal.alarm_action() == Action::Remove) {
+        line(112, language("Remove alarm access?", "解除手機鬧鐘授權？", "スマホの登録を解除？"));
+        line(156, language("Local alarms will remain", "保留本機鬧鐘", "時計のアラームは残ります"));
+      } else {
+        line(112, language("Sync with new server?", "與新伺服器同步？", "新しいサーバーと同期？"));
+        line(156, language("Share all 8 local alarm slots", "分享全部八組本機鬧鐘", "本体の全8件を共有します"));
+      }
+      line(231, language("Right saves, hold left to cancel", "右鍵儲存　長按左鍵取消", "右で保存　左長押しで取消"));
+      return;
+    }
+    const auto *status = portal.status(lang);
+    const bool review_settings = portal.stage == deskphone::Portal::Review && portal.setting_device();
+    it.print(12, header_y + 59, review_settings && hint_height ? id(compact_label) : fit(status, 376),
+             ink, TextAlign::CENTER_LEFT, status);
+    if (review_settings) {
+      using Setup = rlcd_settings::Setup;
+      const auto &request = rlcd_settings::setup;
+      auto line = [&](int y, const std::string &s) {
+        rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), rlcd_home::fit_message<20>(s, 376), 12, body_y(y) - 10, ink);
+      };
+      if (request.kind == Setup::Sound) {
+        line(135, std::string(language("Replace sound", "覆寫鈴聲", "音声を上書き")) +
+                  "  WAV " + std::to_string(rlcd_audio::alarm.upload_slot()));
+        line(190, "microSD  /  PCM 16 kHz");
+      } else if (request.kind == Setup::Token) {
+        line(116, language("Replace Muse SDK token", "更換 Muse SDK token", "Muse SDK トークンを変更"));
+        line(171, language("Clock will restart", "儲存後桌鐘將重新啟動", "保存後に時計を再起動"));
+      } else if (request.kind == Setup::Alarm) {
+        char alarm[16];
+        snprintf(alarm, sizeof(alarm), "%02d:%02d", request.next_alarm / 60 % 24, request.next_alarm % 60);
+        line(116, std::string(tr(Text::DailyAlarm)) + "  " + alarm + "  " +
+            tr(request.next_alarm >= 1440 ? Text::Enabled : Text::Disabled));
+        line(171, std::string(tr(Text::AlarmDuration)) + "  " + std::to_string(request.next_minutes) + tr(Text::MinutesUnit));
+      } else {
+        const auto &p = request.draft;
+        line(109, std::string(wake_name) + "   " + rlcd_settings::wake_label(lang, p.wake));
+        line(142, std::string(rlcd_settings::chime_label(lang)) + "   " + tr(p.chime ? Text::Enabled : Text::Disabled));
+        line(175, std::string("Muse   ") + rlcd_settings::mode_label(lang, p.mode));
+        line(208, std::string(deskclock::language_name(p.language)) + "   " +
+            std::to_string(std::popcount(p.pages)) + language(" pages", " 頁", " ページ"));
+        line(241, std::string(rlcd_tools::title(Menu::Timer, lang)) + "  " + std::to_string(p.tools.duration()) + " s");
+      }
+    } else if (portal.stage == deskphone::Portal::Review) {
+      const auto url = portal.review_url();
+      const auto network = portal.review_wifi();
+      // The pairing confirmation advances by 104 characters. Keep all four lines readable.
+      const int first = header_y + 88;
+      const int step = std::min(28, ((network.empty() ? 244 : 223) - first) / 3);
+      for (size_t i = 0; i < url.size(); i += 26) {
+        const auto segment = url.substr(i, 26);
+        auto *face = step >= 23 && status_width(segment.c_str(), id(compact_title)) <= 376 ? id(compact_title) : id(portal_url);
+        it.print(12, first + step * (i / 26), face, ink, TextAlign::CENTER_LEFT, segment.c_str());
+      }
+      if (!network.empty())
+        rlcd_home::draw_clipped<20>(it, *id(ticker_atlas), rlcd_home::fit_message<20>(network, 376),
+                                    12, url.empty() ? body_y(104) : 235, ink);
+      it.line(12, 258, 387, 258, ink);
+    } else {
+      if (unpair_confirmation)
+        server_address(rlcd_voice::server_origin(service.voice_server_url()), std::max(body_y(100), header_y + 89), 3);
+      if (portal.stage == deskphone::Portal::UnpairLocalConfirm)
+        body_text(12, 225, language("Server record may remain", "伺服器的配對狀態未確認", "サーバーの解除は未確認"));
+    }
+    if (portal_action && !show_button_hints) {
+      const auto hint = std::string(right_button) + "  " + portal_action;
+      rlcd_home::draw_clipped<16>(it, *id(ticker_atlas), hint, 12, 271, ink);
+    }
+    return;
+  }
+  if (usb_pairing) {
+    header(tr(Text::UsbPair), Menu::PageCount, true);
+    pairing_text(16, body_y(92), language("1. Connect a USB data cable", "1. 用 USB 資料線接電腦", "1. USBケーブルでPCに接続"));
+    pairing_text(16, body_y(138), language("2. Open the PC pairing tool", "2. 在電腦開啟配對工具", "2. PCでペアリングツールを開く"));
+    pairing_guide_hint();
+    return;
+  }

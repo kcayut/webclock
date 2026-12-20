@@ -1,0 +1,80 @@
+|-
+  // Fit the existing content between the displaced header and the fixed footer.
+  auto body_y = [body_inset](int y) { return y + body_inset * std::clamp(276 - y, 0, 235) / 235; };
+
+  auto fit = [&](const char *s, int max_width) {
+    int x, y, w, h;
+    it.get_text_bounds(0, 0, s, id(label), TextAlign::TOP_LEFT, &x, &y, &w, &h);
+    if (w + 1 <= max_width) return id(label);
+    it.get_text_bounds(0, 0, s, id(compact_label), TextAlign::TOP_LEFT, &x, &y, &w, &h);
+    return w + 1 <= max_width ? id(compact_label) : id(compact_title);
+  };
+  auto ui_text = [&](int x, int y, const char *s, int max_width, TextAlign align, auto color) {
+    it.print(x, y, fit(s, max_width), color, align, s);
+  };
+  auto text = [&](int x, int y, const char *s) {
+    ui_text(x, body_y(y), s, 388 - x, TextAlign::TOP_LEFT, ink);
+  };
+  auto page_icon = [&](Menu::Page page, int x, int y) {
+    switch (page) {
+      case Menu::Clock:
+      case Menu::NextAlarms:
+      case Menu::Stopwatch:
+        it.circle(x, y, 9, ink);
+        it.circle(x, y, 8, ink);
+        it.line(x, y - 5, x, y + 1, ink);
+        it.line(x, y + 1, x + 4, y + 3, ink);
+        if (page == Menu::NextAlarms) {
+          it.filled_circle(x - 7, y - 8, 3, ink);
+          it.filled_circle(x + 7, y - 8, 3, ink);
+          it.line(x - 5, y + 7, x - 8, y + 11, ink);
+          it.line(x + 5, y + 7, x + 8, y + 11, ink);
+        } else if (page == Menu::Stopwatch) {
+          it.filled_rectangle(x - 3, y - 12, 7, 3, ink);
+        }
+        break;
+      case Menu::Week:
+        it.rectangle(x - 10, y - 8, 21, 18, ink);
+        it.filled_rectangle(x - 10, y - 8, 21, 5, ink);
+        it.filled_rectangle(x - 6, y - 11, 2, 4, ink);
+        it.filled_rectangle(x + 5, y - 11, 2, 4, ink);
+        it.filled_rectangle(x - 5, y, 3, 3, ink);
+        it.filled_rectangle(x + 2, y, 3, 3, ink);
+        break;
+      case Menu::World:
+        it.circle(x, y, 10, ink);
+        it.line(x - 9, y, x + 9, y, ink);
+        it.circle(x, y, 6, ink);
+        it.line(x, y - 9, x, y + 9, ink);
+        break;
+      case Menu::Timer:
+        it.filled_rectangle(x - 8, y - 10, 17, 2, ink);
+        it.filled_rectangle(x - 8, y + 9, 17, 2, ink);
+        it.line(x - 7, y - 8, x + 7, y + 8, ink);
+        it.line(x + 7, y - 8, x - 7, y + 8, ink);
+        break;
+      case Menu::Pomodoro:
+        it.filled_circle(x - 4, y + 2, 7, ink);
+        it.filled_circle(x + 4, y + 2, 7, ink);
+        it.filled_rectangle(x - 1, y - 11, 3, 8, ink);
+        it.line(x, y - 5, x + 6, y - 9, ink);
+        it.draw_pixel_at(x - 6, y, paper);
+        break;
+      case Menu::Muse:
+        it.rectangle(x - 4, y - 10, 9, 15, ink);
+        it.line(x - 8, y, x - 8, y + 6, ink);
+        it.line(x + 8, y, x + 8, y + 6, ink);
+        it.line(x - 8, y + 6, x + 8, y + 6, ink);
+        it.line(x, y + 6, x, y + 11, ink);
+        break;
+      case Menu::Settings:
+        it.filled_circle(x, y, 8, ink);
+        it.filled_rectangle(x - 2, y - 11, 5, 23, ink);
+        it.filled_rectangle(x - 11, y - 2, 23, 5, ink);
+        it.line(x - 7, y - 7, x + 7, y + 7, ink);
+        it.line(x - 7, y + 7, x + 7, y - 7, ink);
+        it.filled_circle(x, y, 3, paper);
+        break;
+      default: break;
+    }
+  };

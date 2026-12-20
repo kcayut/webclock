@@ -1,0 +1,56 @@
+|-
+  if (menu.page == deskclock::Menu::World) {
+    const bool grid = world.count >= 4;
+    const bool details = world.date || world.difference;
+    const int rows = grid ? (world.count + 1) / 2 : world.count;
+    const int top = header_y + (grid ? 1 : 44);
+    const int step = (277 - top) / std::max(1, rows);
+    if (world.count == 1) header(rlcd_tools::cities[world.slots[0]].name(lang), Menu::World);
+    else if (!grid) tool_header(menu.page);
+    else it.line(200, top + 3, 200, 274, ink);
+    const int home_minutes = ESPTime::timezone_offset() / 60;
+    for (unsigned slot = 0; slot < world.count; ++slot) {
+      const auto &city = rlcd_tools::cities[world.slots[slot]];
+      const int row = grid ? slot / 2 : slot;
+      const int y = top + row * step + step / 2;
+      const int x = grid ? 103 + (slot % 2) * 194 : 200;
+      char time[16] = "--:--", info[32] = "";
+      if (now.is_valid()) {
+        const int minutes = city.utc_minutes(now.timestamp);
+        const auto local = ESPTime::from_epoch_utc(now.timestamp + minutes * 60);
+        snprintf(time, sizeof(time), "%02d:%02d", local.hour, local.minute);
+        if (world.date) snprintf(info, sizeof(info), "%02d/%02d", local.month, local.day_of_month);
+        if (world.difference) {
+          const int delta = minutes - home_minutes;
+          const size_t used = strlen(info);
+          snprintf(info + used, sizeof(info) - used, "%s%c%02d:%02d", used ? "   " : "",
+                   delta < 0 ? '-' : '+', abs(delta) / 60, abs(delta) % 60);
+        }
+      }
+      if (row && (!grid || slot % 2 == 0)) it.line(12, top + row * step, 387, top + row * step, ink);
+      if (world.count == 1) {
+        fixed_digits(12, y + (details ? 32 : 49), id(digits), ink, time, 84, 40);
+        if (*info) it.print(x, y + 53, id(compact_label), ink, TextAlign::CENTER, info);
+      } else if (grid) {
+        const bool small = step < 80 && details;
+        const int center = y + (details ? 1 : 12);
+        const int above = !details ? 23 : std::clamp(step / 2 - 9, 24, 39);
+        auto *name_font = step >= 95 ? id(compact_label) : small ? id(portal_url) : id(compact_title);
+        it.print(x, y - above, name_font, ink, TextAlign::CENTER, city.name(lang));
+        if (small && !now.is_valid()) it.print(x, center, id(compact_label), ink, TextAlign::CENTER, time);
+        else if (small) fixed_digits(x - 55, center + 13, id(calendar_time), ink, time, 24, 14);
+        else fixed_digits(x - 69, center + 17, id(world_digits), ink, time, 30, 18);
+        if (*info) it.print(x, y + std::min(step / 2 - (step < 88 ? 11 : 16), 39), step < 88 ? id(portal_url) : id(compact_title),
+                            ink, TextAlign::CENTER, info);
+      } else {
+        auto *font = step >= 60 && status_width(city.name(lang), id(label)) <= 216 ? id(label) : id(compact_label);
+        it.print(14, y - (details ? (step < 60 ? 12 : 15) : 0), font, ink, TextAlign::CENTER_LEFT, city.name(lang));
+        if (*info) it.print(14, y + 13, step < 60 ? id(portal_url) : id(compact_title), ink, TextAlign::CENTER_LEFT, info);
+        fixed_digits(245, y + 17, id(world_digits), ink, time, 30, 18);
+      }
+    }
+    page_dots();
+    return;
+  }
+
+  const uint64_t tick = esp_timer_get_time() / 1000;
