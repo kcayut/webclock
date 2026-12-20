@@ -953,7 +953,7 @@
   }
 
   if (tools.screen == Tools::AlarmActions || tools.screen == Tools::AlarmSound ||
-      tools.screen == Tools::AlarmList || tools.screen == Tools::AlarmDetail) {
+      tools.screen == Tools::AlarmList || tools.screen == Tools::AlarmDetail || tools.screen == Tools::AlarmDelete) {
     const auto &rows = alarm_rows;
     const auto selected = alarms.index(rows);
     const bool muted = service.alarms_muted();
@@ -961,10 +961,13 @@
     const auto sounds = language("Sound & duration", "鈴聲與時長", "音と鳴動時間");
     const auto tone = language("Sound", "鈴聲", "アラーム音");
     const auto locked = language("Read only", "唯讀", "読取専用");
+    const auto remove_label = language("Delete alarm", "刪除鬧鐘", "アラーム削除");
+    const int first_option = tools.screen == Tools::AlarmDetail && tools.row == 4 ? 1 : 0;
     const int top = header_y + 45;
     const int step = std::min(52, (258 - top) / 4);
     auto entry = [&](int i, const char *name, const char *state = nullptr) {
-      draw_option(top + step * i, step - 2, name, tools.row == i, state, true);
+      if (i >= first_option && i < first_option + 4)
+        draw_option(top + step * (i - first_option), step - 2, name, tools.row == i, state, true);
     };
     const char *note = muted ? language("All alarms paused", "鬧鐘已全部暫停", "全アラーム停止中") : nullptr;
     if (tools.screen == Tools::AlarmActions) {
@@ -986,6 +989,17 @@
       const int minutes = override.applies(alarm) ? override.minutes : id(daily_ring_minutes);
       entry(2, tr(Text::AlarmDuration), (std::to_string(minutes) + tr(Text::MinutesUnit)).c_str());
       entry(3, language("Import from phone", "從手機匯入鈴聲", "スマホから取込"));
+    } else if (tools.screen == Tools::AlarmDelete) {
+      const auto &row = rows[selected];
+      char side[32];
+      snprintf(side, sizeof(side), "%d  %02d:%02d", row.slot + 1, row.minute / 60, row.minute % 60);
+      header(remove_label, Menu::NextAlarms, false, side);
+      const std::string name = row.name.empty() ? tr(Text::Alarm) : std::string(row.name);
+      const auto fitted = rlcd_home::fit_message<20>(name, 352);
+      rlcd_home::draw_clipped<20, true>(it, *id(ticker_atlas), fitted, 24, top + (step - 20) / 2, ink, 0, 376, 24);
+      draw_option(top + step, step - 2, language("Cancel", "取消", "キャンセル"), !tools.row, nullptr, true);
+      draw_option(top + 2 * step, step - 2, language("Confirm delete", "確定刪除", "削除する"), tools.row, nullptr, true);
+      note = language("Cannot be undone", "刪除後無法復原", "元に戻せません");
     } else if (tools.screen == Tools::AlarmList || selected == rows.size()) {
       const size_t first = selected < rows.size() ? selected / 4 * 4 : 0;
       const auto page = std::to_string(first / 4 + 1) + "/" + std::to_string((rows.size() + 3) / 4);
@@ -1020,7 +1034,8 @@
       const auto &row = rows[selected];
       char time[16];
       snprintf(time, sizeof(time), "%02d:%02d", row.minute / 60, row.minute % 60);
-      header(tr(Text::Alarm), Menu::NextAlarms, false, time);
+      const auto side = row.removable() ? std::string(time) + "  " + std::to_string(tools.row + 1) + "/5" : std::string(time);
+      header(tr(Text::Alarm), Menu::NextAlarms, false, side.c_str());
       entry(0, tr(Text::AlarmSwitch), row.locked ? locked : tr(row.enabled ? Text::Enabled : Text::Disabled));
       const auto time_action = row.daily() && row.enabled ? language("Time / skip", "時間 / 跳過", "時刻 / スキップ") :
                                row.assigned() ? language("Shared time", "共用時間", "共有時刻") : tr(Text::SetAlarmTime);
@@ -1028,6 +1043,7 @@
       entry(2, tone, row.assigned() && !service.private_sync_allowed() ? locked :
                      rlcd_tools::tone_label(lang, service.tone(row.key)));
       entry(3, rlcd_tools::test_alarm_label(lang));
+      if (row.removable()) entry(4, remove_label);
       if (row.locked && !row.assigned()) note = language("Resolve on phone", "請在手機確認變更", "スマホで変更を確認");
       else if (row.assigned() && !muted) note = language("Edit shared time on phone", "共用時間請在手機調整", "共有時刻はスマホで変更");
     }

@@ -48,6 +48,13 @@ void Store::setup(bool mounted, const std::string &scope) {
   ready_ = true;
 }
 
+bool Store::remove(size_t index, uint32_t rev) {
+  auto next = std::make_unique<Book>(book_);
+  if (!next->remove(index, rev) || !save(*next)) return false;
+  rings.voices[index].delay = 0;
+  return true;
+}
+
 bool Store::adjust(size_t index, uint32_t rev, int minute, bool enabled, bool create) {
   auto next = std::make_unique<Book>(book_);
   return next->adjust(index, rev, minute, enabled, create) && (*next == book_ || save(*next));

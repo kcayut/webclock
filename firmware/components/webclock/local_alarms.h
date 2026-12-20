@@ -202,6 +202,17 @@ struct Book {
     return true;
   }
 
+  bool remove(size_t index, uint32_t rev) {
+    if (index >= COUNT || rev >= MAX_REV) return false;
+    auto &s = slots[index];
+    if (s.rev != rev || s.value.empty() || s.conflict) return false;
+    s.value = {};
+    s.created = s.modified = 'u';
+    s.pending = true;  // Keep the last server base until the deletion is acknowledged.
+    s.advance_revision(false);
+    return true;
+  }
+
   const char *edit(JsonObjectConst request, bool linked) {
     if (request.size() != 4 || !request["slot"].is<unsigned>() || request["slot"].as<unsigned>() >= COUNT ||
         !revision(request["rev"])) return "invalid";
@@ -335,6 +346,7 @@ struct Rings {
     uint16_t minute{};
     uint8_t days{};
     bool active{};
+    uint32_t created_rev{};
   };
   std::array<Voice, COUNT> voices{};
   uint32_t started{};
@@ -412,7 +424,7 @@ struct Rings {
     for (size_t i = 0; i < COUNT; ++i) {
       const auto &a = book.slots[i].value;
       auto &v = voices[i];
-      if (!a.enabled || v.days != a.days || v.minute != a.minute) {
+      if (!a.enabled || v.days != a.days || v.minute != a.minute || v.created_rev != book.slots[i].created_rev) {
         change.cancelled |= v.active;
         v = {};
       }
@@ -428,7 +440,7 @@ struct Rings {
         history.add(stamp, key(stamp, i));
         fired = true;
         started = tick;
-        v = {tick, duration, 0, a.minute, a.days, true};
+        v = {tick, duration, 0, a.minute, a.days, true, book.slots[i].created_rev};
       }
       if (v.active && first < 0) first = i;
     }

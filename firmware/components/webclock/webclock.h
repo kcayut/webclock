@@ -57,6 +57,7 @@ class WebClock : public Component {
   void snooze_alarm(uint8_t minutes, const DeskAlarm *daily, uint32_t duration);
   void cancel_snoozes();
 #ifdef USE_WEBCLOCK_MUSE
+  bool remove_slot(unsigned slot, uint32_t rev);
   bool adjust_slot(unsigned slot, uint32_t rev, int minute, bool enabled, bool create);
   uint8_t tone(const std::string &key) const;
   bool set_tone(const std::string &key, uint8_t value);
@@ -200,6 +201,7 @@ class WebClock : public Component {
   }
   void stop_remote_();
 #ifdef USE_WEBCLOCK_MUSE
+  bool finish_slot_change_(bool saved);
   void sync_local_alarms_();
 #endif
 #ifdef USE_WEBCLOCK_DESK

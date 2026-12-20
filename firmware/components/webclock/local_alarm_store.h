@@ -27,6 +27,7 @@ class Store {
   void deliver(std::unique_ptr<Book> sent, JsonDocument &&response);
   bool poll(uint32_t now, bool allowed, bool revoked, bool &sync);
   bool record();
+  bool remove(size_t index, uint32_t rev);
   bool adjust(size_t index, uint32_t rev, int minute, bool enabled, bool create);
 
  private:

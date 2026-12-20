@@ -500,7 +500,7 @@ struct Tools {
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
     VoiceSettings, VoiceTrainingMenu, VoiceTraining, VoiceGuide, ServerInfo, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About, Firmware,
     TimerList, TimerName, ConfirmTimer, PickPreset, EditPresets, EditTimerPreset, EditFocus,
-    WorldList, CityActions, PickRegion, MoveCity, ConfirmCity
+    WorldList, CityActions, PickRegion, MoveCity, ConfirmCity, AlarmDelete
   };
   enum AlarmRow { ToggleAlarm, ListEntry, SoundEntry, CancelSnooze };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
@@ -517,6 +517,7 @@ struct Tools {
   uint8_t row = 0, field = 0, world_slot = 0, region = 0;
   uint8_t pairing_guide_page = 0;
   bool alarm_changed = false;
+  uint32_t delete_prompt = 0;
   uint32_t sync_requested = 0;
   bool sync_feedback(uint32_t now) const { return sync_requested && now - sync_requested < 2500; }
   size_t memo_page = 0, memo_pages = 0;

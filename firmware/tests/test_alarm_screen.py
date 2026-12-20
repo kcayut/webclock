@@ -65,6 +65,31 @@ class AlarmScreenTest(unittest.TestCase):
                 if state:
                     self.assertLessEqual(fonts[20].getbbox(state)[3] - fonts[20].getbbox(state)[1], height - 2)
 
+    def test_delete_confirmation(self):
+        screen = (RLCD / 'screen.yaml').read_text()
+        fonts = {size: ImageFont.truetype(str(RLCD / 'NotoSansCJKtc-Medium-subset.otf'), size)
+                 for size in (14, 20, 24, 30)}
+        def width(text, size):
+            self.assertFalse(set(text) - set(LABELS))
+            return sum(round(fonts[size].getlength(ch)) for ch in text)
+        for title, cancel, delete, warning in (
+                ('Delete alarm', 'Cancel', 'Confirm delete', 'Cannot be undone'),
+                ('刪除鬧鐘', '取消', '確定刪除', '刪除後無法復原'),
+                ('アラーム削除', 'キャンセル', '削除する', '元に戻せません')):
+            for text in (title, cancel, delete, warning):
+                self.assertIn(text, screen)
+            self.assertLessEqual(43 + width(title, 30) + 17 + width('8  23:59', 14), 388)
+            self.assertLessEqual(width(warning, 20), 376)
+            for hints in (0, 24, 28, 38, 52, 66):
+                top = 29 + hints + 45
+                step = (258 - top) // 4
+                self.assertGreaterEqual(step, 24)
+                for label in (cancel, delete, title):
+                    self.assertTrue(any(width(label, size) <= 344 and
+                                        fonts[size].getbbox(label)[3] - fonts[size].getbbox(label)[1] <= step - 4
+                                        for size in (30, 24, 20)))
+                self.assertLess(top + step * 3, 258)
+
     def test_alarm_list_columns(self):
         screen = (RLCD / 'screen.yaml').read_text()
         self.assertIn('if (height >= 32) render.operator()<30>(id(label))', screen)

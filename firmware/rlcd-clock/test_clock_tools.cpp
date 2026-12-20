@@ -2085,6 +2085,10 @@ int main() {
       (key == "default" ? default_tone : slot_tone) = value;
     }
     void toggle_remote_alarm(std::string) {}
+    bool fail_save = false;
+    bool remove_slot(int slot, unsigned rev) {
+      return !fail_save && local_alarms.data.remove(slot, rev);
+    }
     bool adjust_slot(int slot, unsigned rev, int minute, bool enabled, bool create) {
       if (create) return local_alarms.data.adjust(slot, rev, minute, enabled, true);
       if (slot != 2 || rev != revision) return false;
@@ -2226,4 +2230,52 @@ int main() {
   alarm_key(Menu::Confirm);
   assert(tools.row == Tools::ToggleAlarm && tools.alarm_changed && service.muted == was_muted);
   assert(rlcd_display::review_id(tools, false) != 0);
+
+  // Confirmations are opt-in, per alarm, and require a delivered frame.
+  auto enter_delete = [&] {
+    alarm_menu.selected = "s0";
+    tools.screen = Tools::AlarmList;
+    alarm_key(Menu::Confirm);
+    for (int j = 0; j < 4; ++j) alarm_key(Menu::Select);
+    alarm_key(Menu::Confirm);
+    assert(tools.screen == Tools::AlarmDelete && !tools.row);
+  };
+  enter_delete();
+  alarm_key(Menu::Confirm);
+  assert(tools.screen == Tools::AlarmDetail && tools.row == 4);
+  alarm_key(Menu::Confirm);
+  alarm_key(Menu::Select);
+  const auto prior_delete_review = rlcd_display::review_id(tools, false);
+  alarm_key(Menu::Back);
+  assert(service.local_alarms.data.slots[0].value == newer);
+  enter_delete();
+  const auto cancel = rlcd_display::review_id(tools, false);
+  alarm_key(Menu::Select);
+  const auto deleting = rlcd_display::review_id(tools, false);
+  assert(cancel != deleting && prior_delete_review != deleting && rlcd_voice::editing(tools));
+  rlcd_buttons::Press button;
+  rlcd_buttons::hints_visible = true;
+  const auto ctx = rlcd_buttons::Context::Menu;
+  rlcd_voice::begin_button(button, ctx, 0, tools, deleting, rlcd_display::hint_id(ctx, cancel));
+  assert(!button.down);
+  rlcd_voice::begin_button(button, ctx, 0, tools, deleting, rlcd_display::hint_id(ctx, deleting));
+  assert(button.down);
+  phone({});
+  phone(old);
+  alarm_key(Menu::Confirm);
+  assert(tools.screen == Tools::AlarmList && tools.alarm_changed && service.local_alarms.data.slots[0].value == old);
+  enter_delete();
+  alarm_key(Menu::Select);
+  service.fail_save = true;
+  alarm_key(Menu::Confirm);
+  assert(tools.screen == Tools::AlarmDelete && !tools.row && service.local_alarms.data.slots[0].value == old);
+  service.fail_save = false;
+  alarm_key(Menu::Select);
+  alarm_key(Menu::Confirm);
+  refresh();
+  assert(tools.screen == Tools::AlarmList && alarm_menu.selected == "daily");
+  assert(items.back().vacant && items.back().slot == 0);
+  assert(!items.front().removable() && !items.back().removable());
+  assert(!(AlarmItem{"r:shared", "Shared", 360, true}.removable()));
+  assert(!(AlarmItem{"s1", "Changed", 360, true, 1, 1, true}.removable()));
 }

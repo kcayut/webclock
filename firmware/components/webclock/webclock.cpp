@@ -1136,7 +1136,15 @@ void WebClock::cancel_snoozes() {
 
 #ifdef USE_WEBCLOCK_MUSE
 bool WebClock::adjust_slot(unsigned slot, uint32_t rev, int minute, bool enabled, bool create) {
-  desk_save_error_ = !local_alarms.adjust(slot, rev, minute, enabled, create);
+  return finish_slot_change_(local_alarms.adjust(slot, rev, minute, enabled, create));
+}
+
+bool WebClock::remove_slot(unsigned slot, uint32_t rev) {
+  return finish_slot_change_(local_alarms.remove(slot, rev));
+}
+
+bool WebClock::finish_slot_change_(bool saved) {
+  desk_save_error_ = !saved;
   if (desk_save_error_) return false;
   alarm_page_dirty_ = true;
   if (private_sync_allowed() && voice_paired()) request_sync(DeskRequest::Local);

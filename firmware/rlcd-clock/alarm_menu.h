@@ -14,6 +14,7 @@ struct AlarmItem {
   bool locked = false, vacant = false;
 
   bool daily() const { return key == "daily"; }
+  bool removable() const { return slot >= 0 && !locked && !vacant; }
   bool assigned() const { return slot < 0 && !daily(); }
 
   template<class Service>
@@ -110,7 +111,8 @@ struct AlarmMenu {
 
   static bool active(Tools::Screen screen) {
     return screen == Tools::AlarmActions || screen == Tools::AlarmSound ||
-           screen == Tools::AlarmList || screen == Tools::AlarmDetail || screen == Tools::SlotTime;
+           screen == Tools::AlarmList || screen == Tools::AlarmDetail || screen == Tools::SlotTime ||
+           screen == Tools::AlarmDelete;
   }
 
   // Check both when rendering and before dispatching a key. A new alarm can
@@ -124,8 +126,10 @@ struct AlarmMenu {
       const auto i = index(rows);
       if (i < rows.size()) {
         const auto &item = rows[i];
-        if (tools.screen == Tools::AlarmList || item.slot < 0 ||
-            (item.revision == slot_rev && item.vacant == (tools.screen == Tools::SlotTime && creating))) return true;
+        if (tools.screen == Tools::AlarmDelete) {
+          if (item.removable() && item.revision == slot_rev) return true;
+        } else if (tools.screen == Tools::AlarmList || item.slot < 0 ||
+                   (item.revision == slot_rev && item.vacant == (tools.screen == Tools::SlotTime && creating))) return true;
       }
       selected = "daily";
       tools.screen = Tools::AlarmList;
@@ -181,6 +185,16 @@ struct AlarmMenu {
       } else { slot_rev = rows[i].revision; screen = Tools::AlarmDetail; row = 0; }
       return;
     }
+    if (screen == Tools::AlarmDelete) {
+      if (key == Menu::Select) row = !row;
+      else if (key == Menu::Back || !row) { screen = Tools::AlarmDetail; row = 4; }
+      else if (key == Menu::Confirm && service.remove_slot(rows[i].slot, slot_rev)) {
+        screen = Tools::AlarmList;
+        selected = "daily";
+        row = Tools::ListEntry;
+      } else row = 0;
+      return;
+    }
     const bool defaults = screen == Tools::AlarmSound;
     if (screen == Tools::SlotTime) {
       const auto &item = rows[i];
@@ -202,8 +216,15 @@ struct AlarmMenu {
       row = defaults ? Tools::SoundEntry : Tools::ListEntry;
       return;
     }
-    if (key == Menu::Select) { row = (row + 1) % 4; return; }
     const auto &item = rows[defaults ? 0 : i];
+    const bool removable = !defaults && item.removable();
+    if (key == Menu::Select) { row = (row + 1) % (removable ? 5 : 4); return; }
+    if (row == 4 && removable) {
+      screen = Tools::AlarmDelete;
+      ++tools.delete_prompt;
+      row = 0;
+      return;
+    }
     const std::string target = defaults ? "default" : selected;
     if (row == (defaults ? 0 : 2)) {
       if (!defaults && item.assigned() && !service.private_sync_allowed()) return;
