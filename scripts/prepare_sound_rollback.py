@@ -8,7 +8,8 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.backup_clock import copy_data, inventory, separate
-from webclock.services.storage import load_json, save_json
+from webclock.services.control_service import read_control_requests
+from webclock.services.storage import load_json, revision, save_json
 
 
 def prepare(state, destination):
@@ -33,6 +34,21 @@ def prepare(state, destination):
         if inventory(copy) != before:
             raise ValueError('Source changed while copying')
         for directory in [copy, *(copy / 'owners').glob('*')]:
+            # Verify originals before converting both halves of a mobile/API receipt.
+            records = read_control_requests(directory)
+            converted = False
+            for record in records.values():
+                candidate = record['candidate']
+                if record['kind'] == 'schedules' and candidate.get('browser_sound') == 'webclock':
+                    candidate['browser_sound'] = 'bell'
+                    response = record['response']
+                    if response is not None:
+                        response['schedule']['browser_sound'] = 'bell'
+                        response['revision'] = revision(candidate)
+                    converted = True
+            if converted:
+                save_json(directory / 'control-requests.json', records)
+                read_control_requests(directory)
             for name, field in [('schedules.json', 'browser_sound'), ('settings.json', 'default_alarm_sound')]:
                 path = directory / name
                 if not path.exists():

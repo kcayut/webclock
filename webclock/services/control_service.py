@@ -6,7 +6,7 @@ import re
 
 from .device_access_service import calendar_content_allows
 from .event_service import SOURCE_ID, read_events, save_events, validate_event
-from .schedule_service import TAIPEI, calendar_link_available, next_occurrence, read_schedules, save_schedules, validate_schedule
+from .schedule_service import TAIPEI, calendar_link_available, next_occurrence, read_schedules, save_schedules, stored_schedule, validate_schedule
 from .storage import load_json, revision, save_json
 
 
@@ -50,7 +50,15 @@ def read_control_requests(directory):
                 or (row['response'] is not None and not isinstance(row['response'], dict))):
             raise ControlError('control_not_ready', 503)
         try:
-            candidate = (validate_schedule if row['kind'] == 'schedules' else validate_event)(row['candidate'])
+            if row['kind'] == 'schedules':
+                raw = row['candidate']
+                candidate = validate_schedule(stored_schedule(raw))
+                # Receipts must match the exact historical response and revision,
+                # even if this version plays a fallback for that sound.
+                if 'browser_sound' in raw:
+                    candidate['browser_sound'] = raw['browser_sound']
+            else:
+                candidate = validate_event(row['candidate'])
             if (candidate != row['candidate'] or not re.fullmatch(r'[0-9a-f]{64}', row['fingerprint'])
                     or (row['kind'] == 'events' and (candidate['owner_id'] != row['owner_id']
                         or candidate['creator_client_id'] != row['client_id']))):

@@ -3,8 +3,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from scripts.prepare_sound_rollback import prepare
-from webclock.services.schedule_service import read_schedules, save_schedules
-from webclock.services.storage import load_json, save_json
+from webclock.services.control_service import ControlError, read_control_requests
+from webclock.services.schedule_service import read_schedules, save_schedules, validate_schedule
+from webclock.services.storage import load_json, revision, save_json
 
 
 class RollbackTests(unittest.TestCase):
@@ -29,6 +30,30 @@ class RollbackTests(unittest.TestCase):
                                  {'default_alarm_sound': 'bell', 'time_format': '24h'})
             with self.assertRaises(FileExistsError):
                 prepare(state, old)
+
+    def test_mobile_receipt_matches_converted_alarm_and_keeps_retry_identity(self):
+        with TemporaryDirectory() as folder:
+            state, old = Path(folder) / 'state', Path(folder) / 'old'
+            key = 'a' * 64
+            row = validate_schedule(dict(id='ctl_' + key[:48], name='Morning', time='07:00', browser_sound='webclock'))
+            save_schedules(state, [row])
+            response = dict(schedule=row, revision=revision(row), next_occurrence=None, next_occurrence_status='ready')
+            record = dict(owner_id='owner', client_id='phone', kind='schedules', item_id=row['id'],
+                          fingerprint='b' * 64, candidate=row, response=response)
+            path = state / 'control-requests.json'
+            save_json(path, {key: record})
+            prepare(state, old)
+            converted = read_control_requests(old)[key]
+            self.assertEqual(converted['candidate'], read_schedules(old)[0])
+            self.assertEqual(converted['fingerprint'], record['fingerprint'])
+            self.assertEqual(load_json(path, {})[key], record)
+            row['browser_sound'] = 'future-tone'
+            save_json(path, {key: record})
+            with self.assertRaises(ControlError):
+                read_control_requests(state)
+            response['revision'] = revision(row)
+            save_json(path, {key: record})
+            self.assertEqual(read_control_requests(state)[key], record)
 
     def test_reject_pending_or_linked_state(self):
         with TemporaryDirectory() as folder:
