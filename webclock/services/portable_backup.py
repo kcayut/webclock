@@ -204,7 +204,7 @@ def validate(payload, validate_content=None):
             for directory in [root] + sorted((root / 'owners').iterdir() if (root / 'owners').exists() else []):
                 owner = auth['data_owner_id'] if directory == root else directory.name
                 settings = files.get((directory.relative_to(root).as_posix() + '/' if directory != root else '') + 'settings.json', {})
-                validate_owner_settings(migrate_clock_style(settings))
+                validate_owner_settings(migrate_clock_style(settings), stored=True)
                 clips = ringtones.library(directory)
                 ringtones.validate_library(clips)
                 default_sound = settings.get('default_alarm_sound', '')

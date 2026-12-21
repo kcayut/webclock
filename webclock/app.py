@@ -243,7 +243,7 @@ def active_settings():
 def load_display_settings(path=None):
     try:
         with open(path or settings_path(), encoding='utf-8') as f:
-            saved = validate_owner_settings(migrate_clock_style(json.load(f)))
+            saved = validate_owner_settings(migrate_clock_style(json.load(f)), stored=True)
     except FileNotFoundError:
         saved = {}
     except ValueError as exc:
@@ -256,14 +256,14 @@ def load_display_settings(path=None):
 
 
 def save_display_settings(settings):
-    settings = validate_owner_settings(settings)
+    settings = validate_owner_settings(settings, stored=True)
     try:
         original = settings_path().read_bytes()
     except FileNotFoundError:
         original = None
     if original is not None:
         try:
-            validate_owner_settings(json.loads(original.decode('utf-8')))
+            validate_owner_settings(json.loads(original.decode('utf-8')), stored=True)
         except ValueError:
             # Callers hold settings_lock. Preserve the exact bytes before repair.
             with tempfile.NamedTemporaryFile(dir=content_directory(),

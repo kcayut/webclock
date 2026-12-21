@@ -70,6 +70,18 @@ def validate_schedule_targets(targets):
     return result if result['group_ids'] or result['device_ids'] else None
 
 
+def unknown_tone(sound):
+    # Only tolerate opaque names from stored data. Never treat them as file paths.
+    return isinstance(sound, str) and bool(sound.strip()) and sound not in BROWSER_SOUNDS
+
+
+def stored_schedule(row):
+    """Normalize a future built-in for playback without relaxing API validation."""
+    if isinstance(row, dict) and unknown_tone(row.get('browser_sound')):
+        return dict(row, browser_sound='bell')
+    return row
+
+
 def replace_retired_sound(row):
     if isinstance(row, dict) and row.get('browser_sound') == 'clap':
         return dict(row, browser_sound='bell')
@@ -222,8 +234,8 @@ def read_legacy_schedules(directory):
 
 
 def _public_schedule(row):
-    return validate_schedule({key: value for key, value in row.items()
-                              if key not in LEGACY_DEVICE_FIELDS and key != '_origin'})
+    public = {key: value for key, value in row.items() if key not in LEGACY_DEVICE_FIELDS and key != '_origin'}
+    return validate_schedule(stored_schedule(public))
 
 
 def schedule_origins(directory):
@@ -251,6 +263,11 @@ def store_schedule_rows(path, raw, rows, *, source):
         data = {key: value for key, value in (old or {}).items() if key in LEGACY_DEVICE_FIELDS or key == '_origin'}
         if not old or _public_schedule(old) != row:
             data['_origin'] = alarm_origin.changed(data.get('_origin'), bool(old), source)
+        # Saving the list after a toggle, time edit or another alarm's change
+        # must not replace a newer tone with our temporary playback fallback.
+        if (old and unknown_tone(old.get('browser_sound')) and row['browser_sound'] == 'bell'
+                and row.get('custom_sound') == old.get('custom_sound')):
+            row = dict(row, browser_sound=old['browser_sound'])
         stored.append(dict(data, **row))
     save_json(path, stored)
 

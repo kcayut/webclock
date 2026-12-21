@@ -90,6 +90,37 @@ class ServerApiTest(unittest.TestCase):
         self.assertEqual(self.config()['schedule_revision'], legacy['revision'])
         self.assertEqual(legacy['revision'], revision(legacy['schedules']))
 
+    def test_unknown_stored_tone_is_local_to_one_alarm_and_survives_edits(self):
+        path = self.root / 'schedules.json'
+        original = [dict(self.schedule, browser_sound='future-tone', browser_volume=35),
+                    dict(self.schedule, id='other', browser_sound='silent')]
+        path.write_text(json.dumps(original))
+        rows = self.client.get('/api/v1/schedules').json['schedules']
+        self.assertEqual([(row['browser_sound'], row['browser_volume']) for row in rows],
+                         [('bell', 35), ('silent', 100)])
+        self.assertEqual(json.loads(path.read_text()), original)
+        now = datetime.fromisoformat('2026-09-23T07:00:00+08:00')
+        with patch.object(clock, 'get_local_now', return_value=now):
+            payload = self.client.get('/api/v1/browser-alarms').json
+            self.assertEqual({row['id']: row['sound'] for row in payload['alarms']},
+                             {'wake': 'bell', 'other': 'silent'})
+        for name, changes in [('other', {'enabled': False}), ('wake', {'time': '08:30'})]:
+            self.assertEqual(self.client.put('/api/v1/schedules/' + name, json=changes).status_code, 200)
+            self.assertEqual(json.loads(path.read_text())[0]['browser_sound'], 'future-tone')
+        self.assertEqual(self.client.put('/api/v1/schedules/wake', json={'browser_sound': 'webclock'}).status_code, 200)
+        self.assertEqual(json.loads(path.read_text())[0]['browser_sound'], 'webclock')
+
+    def test_unknown_default_preserves_display_settings(self):
+        path = self.root / 'settings.json'
+        path.write_text(json.dumps({'default_alarm_sound': 'future', 'brightness': 41}))
+        saved = clock.load_display_settings(path)
+        self.assertEqual(saved['brightness'], 41)
+        with patch.object(clock, 'display_settings', saved):
+            self.assertEqual(self.client.get('/api/v1/schedules').json['default_alarm_sound'], 'bell')
+            self.assertEqual(self.client.post('/api/control', json={'brightness': 55}).status_code, 200)
+            self.assertEqual(json.loads(path.read_text())['default_alarm_sound'], 'future')
+            self.assertEqual(self.client.post('/api/control', json={'default_alarm_sound': 'future'}).status_code, 400)
+
     def test_retired_handclaps_use_bell_in_existing_schedules(self):
         path = self.root / 'schedules.json'
         original = json.dumps([dict(self.schedule, browser_sound='clap', browser_volume=35)])

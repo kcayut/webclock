@@ -141,13 +141,16 @@
             var item = data.alarms[i];
             if (!item || typeof item.id !== 'string' || typeof item.occurrence_id !== 'string' || typeof item.name !== 'string' ||
                     typeof item.starts_at !== 'number' || !isFinite(item.starts_at) ||
-                    ['bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'silent'].indexOf(item.sound) < 0 ||
+                    typeof item.sound !== 'string' || !item.sound.trim() ||
                     (item.ring_duration_minutes !== undefined && (typeof item.ring_duration_minutes !== 'number' ||
                      item.ring_duration_minutes < 1 || item.ring_duration_minutes > 60 ||
                      Math.floor(item.ring_duration_minutes) !== item.ring_duration_minutes)) ||
                     (item.volume !== undefined && (typeof item.volume !== 'number' || !isFinite(item.volume) ||
                      item.volume < 0 || item.volume > 100 || Math.floor(item.volume) !== item.volume))) {
                 throw new Error('Invalid alarm occurrence');
+            }
+            if (['bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'silent'].indexOf(item.sound) < 0) {
+                item.sound = browserSounds.indexOf(item.sound) >= 0 ? item.sound : 'bell';
             }
         }
         queue = data.alarms;

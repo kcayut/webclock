@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .control_service import ControlError, read_control_requests
-from .schedule_service import TAIPEI, read_schedules, replace_retired_sound, store_schedule_rows, validate_schedule
+from .schedule_service import TAIPEI, read_schedules, stored_schedule, store_schedule_rows, validate_schedule
 from .storage import load_json, revision, save_json, storage_lock
 
 
@@ -133,7 +133,7 @@ def recover_desk_operations(path, raw, rows):
                    or (key in history and history[key] != row) for key, row in receipts.items())
             or len(history.keys() | receipts.keys()) > MAX_OPERATIONS):
         raise ValueError('Invalid pending desk receipts')
-    before, after = (replace_retired_sound(pending[key]) for key in ('before', 'after'))
+    before, after = (stored_schedule(pending[key]) for key in ('before', 'after'))
     for row in (before, after):
         if row is not None and (validate_schedule(row) != row or row['id'] != item_id):
             raise ValueError('Invalid pending desk schedule')

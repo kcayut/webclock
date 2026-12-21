@@ -155,6 +155,15 @@ futureTone.node('alarm-bell').onclick();
 futureTone.advance(1000); futureTone.tick();
 assert.deepEqual(futureTone.sound.played, ['beep'], 'an unrecognized optional tone keeps the fallback');
 
+const mixedTones = browser();
+mixedTones.reply([alarm(mixedTones, 'Later', 'future-tone', 2000), alarm(mixedTones, 'First', 'beep')]);
+mixedTones.node('alarm-bell').onclick();
+mixedTones.advance(1000); mixedTones.tick();
+assert.deepEqual(mixedTones.sound.played, ['beep']);
+mixedTones.dispatch('click'); mixedTones.dispatch('click');
+mixedTones.advance(1000); mixedTones.tick();
+assert.deepEqual(mixedTones.sound.played, ['beep', 'bell']);
+
 const simultaneous = browser();
 simultaneous.reply([alarm(simultaneous, 'A', 'silent'), alarm(simultaneous, 'B', 'beep')]);
 simultaneous.node('alarm-bell').onclick();
