@@ -78,6 +78,7 @@ struct PhoneAlarm: Codable, Equatable {
     let snooze: Int
     var deleted: Bool?
     var skipDate: String?
+    var skipHolidays: Bool?
 
     var active: Bool { phone && enabled && deleted != true }
 
@@ -90,6 +91,7 @@ struct PhoneAlarm: Codable, Equatable {
             formatter.calendar = Calendar(identifier: .gregorian)
             formatter.dateFormat = "yyyy-MM-dd HH:mm"
             guard let moment = formatter.date(from: date + " " + time) else { return nil }
+            if skipHolidays == true && !Workdays.includes(moment, calendar: formatter.calendar) { return nil }
             return .fixed(moment)
         }
         let week: [Locale.Weekday] = [.monday, .tuesday, .wednesday, .thursday, .friday, .saturday, .sunday]
@@ -100,6 +102,15 @@ struct PhoneAlarm: Codable, Equatable {
 
     func schedules(now: Date) -> [(UUID, Alarm.Schedule)] {
         guard let schedule else { return [] }
+        if skipHolidays == true, case let .relative(time) = schedule {
+            return WorkdayDates.upcoming(now: now, hour: time.time.hour, minute: time.time.minute,
+                                         weekdays: days, skip: skipDate).map { moment in
+                let bytes = Array(SHA256.hash(data: Data("\(id):work:\(Int(moment.timeIntervalSince1970))".utf8)))
+                let job = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                                      bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+                return (job, .fixed(moment))
+            }
+        }
         guard case let .relative(relative) = schedule, case let .weekly(weekdays) = relative.repeats, let skipDate else {
             return [(id, schedule)]
         }
@@ -150,7 +161,7 @@ struct PhoneAlarm: Codable, Equatable {
         let attributes = AlarmAttributes(presentation: presentation,
             metadata: ClockAlarmInfo(name: name.isEmpty ? MobileLanguage.text("alarm") : name),
             tintColor: Color(red: 0.15, green: 0.38, blue: 0.35))
-        let restore = skipDate != nil && schedule != self.schedule ? RestoreWeeklyAlarm(id: id) : nil
+        let restore = (skipDate != nil || skipHolidays == true) && schedule != self.schedule ? RestoreWeeklyAlarm(id: id) : nil
         return .init(countdownDuration: snooze > 0 ? .init(preAlert: nil, postAlert: TimeInterval(snooze * 60)) : nil,
             schedule: schedule, attributes: attributes, stopIntent: restore,
             sound: sound == "classic" ? .named("classic.caf") : .default)

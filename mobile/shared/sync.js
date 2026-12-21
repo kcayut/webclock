@@ -1,5 +1,6 @@
 /* The native bridge persists this journal before any write reaches the Server. */
 (() => {
+    const calendar = typeof module !== 'undefined' ? require('./workdays.js') : globalThis.ClockCalendar;
     const clone = value => JSON.parse(JSON.stringify(value));
     const canonical = value => JSON.stringify(value, (_, entry) => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
@@ -7,10 +8,11 @@
     });
     const equal = (a, b) => canonical(a) === canonical(b);
     const defaultRingMinutes = 10;
-    const fields = ['name', 'time', 'rule', 'enabled', 'targets', 'skipped_occurrences', 'ring_duration_minutes'];
+    const fields = ['name', 'time', 'rule', 'enabled', 'targets', 'skipped_occurrences', 'skip_holidays', 'ring_duration_minutes'];
     const shape = schedule => ({ name: schedule.name, time: schedule.time, rule: schedule.rule || {},
         enabled: schedule.enabled !== false, targets: { device_ids: [...(schedule.targets?.device_ids || [])].sort(),
             group_ids: [...(schedule.targets?.group_ids || [])].sort() },
+        skip_holidays: !!schedule.skip_holidays,
         skipped_occurrences: [...(schedule.skipped_occurrences || [])],
         ring_duration_minutes: schedule.ring_duration_minutes ?? defaultRingMinutes });
     const path = id => '/alarms/' + encodeURIComponent(id);
@@ -32,11 +34,12 @@
         const [hour, minute] = alarm.time.split(':').map(Number);
         if (!alarm.days.length) {
             const time = new Date(alarm.date + 'T' + alarm.time + ':00');
-            return time > now ? time : null;
+            return time > now && (!alarm.skipHolidays || calendar.workday(alarm.date)) ? time : null;
         }
-        for (let day = 0; day <= 14; day++) {
+        for (let day = 0; day <= (alarm.skipHolidays ? 366 : 14); day++) {
             const time = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hour, minute);
-            if (time > now && alarm.days.includes(time.getDay() || 7) && alarm.skipDate !== localDay(time)) return time;
+            if (time > now && alarm.days.includes(time.getDay() || 7) && alarm.skipDate !== localDay(time) &&
+                (!alarm.skipHolidays || calendar.workday(localDay(time)))) return time;
         }
         return null;
     }
@@ -44,12 +47,13 @@
     function nextTaipei(schedule, now) {
         const skips = new Set((schedule.skipped_occurrences || []).map(Date.parse));
         const occurrence = day => day + 'T' + schedule.time + ':00+08:00';
-        const upcoming = iso => Date.parse(iso) > now && !skips.has(Date.parse(iso));
+        const upcoming = iso => Date.parse(iso) > now && !skips.has(Date.parse(iso)) &&
+            (!schedule.skip_holidays || calendar.workday(iso.slice(0, 10)));
         if (schedule.rule.dates?.length) return [...schedule.rule.dates].sort().map(occurrence).find(upcoming) ?? null;
         const days = schedule.rule.weekdays ?? [1, 2, 3, 4, 5, 6, 7];
         const first = new Date(now.getTime() + 8 * 3600_000);
         first.setUTCHours(0, 0, 0, 0);
-        for (let i = 0; i <= 7 * (skips.size + 1); i++) {
+        for (let i = 0; i <= 7 * (skips.size + 1) + (schedule.skip_holidays ? 366 : 0); i++) {
             const day = new Date(first.getTime() + i * 86400_000);
             const iso = occurrence(day.toISOString().slice(0, 10));
             if (days.includes(day.getUTCDay() || 7) && upcoming(iso)) return iso;
@@ -64,7 +68,7 @@
 
     function diff(before, after) {
         return Object.fromEntries(fields.flatMap(key => {
-            const fallback = key === 'skipped_occurrences' ? [] : key === 'ring_duration_minutes' ? defaultRingMinutes : undefined;
+            const fallback = key === 'skip_holidays' ? false : key === 'skipped_occurrences' ? [] : key === 'ring_duration_minutes' ? defaultRingMinutes : undefined;
             const value = after[key] ?? fallback;
             return equal(before[key] ?? fallback, value) ? [] : [[key, value]];
         }));
@@ -146,7 +150,7 @@
         return reconcile(remote, latest && { schedule: latest, revision: latest.revision });
     }
 
-    const sync = { clone, uuid, dateAt, localDay, nextLocal, nextTaipei, shape, adopt, diff, plan, acknowledge, reconcile,
+    const sync = { calendar, clone, uuid, dateAt, localDay, nextLocal, nextTaipei, shape, adopt, diff, plan, acknowledge, reconcile,
         equal, defaultRingMinutes, requiresServerDuration, retention, reviewAlarm };
     if (typeof module !== 'undefined') module.exports = sync;
     else globalThis.ClockSync = sync;

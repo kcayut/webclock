@@ -145,3 +145,23 @@ test('Server target order is not treated as an edit', () => {
     const two = S.shape({ ...base, targets: { group_ids: ['left', 'right'], device_ids: [] } });
     assert.deepEqual(S.diff(one, two), {});
 });
+
+test('offline calendar agrees with server dates including substitute leave, weekends and make-up work', () => {
+    const data = require('../../webclock/data/taiwan_calendar.json');
+    for (let d = Date.parse(data.coverage.start); d <= Date.parse(data.coverage.end); d += 86400000) {
+        const day = new Date(d), iso = day.toISOString().slice(0, 10);
+        assert.equal(S.calendar.workday(iso), data.makeup_workdays.includes(iso) ||
+            (![0, 6].includes(day.getUTCDay()) && !data.holidays[iso]), iso);
+    }
+    assert.equal(S.calendar.workday('2028-01-03'), false);
+    const before = new Date(2026, 11, 24, 23);
+    const alarm = { phone: true, enabled: true, days: [5], time: '08:00', skipHolidays: true };
+    assert.equal(S.localDay(S.nextLocal(alarm, before)), '2027-01-08');
+    assert.equal(S.localDay(S.nextLocal({ ...alarm, skipDate: '2027-01-08' }, before)), '2027-01-15');
+    assert.equal(S.nextLocal({ ...alarm, days: [], date: '2026-12-25' }, before), null);
+    assert.equal(S.nextTaipei({ ...base, skip_holidays: true }, new Date('2026-12-24T20:00:00+08:00')),
+        '2026-12-28T07:30:00+08:00');
+    const remote = S.adopt({ ...base, skip_holidays: true }, 'v1');
+    remote.desired.skip_holidays = false;
+    assert.deepEqual(S.plan(remote, 'phone').body, { skip_holidays: false });
+});

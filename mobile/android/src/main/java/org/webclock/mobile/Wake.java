@@ -34,21 +34,23 @@ final class Wake {
         JSONArray fields = new JSONArray().put(item.optString("name")).put(item.optString("time")).put(item.optJSONArray("days"))
             .put(item.optString("date")).put(item.optString("sound")).put(item.optInt("snooze")).put(item.optBoolean("vibrate"));
         if (!item.optString("skipDate").isEmpty()) fields.put(item.optString("skipDate"));
+        if (item.optBoolean("skipHolidays")) fields.put(true);
         return fields.toString();
     }
 
     static long next(JSONObject item, ZonedDateTime now) {
         LocalTime time = LocalTime.parse(item.optString("time"));
         JSONArray days = item.optJSONArray("days");
+        boolean workdays = item.optBoolean("skipHolidays");
         if (days.length() == 0) {
             if (item.optString("date").isEmpty()) return 0;
             ZonedDateTime date = LocalDate.parse(item.optString("date")).atTime(time).atZone(now.getZone());
-            return date.isAfter(now) ? date.toInstant().toEpochMilli() : 0;
+            return date.isAfter(now) && (!workdays || Workdays.includes(date.toLocalDate())) ? date.toInstant().toEpochMilli() : 0;
         }
         String skipped = item.optString("skipDate");
-        for (int i = 0; i <= 14; i++) {
+        for (int i = 0; i <= (workdays ? 366 : 14); i++) {
             LocalDate date = now.toLocalDate().plusDays(i);
-            if (date.toString().equals(skipped)) continue;
+            if (date.toString().equals(skipped) || (workdays && !Workdays.includes(date))) continue;
             ZonedDateTime candidate = date.atTime(time).atZone(now.getZone());
             if (!candidate.isAfter(now)) continue;
             for (int day = 0; day < days.length(); day++) {
