@@ -614,3 +614,68 @@ for (const ios of [false, true]) {
         assert.deepEqual(p.bridge.journal.alarms, []);
     });
 }
+
+function pairedPhone({ old = false, full = false, stale = false, ios = false } = {}) {
+    const alarm = { time: '06:15', name: '晨跑', days: 31, tone: 0, enabled: true };
+    const slots = Array.from({ length: 8 }, (_, i) => ({
+        rev: 4, state: 'local', value: i && !full ? null : alarm
+    }));
+    return phone(false, null, { ios, configure(bridge) {
+        bridge.deskKeys = [{ name: 'WA123ABC', pending: false }];
+        bridge.deskAlarm = ({ command }) => {
+            const result = { status: 'ok', slots, linked: false, ...(!old && { workdaysEnd: '2027-12-31' }) };
+            if (command.op === 'set') {
+                const row = slots[command.slot];
+                if (stale || row.rev !== command.rev) return { ...result, status: 'stale' };
+                row.value = command.value;
+                if ('skipHolidays' in command) row.skipHolidays = command.skipHolidays;
+                row.rev++;
+            }
+            return result;
+        };
+    } });
+}
+const both = { name: '通勤', hour: '7', minute: '30', days: ['1', '2', '3', '4', '5'],
+    phone: 'on', directDesk: 'WA123ABC', skipHolidays: 'on', sound: 'classic', snooze: '5' };
+
+test('paired clock opens on demand, toggles with revision, and creates two separate workday alarms', async () => {
+    for (const ios of [true, false]) {
+        const p = await pairedPhone({ ios });
+        assert.match(p.node.innerHTML, /desk-alarm-home/);
+        assert.equal(p.requests.some(q => q.op === 'deskAlarm'), false);
+        await p.click('desk-alarm-home');
+        assert.match(p.node.innerHTML, /晨跑/);
+        await p.click('desk-alarm-toggle', '0');
+        assert.equal(p.requests.filter(q => q.command?.op === 'set').at(-1).command.value.enabled, false);
+        await p.click('screen', 'alarms');
+        await p.click('edit', '');
+        await p.submit('alarm', both);
+        assert.match(p.node.innerHTML, /已分別儲存/);
+        const write = p.requests.filter(q => q.command?.op === 'set').at(-1);
+        assert.deepEqual(write.command, { op: 'set', slot: 1, rev: 4, skipHolidays: true,
+            value: { name: '通勤', time: '07:30', days: 31, enabled: true, tone: 0 } });
+        assert.equal(p.bridge.journal.alarms.length, 1);
+        assert.equal(p.bridge.journal.alarms[0].skipHolidays, true);
+        assert.equal(p.requests.some(q => q.op === 'api'), false);
+    }
+});
+
+test('old firmware, full clock and stale revision never silently create unfiltered or duplicate alarms', async () => {
+    for (const options of [{ old: true }, { full: true }, { stale: true }]) {
+        const p = await pairedPhone(options);
+        await p.click('edit', '');
+        await p.submit('alarm', both);
+        assert.match(p.node.innerHTML, /請更新桌鐘韌體|最多可儲存|桌鐘資料已變更/);
+        assert.equal(p.requests.filter(q => q.command?.op === 'set').length, options.stale ? 1 : 0);
+        assert.equal(p.bridge.journal.alarms.length, 0);
+    }
+});
+
+test('phone and server schedule carry the same holiday preference', async () => {
+    const p = await phone(true, ['paired']);
+    await p.click('edit', '');
+    const { directDesk, ...fields } = both;
+    await p.submit('alarm', { ...fields, device_ids: ['d'] });
+    assert.equal(p.bridge.journal.alarms[0].skipHolidays, true);
+    assert.equal(p.requests.find(q => q.route === '/alarms' && q.method === 'POST').body.schedule.skip_holidays, true);
+});

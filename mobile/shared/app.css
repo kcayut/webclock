@@ -245,3 +245,39 @@ button:disabled { opacity: .55; cursor: default; }
 .server-download > div { flex: 1 1 10rem; }
 .server-download a { display: block; padding-block: 8px; }
 .server-download img { display: block; border-radius: 4px; max-width: 100%; height: auto; image-rendering: pixelated; }
+
+/* Alarm locations and the shared time / repeat controls. */
+.alarm-tabs, .day-presets { display: flex; gap: 4px; padding: 4px; border-radius: 16px; background: var(--soft); }
+.alarm-tabs { margin: 0 0 12px; }
+.alarm-tabs button, .day-presets button { flex: 1; min-width: 0; color: var(--muted); border-radius: 12px; padding: 4px; font-size: .875rem; font-weight: 650; }
+.alarm-tabs .selected, .day-presets button[aria-pressed=true] { background: var(--card); color: var(--accent); box-shadow: 0 1px 4px #091e161a; }
+.desk-heading { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 8px 0 12px; }
+.desk-heading strong { margin-inline-end: auto; font-size: .875rem; }
+.desk-row { padding-block: 6px; }
+.switch[aria-checked=true] span { background: var(--accent); justify-content: end; }
+.switch[aria-checked=true] span::after { background: var(--on-accent); }
+.desk-editor .edit-head { padding: 0; text-align: center; }
+.time-picker { display: flex; gap: 8px; justify-content: center; align-items: center; margin: 0 auto 12px;
+    font-size: min(3.125rem, 14vw); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.time-part { display: grid; width: min(2.2em, 34vw); touch-action: pan-x; user-select: none; -webkit-user-select: none; }
+.time-part button { min-height: 38px; font-size: .56em; color: var(--muted); opacity: .68; padding: 0; }
+.time-part select { width: 100%; text-align: center; text-align-last: center; font-size: inherit; appearance: none;
+    padding: 3px 0; border: none; border-radius: 16px; background: var(--soft); color: var(--ink); font-weight: 600; }
+.time-part option { font-size: 1.125rem; }
+.day-presets { padding: 2px; margin: 2px 0 6px; background: var(--paper); }
+.day-presets button { flex: 1 1 auto; min-height: 40px; font-size: .8125rem; }
+.day-presets button[aria-pressed=true] { background: var(--soft); box-shadow: none; }
+.repeat .days span { width: min(100%, 2.2rem); min-height: 2.1rem; border-radius: 99px; }
+.holiday { border-top: 1px solid var(--rule); margin-top: 4px; }
+.holiday input[role=switch] { appearance: none; width: 40px; height: 24px; border-radius: 20px; background: #708079; padding: 3px; cursor: pointer; }
+.holiday input:checked { background: var(--accent); }
+.holiday input::after { content: ""; display: block; height: 18px; width: 18px; background: white; border-radius: 50%; }
+.holiday input:checked::after { transform: translateX(16px); background: var(--on-accent); }
+.holiday input:disabled { opacity: .45; }
+.repeat-preview { font-size: .8125rem; font-weight: 650; color: var(--accent); margin-top: 4px; }
+@media (prefers-reduced-motion: no-preference) {
+    .holiday input::after { transition: transform .15s ease-out; }
+    .time-part button:active { opacity: 1; }
+    .editor, .desk-editor { animation: alarm-open .16s ease-out; }
+    @keyframes alarm-open { from { transform: translateY(8px); opacity: .65; } }
+}
