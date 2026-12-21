@@ -3,6 +3,16 @@
 
 int main() {
   using namespace rlcd_update;
+  RestartGate gate{0};
+  assert(gate.next(State::Checking, 500, true, true, true) == State::Checking);
+  assert(gate.next(State::Transfer, 500, true, true, true) == State::Transfer);
+  assert(gate.next(State::Verified, 500, true, false, false) == State::WaitAlarm);
+  assert(gate.next(State::WaitAlarm, 600, false, true, false) == State::WaitSnooze);
+  assert(gate.next(State::WaitSnooze, 5000, false, false, true) == State::WaitSetup);
+  assert(gate.next(State::WaitSetup, UINT32_MAX - 99, false, false, false) == State::Verified);
+  assert(gate.next(State::Verified, 249, false, false, false) == State::Verified);
+  assert(gate.next(State::Verified, 250, false, false, false) == State::Restart);
+  assert(gate.next(State::Cancelled, 500, false, false, false) == State::Cancelled);
   const std::string hash(64, 'a');
   const auto line = std::string(format) + "1.10.0 6291456 " + hash + "\n";
   const auto body = line + "3006020101020101\n";

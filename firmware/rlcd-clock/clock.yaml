@@ -220,7 +220,7 @@ esphome:
                 case Tools::Firmware: {
                   const auto state = rlcd_update::updater.state;
                   if (state == rlcd_update::State::Restart) return Context::Unavailable;
-                  if (state == rlcd_update::State::Checking || state == rlcd_update::State::Transfer ||
+                  if (rlcd_update::staged(state) || state == rlcd_update::State::Checking || state == rlcd_update::State::Transfer ||
                       state == rlcd_update::State::NeedUSB || state == rlcd_update::State::Private)
                     return Context::BackOnly;
                   return Context::ConfirmBack;
@@ -312,11 +312,31 @@ esphome:
             id(cell_voltage).update();
             // Only the health check below may confirm a trial image.
             id(boot_guard).disable_loop();
+            rlcd_update::updater.low_power = []() {
+              id(cell_voltage).update();
+              const float volts = id(cell_voltage).state;
+              return volts >= 2.5f && volts < 3.55f;
+            };
+            rlcd_update::updater.save_settings = []() {
+              // Poll the restoring globals now, even if changed within the last second.
+              // The firmware slots never contain the alarm book or pairing credentials.
+              auto &clock = *id(service_clock);
+              return clock.desk_storage_ready() && clock.local_alarms.storage_ready() &&
+                     !clock.desk_save_error() && muse_settings_ready() &&
+                     rlcd_update::flush_settings(esphome::global_preferences,
+                         wifi_enabled, ui_language, display_options, alarm_value, daily_ring_minutes,
+                         desk_ring_override, daily, daily_alarm, last_minute, server_skip, face_prefs,
+                         power_prefs, show_environment, tool_prefs, tool_settings, time_tools, show_wifi,
+                         visible_pages, show_muse_page, muse_idle_minutes, muse_avatar, muse_mode,
+                         wake_chime, wake_mode);
+            };
             rlcd_update::updater.boot();
         # Allow the first desk_tick to load the saved alarm journal, even without Wi-Fi.
         - delay: 60s
         - lambda: |-
-            if (rlcd_update::updater.healthy(!id(panel).is_failed() && id(service_clock).desk_storage_ready())) {
+            const bool ready = !id(panel).is_failed() && id(service_clock).desk_storage_ready() &&
+                               id(service_clock).local_alarms.storage_ready() && muse_settings_ready();
+            if (rlcd_update::updater.healthy(ready)) {
               id(boot_guard).mark_successful();
               rlcd_update::updater.confirmed();
             } else {
@@ -401,9 +421,11 @@ esphome:
           const bool updating = tools.screen == rlcd_tools::Tools::Firmware;
           // Let a held Cancel finish even if the last bytes arrived during the press.
           if ((!updating || !rlcd_buttons::key_press.down || blocked || sound.active()) &&
-              update.poll(updating, blocked || sound.active())) {
+              update.poll(updating, sound.active() || tools.alert_pending(),
+                          updating && id(service_clock).has_pending_snooze(), blocked)) {
             id(dirty) = true;
-            if (update.state == rlcd_update::State::Restart) id(restart_when_quiet).execute();
+            // Settings are durable and the new slot is selected. Reboot in this loop.
+            if (update.state == rlcd_update::State::Restart) { App.safe_reboot(); return; }
           }
           using Muse = rlcd_muse::Muse;
           auto &muse = rlcd_muse::muse;

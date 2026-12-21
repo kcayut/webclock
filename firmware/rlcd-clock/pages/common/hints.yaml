@@ -52,7 +52,7 @@
           controls == Context::Settings ? language("Exit setup", "退出設定", "設定終了") :
           controls == Context::StopPrompt ? language("Keep ringing", "繼續響鈴", "鳴り続ける") :
           controls == Context::Snooze ? language("Back", "返回", "戻る") :
-          unpair_confirmation || (tools.screen == Tools::Firmware && (firmware.state == Update::Transfer ||
+          unpair_confirmation || (tools.screen == Tools::Firmware && (rlcd_update::staged(firmware.state) || firmware.state == Update::Transfer ||
               firmware.state == Update::Confirm || firmware.state == Update::Checking)) ?
               language("Cancel", "取消", "キャンセル") :
           language("Back", "返回", "戻る");

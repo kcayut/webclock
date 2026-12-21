@@ -57,6 +57,11 @@ class WebClock : public Component {
   void snooze_alarm(uint8_t minutes, const DeskAlarm *daily, uint32_t duration);
   void cancel_snoozes();
 #ifdef USE_WEBCLOCK_MUSE
+  bool has_pending_snooze() const {
+    if (alarm_.snooze.daily_delay || !alarm_.snooze.remote.empty()) return true;
+    for (const auto &voice : local_alarms.rings.voices) if (voice.delay) return true;
+    return false;
+  }
   bool remove_slot(unsigned slot, uint32_t rev);
   bool adjust_slot(unsigned slot, uint32_t rev, int minute, bool enabled, bool create);
   uint8_t tone(const std::string &key) const;

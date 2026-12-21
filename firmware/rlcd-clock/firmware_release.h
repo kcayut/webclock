@@ -15,9 +15,39 @@ constexpr std::string_view releases = "https://github.com/kcayut/webclock/releas
 constexpr char manifest_url[] = "https://github.com/kcayut/webclock/releases/latest/download/webclock-rlcd-v1.txt";
 
 enum class State {
-  Checking, Offline, NeedTime, Missing, Current, Available, Confirm, Busy, LowPower, NeedUSB,
-  Transfer, NetworkError, Invalid, WriteError, Restart, Booting, Private
+  Checking, Offline, NeedTime, Missing, Current, Available, Confirm, LowPower, NeedUSB,
+  Transfer, NetworkError, Invalid, WriteError, Restart, Booting, Private, NoMemory, Cancelled,
+  Verified, WaitAlarm, WaitSnooze, WaitSetup, WaitPower, SaveError
 };
+
+constexpr bool staged(State state) {
+  return state == State::Verified || state == State::WaitAlarm ||
+         state == State::WaitSnooze || state == State::WaitSetup || state == State::WaitPower;
+}
+
+// Keep the verified image inactive until it is safe to flush settings and reboot.
+// A new alarm during the short "restarting" notice resets the quiet period.
+struct RestartGate {
+  uint32_t since{};
+  State next(State previous, uint32_t now, bool ringing, bool snoozing, bool setup) {
+    if (!staged(previous)) return previous;
+    if (ringing) return State::WaitAlarm;
+    if (snoozing) return State::WaitSnooze;
+    if (setup) return State::WaitSetup;
+    if (previous == State::WaitPower) return now - since >= 5000 ? State::Restart : State::WaitPower;
+    if (previous != State::Verified) since = now;
+    return now - since >= 350 ? State::Restart : State::Verified;
+  }
+};
+
+// Use the existing ESPHome preference keys. The main loop calls this before
+// selecting the boot slot, while it can still abort the update on a write error.
+template<typename Preferences, typename... Globals>
+bool flush_settings(Preferences *store, Globals *...settings) {
+  if (!store) return false;
+  (settings->update(), ...);
+  return store->sync();
+}
 
 struct Release {
   std::string version;

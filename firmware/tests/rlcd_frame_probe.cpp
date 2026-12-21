@@ -1,6 +1,7 @@
 // Run the board's drawing fragments with synthetic data and ESPHome's 1-bit glyphs.
 // No secrets, network, real clock, or device drivers are used.
 #include "display_controls.h"
+#include "firmware_release.h"
 #include "calendar.h"
 #include "alarm_menu.h"
 #include "muse_avatars.h"
@@ -225,6 +226,34 @@ int main() {
         const size_t selected = tools.screen == Tools::AlarmDelete ? 8 : tools.alarm_changed ? 0 : 1;
         #include "alarms.inc"
         it.save(prefix + kind);
+      }
+      tools.screen = Tools::Firmware;
+      using Update = rlcd_update::State;
+      auto settings_label = [&](Menu::Item) { return language("Check for updates", "檢查更新", "更新を確認"); };
+      struct {
+        Update state;
+        bool restored = false;
+        unsigned percent = 99;
+        rlcd_update::Release release;
+      } firmware{};
+      firmware.release.version = "999.999.999";
+      const std::pair<const char *, Update> updates[] = {
+        {"checking", Update::Checking}, {"available", Update::Available},
+        {"timing", Update::Available}, {"confirm", Update::Confirm},
+        {"transfer", Update::Transfer}, {"alarm", Update::WaitAlarm}, {"snooze", Update::WaitSnooze},
+        {"setup", Update::WaitSetup}, {"power", Update::WaitPower}, {"memory", Update::NoMemory},
+        {"save", Update::SaveError}, {"invalid", Update::Invalid}, {"verified", Update::Verified}
+      };
+      for (auto [name, state] : updates) {
+        it = base;
+        firmware.state = state;
+        if (std::string_view(name) == "timing") tools.stopwatch.toggle(1);
+        [&] {
+          #define USE_OTA_VERSION
+          #include "update.inc"
+          #undef USE_OTA_VERSION
+        }();
+        it.save(prefix + name);
       }
       tools.screen = Tools::CalendarMemos;
       for (int count : {0, 56}) {

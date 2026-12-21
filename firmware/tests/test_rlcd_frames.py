@@ -35,6 +35,9 @@ def fragments(folder):
                    'const char *note = nullptr;\n' +
                    block('if (tools.screen == Tools::AlarmDelete)', '} else {\n      const auto &row = rows[selected];') +
                    '}\n' + block('if (tools.alarm_changed)', 'return;')),
+        'update': (block('auto centered_line =', 'auto body_text =') +
+                   block('if (tools.screen == Tools::Firmware) {', 'if (tools.screen == Tools::About) {')
+                   .replace('${webclock_version}', '1.9.8')),
         'calendar': block('const char *empty = memo_view', 'it.filled_rectangle(0, top + 1, sidebar'),
         'muse': (block('auto right_label =', 'if (muse.screen == Muse::Token)') +
                  block('const auto face = muse.face();', 'page_dots();')),
@@ -111,6 +114,24 @@ class NativeFrames(unittest.TestCase):
 
     def clear(self, *box):
         self.assertEqual(self.image.crop(box).getextrema(), (255, 255), box)
+
+    def test_update(self):
+        self.check_frames(self.check_update, 'checking', 'available', 'timing', 'confirm', 'transfer', 'alarm',
+                          'snooze', 'setup', 'power', 'memory', 'save', 'invalid', 'verified')
+
+    def check_update(self, page, h):
+        self.text(43, h + 29, 388, h + 70)
+        top = h + 74
+        details = page in ('available', 'timing', 'confirm')
+        step = min(40, (252 - top) // (4 if details else 3))
+        count = 4 if details else 3 if page in ('transfer', 'invalid') else 2
+        for i in range(count):
+            y = top + i * step
+            self.text(12, y + 1, 388, y + step - 1)
+            self.clear(0, y + step - 1, 400, y + step)
+        self.clear(0, 252, 400, 256)
+        self.text(12, 256, 388, 278)
+        self.clear(0, 278, 400, 300)
 
     def test_alarms(self):
         self.check_frames(self.check_alarms, 'empty', 'list', 'changed', 'delete', 'save-failure')

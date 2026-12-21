@@ -146,6 +146,44 @@ static esp_err_t read_credentials(muse_credentials_t *record) {
   return rc;
 }
 
+// Compare the stored records with what boot loaded, independently of BLE and
+// network status. An unused Muse has no namespace. Never copy secrets to OTA.
+static bool settings_match(void) {
+  nvs_handle_t handle;
+  const esp_err_t opened = store_open(&handle, NVS_READONLY);
+  const bool linked = atomic_load(&paired);
+  if (opened == ESP_ERR_NVS_NOT_FOUND) return !linked && !sdk_token[0];
+  if (opened != ESP_OK) return false;
+  size_t token_size = 0, owner_size = 0;
+  const esp_err_t token_rc = nvs_get_str(handle, "sdk_token", NULL, &token_size);
+  const esp_err_t owner_rc = nvs_get_blob(handle, "owner", NULL, &owner_size);
+  nvs_close(handle);
+  if (sdk_token[0]) {
+    if (token_rc != ESP_OK || token_size != strlen(sdk_token) + 1) return false;
+  } else if (token_rc != ESP_ERR_NVS_NOT_FOUND || linked) return false;
+  if (owner_rc == ESP_ERR_NVS_NOT_FOUND) return !linked;
+  if (owner_rc != ESP_OK || owner_size != sizeof(muse_credentials_t) || !sdk_token[0]) return false;
+  if (linked) return true;
+
+  // BLE identity or controller setup can fail before start() restores the
+  // saved owner. Validate it with the normal decoder without changing pairing.
+  muse_credentials_t *record = allocate_credentials();
+  if (!record) return false;
+  const bool valid = read_credentials(record) == ESP_OK;
+  wipe(record, sizeof(*record));
+  free(record);
+  return valid;
+}
+
+bool muse_settings_ready(void) {
+  // Pair and forget commit NVS and then change 'paired' under this same lock.
+  if (!store_mutex) return settings_match();
+  xSemaphoreTake(store_mutex, portMAX_DELAY);
+  const bool ok = settings_match();
+  xSemaphoreGive(store_mutex);
+  return ok;
+}
+
 static esp_err_t save_credentials(const muse_credentials_t *record) {
   nvs_handle_t handle;
   esp_err_t rc = store_open(&handle, NVS_READWRITE);

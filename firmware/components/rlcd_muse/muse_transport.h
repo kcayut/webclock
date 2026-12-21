@@ -52,6 +52,7 @@ bool muse_ble_ready(void);
 muse_status_t muse_status(void);
 const char *muse_ble_failure(void);
 bool muse_storage_failed(void);
+bool muse_settings_ready(void);
 int muse_ble_error_code(void);
 bool muse_paired(void);
 const char *muse_name(void);

@@ -3,9 +3,11 @@
     header(settings_label(Menu::CheckUpdate), Menu::Settings);
     const int top = header_y + 41;
     const auto state = firmware.state;
+    const bool details = state == Update::Available || state == Update::Confirm;
+    const Rows lines(top + 4, 252, details ? 4 : 3, 40);
     auto current = std::string(language("Installed", "目前版本", "現在のバージョン")) + "  v${webclock_version}";
     if (firmware.restored) current = std::string(language("Restored", "已回復", "復元済み")) + "  v${webclock_version}";
-    centered_line(current, top + 26);
+    centered_line(current, lines.center(0));
     const char *status = language("Update failed", "更新失敗", "更新できませんでした");
     const char *note = "GitHub   kcayut/webclock";
     switch (state) {
@@ -23,9 +25,30 @@
         status = language("Downloading", "正在下載並驗證", "ダウンロード中");
         note = language("Do not power off", "請勿關機", "電源を切らないでください");
         break;
-      case Update::Restart: status = language("Restarting", "驗證完成，重新啟動中", "再起動します"); break;
-      case Update::Busy: status = language("Device busy", "裝置使用中", "使用中です");
-        note = language("Finish timers first", "請結束計時或響鈴後再試", "計時やアラームを終了してください"); break;
+      case Update::Verified:
+      case Update::Restart:
+        status = language("Restarting", "驗證完成，重新啟動中", "再起動します");
+        note = language("Do not power off", "請勿關機", "電源を切らないでください"); break;
+      case Update::WaitAlarm:
+        status = language("Waiting for alarm", "等待響鈴結束", "アラーム終了待ち");
+        note = language("Auto restart after alarm", "停鈴後自動重啟", "停止後に自動で再起動"); break;
+      case Update::WaitSnooze:
+        status = language("Snooze active", "貪睡中，已保留更新", "スヌーズ中");
+        note = language("Auto restart after alarm", "下次停鈴後自動重啟", "次の停止後に自動で再起動"); break;
+      case Update::WaitSetup:
+        status = language("Setup in progress", "正在設定裝置", "端末を設定中");
+        note = language("Restart after setup", "設定完成後自動重啟", "設定後に自動で再起動"); break;
+      case Update::WaitPower:
+        status = language("Connect power", "電量不足，請接上電源", "電源を接続してください");
+        note = language("Auto restart when ready", "電量足夠後自動重啟", "充電後に自動で再起動"); break;
+      case Update::NoMemory:
+        status = language("Low memory", "記憶體不足", "メモリ不足");
+        note = language("Retry in a moment", "請稍後再試", "しばらく待って再試行"); break;
+      case Update::Cancelled:
+        status = language("Update cancelled", "已取消更新", "更新を中止しました"); break;
+      case Update::SaveError:
+        status = language("Cannot save settings", "無法儲存設定", "設定を保存できません");
+        note = language("Keeping current version", "保留目前版本", "現在のまま使えます"); break;
       case Update::LowPower: status = language("Connect power", "電量不足，請接上電源", "電源を接続してください"); break;
       case Update::NeedUSB: status = language("USB upgrade needed", "請先透過 USB 升級", "USB で更新してください"); break;
       case Update::Booting: status = language("Startup check in progress", "開機檢查中，請稍後再試", "起動確認中です"); break;
@@ -35,19 +58,23 @@
       case Update::Invalid: status = language("Verification failed", "更新檔驗證失敗", "更新を確認できませんでした"); break;
       case Update::WriteError: status = language("Install failed", "安裝失敗", "更新できませんでした"); break;
     }
-    centered_line(status, top + 68);
+    centered_line(status, lines.center(1));
     if (state == Update::Available || state == Update::Confirm || state == Update::Private) {
-      it.printf(200, top + 106, id(compact_label), ink, TextAlign::CENTER, "v%s", firmware.release.version.c_str());
+      it.printf(200, lines.center(2), id(compact_label), ink, TextAlign::CENTER, "v%s", firmware.release.version.c_str());
+      if (state == Update::Available)
+        centered_line(tools.has_timer_progress()
+            ? language("Timers reset, presets stay", "計時進度重設，常用時間保留", "計時リセット・プリセット保持")
+            : language("Settings will be kept", "保留設定與常用時間", "設定とプリセットを保持"), lines.center(3));
       #ifdef USE_OTA_VERSION
       if (state == Update::Confirm)
-        centered_line(language("Disables password OTA", "通用版會關閉密碼 OTA", "パスワード OTA は無効になります"), top + 137);
+        centered_line(language("Disables password OTA", "通用版會關閉密碼 OTA", "パスワード OTA は無効になります"), lines.center(3));
       #endif
     } else if (state == Update::Transfer) {
-      it.rectangle(35, top + 100, 260, 16, ink);
-      if (firmware.percent) it.filled_rectangle(37, top + 102, 256 * firmware.percent / 100, 12, ink);
-      it.printf(369, top + 107, id(compact_title), ink, TextAlign::CENTER_RIGHT, "%u%%", firmware.percent);
+      it.rectangle(35, lines.center(2) - 8, 260, 16, ink);
+      if (firmware.percent) it.filled_rectangle(37, lines.center(2) - 6, 256 * firmware.percent / 100, 12, ink);
+      it.printf(369, lines.center(2), id(compact_title), ink, TextAlign::CENTER_RIGHT, "%u%%", firmware.percent);
     } else if (state == Update::NetworkError || state == Update::WriteError || state == Update::Invalid) {
-      centered_line(language("Kept current firmware", "保留目前版本", "現在のまま使えます"), top + 106);
+      centered_line(language("Kept current firmware", "保留目前版本", "現在のまま使えます"), lines.center(2));
     }
     centered_line(note, 267);
     return;

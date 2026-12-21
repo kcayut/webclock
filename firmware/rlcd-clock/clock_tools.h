@@ -303,7 +303,7 @@ struct Countdown {
   }
 };
 
-// The original preset stays in Prefs. Extra timers, like elapsed time, last until reboot.
+// Only the manual duration and presets persist. All three countdowns are session state.
 struct Timers {
   static constexpr uint8_t capacity = esphome::webclock::timer_slots;
   struct Slot {
@@ -541,6 +541,7 @@ struct Tools {
   TimerPresets::Minutes focus_draft{};
   Pomodoro pomodoro;
 
+  bool alert_pending() const { return pending_count != 0; }
   bool has_timer_progress() const {
     return stopwatch.begun || std::any_of(timers.slots.begin(), timers.slots.end(),
                                          [](const auto &s) { return s.clock.active(); }) ||

@@ -14,7 +14,7 @@ Muse 語音助理可用手機藍牙配對，並使用桌鐘的麥克風與喇叭
 
 ## 裝置更新
 
-選「裝置設定 → 檢查更新」可直接查詢 [GitHub 最新正式版](https://github.com/kcayut/webclock/releases/latest)。只需 Wi-Fi 和正確時間，無須配對。裝置會檢查機型、版本、P-256 簽章、大小和 SHA-256，確認寫入備用槽的內容後才切換。新版需持續運作約一分鐘，且顯示器與鬧鐘資料載入正常，才會確認這次開機。[按鍵與失敗處理](使用手冊.md#檢查更新)
+選「裝置設定 → 檢查更新」可直接查詢 [GitHub 最新正式版](https://github.com/kcayut/webclock/releases/latest)。只需 Wi-Fi 和正確時間，無須配對。裝置會檢查機型、版本、P-256 簽章、大小和 SHA-256，確認備用槽的內容並寫入最新設定後才切換。常用時間保留，進行中或暫停的計時會重設。新版需持續運作約一分鐘，且顯示器、鬧鐘資料及 Muse 儲存狀態檢查通過，才會確認這次開機。[按鍵與失敗處理](使用手冊.md#檢查更新)
 
 兩個應用程式槽各 6 MiB。由 4 MiB 雙槽升級時，須先用 USB 更新分割表一次。以後下載只寫入非使用中的槽。回復機制保護應用程式，無法復原損毀的分割表、開機程式或已改寫的設定。保留完整 USB 備份。
 
@@ -168,9 +168,11 @@ firmware/.venv/bin/python tools/build_rlcd_update.py --output "$HOME/rlcd-$(cat 
 
 ## 驗證
 
-完成本板編譯後，從專案根目錄執行 `firmware/.venv/bin/python -m unittest firmware/tests/test_rlcd_frames.py`。測試會以主機 C++ 編譯器、ESPHome 字模及本板圖集，在 400 × 300 單色畫布上檢查鬧鐘清單、刪除確認、全部備忘與 Muse 回覆和錯誤訊息。狀態列和按鍵提示使用合成資料，檢查範圍不含真實按鍵時序與面板傳輸。設定環境變數 `WEBCLOCK_RLCD_PREVIEWS` 可將受測區域的預覽圖輸出到指定目錄。檔名開頭的 0、1、2 依序代表英文、繁中、日文，第二個數字是提示區高度。
+完成本板編譯後，從專案根目錄執行 `firmware/.venv/bin/python -m unittest firmware/tests/test_rlcd_frames.py`。測試會以主機 C++ 編譯器、ESPHome 字模及本板圖集，在 400 × 300 單色畫布上檢查更新頁、鬧鐘清單、刪除確認、全部備忘與 Muse 回覆和錯誤訊息。狀態列和按鍵提示使用合成資料，檢查範圍不含真實按鍵時序與面板傳輸。設定環境變數 `WEBCLOCK_RLCD_PREVIEWS` 可將受測區域的預覽圖輸出到指定目錄。檔名開頭的 0、1、2 依序代表英文、繁中、日文，第二個數字是提示區高度。
 
 [既有畫面預覽](screens.png)使用編譯後的字模、RLCD 繪圖程式和合成資料產生。固定介面使用 Noto Sans CJK TC Medium，行事曆和提醒使用依單色面板產生的 24 像素字模。[字型來源](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans/OTF/TraditionalChinese) · [OFL 授權](../views/fonts/NotoSansTC-OFL.txt)
+
+更新流程可用 `firmware/.venv/bin/python -m unittest firmware/tests/test_rlcd_update.py` 檢查。主機測試用合成的下載結果、儲存區與重啟狀態，涵蓋取消後再進入、低電量、等待貪睡、儲存失敗、常用時間與計時進度的差別、試開機與回滾。實機仍需分別驗證下載時的可用記憶體、寫入備用分割區、重啟校時及實際響鈴。
 
 更新字型時，可用已安裝 Pillow 和 fontTools 的 Python 執行 `python3 firmware/rlcd-clock/make_fonts.py /path/to/NotoSansCJKtc-Medium.otf`，重新產生介面字型子集、提醒字模與字距表。
 

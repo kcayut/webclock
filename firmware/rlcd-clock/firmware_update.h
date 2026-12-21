@@ -1,6 +1,8 @@
 #pragma once
 
 #include "firmware_release.h"
+#include <esp_heap_caps.h>
+#include <memory>
 #include "release_key.h"
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
@@ -101,7 +103,7 @@ struct Image {
     const auto error = esp_ota_end(handle);
     handle = 0;
     return error == ESP_OK && flash_matches(target->address, expected.size, expected.digest)
-        ? State::Restart : State::WriteError;
+        ? State::Verified : State::WriteError;
   }
 };
 
@@ -135,6 +137,10 @@ class Updater : public esphome::ota::OTAGlobalStateListener {
   Release release;
   unsigned percent = 0;
   bool restored = false;
+
+  bool (*low_power)() = nullptr;
+
+  bool (*save_settings)() = nullptr;
 
   void boot() {
     esphome::ota::get_global_ota_callback()->add_global_state_listener(this);
@@ -182,33 +188,52 @@ class Updater : public esphome::ota::OTAGlobalStateListener {
     image_.abort();
   }
 
-  bool installing() const { return state == State::Transfer || state == State::Restart; }
-
   void check(const char *version, bool online, bool time_set) {
-    if (running_ || installing()) return;
-    release = {};
-    installed_ = version;
+    if (staged(state) || state == State::Restart || (running_ && !cancel_)) return;
+    // Back followed immediately by re-entry can race an HTTP read that is
+    // still draining. Never reuse that request or its candidate image.
+    if (!running_) installed_ = version;
+    recheck_ = false;
     if (!online) state = State::Offline;
     else if (!time_set) state = State::NeedTime;
-    else start_(false);
+    else if (running_) {
+      recheck_ = true;
+      state = State::Checking;
+    } else start_(false);
   }
 
-  void install(bool online, bool busy, bool low_power) {
+  void install(bool online) {
     if (running_ || state != State::Confirm) return;
     if (!online) state = State::Offline;
-    else if (busy) state = State::Busy;
-    else if (low_power) state = State::LowPower;
+    else if (low_power && low_power()) state = State::LowPower;
     else if (!startup_checked_) state = State::Booting;
     else if (!ready_ || !(target_ = inactive_slot())) state = State::NeedUSB;
     else start_(true);
   }
 
-  void cancel() { cancel_ = true; }
+  void cancel() {
+    recheck_ = false;
+    cancel_ = true;
+    if (staged(state)) state = State::Cancelled;
+  }
 
-  // Only the main loop may switch the boot slot. The network task never touches UI or settings.
-  bool poll(bool open, bool interrupted) {
+  // Only the main loop may select a verified boot image. Ringing does not
+  // interrupt a check or download. Pending snoozes retain their live context.
+  bool poll(bool open, bool ringing, bool snoozing, bool setup) {
+    if (!open && (running_ || staged(state))) cancel();
+    const uint32_t now = esp_timer_get_time() / 1000;
+    if (staged(state)) {
+      const auto next = gate_.next(state, now, ringing, snoozing, setup);
+      if (next == state) return false;
+      if (next == State::Restart && low_power && low_power()) {
+        gate_.since = now;
+        if (state == State::WaitPower) return false;
+        state = State::WaitPower;
+      } else state = next == State::Restart ? activate_() : next;
+      ESP_LOGI("rlcd_update", "Restart gate state %u", unsigned(state));
+      return true;
+    }
     if (!running_) return false;
-    if (!open || interrupted) cancel();
     if (!done_.load()) {
       const unsigned value = progress_.load();
       if (value == percent) return false;
@@ -216,12 +241,16 @@ class Updater : public esphome::ota::OTAGlobalStateListener {
       return true;
     }
     running_ = false;
-    state = cancel_ ? State::Busy : result_;
-    if (state == State::Restart) {
-      if (!target_ || target_ != inactive_slot() || esp_ota_set_boot_partition(target_) != ESP_OK)
-        state = State::WriteError;
-      else
-        percent = 100;
+    if (cancel_) {
+      if (recheck_ && open) start_(false);
+      else if (state == State::Checking || state == State::Transfer) state = State::Cancelled;
+      return true;
+    }
+    state = result_;
+    if (state == State::Verified) {
+      percent = 100;
+      gate_.since = now;
+      state = gate_.next(state, now, ringing, snoozing, setup);
     }
     if (state == State::Available) {
       release = std::move(candidate_);
@@ -233,6 +262,29 @@ class Updater : public esphome::ota::OTAGlobalStateListener {
   }
 
  private:
+  void run_worker() {
+    result_ = download_();
+    {
+      std::lock_guard guard(flash_);
+      image_.abort();
+    }
+    ESP_LOGI("rlcd_update", "%s result %u, cancelled=%d, stack free minimum %u",
+             target_ ? "Install" : "Check", unsigned(result_), int(cancel_.load()),
+             unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+    done_ = true;
+  }
+
+  RestartGate gate_;
+  bool recheck_ = false;
+  State activate_() {
+    if (!target_ || target_ != inactive_slot()) return State::WriteError;
+    if (!save_settings || !save_settings()) {
+      ESP_LOGE("rlcd_update", "Settings not saved, keeping current firmware");
+      return State::SaveError;
+    }
+    return esp_ota_set_boot_partition(target_) == ESP_OK ? State::Restart : State::WriteError;
+  }
+
   bool running_ = false, ready_ = false, pending_ = false, loader_ok_ = false, startup_checked_ = false;
   std::mutex flash_;
   Image image_;
@@ -244,29 +296,38 @@ class Updater : public esphome::ota::OTAGlobalStateListener {
   State result_{};
 
   void start_(bool install) {
-    if (!install) target_ = nullptr;
+    if (!install) {
+      target_ = nullptr;
+      release = {};
+    }
+    recheck_ = false;
     running_ = true;
     cancel_ = done_ = false;
     progress_ = percent = 0;
     state = install ? State::Transfer : State::Checking;
-    if (xTaskCreate(worker_, "rlcd_update", 16384, this, 1, nullptr) != pdPASS) {
-      state = State::Busy;
-      running_ = false;
-    }
+    if (xTaskCreate(worker_, "rlcd_update", 12288, this, 1, nullptr) == pdPASS) return;
+    ESP_LOGW("rlcd_update", "Cannot start %s worker, largest internal block %u",
+             install ? "install" : "check", unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+    state = State::NoMemory;
+    running_ = false;
   }
 
   static void worker_(void *arg) {
-    auto &self = *static_cast<Updater *>(arg);
-    self.result_ = self.download_();
-    {
-      std::lock_guard guard(self.flash_);
-      self.image_.abort();
-    }
-    self.done_ = true;
+    static_cast<Updater *>(arg)->run_worker();
     vTaskDelete(nullptr);
   }
 
   State download_() {
+    // Keep the HTTP chunk in external RAM. Flash writes still run on a
+    // dedicated internal stack so alarm sync can proceed during downloads.
+    constexpr size_t chunk = 4096;
+    std::unique_ptr<char, decltype(&heap_caps_free)> buffer(
+        static_cast<char *>(heap_caps_malloc(chunk, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)), heap_caps_free);
+    if (!buffer) {
+      ESP_LOGW("rlcd_update", "Cannot allocate 4 KiB download buffer in PSRAM");
+      return State::NoMemory;
+    }
+    auto *buf = buffer.get();
     std::string url = target_ ? release.url() : manifest_url;
     const int64_t deadline = esp_timer_get_time() + (target_ ? 300'000'000 : 45'000'000);
     for (int hop = 0; hop < 4 && !cancel_ && esp_timer_get_time() < deadline; ++hop) {
@@ -286,12 +347,11 @@ class Updater : public esphome::ota::OTAGlobalStateListener {
         std::lock_guard guard(flash_);
         if (cancel_ || !image_.begin(target_)) return State::WriteError;
       }
-      char buf[4096];
       size_t received = 0;
       while (received < size_t(length)) {
         if (cancel_ || esp_timer_get_time() >= deadline) return State::NetworkError;
         const int count = esp_http_client_read(connection.client, buf + (target_ ? 0 : received),
-                                               std::min(sizeof(buf), size_t(length) - received));
+                                               std::min(chunk, size_t(length) - received));
         if (count <= 0) return State::NetworkError;
         received += count;
         if (target_) {
@@ -303,7 +363,7 @@ class Updater : public esphome::ota::OTAGlobalStateListener {
       if (!esp_http_client_is_complete_data_received(connection.client)) return State::NetworkError;
       if (!target_) return parse({buf, received}, installed_, candidate_, verify);
       std::lock_guard guard(flash_);
-      return cancel_ ? State::Busy : image_.finish(target_, release);
+      return cancel_ ? State::Cancelled : image_.finish(target_, release);
     }
     return State::NetworkError;
   }

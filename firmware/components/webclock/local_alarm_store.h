@@ -12,6 +12,7 @@ class Store {
   void setup(bool mounted, const std::string &scope);
   void start_radio();
   bool authorize(const uint8_t *key);
+  bool storage_ready() const { return ready_; }
   bool paired() const { return paired_; }
   bool rebind_required() const { return ready_ && !scope_.empty() && !book_.scope.empty() && scope_ != book_.scope; }
   bool rebind();
