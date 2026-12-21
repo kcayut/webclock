@@ -36,7 +36,7 @@ iframe{border:0;width:100%;height:100%;display:block}
 <hr>
 <button id="demo">5 秒後試響</button>
 <div id="info" aria-live="polite">以清單中下一個鬧鐘試響。</div>
-<p>試響為手機示意畫面，使用經典鈴聲，稍後再響縮短為 10 秒。</p>
+<p>試響會播放手機鬧鐘選用的鈴聲，預設為 WebClock。系統鈴聲以經典鈴聲代替，稍後再響縮短為 10 秒。</p>
 <p>配對與同步皆為模擬，請勿輸入帳密。切換配對情境會還原範例。模擬時間只影響預覽。</p><button id="restore">還原本情境</button>
 </aside></main>
 <template id="source"><iframe srcdoc="APPDOC"></iframe></template>
@@ -274,7 +274,7 @@ function finish(later){
 $('later').onclick=()=>finish(true);$('stop').onclick=()=>finish(false);
 $('demo').onclick=()=>{
  if(active||pending){finish(false);return}
- unlock();pending={...(upcoming[0]||{time:'07:00',name:'起床',snooze:5}),when:Date.now()+5000,demo:true};$('demo').textContent='取消倒數';
+ unlock();pending={...(upcoming[0]||{time:'07:00',name:'起床',snooze:5,sound:'webclock'}),when:Date.now()+5000,demo:true};$('demo').textContent='取消倒數';
 };
 setInterval(()=>{
  if(active||!app().ClockTools)return;
