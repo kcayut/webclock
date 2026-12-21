@@ -1,0 +1,266 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-src 'self' about:; form-action 'none'; base-uri 'none'">
+<title>WebClock · 手機預覽</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.55 -apple-system,BlinkMacSystemFont,sans-serif;color:#183f36;background:#e5ece6}
+main{min-height:100dvh;display:flex;justify-content:center;align-items:center;gap:clamp(36px,7vw,110px);padding:24px}
+aside{width:319px}h1{font-size:33px;letter-spacing:-1px;line-height:1.2;margin:0 0 8px}small{font-size:13px;letter-spacing:2px;font-weight:600;color:#497466;display:block;margin-bottom:10px}
+p{font-size:14px;margin:0 0 20px;color:#47615a}
+label{font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+button,select{font:inherit;border:1px solid #bdcfc5;background:#f8fbf7;border-radius:12px;padding:10px 12px;color:inherit;cursor:pointer}
+select{width:203px;font-weight:500}button:hover{filter:brightness(.94)}
+hr{border:none;border-top:1px solid #c5d4cb;margin:22px 0}
+#demo{width:100%;background:#20594c;color:white;border:none;font-weight:bold;padding:14px;font-size:17px}
+#info{font-size:14px;min-height:26px;margin:9px 0 16px;color:#21594d;font-variant-numeric:tabular-nums}
+#phone{position:relative;width:min(var(--w,390px),94vw);height:min(var(--h,844px),calc(100dvh - 56px));min-height:490px;box-sizing:content-box;border:8px solid #192d27;border-radius:34px;overflow:hidden;box-shadow:0 22px 60px #183f3626;background:#fff}
+iframe{border:0;width:100%;height:100%;display:block}
+#ring{position:absolute;inset:0;background:#183f36;color:white;text-align:center;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px}
+#ring[hidden],[hidden]{display:none}#ring strong{font-size:70px;line-height:1.1}#ring div{font-size:24px;overflow-wrap:anywhere;max-width:94%;margin-bottom:10px}
+#ring button{font-size:15px;color:#183f36;min-width:105px;font-weight:600;border-radius:5px}
+#ring span{font-size:13px;position:absolute;top:24px;color:#b6d7c9}
+@media(max-width:795px){main{flex-direction:column;gap:24px;padding:16px 0}aside{width:min(92vw,390px)}#phone{width:min(var(--w,390px),94vw);height:min(78dvh,var(--h,844px))}aside h1,aside small,aside>p.intro{display:none}hr{margin:12px 0}}
+.scenario{margin-top:18px}.scenario select{background:#20594c;color:#fff;border-color:#20594c;font-weight:600}#guide{min-height:65px;margin:0}#restore{font-size:14px;padding:0;border:0;background:none;text-decoration:underline;text-underline-offset:4px}#info{overflow-wrap:anywhere}hr{margin:15px 0}aside p{margin-bottom:12px}
+@media(max-width:795px){aside{display:contents}main{gap:12px}main>*:not(section),aside>*{width:min(390px,92vw)}.scenario{order:-2;margin:0}#guide{order:-1;min-height:0}hr{display:none}select{max-width:72%}#phone{min-height:380px;height:68dvh}aside p{margin:0}#info{margin:0}}
+</style></head><body>
+<main>
+<section id="phone"><iframe id="screen" title="WebClock 手機 App" allow="autoplay"></iframe>
+<div id="ring" role="dialog" aria-modal="true" hidden><span>手機響鈴示意</span><strong id="at"></strong><div id="title"></div><button id="later">10 秒後再響</button><button id="stop">停止</button></div></section>
+<aside><small>WebClock　/　離線預覽</small><h1>手機 App</h1>
+<label class="scenario">配對情境<select id="mode"></select></label>
+<p id="guide"></p><hr>
+<label>模擬時間<select id="day"><option value="now">現在</option><option value="holiday">2026/12/24 23:00</option><option value="newyear">2026/12/31 23:00</option></select></label>
+<label>介面<select id="platform"><option>Android</option><option>iPhone</option></select></label>
+<label>螢幕寬度<select id="width"><option value="360">360 px</option><option selected value="390">390 px</option><option value="430">430 px</option></select></label>
+<label>外觀<select id="color"><option value="light">淺色</option><option value="dark">深色</option></select></label>
+<hr>
+<button id="demo">5 秒後試響</button>
+<div id="info" aria-live="polite">以清單中下一個鬧鐘試響。</div>
+<p>試響為手機示意畫面，使用經典鈴聲，稍後再響縮短為 10 秒。</p>
+<p>配對與同步皆為模擬，請勿輸入帳密。切換配對情境會還原範例。模擬時間只影響預覽。</p><button id="restore">還原本情境</button>
+</aside></main>
+<template id="source"><iframe srcdoc="APPDOC"></iframe></template>
+<script>
+const $=id=>document.getElementById(id), screenEl=$('screen'), app=()=>screenEl.contentWindow;
+// Share a simulated wall clock with the app. Timer intervals still use elapsed time.
+const RealDate=window.Date;
+let offset=0;
+window.Date=class extends RealDate{
+ constructor(...args){super(...(args.length?args:[RealDate.now()+offset]))}
+ static now(){return RealDate.now()+offset}
+};
+$('day').onchange=()=>{
+ const day=$('day').value;
+ if(active||pending)finish(false);
+ offset=day==='now'?0:new RealDate(2026,11,day==='holiday'?24:31,23).getTime()-RealDate.now();
+ loadUI();
+ say(day==='now'?'已回到現在。':'連假前夕 · 試試「週一至週五」和「假日不響」。');
+};
+const say=s=>$('info').textContent=s, stamp=()=>({wall:Date.now(),mono:performance.now(),boot:'preview'});
+let state={alarms:[['07:00','起床',[1,2,3,4,5]],['09:30','週末早午餐',[6,7]],['15:00','下午茶',[1,2,3,4,5]]].map(([time,name,days],i)=>({time,name,days,id:'sample'+i,enabled:i!==2,phone:true,remote:null,snooze:5,sound:'classic',vibrate:true,date:''})),profile:null,defaults:{},tools:{lastTimer:10000},cache:{targets:{devices:[],groups:[]},devices:[],groups:[],schedules:[]}};
+let audio,decoded,playing,active,upcoming=[],pending,stopAfter,runId;
+window.colorMode='light';
+function unlock(){
+ if(!audio){ audio=new AudioContext(); decoded=audio.decodeAudioData(Uint8Array.from(atob('CLASSIC'),c=>c.charCodeAt(0)).buffer) }
+ if(audio.state==='suspended') audio.resume();
+}
+async function play(alarm){
+ try{if(!audio)throw Error();const buf=await decoded;if(active!==alarm)return;
+ if(audio.state!=='running')throw Error();
+ playing=audio.createBufferSource();playing.buffer=buf;playing.loop=true;const gain=audio.createGain();gain.gain.value=.24;playing.connect(gain).connect(audio.destination);playing.start();
+ }catch{say('瀏覽器未啟用聲音，請按停止再試響。')}
+}
+function plan(){
+ upcoming=state.alarms.filter(a=>!a.deleted).map(a=>({...a,when:+app().ClockSync.nextLocal(a)})).filter(a=>a.when).sort((a,b)=>a.when-b.when);
+}
+const seed=structuredClone(state);
+const scenes={
+ phone:['手機單機','沒有連結桌鐘或伺服器。可以新增手機鬧鐘，或試跑計時器。'],
+ local:['手機＋桌鐘','手機已取得臥室桌鐘的藍牙授權，未連結伺服器。'],
+ server:['手機＋伺服器','手機已登入，帳號下還沒有桌鐘。可試「新增裝置」的模擬掃碼。'],
+ remote:['透過伺服器管理桌鐘','手機與桌鐘已連上同一台伺服器。可管理群組與排程，尚未授權藍牙讀取。'],
+ all:['三方皆已配對','手機可直接讀取桌鐘，也可透過伺服器管理。點「查看」看回報，或到「鬧鐘」選響鈴位置。'],
+ offline:['已配對，桌鐘離線','手機仍連著伺服器。桌鐘的 Wi-Fi 已離線，藍牙仍在附近。可比較兩種排程狀態。']
+};
+const mode=$('mode');
+for(const [id,[name]] of Object.entries(scenes))mode.add(new Option(name,id));
+mode.value='local';
+let db,keys,slots,revision=0;
+const rev=()=>(++revision).toString(16).padStart(64,'0');
+const key='WA12AB34';
+const linked=()=>db.devices.length>0;
+const online=()=>db.devices[0]?.online;
+const groups=()=>db.groups.map(({id,name})=>({id,name}));
+function addDevice(){
+ db.devices.push({id:'bedroom',name:'臥室桌鐘 · RLCD',enabled:true,can_revoke:true,group_id:db.groups[0]?.id??null,
+ group_enabled:true,reported:true,online:mode.value!=='offline',device_type:'rlcd',revision:rev(),alarm_sync:true});
+}
+function targets(){
+ return {devices:db.devices.map(({id,name})=>({id,name})),groups:groups(),alarm_ring_duration:true,desk_pairing:true,
+ device_pairing_code:true,desk_reminders:true,memo_audiences:['paired','selected']};
+}
+function schedule(id,name,time,weekdays,device_ids,group_ids){
+ return {id,name,time,enabled:true,revision:rev(),targets:{device_ids,group_ids},rule:{weekdays},skipped_occurrences:[],ring_duration_minutes:10}
+}
+function resetScene(){
+ if(active||pending)finish(false);
+ state=structuredClone(seed);upcoming=[];runId=null;
+ const id=mode.value, server=id!=='phone'&&id!=='local', paired=['all','remote','offline'].includes(id);
+ keys=['all','local','offline'].includes(id)?[{name:key,pending:false}]:[];
+ db={devices:[],groups:[],schedules:[],invite:null,updated:new Date().toISOString(),policy:rev()};
+ if(server)state.profile={url:'https://clock.example.invalid',client:'preview-phone',owner:'demo'};
+ if(paired){
+  db.groups=[{id:'home',name:'家裡',enabled:true,revision:rev()},{id:'study',name:'書房',enabled:true,revision:rev()}];
+  addDevice();
+  db.schedules.push(schedule('wake','起床','07:00',[1,2,3,4,5],['bedroom'],[]),
+    schedule('night','準備休息','22:30',[1,2,3,4,5,6,7],[],['home']));
+  const {id,revision,...base}=db.schedules[0];
+  state.alarms[0].remote={id,revision,base,desired:structuredClone(base),flight:null,issue:null};
+ }
+ if(server)state.cache=structuredClone({targets:targets(),devices:db.devices,groups:db.groups,schedules:db.schedules});
+ const initial=[{name:'晨間伸展',time:'06:45',days:31,enabled:true,tone:0},{name:'週末散步',time:'08:30',days:96,enabled:true,tone:1}];
+ slots=Array.from({length:8},(_,i)=>({rev:1,state:paired?'synced':'local',value:initial[i]??null}));
+ if(id==='offline')slots[1].state='pending';
+ $('guide').textContent=scenes[id][1];
+ say('試響使用下一個手機鬧鐘。');
+ loadUI();
+}
+function desk(cmd){
+ if(cmd.op==='unlink'){keys=[];return {status:'ok'}}
+ if(cmd.op==='list')keys.forEach(k=>k.pending=false);
+ if(cmd.op==='set'){
+  const row=slots[cmd.slot];if(cmd.rev!==row.rev)return {status:'stale',linked:linked(),slots,workdaysEnd:app().ClockCalendar.end};
+  row.rev++;row.value=cmd.value;if(cmd.skipHolidays!==undefined||!cmd.value)row.skipHolidays=!!cmd.value&&!!cmd.skipHolidays;row.state=!linked()?'local':online()?'synced':'pending';
+ }
+ return {status:'ok',linked:linked(),slots,workdaysEnd:app().ClockCalendar.end};
+}
+function matches(s,d){
+ return s.targets.device_ids.includes(d.id)||s.targets.group_ids.includes(d.group_id);
+}
+function serverResponse({method,route,body}){
+ const [path,query]=route.split('?'),[,type,id,action]=path.split('/');
+ const get=method==='GET', post=method==='POST', del=method==='DELETE';
+ if(path==='/retention')return get?{state:'active',revision:db.policy,owner_id:'demo',client_id:'preview-phone',public_memos:false,keep:[],server_timestamp:Date.now()}:{status:'acknowledged'};
+ if(path==='/targets')return targets();
+ if(path==='/devices/pairing-code'){
+  if(post)return db.invite={id:'demo-invite',code:'DEMO23'.replace('O','4'),status:'active',expires_at:new Date(Date.now()+600000).toISOString(),used:0,revision:rev()};
+  if(del)db.invite=null;
+  return {invite:db.invite};
+ }
+ if(path.endsWith('/reminders')){
+  if(post)say('已模擬送出備忘，沒有傳到真實裝置。');
+  return {display_date:app().ClockSync.localDay(new Date()),revision:rev()};
+ }
+ if(path==='/devices'){
+  const alarm_offers={};
+  for(const d of db.devices)alarm_offers[d.id]={state:d.online?'applied':'expired',unsupported_schedule_ids:[],
+   schedules:Object.fromEntries(db.schedules.filter(s=>matches(s,d)).map(s=>[s.id,s.revision]))};
+  return {devices:db.devices,alarm_offers};
+ }
+ if(type==='devices'&&action==='alarm-sync')return online()?{state:'applied',report:{applied_at:db.updated}}:{state:'pending'};
+ if(type==='devices'&&action==='sync'){
+  if(online())db.updated=new Date().toISOString();
+  return {};
+ }
+ if(path==='/groups'){
+  if(post)db.groups.push({id:'group'+revision,name:body.name,enabled:true,revision:rev()});
+  return {groups:db.groups};
+ }
+ if(method==='PATCH'&&['devices','groups'].includes(type)){
+  const item=db[type].find(d=>d.id===id);
+  Object.assign(item,body,{revision:rev()});return item;
+ }
+ if(type==='alarms'){
+  if(!id&&get)return {schedules:db.schedules};
+  let item=db.schedules.find(a=>a.id===id);
+  if(action==='deliveries')return {deliveries:db.devices.filter(d=>new URLSearchParams(query).getAll('device_id').includes(d.id))
+   .map(d=>({device_id:d.id,desired:matches(item,d),state:d.online?'applied':'pending'}))};
+  if(del){db.schedules=db.schedules.filter(a=>a.id!==id);return {}}
+  if(post){item={id:'alarm'+revision,ring_duration_minutes:10,...body.schedule,revision:rev()};db.schedules.push(item)}
+  if(method==='PATCH')Object.assign(item,body,{revision:rev()});
+  if(!get&&online())db.updated=new Date().toISOString();
+  if(item)return {schedule:item,revision:item.revision};
+ }
+ throw Error('unsupported');
+}
+function previewCall(req){
+ const {op}=req;
+ if(op==='api')return serverResponse(req);
+ if(op==='deskAlarmKeys')return keys;
+ if(op==='deskAlarm')return desk(req.command);
+ if(op==='deskAlarmForget'){keys=[];return {}}
+ if(op==='scanDeskSettings'&&req.mode==='alarmAccess'){
+  if(!keys.length)keys.push({name:key,pending:true});
+  say('模擬掃碼完成，請在畫面內確認並讀取。');return {};
+ }
+ if(op==='scanDeskPairing'&&db.invite&&!linked()){
+  db.invite.used++;db.invite.status='used';addDevice();slots.forEach(row=>row.state='synced');
+  $('guide').textContent='伺服器已收到示範桌鐘的回報。點「查看」或切換到鬧鐘清單。';
+  say('已模擬桌鐘確認，請稍候幾秒。');return {};
+ }
+ if(op==='unlink'){return {}}
+ throw Error('unsupported');
+}
+screenEl.onload=async()=>{
+ const doc=screenEl.contentDocument;
+ const steps=['phone','local','all','offline'].includes(mode.value)?[]:['[data-task=screen][data-value=devices]'];
+
+ for(const selector of steps){
+  await new Promise(resolve=>setTimeout(resolve,15));
+  if(doc!==screenEl.contentDocument)return;
+  doc.querySelector(selector)?.click();
+ }
+};
+mode.onchange=resetScene;
+$('restore').onclick=resetScene;
+
+window.dispatchMobile=req=>{const {id,op,state:journal}=req;
+ let result;
+ if(op==='appearance')result={language:'zh-Hant',textScale:1};
+ else if(op==='load')result=structuredClone(state);
+ else if(op==='clock')result=stamp();
+
+ else if(['alarms','save','authorize'].includes(op)){
+  if(journal)state=journal;
+  plan();result={permission:'ok',items:Object.fromEntries(upcoming.map(a=>[a.id,'armed'])),timer:'armed'};
+  if(op==='authorize')say('這裡只模擬權限，沒有更改系統設定。');
+ }else{
+  try{result=previewCall(req)}
+  catch(e){say('此操作不在預覽範圍，請用配對情境切換。');app().clockReply(id,{ok:false,code:op.startsWith('scan')?'desk_scan_cancelled':'network'});return}
+ }
+ app().clockReply(id,{ok:true,result:structuredClone(result)});
+};
+function loadUI(){
+ window.iosMode=$('platform').value==='iPhone';
+ screenEl.srcdoc=$('source').content.querySelector('iframe').getAttribute('srcdoc');
+}
+$('platform').onchange=loadUI;
+$('width').onchange=e=>{$('phone').style.setProperty('--w',e.target.value+'px');$('phone').style.setProperty('--h',Math.round(e.target.value*2.164)+'px')};
+$('color').onchange=e=>{window.colorMode=e.target.value;app().document.documentElement.style.colorScheme=window.colorMode};
+function ring(a){
+ active=a;pending=null;$('at').textContent=a.time;$('title').textContent=a.name||'鬧鐘';$('ring').hidden=false;
+ $('later').hidden=!a.snooze;$('later').textContent=a.demo?'10 秒後再響':a.snooze+' 分鐘後響鈴';
+ screenEl.inert=true;$('stop').focus();$('demo').textContent='停止響鈴';say('響鈴中，30 秒後自動停止。');
+ play(a);stopAfter=setTimeout(()=>finish(false),30000)
+}
+function finish(later){
+ clearTimeout(stopAfter);if(playing){playing.stop();playing=null}
+ $('ring').hidden=true;screenEl.inert=false;
+ pending=later?{...active,when:Date.now()+(active.demo?10000:active.snooze*60000)}:null;
+ active=null;$('demo').textContent=pending?'取消倒數':'5 秒後試響';say(pending?'稍後再響':'已停止。');app().clockResume?.();
+}
+$('later').onclick=()=>finish(true);$('stop').onclick=()=>finish(false);
+$('demo').onclick=()=>{
+ if(active||pending){finish(false);return}
+ unlock();pending={...(upcoming[0]||{time:'07:00',name:'起床',snooze:5}),when:Date.now()+5000,demo:true};$('demo').textContent='取消倒數';
+};
+setInterval(()=>{
+ if(active||!app().ClockTools)return;
+ if(pending){let s=Math.ceil((pending.when-Date.now())/1000);if(s<=0)ring(pending);else say((pending.name||'鬧鐘')+' · '+s+' 秒後響鈴');return}
+ if(upcoming[0]?.when<=Date.now()){const alarm=upcoming.shift();plan();ring(alarm);return}
+ const t=state.tools?.timer;
+ if(t?.run&&t.run.id!==runId&&app().ClockTools.timerLeft(t,stamp())<=0){
+ runId=t.run.id;ring({time:'00:00',name:t.label||'計時結束',snooze:0})}
+},100);
+resetScene();
+</script></body></html>

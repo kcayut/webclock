@@ -13,6 +13,7 @@
         "也在手機新增一份": ["Also add a copy on this phone", "スマホにも追加"],
         "沒有符合的日期，請調整星期或假日設定。": ["No matching dates. Adjust weekdays or holidays.", "該当日がありません。曜日または休日設定を変更してください。"],
         "（臺北時間）": [" (Taipei time)", "（台北時間）"],
+        "假日略過 {date}": ["Skipping {date} (holiday)", "休日のため {date} はスキップ"],
         "下次 {time}": ["Next {time}", "次回 {time}"],
         "iPhone 預排 6 次，開啟 App 或按停止時補排。更換時區請重開 App。": ["iPhone schedules up to 6 alerts ahead. Open the app or tap Stop to refill. Reopen after a time zone change.", "iPhone は最大6回分を予約。アプリを開くか停止を押すと補充します。タイムゾーンを変更したら再度開いてください。"],
         "請更新桌鐘韌體以支援假日不響。": ["Update the clock firmware to skip holidays.", "休日を除くには時計のファームウェアを更新してください。"],

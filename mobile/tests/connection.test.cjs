@@ -645,7 +645,9 @@ test('paired clock opens on demand, toggles with revision, and creates two separ
         assert.equal(p.requests.some(q => q.op === 'deskAlarm'), false);
         await p.click('desk-alarm-home');
         assert.match(p.node.innerHTML, /晨跑/);
+        assert.match(p.node.innerHTML, /data-desk-next="0">下次 [^<]*06:15（臺北時間）/);
         await p.click('desk-alarm-toggle', '0');
+        assert.doesNotMatch(p.node.innerHTML, /data-desk-next="0"/);
         assert.equal(p.requests.filter(q => q.command?.op === 'set').at(-1).command.value.enabled, false);
         await p.click('screen', 'alarms');
         await p.click('edit', '');

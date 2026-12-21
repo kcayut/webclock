@@ -270,7 +270,7 @@ button:disabled { opacity: .55; cursor: default; }
 .holiday input::after { content: ""; display: block; height: 18px; width: 18px; background: white; border-radius: 50%; }
 .holiday input:checked::after { transform: translateX(16px); background: var(--on-accent); }
 .holiday input:disabled { opacity: .45; }
-.repeat-preview { font-size: .8125rem; font-weight: 650; color: var(--accent); margin-top: 4px; }
+.repeat-preview { white-space: pre-line; font-size: .8125rem; font-weight: 650; color: var(--accent); margin-top: 4px; }
 @media (prefers-reduced-motion: no-preference) {
     .holiday input::after { transition: transform .15s ease-out; }
     .time-part button:active { opacity: 1; }

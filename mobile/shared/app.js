@@ -601,6 +601,13 @@
     function updateAlarmOccurrences() {
         if (busy || editor || screen !== 'alarms') return;
         const now = new Date();
+        if (onDesk()) {
+            for (const node of app.querySelectorAll('[data-desk-next]')) {
+                const row = deskAlarmSnapshot?.slots[node.dataset.deskNext];
+                if (row?.value) node.textContent = deskNext(row, now);
+            }
+            return;
+        }
         const remoteRows = serverRows();
         for (const node of app.querySelectorAll('[data-alarm-occurrences]')) {
             const ref = node.dataset.alarmOccurrences;
@@ -943,12 +950,20 @@
         }
         const time = readTime(data);
         const taipei = desk || (editor?.serverEdit && !data.has('phone'));
-        const next = taipei ? M.nextTaipei({ time, rule: days.length ? { weekdays: days } :
-            { dates: [singleServerDate(time)] }, skip_holidays: filtered }, new Date()) :
-            M.nextLocal({ time, days, date: M.dateAt(time), phone: true, enabled: true, skipHolidays: filtered });
+        const now = new Date();
+        const forecast = skip => taipei ? M.nextTaipei({ time, rule: days.length ? { weekdays: days } :
+            { dates: [singleServerDate(time)] }, skip_holidays: skip }, now) :
+            M.nextLocal({ time, days, date: days.length ? '' : M.dateAt(time), phone: true, enabled: true, skipHolidays: skip }, now);
+        const next = forecast(filtered);
+        const first = filtered && next && forecast(false);
+        const zone = taipei ? 'Asia/Taipei' : undefined;
+        const skipped = first && +new Date(first) !== +new Date(next) ?
+            t('假日略過 {date}', { date: new Intl.DateTimeFormat(locale, {
+                month: 'numeric', day: 'numeric', timeZone: zone
+            }).format(new Date(first)) }) + '\n' : '';
         preview.textContent = desk && !days.length ? t('請至少選擇一個響鈴日。') :
             next ? (days.length ? dayLabel({ weekdays: days }) : t('一次')) + ' · ' +
-                t('下次 {time}', { time: dateLabel(next, taipei ? 'Asia/Taipei' : undefined) }) + (taipei ? t('（臺北時間）') : '') :
+                skipped + t('下次 {time}', { time: dateLabel(next, zone) }) + (taipei ? t('（臺北時間）') : '') :
                 t('沒有符合的日期，請調整星期或假日設定。');
         const hint = form.querySelector('[data-calendar-hint]');
         if (ios) hint.querySelector('[data-ios-window]').hidden = form.dataset.form === 'desk-alarm' ?
@@ -988,6 +1003,14 @@
             (!existing ? '<label>' + t('也在手機新增一份') + '<input type="checkbox" name="copyPhone"></label>' +
                 '<p class="meta">' + t('儲存後可分別編輯，手機使用本地時間。') + '</p>' : '') + '</div>' +
             (existing ? button(t('刪除鬧鐘'), 'desk-alarm-confirm-delete', '', 'link danger') : '') + '</form>';
+    }
+
+    function deskNext(row, now) {
+        const { time, days } = row.value;
+        const next = M.nextTaipei({ time, rule: { weekdays: deskDays.filter(d => days & deskDayMask(d)) },
+            skip_holidays: row.skipHolidays }, now);
+        return next ? t('下次 {time}', { time: dateLabel(next, 'Asia/Taipei') }) + t('（臺北時間）') :
+            t('沒有符合的日期，請調整星期或假日設定。');
     }
 
     function deskAlarmsView() {
@@ -1030,15 +1053,13 @@
             if (onDesk() && row.value && row.state !== 'conflict') {
                 const a = row.value;
                 const days = deskDays.filter(day => a.days & deskDayMask(day));
-                const paused = row.skipHolidays && a.enabled && !M.nextTaipei({
-                    time: a.time, rule: { weekdays: days }, skip_holidays: true
-                }, new Date());
+                const next = a.enabled ? '<span class="meta" data-desk-next="' + slot + '">' +
+                    safe(deskNext(row, new Date())) + '</span>' : '';
                 const subtitle = [dayLabel({ weekdays: days }), row.skipHolidays && t('假日不響'),
-                    paused && t('沒有符合的日期，請調整星期或假日設定。'),
                     deskAlarmSnapshot.linked && t(labels[row.state])].filter(Boolean).join(' · ');
                 return '<article class="row desk-row' + (a.enabled ? '' : ' off') + '">' +
                     button('<time class="alarm-time">' + safe(a.time) + '</time><span class="meta"><strong>' +
-                        safe(alarmName(a)) + '</strong> · ' + safe(subtitle) + '</span>', 'desk-alarm-edit', slot, 'alarm-open') +
+                        safe(alarmName(a)) + '</strong> · ' + safe(subtitle) + '</span>' + next, 'desk-alarm-edit', slot, 'alarm-open') +
                     '<button type="button" role="switch" aria-checked="' + a.enabled + '" aria-label="' +
                     safe(alarmName(a)) + '" class="switch" data-task="desk-alarm-toggle" data-value="' + slot +
                     '"><span aria-hidden="true"></span></button></article>';

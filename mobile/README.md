@@ -16,6 +16,12 @@ Android 與 iOS 共用鬧鐘介面和 Mobile API 同步規則，各自透過系�
 
 桌鐘本機鬧鐘需支援假日過濾的新版 RLCD 韌體，更新後離線也能判斷。伺服器管理的排程由新版 Server 計算日期，桌鐘沿用日期排程功能，需保持同步。
 
+## 在電腦預覽手機介面
+
+從儲存庫根目錄執行 `python3 mobile/preview/build.py /tmp/WebClock.html`，用 Chrome 開啟產生的 HTML 檔。可切換配對情境、手機介面、寬度與外觀。模擬時間選 2026/12/24 23:00，新增週一至週五的早上鬧鐘，開啟「假日不響」後，下次響鈴應從 12/25 變成 12/28。
+
+預覽載入手機 App 的共用介面與日期邏輯。配對、權限與伺服器資料都是範例，重新整理即清除。「5 秒後試響」在網頁中播放鈴聲，無法驗證鎖定畫面、背景喚醒、實際藍牙連線或桌鐘喇叭。
+
 ## 開發建置
 
 - **Android 12 以上**。將 `mobile/android` 用 Android Studio 開啟，使用 JDK 17 與 Android SDK 35。命令列執行 `cd mobile/android && ./gradlew assembleDebug`，APK 位於 `build/outputs/apk/debug/`。
