@@ -86,7 +86,7 @@ body:not(.ios) nav [aria-current] span { background: var(--soft); }
 .panel .notice { margin: 6px 0; }
 .alarm-advanced summary { min-height: 44px; padding-block: 10px; cursor: pointer; font-weight: 650; }
 .alarm-advanced input[type=number] { width: 5rem; }
-.ring-duration-value { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.ring-duration-value { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .link[aria-pressed="true"] { background: var(--soft); border-radius: 9px; }
 .desk-pair-steps { padding-inline-start: 1.5rem; }
@@ -108,6 +108,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; }
 .panel label input[type=checkbox] { flex: none; }
 .large-text .panel label { flex-wrap: wrap; gap: 4px; padding-block: 7px; }
 .large-text .panel label input:not([type=checkbox]), .large-text .panel label select { flex: 0 0 100%; max-width: 100%; width: 100%; }
+.large-text .panel label .ring-duration-value { flex-basis: 100%; }
+.large-text .panel label .ring-duration-value input[type=number] { flex: 0 1 4rem; }
 .targets label { justify-content: flex-start; }
 .targets label > span { min-width: 0; padding-block: 5px; }
 .targets label small { display: block; color: var(--muted); }

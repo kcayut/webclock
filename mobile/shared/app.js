@@ -670,13 +670,22 @@
             button(connected() ? t('手機與伺服器') : t('手機'), 'screen', 'alarms', onDesk() ? '' : 'selected') +
             button(t('裝置'), 'desk-alarm-home', '', onDesk() ? 'selected' : '') + '</div>';
     }
-    function directTargets(name) {
+    function nearbyName(name) {
+        const nickname = state.nearbyNames?.[name];
+        return nickname ? nickname + ' · ' + name : name;
+    }
+    function directTargets(devices) {
+        const single = devices.length === 1 ? devices[0].name : null;
+        const picker = single ? '<input type="hidden" name="deskName" value="' + safe(single) + '">' :
+            '<label data-device-picker hidden>' + t('選擇裝置') + '<select name="deskName">' +
+            '<option value="">' + t('請選擇') + '</option>' + devices.map(({ name }) =>
+                '<option value="' + safe(name) + '">' + safe(nearbyName(name)) + '</option>').join('') + '</select></label>';
         const choices = [['phone', t('手機')], ['clock', t('裝置')], ['both', t('兩邊都響')]];
         return '<fieldset class="panel direct"><legend>' + t('在哪裡響鈴') + '</legend><div>' +
             choices.map(([id, label]) => '<label><input type="radio" name="location" value="' + id + '"' +
                 checked(id === 'phone') + '><span>' + label + '</span></label>').join('') +
-            '</div><input type="hidden" name="deskName" value="' + safe(name) + '">' +
-            '<p class="meta" data-location-hint hidden>' + safe(name) + ' · ' + t('裝置鬧鐘每週重複，使用臺北時間。') +
+            '</div>' + picker + '<p class="meta" data-location-hint hidden>' +
+            (single ? safe(nearbyName(single)) + ' · ' : '') + t('裝置鬧鐘每週重複，使用臺北時間。') +
             '<span data-both-hint> ' + t('儲存後可分別編輯，手機使用本地時間。') + '</span></p></fieldset>';
     }
 
@@ -785,7 +794,7 @@
             alarm.ring_duration_minutes ?? M.defaultRingMinutes;
         const allowDuration = canEditRingDuration(remote, target, selected.phone);
         const advanced = alarm.advanced;
-        const direct = !serverEdit && !existing && pairedClocks().length === 1 ? pairedClocks()[0].name : null;
+        const direct = !serverEdit && !existing ? pairedClocks() : [];
         const details = remote?.issue === 'conflict' && remote.base
             ? '<div class="panel notice" role="status">' + t('伺服器目前為') + ' ' + safe(remote.base.name + ' · ' + remote.base.time) +
                 '<div class="actions">' + button(t('採用伺服器版本'), 'use-server') + button(t('以手機變更覆寫'), 'retry') + '</div></div>'
@@ -801,7 +810,7 @@
             timePicker(alarm.time, advanced) +
             (serverEdit ? '<fieldset class="panel targets"><legend>' + t('提醒位置') + '</legend>' + targetInputs(selected, !advanced) +
                 '<p class="meta">' + t('手機使用本機時區。裝置與群組使用臺北時間。') + '</p></fieldset>' :
-                direct ? directTargets(direct) : '') +
+                direct.length ? directTargets(direct) : '') +
             (advanced ? '<p class="notice">' + t('這筆排程的時間與重複規則可在網頁管理中調整。') + '</p>' :
                 repeatFields(alarm.days, alarm.skipHolidays ?? remote?.desired?.skip_holidays)) +
             '<div class="panel"><label class="field">' + t('名稱') + '<input name="name" placeholder="' + t('鬧鐘') + '" maxlength="60" value="' + safe(alarm.name) + '"></label>' +
@@ -956,6 +965,8 @@
         const locationHint = form.querySelector('[data-location-hint]');
         if (locationHint) {
             locationHint.hidden = !desk;
+            const picker = form.querySelector('[data-device-picker]');
+            if (picker) picker.hidden = !desk;
             form.querySelector('[data-both-hint]').hidden = data.get('location') !== 'both';
             form.querySelector('[data-value="once"]').hidden = desk;
         }
@@ -1039,10 +1050,18 @@
         const intro = onDesk() && current && !current.pending && deskKeys.length === 1 ? progress : '<section class="panel"><h2>' + t('裝置鬧鐘') + '</h2>' + (deskKeys.length === 0 ?
             '<p class="meta">' + t('在 RLCD 開啟「用手機藍牙設定」，掃描裝置 QR Code。') + '</p>' : '') + actions +
             deskKeys.map(entry => '<button type="button" class="link" data-task="desk-alarm-select" data-value="' +
-                safe(entry.name) + '" aria-pressed="' + (entry === current) + '">' + safe(entry.name) +
+                safe(entry.name) + '" aria-pressed="' + (entry === current) + '">' + safe(entry.pending ? entry.name : nearbyName(entry.name)) +
                 (entry.pending ? ' · ' + t('待核對') : '') + '</button>').join('') + progress + '</section>';
         if (!current) return intro;
-        const name = safe(current.name);
+        const name = safe(current.pending ? current.name : nearbyName(current.name));
+        if (deskAlarmConfirm === 'nickname' && !current.pending) {
+            return intro + '<form class="panel" data-form="nickname"><h2>' + safe(current.name) + '</h2>' +
+                '<label>' + t('裝置暱稱') + '<input name="nickname" maxlength="32" value="' +
+                safe(state.nearbyNames?.[current.name]) + '"></label><p class="meta">' +
+                t('只在這支手機顯示。留空可恢復識別碼。') + '</p><div class="actions">' +
+                button(t('取消'), 'desk-alarm-cancel') + '<button class="primary" type="submit">' +
+                t('儲存') + '</button></div></form>';
+        }
         if (deskAlarmConfirm) {
             const unlink = deskAlarmConfirm === 'unlink';
             return intro + '<section class="panel"><h2>' + name + '</h2><p>' +
@@ -1056,7 +1075,8 @@
         const forget = button(t('僅清除此手機'), 'desk-alarm-confirm', 'forget');
         const manage = onDesk() && current && !current.pending ?
             (deskAlarmSnapshot ? button(t('重新整理'), 'desk-alarm-list') : reload) : '<div class="actions">' + reload +
-            (!current.pending ? button(t('解除授權'), 'desk-alarm-confirm', 'unlink') : '') + forget + '</div>';
+            (!current.pending ? button(t('裝置暱稱'), 'desk-alarm-confirm', 'nickname') +
+                button(t('解除授權'), 'desk-alarm-confirm', 'unlink') : '') + forget + '</div>';
         if (current.pending) return intro + '<section class="panel"><h2>' + name + '</h2><p>' +
             t('請核對裝置畫面上的驗證碼 {name}，並在裝置確認授權。', { name }) + '</p>' + manage + '</section>';
         if (!deskAlarmSnapshot) return intro + '<section class="panel"><h2>' + name + '</h2>' + manage + '</section>';
@@ -1116,6 +1136,14 @@
         if (!deskKeys.some(entry => entry.name === deskAlarmName)) deskAlarmName = deskKeys[0]?.name;
     }
 
+    async function saveNearbyName(name, nickname) {
+        if (!nickname && !state.nearbyNames?.[name]) return;
+        await persist(next => {
+            if (nickname) (next.nearbyNames ??= {})[name] = nickname;
+            else delete next.nearbyNames[name];
+        });
+    }
+
     async function deskAlarmCommand(command) {
         const progress = app.querySelector('[data-desk-alarm-progress]');
         const saving = app.querySelector('form button[type="submit"]');
@@ -1129,9 +1157,11 @@
             if (saving) saving.textContent = originalLabel;
         }
         if (command.op === 'unlink' && result?.status === 'ok') {
+            const removed = deskAlarmName;
             deskAlarmConfirm = deskAlarmSnapshot = null;
             deskAlarmName = null;
             await readDeskKeys();
+            await saveNearbyName(removed, '');
             notice = t('裝置已解除這支手機的授權。');
             return;
         }
@@ -1212,6 +1242,10 @@
             if (!deskKeys.some(entry => entry.name === value)) return;
             deskAlarmName = value;
             deskAlarmSnapshot = deskAlarmConfirm = null;
+            if (onDesk() && pairedClocks().some(entry => entry.name === value)) {
+                draw();
+                await deskAlarmCommand({ op: 'list' });
+            }
             break;
         case 'desk-alarm-list': await deskAlarmCommand({ op: 'list' }); break;
         case 'desk-alarm-edit': {
@@ -1248,11 +1282,14 @@
         case 'desk-alarm-confirm': deskAlarmConfirm = value; break;
         case 'desk-alarm-cancel': deskAlarmConfirm = null; break;
         case 'desk-alarm-unlink': await deskAlarmCommand({ op: 'unlink' }); break;
-        case 'desk-alarm-forget':
-            await call('deskAlarmForget', { name: deskAlarmName });
+        case 'desk-alarm-forget': {
+            const removed = deskAlarmName;
+            await call('deskAlarmForget', { name: removed });
             deskAlarmName = deskAlarmConfirm = deskAlarmSnapshot = null;
             await readDeskKeys();
+            await saveNearbyName(removed, '');
             break;
+        }
         }
     }
 
@@ -2156,6 +2193,9 @@
     }
     async function createDirect(alarm, data) {
         const name = data.get('deskName');
+        if (!name) throw new Error(t('請選擇要儲存鬧鐘的裝置。'));
+        if (editor.attempted && editor.attemptedDevice !== name)
+            throw new Error(t('請先確認上一台裝置是否已儲存，再重新新增。'));
         if (editor.existing || !pairedClocks().some(entry => entry.name === name)) throw new Error(t('找不到授權。請重新掃描裝置 QR Code。'));
         const value = { name: alarm.name, time: alarm.time, enabled: true, tone: 0,
             days: alarm.days.reduce((mask, day) => mask | deskDayMask(day), 0) };
@@ -2179,6 +2219,7 @@
         } else if (!alreadySaved) {
             const slot = deskAlarmSnapshot.slots.findIndex(row => !row.value && row.state !== 'conflict');
             if (slot < 0) throw new Error(t('最多可儲存 8 組鬧鐘。'));
+            editor.attemptedDevice = name;
             editor.attempted = { op: 'set', slot, rev: deskAlarmSnapshot.slots[slot].rev, value,
                 ...(alarm.skipHolidays ? { skipHolidays: true } : {}) };
             if (!await deskAlarmCommand(editor.attempted)) {
@@ -2294,6 +2335,10 @@
             focus = '[data-task="' + tool + '"]';
             tool = null;
             reminderDraft = '';
+        } else if (kind === 'nickname') {
+            if (deskAlarmConfirm !== 'nickname' || !pairedClocks().some(entry => entry.name === deskAlarmName)) return;
+            await saveNearbyName(deskAlarmName, data.get('nickname').trim().slice(0, 32));
+            deskAlarmConfirm = null;
         } else if (kind === 'nearby') {
             await scanDeskSettings(data);
         } else if (kind === 'rescan-desk-pair') {

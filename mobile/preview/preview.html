@@ -77,6 +77,7 @@ const seed=structuredClone(state);
 const scenes={
  phone:['手機單機','沒有連結裝置或伺服器。可以新增手機鬧鐘，或試跑計時器。'],
  local:['手機＋裝置','手機已取得臥室時鐘的藍牙授權，未連結伺服器。'],
+ nearby:['多台藍牙裝置','兩台藍牙裝置各自保存鬧鐘。新增時選一台，也可以在「裝置管理」裡取暱稱。'],
  server:['手機＋伺服器','手機已登入，帳號下還沒有裝置。可試「新增裝置」的模擬掃碼。'],
  remote:['透過伺服器管理裝置','手機與裝置已連上同一台伺服器。可管理群組與排程，尚未授權藍牙讀取。'],
  mixed:['多種裝置','臥室時鐘、客廳電子紙、床頭燈和手環已連上伺服器。新增鬧鐘可看各自支援的功能。試響只模擬手機。'],
@@ -86,7 +87,7 @@ const scenes={
 const mode=$('mode');
 for(const [id,[name]] of Object.entries(scenes))mode.add(new Option(name,id));
 mode.value='local';
-let db,keys,slots,revision=0;
+let db,keys,books,revision=0;
 const rev=()=>(++revision).toString(16).padStart(64,'0');
 const key='WA12AB34';
 const linked=()=>db.devices.length>0;
@@ -106,8 +107,12 @@ function schedule(id,name,time,weekdays,device_ids,group_ids){
 function resetScene(){
  if(active||pending)finish(false);
  state=structuredClone(seed);upcoming=[];runId=null;
- const id=mode.value, server=id!=='phone'&&id!=='local', paired=['all','remote','offline','mixed'].includes(id);
- keys=['all','local','offline'].includes(id)?[{name:key,pending:false}]:[];
+ const id=mode.value, server=!['phone','local','nearby'].includes(id), paired=['all','remote','offline','mixed'].includes(id);
+ keys=['all','local','offline','nearby'].includes(id)?[{name:key,pending:false}]:[];
+ if(id==='nearby'){
+  keys.push({name:'WA98CD76',pending:false});
+  state.nearbyNames={[key]:'臥室時鐘',WA98CD76:'書房時鐘'};
+ }
  db={devices:[],groups:[],schedules:[],invite:null,updated:new Date().toISOString(),policy:rev()};
  if(server)state.profile={url:'https://clock.example.invalid',client:'preview-phone',owner:'demo'};
  if(paired){
@@ -127,14 +132,22 @@ function resetScene(){
  }
  if(server)state.cache=structuredClone({targets:targets(),devices:db.devices,groups:db.groups,schedules:db.schedules});
  const initial=[{name:'晨間伸展',time:'06:45',days:31,enabled:true,tone:0},{name:'週末散步',time:'08:30',days:96,enabled:true,tone:1}];
- slots=Array.from({length:8},(_,i)=>({rev:1,state:paired?'synced':'local',value:initial[i]??null}));
+ const slots=Array.from({length:8},(_,i)=>({rev:1,state:paired?'synced':'local',value:initial[i]??null}));
  if(id==='offline')slots[1].state='pending';
+ books=new Map([[key,slots]]);
+ if(id==='nearby'){
+  const study=structuredClone(slots);
+  study[0].value={name:'喝水',time:'10:15',days:31,enabled:true,tone:0};
+  study[1].value=null;
+  books.set('WA98CD76',study);
+ }
  $('guide').textContent=scenes[id][1];
  say('試響使用下一個手機鬧鐘。');
  loadUI();
 }
-function desk(cmd){
- if(cmd.op==='unlink'){keys=[];return {status:'ok'}}
+function desk(name,cmd){
+ const slots=books.get(name);
+ if(cmd.op==='unlink'){keys=keys.filter(entry=>entry.name!==name);return {status:'ok'}}
  if(cmd.op==='list')keys.forEach(k=>k.pending=false);
  if(cmd.op==='set'){
   const row=slots[cmd.slot];if(cmd.rev!==row.rev)return {status:'stale',linked:linked(),slots,workdaysEnd:app().ClockCalendar.end};
@@ -195,14 +208,14 @@ function previewCall(req){
  const {op}=req;
  if(op==='api')return serverResponse(req);
  if(op==='deskAlarmKeys')return keys;
- if(op==='deskAlarm')return desk(req.command);
- if(op==='deskAlarmForget'){keys=[];return {}}
+ if(op==='deskAlarm')return desk(req.name,req.command);
+ if(op==='deskAlarmForget'){keys=keys.filter(entry=>entry.name!==req.name);return {}}
  if(op==='scanDeskSettings'&&req.mode==='alarmAccess'){
   if(!keys.length)keys.push({name:key,pending:true});
   say('模擬掃碼完成，請在畫面內確認並讀取。');return {};
  }
  if(op==='scanDeskPairing'&&db.invite&&!linked()){
-  db.invite.used++;db.invite.status='used';addDevice();slots.forEach(row=>row.state='synced');
+  db.invite.used++;db.invite.status='used';addDevice();books.get(key).forEach(row=>row.state='synced');
   $('guide').textContent='伺服器已收到示範裝置的回報。點「查看」或切換到鬧鐘清單。';
   say('已模擬裝置確認，請稍候幾秒。');return {};
  }
@@ -211,7 +224,7 @@ function previewCall(req){
 }
 screenEl.onload=async()=>{
  const doc=screenEl.contentDocument;
- const steps=['phone','local','all','offline','mixed'].includes(mode.value)?[]:['[data-task=screen][data-value=devices]'];
+ const steps=['phone','local','all','offline','mixed','nearby'].includes(mode.value)?[]:['[data-task=screen][data-value=devices]'];
 
  for(const selector of steps){
   await new Promise(resolve=>setTimeout(resolve,15));

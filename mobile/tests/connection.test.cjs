@@ -803,3 +803,47 @@ test('named hardware advertises only reported features and screenless targets sk
     assert.match(p.node.innerHTML, /客廳電子紙/);
     assert.match(p.node.innerHTML, /桌鐘 &lt;1&gt;/);
 });
+
+test('nearby nicknames are local and multi-device saves require a specific authorized device', async () => {
+    const p = await pairedPhone();
+    p.bridge.deskKeys.push({ name: 'WA123DEF', pending: false }, { name: 'WA333FFF', pending: true });
+    await p.click('screen', 'devices');
+    await p.click('desk-alarm-open');
+    await p.click('desk-alarm-select', 'WA123DEF');
+    await p.click('desk-alarm-confirm', 'nickname');
+    await p.submit('nickname', { nickname: '書房 <2>' });
+    assert.equal(p.bridge.journal.nearbyNames.WA123DEF, '書房 <2>');
+    assert.equal(p.requests.some(q => q.op === 'deskAlarm' || q.op === 'api'), false);
+    await p.click('screen', 'alarms');
+    await p.click('edit', '');
+    assert.match(p.node.innerHTML, /書房 &lt;2&gt; · WA123DEF/);
+    assert.doesNotMatch(p.node.innerHTML, /WA333FFF/);
+    await p.submit('alarm', { ...both, deskName: '' });
+    assert.match(p.node.innerHTML, /請選擇要儲存鬧鐘的裝置/);
+    assert.equal(p.requests.some(q => q.op === 'deskAlarm'), false);
+    await p.submit('alarm', { ...both, deskName: 'WA123DEF' });
+    assert.deepEqual(p.requests.filter(q => q.op === 'deskAlarm').map(q => q.name), ['WA123DEF','WA123DEF']);
+    assert.equal(p.bridge.journal.alarms.length, 1);
+    await p.click('screen', 'devices');
+    await p.click('desk-alarm-open');
+    await p.click('desk-alarm-select', 'WA123DEF');
+    await p.click('desk-alarm-confirm', 'forget');
+    await p.click('desk-alarm-forget');
+    assert.equal(p.bridge.journal.nearbyNames.WA123DEF, undefined);
+});
+
+test('an ambiguous device write cannot be retried on a different device', async () => {
+    const p = await pairedPhone();
+    p.bridge.deskKeys.push({ name: 'WA123DEF', pending: false });
+    const handle = p.bridge.deskAlarm;
+    p.bridge.deskAlarm = req => req.command.op === 'set' ? null : handle(req);
+    await p.click('screen', 'devices');
+    await p.click('desk-alarm-open');
+    await p.click('screen', 'alarms');
+    await p.click('edit', '');
+    await p.submit('alarm', both);
+    await p.submit('alarm', { ...both, deskName: 'WA123DEF' });
+    assert.match(p.node.innerHTML, /請先確認上一台裝置/);
+    assert.equal(p.requests.some(q => q.name === 'WA123DEF'), false);
+    assert.equal(p.bridge.journal.alarms.length, 0);
+});
