@@ -778,3 +778,28 @@ test('after an app restart the exact desk alarm is reused without consuming anot
     assert.equal(retry.requests.some(q => q.command?.op === 'set'), false);
     assert.equal(retry.bridge.journal.alarms.length, 1);
 });
+
+test('named hardware advertises only reported features and screenless targets skip individual text memos', async () => {
+    const initial = alarmJournal();
+    initial.alarms = [];
+    initial.cache.targets = { groups: [], memo_audiences: ['paired', 'selected'], devices: [
+        { id: 'paper', name: '客廳電子紙', capabilities: { display: true, audio: false } },
+        { id: 'light', name: '床頭燈', capabilities: { display: false, light: true, audio: false } },
+        { id: 'band', name: '手環', capabilities: { vibration: true } },
+        { id: 'old', name: '桌鐘 <1>' }
+    ] };
+    const p = await phone(true, null, { initial });
+    await p.click('edit', '');
+    assert.match(p.node.innerHTML, /客廳電子紙<small class="meta">畫面顯示 · 不支援聲音/);
+    assert.match(p.node.innerHTML, /床頭燈<small class="meta">燈光 · 不支援聲音/);
+    assert.match(p.node.innerHTML, /手環<small class="meta">震動<\/small>/);
+    assert.match(p.node.innerHTML, /桌鐘 &lt;1&gt;<\/label>/);
+    await p.submit('alarm', { name: '上班', hour: '7', minute: '0', days: ['1'], phone: 'on', device_ids: ['paper','light'] });
+    const write = p.requests.find(r => r.method === 'POST' && r.route === '/alarms');
+    assert.deepEqual(write.body.schedule.targets.device_ids, ['light','paper']);
+    await p.click('screen', 'devices');
+    await p.click('new-reminder');
+    assert.doesNotMatch(p.node.innerHTML, /床頭燈/);
+    assert.match(p.node.innerHTML, /客廳電子紙/);
+    assert.match(p.node.innerHTML, /桌鐘 &lt;1&gt;/);
+});

@@ -109,6 +109,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; }
 .large-text .panel label { flex-wrap: wrap; gap: 4px; padding-block: 7px; }
 .large-text .panel label input:not([type=checkbox]), .large-text .panel label select { flex: 0 0 100%; max-width: 100%; width: 100%; }
 .targets label { justify-content: flex-start; }
+.targets label > span { min-width: 0; padding-block: 5px; }
+.targets label small { display: block; color: var(--muted); }
 fieldset { min-width: 0; }
 legend { font-size: 0.8125rem; font-weight: 700; color: var(--muted); }
 .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }

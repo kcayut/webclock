@@ -585,7 +585,8 @@
                     applied: quiet ? '已套用 · 靜音' : '裝置已回報套用', expired: '排程已失效，等待重連'
                 })[offer.state] || status;
             } else if (offers && (offer || !device.alarm_sync)) status = '等待裝置同步';
-            return (device.name || device.id) + ' · ' + t(status);
+            return [device.name || device.id, t(status), device.capabilities?.audio === false &&
+                t('不支援聲音')].filter(Boolean).join(' · ');
         });
         for (const id of target.device_ids ?? []) {
             if (!devices.some(device => device.id === id)) statuses.push(nameFor('devices', id) + ' · ' + t('裝置狀態未確認'));
@@ -707,15 +708,30 @@
                 (connected() && item.remote.issue ? button(t('處理同步'), 'edit', item.id) : '') + '</div>').join('') : '');
     }
 
-    function targetInputs(selected, includesPhone = false) {
+    function hardwareSummary(capabilities) {
+        if (!capabilities) return '';
+        return [capabilities.audio === true ? t('聲音') : '',
+            capabilities.vibration === true && t('震動'), capabilities.light === true && t('燈光'),
+            capabilities.display === true && t('畫面顯示'), capabilities.audio === false && t('不支援聲音')]
+            .filter(Boolean).join(' · ');
+    }
+
+    function targetInputs(selected, includesPhone = false, memo = false) {
         const result = includesPhone ? '<label><input type="checkbox" name="phone"' + checked(selected.phone) + '>' + t('這支手機') + '</label>' : '';
         return result + ['devices', 'groups'].map(type => {
             const key = type === 'devices' ? 'device_ids' : 'group_ids';
             const options = state.cache.targets[type].concat((selected[key] || []).filter(id =>
                 !state.cache.targets[type].some(item => item.id === id)).map(id => ({ id, name: nameFor(type, id) })));
-            return options.map(item => '<label><input type="checkbox" name="' + key + '" value="' + safe(item.id) +
-                '"' + checked(selected[key]?.includes(item.id)) + '>' +
-                safe((type === 'groups' ? t('群組 ·') + ' ' : '') + (item.name || item.id)) + '</label>').join('');
+            return options.map(item => {
+                const group = type === 'groups';
+                if (memo && !group && item.capabilities?.display === false) return '';
+                const name = (group ? t('群組 ·') + ' ' : '') + (item.name || item.id);
+                const summary = group || memo ? '' : hardwareSummary(item.capabilities);
+                return '<label><input type="checkbox" name="' + key + '" value="' + safe(item.id) +
+                    '"' + checked(selected[key]?.includes(item.id)) + '>' +
+                    (summary ? '<span>' + safe(name) + '<small class="meta">' + safe(summary) + '</small></span>' :
+                        safe(name)) + '</label>';
+            }).join('');
         }).join('');
     }
     const defaults = () => ({ phone: true, device_ids: [], group_ids: [], ...state.defaults });
@@ -783,7 +799,7 @@
             (ios ? '<button class="link" type="submit">' + t('儲存') + '</button>' : '<span aria-hidden="true"></span>') + '</header><section class="content">' +
             (notice ? '<p class="notice" role="status">' + safe(notice) + '</p>' : '') + details +
             timePicker(alarm.time, advanced) +
-            (serverEdit ? '<fieldset class="panel targets"><legend>' + t('在哪裡響鈴') + '</legend>' + targetInputs(selected, !advanced) +
+            (serverEdit ? '<fieldset class="panel targets"><legend>' + t('提醒位置') + '</legend>' + targetInputs(selected, !advanced) +
                 '<p class="meta">' + t('手機使用本機時區。裝置與群組使用臺北時間。') + '</p></fieldset>' :
                 direct ? directTargets(direct) : '') +
             (advanced ? '<p class="notice">' + t('這筆排程的時間與重複規則可在網頁管理中調整。') + '</p>' :
@@ -1290,7 +1306,7 @@
             (canPublish ? '<p class="danger" role="alert" data-audience="public" hidden>' +
                 t('任何能開啟這台伺服器時鐘頁面的人都能看到，含未配對畫面及其他帳號的裝置。') + '</p>' : '') +
             '<fieldset class="targets" data-audience="selected" hidden disabled><legend>' + t('指定群組或裝置') +
-            '</legend>' + (targetInputs({}) || t('目前沒有裝置')) + '</fieldset>' : '';
+            '</legend>' + (targetInputs({}, false, true) || t('目前沒有裝置')) + '</fieldset>' : '';
         return '<form class="desk-reminder" data-form="send-reminder">' + recipients +
             '<label for="desk-reminder-text">' + t('備忘內容') + '</label>' +
             '<textarea id="desk-reminder-text" name="text" maxlength="1000" rows="2" required>' +
@@ -1316,11 +1332,11 @@
             const paired = type === 'devices';
             const groupName = paired && item.can_revoke ? item.group_name ||
                 (item.group_id ? nameFor('groups', item.group_id) : t('未分組')) : '';
-            const canSendReminder = paired && state.cache.targets.desk_reminders === true &&
+            const canSendReminder = paired && item.capabilities?.display !== false && state.cache.targets.desk_reminders === true &&
                 item.can_revoke && item.group_enabled && item.enabled && !item.rejoin_required;
             const sendingReminder = selected && tool === 'send-reminder';
             const info = paired ? [networkFailures ? t('上次同步的資料') : item.online === true ? t('上線') : item.online === false ? t('離線') : t('尚未回報'),
-                groupName].filter(Boolean).join(' · ')
+                groupName, hardwareSummary(item.capabilities)].filter(Boolean).join(' · ')
                 : t('{count} 台裝置', { count: state.cache.devices.filter(d => d.group_id === item.id).length });
             return '<article class="panel"><h2>' + safe(item.name || item.id) + '</h2><p class="meta">' + safe(info) + '</p>' +
                 (sendingReminder ? reminderForm() :
