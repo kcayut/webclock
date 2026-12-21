@@ -365,14 +365,12 @@ int main() {
   assert(nav.page_by(-1) && nav.page == Menu::NextAlarms);
   nav.page = Menu::Settings;
   nav.open_page();
-  assert(nav.active() && nav.item == Menu::StatusBar && nav.row_count() == 7);
-  nav.next(); assert(nav.item == Menu::PageVisibility);
-  nav.next(); assert(nav.item == Menu::VoiceSettings);
+  assert(nav.active() && nav.item == Menu::DisplaySettings && nav.row_count() == 5);
   nav.next(); assert(nav.item == Menu::Connection);
+  nav.next(); assert(nav.item == Menu::VoiceSettings);
   nav.next(); assert(nav.item == Menu::LanguageSelection);
-  nav.next(); assert(nav.item == Menu::CheckUpdate);
-  nav.next(); assert(nav.item == Menu::About);
-  nav.next(); assert(nav.item == Menu::StatusBar);
+  nav.next(); assert(nav.item == Menu::SystemSettings);
+  nav.next(); assert(nav.item == Menu::DisplaySettings);
   nav.back();
   nav.page = Menu::Clock;
   nav.open_page();

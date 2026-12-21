@@ -1203,7 +1203,7 @@ int main() {
   for (auto lang : {Language::English, Language::TraditionalChinese, Language::Japanese}) {
     const std::string settings = rlcd_tools::title(deskclock::Menu::Settings, lang);
     const std::string language = rlcd_tools::language_title(lang);
-    assert((settings.find(" Setting") != std::string::npos) == (lang != Language::English));
+    assert(settings == rlcd_tools::localized(lang, "Device settings", "裝置設定", "端末設定"));
     assert(language.find("Language") != std::string::npos);
     assert((language == "Language") == (lang == Language::English));
     assert(rlcd_home::message_width<24>(settings) <= 345);
@@ -1250,6 +1250,7 @@ int main() {
   assert(action(Context::Menu, Gesture::KeyHold) == Action::Back);
   Tools about;
   for (auto exit : {Menu::Confirm, Menu::Back}) {
+    about.row = 0;
     about.screen = Tools::About;
     for (size_t i = 0; i < std::size(support_links); ++i) {
       assert(about.row == i && about.screen == Tools::About);
@@ -1259,7 +1260,7 @@ int main() {
     }
     assert(about.row == 0);
     about.about_key(exit);
-    assert(about.screen == Tools::Closed);
+    assert(about.screen == Tools::SystemSettings && about.row == Tools::AboutEntry);
   }
   assert(action(Context::MuseMenu, Gesture::KeyTap) == Action::Select);
   assert(action(Context::MuseBackOnly, Gesture::BootTap) == Action::None);
@@ -1613,8 +1614,6 @@ int main() {
   voice_clock.voice_key(Menu::Back, 0, false);
   assert(voice_clock.screen == Tools::VoiceSettings && voice_clock.row == Tools::HistoryEntry);
   voice_clock.voice_key(Menu::Select, 0, false);
-  assert(voice_clock.row == Tools::VoiceWebEntry && !rlcd_voice::confirm_display(voice_menu, voice_clock));
-  voice_clock.voice_key(Menu::Select, 0, false);
   assert(voice_clock.row == Tools::VoiceModeEntry);
   voice_clock.voice_key(Menu::Back, 0, false);
   assert(voice_clock.screen == Tools::Closed);
@@ -1628,7 +1627,7 @@ int main() {
   }
   assert(address.empty());
   voice_menu.open();
-  for (auto item : {Menu::Connection, Menu::Usb, Menu::PhonePair, Menu::Alarm, Menu::Time, Menu::VoiceSettings, Menu::CheckUpdate}) {
+  for (auto item : {Menu::Connection, Menu::Usb, Menu::PhonePair, Menu::Alarm, Menu::Time, Menu::VoiceSettings, Menu::SystemSettings, Menu::CheckUpdate}) {
     voice_menu.item = item;
     assert(!rlcd_voice::confirm_display(voice_menu, voice_clock));
   }
@@ -2022,6 +2021,30 @@ int main() {
     guide.next_pairing_guide(false, true);
     assert(guide.pairing_guide_page == page);
   }
+  tools.screen = Tools::DisplaySettings;
+  tools.row = 0;
+  tools.link_key(Menu::Confirm);
+  assert(tools.screen == Tools::PageList && !tools.row);
+  tools.screen = Tools::DisplaySettings;
+  tools.link_key(Menu::Select);
+  tools.link_key(Menu::Confirm);
+  assert(tools.screen == Tools::StatusBar && !tools.row);
+  tools.screen = Tools::SystemSettings;
+  assert(tools.link_key(Menu::Confirm) == LinkAction::TogglePower);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::CycleInterval);
+  tools.link_key(Menu::Select);
+  tools.link_key(Menu::Confirm);
+  assert(tools.screen == Tools::Firmware && !tools.row);
+  tools.screen = Tools::SystemSettings;
+  tools.row = Tools::AboutEntry;
+  tools.link_key(Menu::Confirm);
+  assert(tools.screen == Tools::About && !tools.row);
+  tools.about_key(Menu::Back);
+  tools.link_key(Menu::Select);
+  assert(tools.screen == Tools::SystemSettings && tools.row == Tools::PowerEntry);
+  tools.link_key(Menu::Back);
+  assert(tools.screen == Tools::Closed);
   tools.screen = Tools::Connection;
   tools.sync_requested = UINT32_MAX - 1000;
   assert(tools.sync_feedback(500) && !tools.sync_feedback(1500));
@@ -2036,14 +2059,13 @@ int main() {
   tools.link_key(Menu::Select);
   assert(tools.link_key(Menu::Confirm) == LinkAction::SetupWifi);
   tools.link_key(Menu::Select);
-  assert(tools.link_key(Menu::Confirm) == LinkAction::TogglePower);
-  tools.link_key(Menu::Select);
-  assert(tools.link_key(Menu::Confirm) == LinkAction::CycleInterval);
-  tools.link_key(Menu::Select);
   assert(tools.link_key(Menu::Confirm) == LinkAction::DisconnectWifi);
   tools.link_key(Menu::Back);
   assert(tools.screen == Tools::Connection && tools.row == Tools::WifiEntry);
   tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::SetupDevice && tools.screen == Tools::Connection);
+  tools.link_key(Menu::Select);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::None && tools.screen == Tools::ServerSettings);
   assert(tools.link_key(Menu::Confirm) == LinkAction::None && tools.screen == Tools::Pairing);
   assert(tools.link_key(Menu::Confirm) == LinkAction::PairUsb);
   tools.link_key(Menu::Select);
@@ -2062,21 +2084,21 @@ int main() {
   tools.link_key(Menu::Select, true);
   assert(tools.link_key(Menu::Confirm, true) == LinkAction::PairUsb);
   tools.link_key(Menu::Back);
-  assert(tools.screen == Tools::Connection && tools.row == Tools::PairingEntry);
-  tools.link_key(Menu::Select);
-  assert(tools.link_key(Menu::Confirm) == LinkAction::None && tools.screen == Tools::GetServer);
-  assert(tools.link_key(Menu::Select) == LinkAction::None && tools.screen == Tools::GetServer);
-  tools.link_key(Menu::Back);
-  assert(tools.screen == Tools::Connection && tools.row == Tools::DownloadEntry);
+  assert(tools.screen == Tools::ServerSettings && tools.row == Tools::PairingEntry);
   tools.link_key(Menu::Select);
   assert(tools.row == Tools::ServerEntry && tools.link_key(Menu::Confirm) == LinkAction::None);
   assert(tools.screen == Tools::ServerInfo && tools.link_screen() && !tools.voice_screen() && !tools.row);
   tools.link_key(Menu::Confirm);
   assert(tools.screen == Tools::ServerInfo && tools.row == 1);
   tools.link_key(Menu::Back);
-  assert(tools.screen == Tools::Connection && tools.row == Tools::ServerEntry);
+  assert(tools.screen == Tools::ServerSettings && tools.row == Tools::ServerEntry);
   tools.link_key(Menu::Select);
-  assert(tools.link_key(Menu::Confirm) == LinkAction::SetupDevice && tools.screen == Tools::Connection);
+  assert(tools.link_key(Menu::Confirm) == LinkAction::None && tools.screen == Tools::GetServer);
+  assert(tools.link_key(Menu::Select) == LinkAction::None && tools.screen == Tools::GetServer);
+  tools.link_key(Menu::Back);
+  assert(tools.screen == Tools::ServerSettings && tools.row == Tools::DownloadEntry);
+  tools.link_key(Menu::Back);
+  assert(tools.screen == Tools::Connection && tools.row == Tools::ServerSettingsEntry);
   tools.link_key(Menu::Select);
   assert(tools.row == Tools::BleEntry);
   tools.link_key(Menu::Back);

@@ -114,7 +114,7 @@ inline bool confirm_display(const deskclock::Menu &menu, const rlcd_tools::Tools
       if (!menu.active() || menu.preferences()) return true;
       return menu.item != Menu::Connection && menu.item != Menu::Usb && menu.item != Menu::PhonePair &&
              menu.item != Menu::Time && menu.item != Menu::Alarm && menu.item != Menu::AlarmDuration &&
-             menu.item != Menu::VoiceSettings && menu.item != Menu::CheckUpdate;
+             menu.item != Menu::VoiceSettings && menu.item != Menu::SystemSettings && menu.item != Menu::CheckUpdate;
     case Tools::Actions:
       return tools.row == 0;  // Changing settings and resetting timers require a physical key.
     case Tools::AlarmSound: return tools.row == 1;

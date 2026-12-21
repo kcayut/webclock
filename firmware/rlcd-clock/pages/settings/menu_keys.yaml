@@ -4,17 +4,11 @@
     return true;
   }
   if (tools.screen == Tools::Closed && key == Menu::Confirm && menu.active() && !menu.preferences()) {
-    if (menu.item == Menu::StatusBar) tools.screen = Tools::StatusBar;
+    if (menu.item == Menu::DisplaySettings) tools.screen = Tools::DisplaySettings;
+    else if (menu.item == Menu::SystemSettings) tools.screen = Tools::SystemSettings;
     else if (menu.item == Menu::Connection) tools.screen = Tools::Connection;
     else if (menu.item == Menu::VoiceSettings) tools.screen = Tools::VoiceSettings;
-    else if (menu.item == Menu::PageVisibility) tools.screen = Tools::PageList;
     else if (menu.item == Menu::LanguageSelection) tools.screen = Tools::LanguageSettings;
-    else if (menu.item == Menu::CheckUpdate) {
-      tools.screen = Tools::Firmware;
-      rlcd_update::updater.check("${webclock_version}", id(wifi_enabled) && id(desk_wifi).is_connected(),
-                                 id(wall).now().is_valid());
-    }
-    else if (menu.item == Menu::About) tools.screen = Tools::About;
     else if (menu.item == Menu::Time && id(wifi_enabled) &&
              rlcd_tools::server_clock.active(id(desk_wifi).is_connected(), millis()))
       tools.screen = Tools::ServerTime;
@@ -29,7 +23,8 @@
     using State = rlcd_update::State;
     if (key == Menu::Back) {
       update.cancel();
-      tools.screen = Tools::Closed;
+      tools.screen = Tools::SystemSettings;
+      tools.row = Tools::UpdateEntry;
     } else if (key == Menu::Confirm) {
       const bool online = id(wifi_enabled) && id(desk_wifi).is_connected();
       if (update.state == State::Available) update.state = State::Confirm;

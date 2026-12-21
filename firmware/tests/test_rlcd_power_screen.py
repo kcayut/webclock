@@ -26,7 +26,9 @@ class PowerScreenTest(unittest.TestCase):
     def test_native_bounds(self):
         panel = SCREEN.split('if (tools.screen == Tools::Wifi) {')[1].split('    return;')[0]
         self.assertIn('header("Wi-Fi", Menu::Settings, true, status)', panel)
-        self.assertIn('page_layout.settings(Tools::WifiRowCount).step', panel)
+        self.assertIn('Rows grid(settings_top, 298, Tools::WifiRowCount, 54)', panel)
+        panel += SCREEN.split('if (tools.screen == Tools::SystemSettings) {')[1].split('    return;')[0]
+        self.assertIn('page_layout.settings(Tools::SystemRowCount).step', panel)
         self.assertIn('step - 3', panel)
         strings = re.findall(r'language\("([^"]*)", "([^"]*)", "([^"]*)"\)', panel)
         self.assertEqual(len(strings), 15)
@@ -46,13 +48,13 @@ class PowerScreenTest(unittest.TestCase):
                 self.assertLess(origin + bottom, 41)
             for hints in (0, 24, 28, 29, 38, 52, 66):
                 first = 29 + hints + 44
-                step = (298 - first) // 5
+                step = min((298 - first) // 4, 54)
                 height = step - 3
                 # All localized states of disconnect, reconnect, setup, power and sync.
                 states = [('',), ('',), ('',), labels[12:14],
                           tuple(str(n) + labels[14] for n in (30, 45, 60, 120, 180))]
                 for row, names in enumerate((labels[5:7], labels[7:9], labels[9:10], labels[10:11], labels[11:12])):
-                    y = first + row * step
+                    y = first + (row if row < 3 else row - 3) * step
                     self.assertLess(y + height, 300)
                     for name in names:
                         _, top, _, bottom = font.getbbox(name)

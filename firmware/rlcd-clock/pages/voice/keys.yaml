@@ -4,10 +4,6 @@
       id(wake_chime) = !id(wake_chime);
       return true;
     }
-    if (tools.screen == Tools::VoiceSettings && tools.row == Tools::VoiceWebEntry && key == Menu::Confirm) {
-      id(begin_local_settings).execute();
-      return true;
-    }
     using namespace rlcd_voice;
     if (tools.screen == Tools::VoiceMode) {
       rlcd_settings::voice_mode_key(tools, key, id(wake_mode));

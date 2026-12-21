@@ -86,6 +86,9 @@
               language("Start recording", "開始錄音", "録音開始")) :
           (tools.screen == Tools::VoiceGuide || tools.screen == Tools::ServerInfo) ? language("Next page", "下一頁", "次へ") :
           tools.screen == Tools::Firmware ? update_action :
+          (tools.screen == Tools::StatusBar || (tools.screen == Tools::SystemSettings && tools.row <= Tools::IntervalEntry) ||
+           (tools.screen == Tools::VoiceSettings && tools.row == Tools::ChimeEntry)) ?
+              language("Change", "切換", "切替") :
           (tools.screen == Tools::About || (tools.screen == Tools::VoicePhrase && rlcd_voice::words.pulling &&
               !rlcd_voice::words.editing() && !rlcd_voice::download.can_skip_conflict())) ? language("Back", "返回", "戻る") :
           (tools.screen == Tools::VoiceWake || (tools.screen == Tools::VoicePhrase && rlcd_voice::words.selectable() &&

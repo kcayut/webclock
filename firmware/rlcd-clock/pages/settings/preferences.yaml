@@ -32,23 +32,34 @@
     const char *labels[]{tr(Text::Battery), "Wi-Fi", tr(Text::Environment), tr(Text::AlarmStatus)};
     const bool enabled[]{prefs.battery, id(show_wifi), id(show_environment), prefs.alarms};
     for (int row = 0; row < Tools::StatusRowCount; ++row) {
-      const auto line = std::string(labels[row]) + "  " + tr(enabled[row] ? Text::Shown : Text::Hidden);
-      option(44 + row * 53, line.c_str(), tools.row == row);
+      option(44 + row * 53, labels[row], tools.row == row, tr(enabled[row] ? Text::Shown : Text::Hidden));
     }
     return;
   }
   const char *server_title = language("Server information", "伺服器資訊", "サーバー情報");
+  const auto server_settings = language("Server settings", "伺服器設定", "サーバー設定");
+  if (tools.screen == Tools::DisplaySettings || tools.screen == Tools::ServerSettings) {
+    const bool display = tools.screen == Tools::DisplaySettings;
+    header(display ? settings_label(Menu::DisplaySettings) : server_settings, Menu::Settings);
+    const char *appearance[]{page_visibility_title(), status_bar_title()};
+    const char *server[]{server_pairing, server_title, rlcd_tools::server_download_title(lang)};
+    static_assert(std::size(appearance) == Tools::DisplayRowCount && std::size(server) == Tools::ServerRowCount);
+    const int count = display ? int(Tools::DisplayRowCount) : int(Tools::ServerRowCount);
+    const Rows grid(settings_top, 298, count, 54);
+    for (int i = 0; i < count; ++i)
+      draw_option(grid.y(i), grid.step - 3, display ? appearance[i] : server[i], tools.row == i, nullptr, true);
+    return;
+  }
   if (tools.screen == Tools::Connection) {
     header(connection_title(), Menu::Settings);
-    const char *rows[]{ble_title, "Wi-Fi", server_pairing, rlcd_tools::server_download_title(lang), server_title,
-                       rlcd_settings::web_title(lang)};
+    const char *rows[]{ble_title, "Wi-Fi", rlcd_settings::web_title(lang), server_settings};
     static_assert(std::size(rows) == Tools::ConnectionRowCount);
     const int first = settings_top;
     const int step = page_layout.settings(Tools::ConnectionRowCount, 248).step;
-    auto *row_font = hint_height ? id(compact_title) : id(compact_label);
+    auto *row_font = step < 30 ? id(compact_title) : id(compact_label);
     for (int i = 0; i < Tools::ConnectionRowCount; ++i)
       draw_option(first + i * step, step - 2, rows[i], tools.row == i, nullptr, true, row_font);
-    const auto status = !service.has_desk_time_source() ? language("Not paired", "尚未配對", "未ペアリング") :
+    const auto status = !service.has_desk_time_source() ? language("Server not paired", "尚未配對伺服器", "サーバー未登録") :
         link.restricted() ? language("Check pairing", "請確認配對", "ペアリングを確認") :
         !wifi_on ? language("Wi-Fi paused", "Wi-Fi 已暫停", "Wi-Fi 停止中") :
         wifi_connected && link.recent(uptime) ? language("Server connected", "伺服器已連線", "サーバーに接続済み") :
@@ -87,27 +98,37 @@
   if (tools.screen == Tools::Wifi) {
     const auto status = wifi_connected && tools.sync_feedback(frame_time) ?
         language("Syncing…", "正在同步…", "同期中…") :
-        wifi_connected ? language("Wi-Fi connected", "Wi-Fi 已連線", "Wi-Fi 接続済み") :
-        !id(wifi_enabled) ? language("Wi-Fi paused", "Wi-Fi 已暫停", "Wi-Fi 停止中") :
-        id(desk_wifi).has_sta() ? language("Wi-Fi connecting", "Wi-Fi 連線中", "Wi-Fi 接続中") :
-        language("No saved Wi-Fi", "尚未儲存 Wi-Fi", "保存済み Wi-Fi なし");
+        wifi_connected ? language("Connected", "已連線", "接続済み") :
+        !id(wifi_enabled) ? language("Paused", "已暫停", "停止中") :
+        id(desk_wifi).has_sta() ? language("Connecting…", "連線中", "接続中") :
+        language("No saved network", "尚未設定", "設定なし");
     header("Wi-Fi", Menu::Settings, true, status);
     const char *rows[]{
-        id(wifi_enabled) ? language("Disconnect Wi-Fi", "中斷連線", "Wi-Fi を切断") :
+        id(wifi_enabled) ? language("Pause Wi-Fi", "暫停 Wi-Fi", "Wi-Fi を停止") :
                            language("Enable Wi-Fi", "開啟 Wi-Fi", "Wi-Fi を開始"),
         wifi_connected && service.has_desk_time_source() ? language("Sync now", "重新同步", "再同期") :
             language("Reconnect to saved Wi-Fi", "重新連接上次的 Wi-Fi", "前回の Wi-Fi に再接続"),
-        language("Set up Wi-Fi with phone", "用手機設定 Wi-Fi", "スマホで Wi-Fi を設定"),
-        language("Power mode", "電源模式", "電源モード"),
-        language("Server sync", "伺服器同步間隔", "サーバー同期間隔")};
+        language("Set up Wi-Fi with phone", "用手機設定 Wi-Fi", "スマホで Wi-Fi を設定")};
     static_assert(std::size(rows) == Tools::WifiRowCount);
+    const Rows grid(settings_top, 298, Tools::WifiRowCount, 54);
+    for (int i = 0; i < Tools::WifiRowCount; ++i)
+      draw_option(grid.y(i), grid.step - 3, rows[i], tools.row == i, nullptr, true);
+    return;
+  }
+  if (tools.screen == Tools::SystemSettings) {
+    header(settings_label(Menu::SystemSettings), Menu::Settings);
+    const char *rows[]{
+        language("Power mode", "電源模式", "電源モード"),
+        language("Sync interval", "伺服器同步間隔", "サーバー同期間隔"),
+        settings_label(Menu::CheckUpdate), settings_label(Menu::About)};
+    static_assert(std::size(rows) == Tools::SystemRowCount);
     const auto &power = id(power_prefs);
     const auto mode = power.balanced ? language("Balanced", "平衡", "バランス") : language("Full", "完整", "通常");
     const auto period = std::to_string(power.seconds()) + language(" s", " 秒", " 秒");
-    const int step = page_layout.settings(Tools::WifiRowCount).step;
-    for (int i = 0; i < Tools::WifiRowCount; ++i)
+    const int step = page_layout.settings(Tools::SystemRowCount).step;
+    for (int i = 0; i < Tools::SystemRowCount; ++i)
       draw_option(settings_top + i * step, step - 3, rows[i], tools.row == i,
                   i == Tools::PowerEntry ? mode : i == Tools::IntervalEntry ? period.c_str() : nullptr,
-                  true, id(compact_title));
+                  true, id(compact_label));
     return;
   }

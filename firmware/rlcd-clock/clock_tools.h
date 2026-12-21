@@ -420,7 +420,7 @@ inline const char *title(Menu::Page page, Language lang) {
     case Menu::Timer: return localized(lang, "Timer", "倒數計時", "タイマー");
     case Menu::Pomodoro: return localized(lang, "Pomodoro", "番茄鐘", "ポモドーロ");
     case Menu::Muse: return "Muse";
-    default: return localized(lang, "Device settings", "裝置設定 Setting", "端末設定 Setting");
+    default: return localized(lang, "Device settings", "裝置設定", "端末設定");
   }
 }
 
@@ -500,15 +500,18 @@ struct Tools {
     StatusBar, Connection, Wifi, Pairing, LanguageSettings, ServerTime, PageList, PageVisibility, CalendarMemos,
     VoiceSettings, VoiceTrainingMenu, VoiceTraining, VoiceGuide, ServerInfo, VoiceHistory, VoiceWake, VoicePhrase, VoiceMode, About, Firmware,
     TimerList, TimerName, ConfirmTimer, PickPreset, EditPresets, EditTimerPreset, EditFocus,
-    WorldList, CityActions, PickRegion, MoveCity, ConfirmCity, AlarmDelete
+    WorldList, CityActions, PickRegion, MoveCity, ConfirmCity, AlarmDelete, DisplaySettings, SystemSettings, ServerSettings
   };
   enum AlarmRow { ToggleAlarm, ListEntry, SoundEntry, CancelSnooze };
   enum StatusRow { BatteryStatus, WifiStatus, EnvironmentStatus, AlarmStatus, StatusRowCount };
-  enum ConnectionRow { BleEntry, WifiEntry, PairingEntry, DownloadEntry, ServerEntry, WebEntry, ConnectionRowCount };
-  enum VoiceRow { VoiceModeEntry, TrainingEntry, VoiceGuideEntry, ChimeEntry, HistoryEntry, VoiceWebEntry, VoiceRowCount };
+  enum ConnectionRow { BleEntry, WifiEntry, WebEntry, ServerSettingsEntry, ConnectionRowCount };
+  enum ServerRow { PairingEntry, ServerEntry, DownloadEntry, ServerRowCount };
+  enum DisplayRow { PagesEntry, StatusEntry, DisplayRowCount };
+  enum SystemRow { PowerEntry, IntervalEntry, UpdateEntry, AboutEntry, SystemRowCount };
+  enum VoiceRow { VoiceModeEntry, TrainingEntry, VoiceGuideEntry, ChimeEntry, HistoryEntry, VoiceRowCount };
   enum TrainingRow { WakePhraseEntry, StopPhraseEntry, ServerTrainingEntry, ReceiveTrainingEntry, TrainingRowCount };
   static constexpr int voice_guide_pages = 3;
-  enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, PowerEntry, IntervalEntry, WifiRowCount };
+  enum WifiRow { DisconnectEntry, ReconnectEntry, SetupWifiEntry, WifiRowCount };
   enum PairingRow { UsbEntry, PhoneEntry, ManualPairingEntry, UnpairEntry, PairingRowCount };
   enum class LinkAction { None, DisconnectWifi, ReconnectWifi, SetupWifi, TogglePower, CycleInterval, SetupBle, SetupDevice, PairUsb, PairPhone, PairManually, Unpair };
   Screen screen = Closed;
@@ -637,7 +640,7 @@ struct Tools {
   bool voice_diagnostics() const { return screen == VoiceHistory || screen == VoiceWake; }
   void about_key(Menu::Key key) {
     if (key == Menu::Select) row = (row + 1) % std::size(support_links);
-    else screen = Closed;
+    else { screen = SystemSettings; row = AboutEntry; }
   }
 
   bool voice_hints() const { return screen == VoiceTraining; }
@@ -697,7 +700,8 @@ struct Tools {
   }
 
   bool link_screen() const {
-    return screen == Connection || screen == Wifi || screen == Pairing || screen == GetServer || screen == ServerInfo;
+    return screen == DisplaySettings || screen == SystemSettings || screen == ServerSettings ||
+           screen == Connection || screen == Wifi || screen == Pairing || screen == GetServer || screen == ServerInfo;
   }
   static constexpr uint8_t pairing_guide_steps(bool usb, bool ble = false) { return usb || ble ? 3 : 1; }
   void next_pairing_guide(bool usb, bool ble = false) {
@@ -705,28 +709,41 @@ struct Tools {
   }
   LinkAction link_key(Menu::Key key, bool paired = false) {
     if (key == Menu::Back) {
-      if (screen == Connection) screen = Closed;
-      else {
-        row = screen == Wifi ? WifiEntry : screen == Pairing ? PairingEntry : screen == ServerInfo ? ServerEntry : DownloadEntry;
+      if (screen == Connection || screen == DisplaySettings || screen == SystemSettings) screen = Closed;
+      else if (screen == Wifi || screen == ServerSettings) {
+        row = screen == Wifi ? WifiEntry : ServerSettingsEntry;
         screen = Connection;
+      } else {
+        row = screen == Pairing ? PairingEntry : screen == ServerInfo ? ServerEntry : DownloadEntry;
+        screen = ServerSettings;
       }
     } else if (screen == ServerInfo) {
       if (key == Menu::Confirm) row = !row;
     } else if (screen != GetServer) {
       if (key == Menu::Select) {
         const int rows = screen == Connection ? int(ConnectionRowCount) :
-                         screen == Wifi ? int(WifiRowCount) : paired ? int(PairingRowCount) : int(UnpairEntry);
+                         screen == DisplaySettings ? int(DisplayRowCount) : screen == SystemSettings ? int(SystemRowCount) :
+                         screen == ServerSettings ? int(ServerRowCount) : screen == Wifi ? int(WifiRowCount) :
+                         paired ? int(PairingRowCount) : int(UnpairEntry);
         row = (row + 1) % rows;
       } else if (screen == Connection) {
         if (row == BleEntry) return LinkAction::SetupBle;
         if (row == WebEntry) return LinkAction::SetupDevice;
-        static constexpr Screen entries[] = {Connection, Wifi, Pairing, GetServer, ServerInfo};
-        static_assert(std::size(entries) == WebEntry);
-        screen = entries[row];
+        screen = row == WifiEntry ? Wifi : ServerSettings;
+        row = 0;
+      } else if (screen == ServerSettings) {
+        screen = row == PairingEntry ? Pairing : row == ServerEntry ? ServerInfo : GetServer;
+        row = 0;
+      } else if (screen == DisplaySettings) {
+        screen = row == PagesEntry ? PageList : StatusBar;
+        row = 0;
+      } else if (screen == SystemSettings) {
+        if (row == PowerEntry) return LinkAction::TogglePower;
+        if (row == IntervalEntry) return LinkAction::CycleInterval;
+        screen = row == UpdateEntry ? Firmware : About;
         row = 0;
       } else if (screen == Wifi) {
-        constexpr LinkAction actions[] = {LinkAction::DisconnectWifi, LinkAction::ReconnectWifi, LinkAction::SetupWifi,
-                                          LinkAction::TogglePower, LinkAction::CycleInterval};
+        constexpr LinkAction actions[] = {LinkAction::DisconnectWifi, LinkAction::ReconnectWifi, LinkAction::SetupWifi};
         static_assert(std::size(actions) == WifiRowCount);
         return actions[row];
       } else {

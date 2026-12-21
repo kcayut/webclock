@@ -122,7 +122,7 @@
   const int status_y = page_layout.status_y();
   const int header_y = page_layout.header_y();
   auto status_bar_title = [&] { return language("Status bar", "狀態列設定", "状態表示設定"); };
-  auto connection_title = [&] { return language("Connection", "連線", "接続"); };
+  auto connection_title = [&] { return language("Connections", "連線與配對", "接続とペアリング"); };
   auto page_visibility_title = [&] { return language("Page visibility", "頁面顯示", "ページ表示"); };
   const char *ble_title = language("Bluetooth setup by phone", "用手機藍牙設定", "スマホで Bluetooth 設定");
   const char *server_pairing = language("Server pairing", "伺服器配對", "サーバーペアリング");
@@ -131,13 +131,15 @@
   auto voice_settings_title = [&] { return language("Voice settings", "語音設定", "音声設定"); };
   auto settings_label = [&](Menu::Item item) -> const char * {
     switch (item) {
+      case Menu::DisplaySettings: return language("Display", "顯示設定", "表示設定");
+      case Menu::SystemSettings: return language("Power & updates", "電源與更新", "電源と更新");
       case Menu::StatusBar: return status_bar_title();
       case Menu::PageVisibility: return page_visibility_title();
       case Menu::VoiceSettings: return voice_settings_title();
       case Menu::Connection: return connection_title();
       case Menu::LanguageSelection: return rlcd_tools::language_title(lang);
       case Menu::CheckUpdate: return language("Check for updates", "檢查更新", "更新を確認");
-      case Menu::About: return language("About", "關於", "端末情報");
+      case Menu::About: return language("About WebClock", "關於 WebClock", "WebClock について");
       default: return nullptr;
     }
   };

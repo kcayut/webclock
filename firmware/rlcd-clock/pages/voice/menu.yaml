@@ -2,7 +2,7 @@
   if (tools.voice_screen() || tools.screen == Tools::ServerInfo) {
     using Words = rlcd_voice::PersonalWords;
     const auto &words = rlcd_voice::words;
-    const char *history_title = language("Debug", "除錯", "デバッグ");
+    const char *history_title = language("Wake history", "喚醒紀錄", "起動記録");
     const char *detail_title = language("Wake record", "喚醒紀錄", "起動記録");
     const char *wake_title = language("Wake phrase", "喚醒詞", "起動ワード");
     const char *stop_title = language("Stop phrase", "停鈴詞", "停止ワード");
@@ -106,7 +106,7 @@
     };
     if (tools.screen == Tools::VoiceSettings) {
       const char *labels[]{mode_title, training_title, guide_title,
-                           rlcd_settings::chime_label(lang), history_title, rlcd_settings::web_title(lang)};
+                           rlcd_settings::chime_label(lang), history_title};
       static_assert(std::size(labels) == Tools::VoiceRowCount);
       const char *values[Tools::VoiceRowCount]{rlcd_settings::wake_label(lang, id(wake_mode))};
       values[Tools::ChimeEntry] = tr(id(wake_chime) ? Text::Enabled : Text::Disabled);

@@ -26,7 +26,25 @@ def fragments(folder):
         left = source.index(start)
         return source[left:source.index(stop, left)]
 
+    local = (BOARD / 'local_settings.h').read_text()
     sections = {
+        'local_labels': ('namespace rlcd_settings {\nusing rlcd_tools::localized;\n' +
+                         local[local.index('enum Wake :'):local.index('// Power saving')] +
+                         local[local.index('inline const char *wake_label'):local.index('inline const char *phrase_name')] +
+                         local[local.index('inline const char *chime_label'):local.index('\n}', local.index('inline const char *chime_label')) + 2] +
+                         '\n}'),
+        'settings': (block('auto status_bar_title =', 'const char *wake_name =') +
+                     block('auto voice_settings_title =', 'using Update =') +
+                     block('auto tool_header =', 'using Timers =') +
+                     'auto settings_frame = [&] {\n' +
+                     block('const char *history_title =', 'auto line =') +
+                     block('const char *training_title =', 'const char *guided_title') +
+                     'if (tools.screen == Tools::VoiceSettings) header(voice_settings_title(), Menu::Settings);\n' +
+                     block('if (tools.screen == Tools::VoiceSettings) {', 'if (tools.screen == Tools::VoiceMode) {') +
+                     block('if (tools.screen == Tools::StatusBar)', 'if (tools.screen == Tools::Pairing)') +
+                     block('if (tools.screen == Tools::Wifi) {', 'if (tools.voice_screen() ||') +
+                     block('if (menu.page == Menu::Settings &&', 'if (menu.active()) {')
+                     .replace('${webclock_version}', '999.999.999') + '};\n'),
         'hint': block('auto hint =', '// The two guides'),
         'common': (block('auto body_y =', 'const int battery =') +
                    block('auto status_width =', 'int status_start =') +
@@ -114,6 +132,32 @@ class NativeFrames(unittest.TestCase):
 
     def clear(self, *box):
         self.assertEqual(self.image.crop(box).getextrema(), (255, 255), box)
+
+    def test_settings(self):
+        rows = {'settings': (5, 283), 'display': (2, 298), 'system': (4, 298),
+                'connections': (4, 248), 'server': (3, 298), 'wifi': (3, 298), 'voice': (5, 298), 'status': (4, 298)}
+        def check(name, h):
+            count, bottom = rows[name]
+            if name == 'status':
+                for i in range(4):
+                    def y(v):
+                        return v + (h + 29) * min(235, max(0, 276 - v)) // 235
+                    first, last = y(44 + i * 53), y(92 + i * 53)
+                    self.text(25, first + 1, 370, last - 1)
+                    self.clear(12, last, 388, last + 1)
+                return
+            top = h + 73
+            step = (bottom - top) // count
+            if name in ('display', 'server', 'wifi'):
+                step = min(step, 54)
+            self.text(43, h + 29, 388, h + 70)
+            for row in range(count):
+                y = top + row * step
+                self.text(23, y + 1, 376, y + step - 3)
+                self.clear(12, y + step - 2, 388, y + step)
+                self.clear(0, y, 12, y + step)
+                self.clear(388, y, 400, y + step)
+        self.check_frames(check, *rows)
 
     def test_update(self):
         self.check_frames(self.check_update, 'checking', 'available', 'timing', 'confirm', 'transfer', 'alarm',

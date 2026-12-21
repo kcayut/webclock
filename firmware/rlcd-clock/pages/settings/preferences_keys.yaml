@@ -4,7 +4,7 @@
     return true;
   }
   if (tools.screen == Tools::PageList) {
-    if (key == Menu::Back) tools.screen = Tools::Closed;
+    if (key == Menu::Back) { tools.screen = Tools::DisplaySettings; tools.row = Tools::PagesEntry; }
     else if (key == Menu::Select) tools.row = (tools.row + 1) % Menu::configurable_pages;
     else {
       tools.visibility_page = Menu::configurable_page(tools.row);
@@ -38,7 +38,7 @@
     return true;
   }
   if (tools.screen == Tools::StatusBar) {
-    if (key == Menu::Back) tools.screen = Tools::Closed;
+    if (key == Menu::Back) { tools.screen = Tools::DisplaySettings; tools.row = Tools::StatusEntry; }
     else if (key == Menu::Select) tools.row = (tools.row + 1) % Tools::StatusRowCount;
     else {
       auto &prefs = id(display_options);
@@ -53,6 +53,9 @@
   }
   if (tools.link_screen()) {
     const auto action = tools.link_key(key, id(service_clock).has_desk_time_source());
+    if (tools.screen == Tools::Firmware)
+      rlcd_update::updater.check("${webclock_version}", id(wifi_enabled) && id(desk_wifi).is_connected(),
+                                 id(wall).now().is_valid());
     if (tools.screen == Tools::ServerInfo && tools.row == 1 && key == Menu::Confirm)
       id(service_clock).request_voice_info();
     switch (action) {

@@ -3,8 +3,12 @@
     tool_header(menu.page);
     for (int i = 0; i < settings_rows; ++i) {
       const auto item = Menu::rlcd_items[i];
-      draw_option(settings_top + i * settings_step, settings_step - (hint_height ? 1 : 2), settings_label(item),
-                  menu.active() && menu.item == item, nullptr, true, hint_height ? id(compact_title) : id(compact_label));
+      const char *detail = item == Menu::DisplaySettings ? language("Pages / status", "頁面 / 狀態列", "ページ / 状態") :
+          item == Menu::Connection ? "Wi-Fi / Bluetooth" :
+          item == Menu::VoiceSettings ? language("Wake / stop", "喚醒詞 / 停鈴詞", "起動 / 停止") :
+          item == Menu::LanguageSelection ? deskclock::language_name(lang) : "v${webclock_version}";
+      draw_option(settings_top + i * settings_step, settings_step - 2, settings_label(item),
+                  menu.active() && menu.item == item, detail, true, id(compact_label));
     }
     page_dots();
     return;

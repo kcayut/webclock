@@ -167,9 +167,19 @@ bool muse_storage_failed() { return false; }
 struct Service {
   bool failed;
   bool desk_save_error() const { return failed; }
+  bool has_desk_time_source() const { return true; }
   bool remote_alarms_ready() const { return true; }
 };
-struct Wifi { bool is_connected() const { return true; } };
+struct Wifi {
+  bool is_connected() const { return true; }
+  bool has_sta() const { return true; }
+};
+struct Link {
+  bool restricted() const { return true; }
+  bool recent(unsigned) const { return true; }
+  uint32_t age(unsigned) const { return UINT32_MAX - 1; }
+};
+#include "local_labels.inc"
 #define id(name) name
 
 int main() {
@@ -213,6 +223,32 @@ int main() {
       uint32_t frame_time = 5000;
       Service service{};
       #include "common.inc"
+      {
+        Menu menu;
+        menu.pages_enabled = true;
+        menu.page = Menu::Settings;
+        menu.open_page();
+        menu.item = Menu::Connection;
+        Link link;
+        Wifi desk_wifi;
+        bool wifi_enabled = true, wifi_on = true, wifi_connected = false, show_wifi = true, show_environment = false;
+        uint32_t uptime = 1234;
+        rlcd_tools::PowerPrefs power_prefs{};
+        const auto wake_mode = rlcd_settings::Paired;
+        const bool wake_chime = true;
+        auto option = [&](int top, const char *s, bool selected, const char *value) {
+          draw_option(body_y(top), body_y(top + 48) - body_y(top), s, selected, value, true);
+        };
+        #include "settings.inc"
+        for (auto [name, screen] : std::initializer_list<std::pair<const char *, Tools::Screen>>{
+            {"settings", Tools::Closed}, {"voice", Tools::VoiceSettings}, {"status", Tools::StatusBar}, {"display", Tools::DisplaySettings}, {"system", Tools::SystemSettings},
+            {"connections", Tools::Connection}, {"server", Tools::ServerSettings}, {"wifi", Tools::Wifi}}) {
+          it = base;
+          tools.screen = screen;
+          settings_frame();
+          it.save(prefix + name);
+        }
+      }
       for (std::string kind : {"list", "empty", "changed", "delete", "save-failure"}) {
         it = base;
         service.failed = kind == "save-failure";
