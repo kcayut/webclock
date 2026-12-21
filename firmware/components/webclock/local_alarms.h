@@ -1,6 +1,7 @@
 #pragma once
 
 #include "alarm_core.h"
+#include "workdays.h"
 #include <ArduinoJson.h>
 #include <array>
 #include <cstdio>
@@ -77,6 +78,8 @@ struct Slot {
   // Local only. A slot's revision never rewinds, even on a mirror rebind.
   // Zero identifies an alarm already present before tone binding was added.
   uint32_t created_rev{};
+  // Device preference, like the local tone. Never change the five-field server mirror.
+  bool skip_holidays{};
   bool conflict{}, pending{};
   bool server_replaced{};  // A conflict after deletion may outlive a reboot.
   // Kept on disk across a mirror rebind. Older books have no provenance.
@@ -93,6 +96,7 @@ struct Slot {
 
   void advance_revision(bool was_empty) {
     ++rev;
+    if (value.empty() || was_empty) skip_holidays = false;
     if (value.empty()) created_rev = 0;
     else if (was_empty) created_rev = rev;
   }
@@ -145,6 +149,8 @@ struct Book {
           s.modified = code[1];
         }
       }
+      if (!row["skipHolidays"].isUnbound() && !row["skipHolidays"].is<bool>()) return false;
+      s.skip_holidays = !s.value.empty() && (row["skipHolidays"] | false);
       s.rev = row["rev"];
       s.created_rev = 0;
       if (!row["createdRev"].isUnbound()) {
@@ -164,11 +170,15 @@ struct Book {
 
   void encode(JsonDocument &doc, bool disk, bool linked = false) const {
     if (disk) { doc["format"] = 1; doc["scope"] = scope; }
-    else doc["linked"] = linked;
+    else {
+      doc["linked"] = linked;
+      doc["workdaysEnd"] = WORKDAYS_END;
+    }
     auto rows = doc["slots"].to<JsonArray>();
     for (const auto &s : slots) {
       auto row = rows.add<JsonObject>();
       row["rev"] = s.rev;
+      if (s.skip_holidays) row["skipHolidays"] = true;
       s.value.put(row, "value");
       if (disk) {
         if (s.created_rev) row["createdRev"] = s.created_rev;
@@ -214,7 +224,9 @@ struct Book {
   }
 
   const char *edit(JsonObjectConst request, bool linked) {
-    if (request.size() != 4 || !request["slot"].is<unsigned>() || request["slot"].as<unsigned>() >= COUNT ||
+    const bool filter = !request["skipHolidays"].isUnbound();
+    if (filter && (request["op"] != "set" || !request["skipHolidays"].is<bool>())) return "invalid";
+    if (request.size() != (filter ? 5u : 4u) || !request["slot"].is<unsigned>() || request["slot"].as<unsigned>() >= COUNT ||
         !revision(request["rev"])) return "invalid";
     auto &s = slots[request["slot"].as<unsigned>()];
     if (request["rev"].as<uint32_t>() != s.rev) return "stale";
@@ -224,7 +236,14 @@ struct Book {
       if (linked && s.conflict) return "conflict";
       Value next;
       if (request["value"].isUnbound() || !next.decode(request["value"])) return "invalid";
-      if (next == s.value) return "ok";
+      if (next.empty() && filter && request["skipHolidays"].as<bool>()) return "invalid";
+      if (next == s.value) {
+        if (filter && s.skip_holidays != request["skipHolidays"].as<bool>()) {
+          s.skip_holidays = request["skipHolidays"];
+          ++s.rev;
+        }
+        return "ok";
+      }
       if (s.value.empty()) s.created = s.base.empty() ? 'b' : 'B';
       s.modified = 'b';
       if (next.empty()) s.created = s.modified = 'u';
@@ -242,6 +261,7 @@ struct Book {
     } else return "invalid";
     s.server_replaced = s.conflict = false;
     s.advance_revision(new_alarm);
+    if (filter) s.skip_holidays = request["skipHolidays"];
     return "ok";
   }
 
@@ -379,6 +399,10 @@ struct Rings {
   static int64_t day(int64_t stamp) { return (stamp + 28800) / 86400; }
   static bool matches(const Value &v, int64_t d) { return v.enabled && (v.days & (1 << ((d + 3) % 7))); }
 
+  static bool due(const Slot &slot, int64_t d) {
+    return matches(slot.value, d) && (!slot.skip_holidays || workday(d));
+  }
+
   AlarmOccurrence next(const Book &book, int64_t after) const {
     AlarmOccurrence next;
     if (after <= 0 || !alarm_detail::supported_time(after)) return next;
@@ -389,7 +413,7 @@ struct Rings {
       for (auto d = start; d <= start + 7 * (int64_t(history.keys.size()) + 2); ++d) {
         const auto t = d * 86400 + s.value.minute * 60 - 28800;
         if (next.stamp && t >= next.stamp) break;
-        if (t >= after && matches(s.value, d) && !history.seen(t, key(t, i))) {
+        if (t >= after && due(s, d) && !history.seen(t, key(t, i))) {
           next = {t, s.value.name};
           break;
         }
@@ -435,7 +459,7 @@ struct Rings {
         v.active = true;
         started = v.started = tick;
       }
-      if (check && matches(a, d) && (now + 28800) % 86400 / 60 == a.minute &&
+      if (check && due(book.slots[i], d) && (now + 28800) % 86400 / 60 == a.minute &&
           !history.seen(stamp, key(stamp, i))) {
         history.add(stamp, key(stamp, i));
         fired = true;

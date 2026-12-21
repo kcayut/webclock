@@ -388,7 +388,47 @@ static void round_trip() {
   assert(!a.pending && a.server_rev == 3 && b.conflict);
 }
 
+static void test_workdays() {
+  Book book;
+  JsonDocument cmd;
+  auto req = cmd.to<JsonObject>();
+  req["op"] = "set";
+  req["slot"] = 0;
+  req["rev"] = 0;
+  req["skipHolidays"] = true;
+  Value daily = work;
+  daily.days = 127;
+  daily.put(req, "value");
+  assert(std::string(book.edit(req, false)) == "ok");
+  book = restart(book);
+  JsonDocument phone;
+  book.encode(phone, false);
+  assert(phone["workdaysEnd"] == "2027-12-31" && phone["slots"][0]["skipHolidays"] == true);
+  assert(std::string(book.edit(req, false)) == "stale");
+  assert(edit(book, daily, 1) == "ok" && book.slots[0].skip_holidays);
+  Rings rings;
+  constexpr auto christmas = 1798153200LL;  // 2026-12-25 07:00 Taipei
+  assert(!workday(Rings::day(christmas)));
+  assert(workday(Rings::day(1738969200LL)));  // 2025-02-08 make-up Saturday
+  assert(!workday(22000));
+  assert(rings.next(book, christmas).stamp == christmas + 3 * 86400);
+  auto tick = [&](int64_t now) { rings.tick(book, now, 1, 60000, false, [](int64_t) { return true; }); };
+  tick(christmas);
+  assert(rings.first < 0);
+  tick(christmas + 3 * 86400);
+  assert(rings.first == 0);
+  req["rev"] = 1;
+  req["skipHolidays"] = false;
+  assert(std::string(book.edit(req, false)) == "ok" && book.slots[0].rev == 2);
+  assert(!book.slots[0].skip_holidays && rings.next(book, christmas).stamp == christmas);
+  req["rev"] = 2;
+  req["skipHolidays"] = true;
+  assert(std::string(book.edit(req, false)) == "ok");
+  assert(book.remove(0, 3) && !book.slots[0].skip_holidays);
+}
+
 int main(int argc, char **) {
+  test_workdays();
   Book created;
   for (unsigned i = 0; i < COUNT; ++i) {
     assert(created.adjust(i, 0, 420 + i, true, true));
