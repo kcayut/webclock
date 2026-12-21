@@ -281,7 +281,7 @@ GET は事前登録を必要とせず、端末 ID、日付範囲、ページで�
 | status | 必須の `id` と、任意の `firmware`、`config_revision`、`schedule_revision`、`holiday_revision`、`acknowledged_commands`、`device_type`、`capabilities` のみ |
 | 状態の文字列 | 各入力長 128 文字以下、空白のみ不可。保存時に前後の空白を除去。省略すると以前の値を維持し、null や空文字で消去不可 |
 | `device_type` | 任意の自報文字列。空白のみ不可、入力長 50 文字以下、保存時に前後の空白を除去。特定の機種一覧には制限せず、省略時は以前の値を維持 |
-| `capabilities` | 空でないオブジェクト。キーは `display`、`audio`、`notifications`、`background`、`calendar` のみ、値は JSON の真偽値。空オブジェクト、null、不明なキー、`0`／`1` は拒否 |
+| `capabilities` | 空でないオブジェクト。キーは `display`、`audio`、`vibration`、`light`、`notifications`、`background`、`calendar` のみ、値は JSON の真偽値。空オブジェクト、null、不明なキー、`0`／`1` は拒否 |
 | ACK 配列 | 最大 100 個。各 ID は端末 ID と同じ形式 |
 
 `capabilities` を指定すると、以前の対応機能の情報がすべて置き換わり、サーバーが `capabilities_reported_at` を更新します。省略すると、以前の値と時刻が保持されます。未報告の機能は不明として扱います。非対応を表す `false` とは区別してください。未報告の `device_type`、`capabilities`、`capabilities_reported_at` は `null` です。これらは端末から届いた情報です。実際の動作やアクセス権限は別途ご確認ください。

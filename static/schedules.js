@@ -69,7 +69,7 @@
                 data === undefined ? {method} : json(method, data));
         }
     });
-    const capabilityFields = ["display", "audio", "notifications", "background", "calendar"];
+    const capabilityFields = ["display", "audio", "vibration", "light", "notifications", "background", "calendar"];
     let serverSynced = 0, previewTimer, previewRequest = 0, previewTime = null, previewDraft = null;
     let pauseRequest = 0, nextPauseEnd = null, editorPausedUntil = null, saving = false;
     let calendarEvents = [], calendarTarget = null, calendarRequest = 0, day = {}, holidayCoverage = null;

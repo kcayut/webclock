@@ -118,7 +118,7 @@ class DeviceServiceTest(unittest.TestCase):
             lambda: self.service.report({"id": "bedroom", "capabilities": {"audio": 1}}),
         ]
         self.assertEqual(CAPABILITY_FIELDS,
-                         {"display", "audio", "notifications", "background", "calendar"})
+                         {"display", "audio", "vibration", "light", "notifications", "background", "calendar"})
         for operation in invalid:
             with self.subTest(operation=operation), self.assertRaises(ValueError):
                 operation()

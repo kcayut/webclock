@@ -11,7 +11,7 @@ from . import local_alarms
 from .storage import load_json, save_json, storage_lock
 
 REPORT_FIELDS = {"firmware", "config_revision", "schedule_revision", "holiday_revision"}
-CAPABILITY_FIELDS = {"display", "audio", "notifications", "background", "calendar"}
+CAPABILITY_FIELDS = {"display", "audio", "vibration", "light", "notifications", "background", "calendar"}
 SYNC_ACK_TIMEOUT_SECONDS = 300
 # Managed alarm renewals are frequent. Keep the last offered snapshot in memory.
 _alarm_offers = OrderedDict()

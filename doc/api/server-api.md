@@ -459,7 +459,7 @@ revision 是內容的 SHA-256 字串，內容相同就不變。三個 GET 資源
 | status | 必填 `id`；可選 `firmware`、三種 revision、`acknowledged_commands`、`device_type`、`capabilities`；不接受其他欄位 |
 | status 的四個字串 | 必須非空白且原始長度不超過 128 字元，保存時去除前後空白；不可用 `null` 或空字串清除 |
 | `device_type` | 可選的自報類型字串，非空白且原始長度不超過 50 字元；不限制為特定硬體，省略保留舊值 |
-| `capabilities` | 非空物件，只接受 `display`、`audio`、`notifications`、`background`、`calendar`，值必須是 JSON 布林值；不接受空物件、`null`、未知 key 或 `0`／`1` |
+| `capabilities` | 非空物件，只接受 `display`、`audio`、`vibration`、`light`、`notifications`、`background`、`calendar`，值必須是 JSON 布林值；不接受空物件、`null`、未知 key 或 `0`／`1` |
 | `acknowledged_commands` | 最多 100 個 ID，每個使用與裝置 ID 相同的字元／長度限制；省略等同 `[]` |
 
 提供 `capabilities` 會整包取代先前能力，並由 Server 更新 `capabilities_reported_at`；省略則保留先前資料和時間。未提供的能力為未知，不等於 `false`。未曾回報的 `device_type`、`capabilities`、`capabilities_reported_at` 回 `null`。這些都是裝置自報觀察，不代表 Server 已完成硬體測試，也不會授予或撤銷存取權限。

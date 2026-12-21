@@ -267,7 +267,7 @@ GET does not require registration and does not filter by device ID, date range, 
 | status | Required `id`; optional `firmware`, `config_revision`, `schedule_revision`, `holiday_revision`, `acknowledged_commands`, `device_type`, and `capabilities` only |
 | Status strings | Nonblank strings, input length at most 128 each; trimmed on save. Omission preserves old values; null or empty strings cannot clear them |
 | `device_type` | Optional self-reported nonblank string, input length at most 50; trimmed on save, with no fixed hardware enumeration. Omission preserves the previous value |
-| `capabilities` | Nonempty object with only `display`, `audio`, `notifications`, `background`, and `calendar` keys. Values must be JSON booleans; empty objects, null, unknown keys, and `0`/`1` are rejected |
+| `capabilities` | Nonempty object with only `display`, `audio`, `vibration`, `light`, `notifications`, `background`, and `calendar` keys. Values must be JSON booleans; empty objects, null, unknown keys, and `0`/`1` are rejected |
 | ACK list | At most 100 IDs, each using the device ID format |
 
 Supplying `capabilities` replaces the whole previous capability object and updates server-generated `capabilities_reported_at`; omission preserves both. A missing capability is unknown, not `false`. Until reported, `device_type`, `capabilities`, and `capabilities_reported_at` are `null`. These are self-reported observations, not verified hardware results or authorization decisions.

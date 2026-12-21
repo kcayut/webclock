@@ -499,6 +499,23 @@ class MobileApiTest(unittest.TestCase):
         self.assertEqual(updated.json['id'], group['id'])
         self.assertEqual(self.call('/api/v2/device/identity', token=token).json['identity']['group_id'], group['id'])
 
+    def test_hardware_capabilities_reach_mobile_alarm_targets_without_renaming_the_device(self):
+        device_id, token = self.join(self.group()['id'])
+        path = '/api/v2/device/status'
+        caps = dict(display=True, audio=False, vibration=False, light=True)
+        reported = self.call(path, 'POST', dict(name='床頭燈', capabilities=caps), token)
+        self.assertEqual(reported.status_code, 200, reported.json)
+        self.assertEqual(self.call(path, 'POST', {}, token).status_code, 200)
+        for key in ('light', 'vibration'):
+            self.assertEqual(self.call(path, 'POST', dict(capabilities={key: 1}), token).status_code, 400)
+        for route in ('/targets', '/devices'):
+            row = next(d for d in self.call(self.mobile + route).json['devices'] if d['id'] == device_id)
+            self.assertEqual(row['name'], '床頭燈')
+            self.assertEqual(row['capabilities'], caps)
+        self.assertEqual(self.call(path, 'POST', dict(capabilities={'vibration': True}), token).status_code, 200)
+        self.assertEqual(self.call(self.mobile + '/devices/' + device_id).json['device']['capabilities'],
+                         {'vibration': True})
+
     def test_device_acknowledgement_uses_lease_order_and_clock_readiness(self):
         group = self.group()
         device, token = self.join(group['id'])

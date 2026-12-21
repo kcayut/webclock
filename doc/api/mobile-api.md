@@ -35,6 +35,8 @@ Server 使用同一份鬧鐘、備忘、群組和裝置資料提供 Web 管理�
 | `GET/POST/DELETE /groups/{id}/invite` | 舊版 App 使用的群組配對碼。已有有效碼時，另建回 409。關閉須帶 GET 傳回的 ETag。 |
 | `GET /devices/{id}/alarm-sync`、`GET /alarms/{id}/deliveries?device_id=…` | 讀取 Server 欲下發版本與裝置回報。每筆鬧鐘可帶 1–10 個 `device_id` 查詢，刪除後仍可查原目標的取消是否套用。 |
 
+`GET /devices` 和 `GET /targets` 的裝置可帶 `capabilities`。裝置透過 `POST /api/v2/device/status` 回報，例如 `{"capabilities":{"audio":false,"display":true,"light":true,"vibration":false}}`。各欄位表示硬體是否支援，缺少欄位代表未知。每次提供此物件會替換先前的能力資料，省略整個物件會保留上次回報。舊版 Server 會拒絕未知欄位，請先更新 Server 再回報 `light` 或 `vibration`。回報能力不會改變鬧鐘的執行方式。
+
 `GET /devices` 的 `alarm_offers` 依裝置 ID 列出 Server 最近一次提供的鬧鐘快照。`schedules` 將排程 ID 對應到 `/alarms` 的 `revision`，供 App 核對目前這筆排程。`state` 可為 `pending`、`clock_not_ready`、`applied` 或 `expired`。同版快照續期會延長有效期限，無須再寫入套用回報。Server 重啟後等待裝置重新取得快照。此欄位供顯示排程狀態，實際響鈴仍由裝置執行。
 
 App 透過 `POST /devices/pairing-code` 傳送 `{"capacity":1}` 建立配對碼。GET 只回傳配對碼狀態與版本。Server 1.8.15 可從網頁管理產生配對碼，再由使用者輸入 App。配對時桌鐘以 HTTPS 呼叫 `/api/v2/device/token/prepare` 與 `/token/join`，並在加入時帶 `"group_id":null`。Server 在同一次寫入中核對配對碼、建立未分組裝置並扣除名額。重送同一筆嘗試可取得原裝置，已分配群組時也會保留目前的群組。舊版 App 的群組配對重送遇到已移組的裝置時會回傳 `pairing_group_changed`。已生效的憑證可以從 `GET /api/v2/device/identity` 查詢目前群組。
