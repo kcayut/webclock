@@ -7,7 +7,7 @@
     const $ = id => document.getElementById(id);
     const t = key => labels[key] || key;
     const soundField = $("schedule-sound");
-    let defaultAlarmSound = soundField.getAttribute("data-default-sound") || "bell";
+    let defaultAlarmSound = soundField.getAttribute("data-default-sound") || "webclock";
     const isRingtone = value => typeof value === "string" && value.length === 32 && /^[a-f0-9]+$/.test(value);
     let ringtoneNames = new Map(Array.from(soundField.querySelectorAll("[data-ringtone]"), option => [option.value, option.textContent]));
     let soundPreview = null;

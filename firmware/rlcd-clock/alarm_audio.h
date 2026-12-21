@@ -58,7 +58,7 @@ class AlarmAudio {
   bool playing_builtin() const { return pcm_ == FALLBACK.data(); }
 
   bool update(float level, uint32_t now, esphome::speaker::Speaker &speaker, esphome::switch_::Switch &amp,
-              bool preview, bool immediate = false, uint8_t tone = 1) {
+              bool preview, bool immediate = false, uint8_t tone = 1, const uint8_t *theme = nullptr, size_t size = 0) {
     const bool beep = tone == 3;
     if (active_ && preview_ && !preview && level > 0.0f) {
       // Discard queued preview audio so the real alarm starts with its own gain and the first sample.
@@ -80,6 +80,7 @@ class AlarmAudio {
         std::free(clip_.samples);
         clip_ = {};
         pcm_ = nullptr;
+        theme_ = nullptr;
         active_ = false;
         if (locked_) {
           esp_pm_lock_release(lock_);
@@ -95,7 +96,13 @@ class AlarmAudio {
       locked_ = lock_ && esp_pm_lock_acquire(lock_) == ESP_OK;
       speaker.set_audio_stream_info(esphome::audio::AudioStreamInfo(16, 1, SAMPLE_RATE));
       speaker.set_volume(0.75f);  // ES8311 unity gain; volume is applied once to PCM below.
-      if (immediate || beep || tone == 2) {
+      if (tone == 7) {
+        // Stream the bundled 16 kHz PCM directly from flash, even without a card.
+        if (valid_theme(theme, size)) {
+          theme_ = theme + 44;
+          sample_count_ = (size - 44) / 2;
+        } else use_fallback();
+      } else if (immediate || beep || tone == 2) {
         use_fallback();
       } else if (!loading_) {
         load_tone_ = tone;
@@ -108,7 +115,7 @@ class AlarmAudio {
       }
     }
 
-    if (active_ && immediate && !pcm_) {
+    if (active_ && immediate && !pcm_ && !theme_) {
       if (loading_) cancel_read_.store(true);
       use_fallback();
     }
@@ -117,7 +124,7 @@ class AlarmAudio {
       const bool in_time = now - started_ < LOAD_TIMEOUT_MS;
       if (xQueueReceive(results_, &result, 0) == pdTRUE) {
         loading_ = false;
-        if (active_ && !pcm_ && in_time && result.samples) {
+        if (active_ && !pcm_ && !theme_ && in_time && result.samples) {
           clip_ = result;
           pcm_ = clip_.samples;
           sample_count_ = clip_.count;
@@ -126,20 +133,20 @@ class AlarmAudio {
           std::free(result.samples);
         }
       }
-      if (active_ && !pcm_ && !in_time) {
+      if (active_ && !pcm_ && !theme_ && !in_time) {
         cancel_read_.store(true);
         use_fallback();
       }
     }
-    if (active_ && !pcm_ && !loading_) use_fallback();
+    if (active_ && !pcm_ && !theme_ && !loading_) use_fallback();
     if (wait_for_stop_ && speaker.is_stopped()) wait_for_stop_ = false;
-    if (active_ && pcm_ && !wait_for_stop_) {
+    if (active_ && (pcm_ || theme_) && !wait_for_stop_) {
       int16_t frame[512];
       const float gain = std::min(level, 0.25f);
       size_t next = offset_;
       for (auto &sample : frame) {
-        // Tone 1 plays only the first 200 ms beat of the one-second chime.
-        sample = beep && next >= SAMPLE_RATE / 5 ? 0 : static_cast<int16_t>(pcm_[next] * gain);
+        const auto raw = theme_ ? static_cast<int16_t>(read_le16(theme_ + next * 2)) : pcm_[next];
+        sample = beep && next >= SAMPLE_RATE / 5 ? 0 : static_cast<int16_t>(raw * gain);
         ++next;
         if (next == sample_count_) next = 0;
       }
@@ -236,13 +243,14 @@ class AlarmAudio {
   void use_fallback() {
     pcm_ = FALLBACK.data();
     sample_count_ = FALLBACK.size();
-    if (tone_ != 2 && tone_ != 3) ESP_LOGW(TAG, "Playing built-in chime instead of microSD");
+    if (tone_ != 2 && tone_ != 3 && tone_ != 7) ESP_LOGW(TAG, "Playing built-in chime instead of microSD");
   }
 
   QueueHandle_t results_{nullptr};
   esp_pm_lock_handle_t lock_{nullptr};
   Clip clip_{};
   const int16_t *pcm_{nullptr};
+  const uint8_t *theme_{nullptr};
   size_t sample_count_{0};
   size_t offset_{0};
   uint32_t started_{0};

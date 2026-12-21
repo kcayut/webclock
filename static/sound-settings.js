@@ -32,7 +32,7 @@
 
     function showSavedTone(sound) {
         defaultTone.value = sound;
-        if (!defaultTone.value) defaultTone.value = 'bell';
+        if (!defaultTone.value) defaultTone.value = 'webclock';
         savedTone = defaultTone.value;
         var option = defaultTone.options[defaultTone.selectedIndex];
         var key = option.getAttribute('data-i18n');
@@ -60,7 +60,7 @@
     });
     document.addEventListener('webclock:settings-reloaded', function (event) {
         if (activeTone && toneFeedback === defaultResult) stopTone();
-        showSavedTone(event.detail.default_alarm_sound || 'bell');
+        showSavedTone(event.detail.default_alarm_sound || 'webclock');
         status(defaultResult);
     });
 

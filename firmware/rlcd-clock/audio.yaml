@@ -1,3 +1,7 @@
+audio_file:
+  - id: webclock_theme
+    file: ../../static/sounds/webclock.wav
+
 esphome:
   includes:
     - alarm_wav.h
@@ -162,7 +166,7 @@ script:
               last_daily = id(ring_start);
               last_server = service.server_ring_start();
               return rlcd_audio::alarm.update(level, millis(), *id(rlcd_alarm_speaker), *id(rlcd_alarm_amp), preview,
-                                              immediate, tone);
+                                              immediate, tone, id(webclock_theme)->data, id(webclock_theme)->length);
           then:
             - delay: 20ms
 

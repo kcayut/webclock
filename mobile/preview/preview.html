@@ -57,15 +57,16 @@ $('day').onchange=()=>{
  say(day==='now'?'已回到現在。':'連假前夕 · 試試「週一至週五」和「假日不響」。');
 };
 const say=s=>$('info').textContent=s, stamp=()=>({wall:Date.now(),mono:performance.now(),boot:'preview'});
-let state={alarms:[['07:00','起床',[1,2,3,4,5]],['09:30','週末早午餐',[6,7]],['15:00','下午茶',[1,2,3,4,5]]].map(([time,name,days],i)=>({time,name,days,id:'sample'+i,enabled:i!==2,phone:true,remote:null,snooze:5,sound:'classic',vibrate:true,date:''})),profile:null,defaults:{},tools:{lastTimer:10000},cache:{targets:{devices:[],groups:[]},devices:[],groups:[],schedules:[]}};
+let state={alarms:[['07:00','起床',[1,2,3,4,5]],['09:30','週末早午餐',[6,7]],['15:00','下午茶',[1,2,3,4,5]]].map(([time,name,days],i)=>({time,name,days,id:'sample'+i,enabled:i!==2,phone:true,remote:null,snooze:5,sound:'webclock',vibrate:true,date:''})),profile:null,defaults:{},tools:{lastTimer:10000},cache:{targets:{devices:[],groups:[]},devices:[],groups:[],schedules:[]}};
 let audio,decoded,playing,active,upcoming=[],pending,stopAfter,runId;
 window.colorMode='light';
 function unlock(){
- if(!audio){ audio=new AudioContext(); decoded=audio.decodeAudioData(Uint8Array.from(atob('CLASSIC'),c=>c.charCodeAt(0)).buffer) }
+ if(!audio){ audio=new AudioContext(); const decode=data=>audio.decodeAudioData(Uint8Array.from(atob(data),c=>c.charCodeAt(0)).buffer);
+  decoded={classic:decode('CLASSIC'),webclock:decode('THEME_WAV')}; }
  if(audio.state==='suspended') audio.resume();
 }
 async function play(alarm){
- try{if(!audio)throw Error();const buf=await decoded;if(active!==alarm)return;
+ try{if(!audio)throw Error();const buf=await (decoded[alarm.sound]||decoded.classic);if(active!==alarm)return;
  if(audio.state!=='running')throw Error();
  playing=audio.createBufferSource();playing.buffer=buf;playing.loop=true;const gain=audio.createGain();gain.gain.value=.24;playing.connect(gain).connect(audio.destination);playing.start();
  }catch{say('瀏覽器未啟用聲音，請按停止再試響。')}

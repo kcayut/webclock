@@ -10,7 +10,7 @@
     var enabled = 0, confirmed = false, vibrating = false;
     var baseTime = null, baseElapsedTime = 0, requestNumber = 0, lastTouch = -1000, lastTone = -Infinity;
     var DEFAULT_RING_MINUTES = 10;
-    var browserSounds = ['synthwave', 'jazz', 'metal', 'birds', 'rooster', 'school_bell', 'wake_zh', 'wake_en', 'wake_ja'];
+    var browserSounds = ['webclock', 'synthwave', 'jazz', 'metal', 'birds', 'rooster', 'school_bell', 'wake_zh', 'wake_en', 'wake_ja'];
 
     function text(node, value) {
         if (node.textContent !== value) node.textContent = value;

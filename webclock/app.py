@@ -971,7 +971,7 @@ def template_context():
         'display_only': has_request_context() and request.environ.get('webclock.surface') == 'display',
         'language': language,
         'time_format': settings.get('time_format', '24h'),
-        'default_alarm_sound': settings.get('default_alarm_sound', 'bell'),
+        'default_alarm_sound': settings.get('default_alarm_sound', 'webclock'),
         'languages': SUPPORTED_LANGUAGES,
         'translations': {code: UI_TRANSLATIONS[code] for code in SUPPORTED_LANGUAGES},
     }

@@ -32,7 +32,9 @@ def build():
            '<style>' + (SHARED / 'app.css').read_text() + '</style>'
            '<body><main id="app"></main><script>' + bridge + code + '</script></body></html>')
     sound = HERE.parent / 'android/src/main/res/raw/classic.wav'
-    return (HERE / 'preview.html').read_text().replace('APPDOC', escape(doc)).replace('CLASSIC', embed(sound))
+    theme = sound.with_name('webclock.wav')
+    return ((HERE / 'preview.html').read_text().replace('APPDOC', escape(doc))
+            .replace('CLASSIC', embed(sound)).replace('THEME_WAV', embed(theme)))
 
 
 if __name__ == '__main__':

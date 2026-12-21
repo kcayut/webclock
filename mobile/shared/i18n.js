@@ -63,7 +63,7 @@
         "啟用響鈴": ["Alarm enabled", "アラーム有効"],
         "停用響鈴": ["Alarm disabled", "アラーム無効"],
         "鈴聲": ["Alarm sound", "アラーム音"],
-        "一般鈴聲": ["Standard alarm", "標準アラーム音"],
+        "依裝置設定": ["Use device settings", "端末の設定を使用"],
         "短嗶聲": ["Short beep", "短いビープ音"],
         "請至少選擇一個響鈴日。": ["Choose at least one alarm day.", "曜日を少なくとも 1 日選んでください。"],
         "請輸入有效時間，名稱最多 48 位元組且不可含控制字元。": ["Enter a valid time and a name of up to 48 bytes without control characters.", "有効な時刻を入力してください。名前は制御文字を含めず 48 バイト以内です。"],

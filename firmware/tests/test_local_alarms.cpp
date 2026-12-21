@@ -54,6 +54,7 @@ static void test_tone_binding() {
   assert(book.adjust(0, 1, 490, false));
   book = restart(book);
   assert(book.slots[0].playback_tone(first) == 6);
+  assert(book.slots[0].playback_tone(book.slots[0].tone_setting(7)) == 7);
   assert(edit(book, {}, 2) == "ok");
   assert(book.slots[0].playback_tone(first) == 0);
   book = restart(book);

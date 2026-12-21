@@ -1169,17 +1169,17 @@ uint8_t WebClock::tone(const std::string &key) const {
     } else {
       const auto name = key.starts_with("r:") ? fingerprint(alarm_pref_scope_, key).substr(0, 15) : key;
       uint8_t value;
-      if (nvs_get_u8(handle, name.c_str(), &value) == ESP_OK && value <= 6) setting = value;
+      if (nvs_get_u8(handle, name.c_str(), &value) == ESP_OK && value <= 7) setting = value;
     }
     nvs_close(handle);
   }
   if (slot) return slot->playback_tone(setting);
   const uint8_t value = setting.value_or(0);
-  return !value && key == "default" ? 1 : value;
+  return !value && key == "default" ? 7 : value;
 }
 
 bool WebClock::set_tone(const std::string &key, uint8_t value) {
-  if (key.empty() || value > 6 || (key.starts_with("r:") && !private_sync_allowed())) return false;
+  if (key.empty() || value > 7 || (key.starts_with("r:") && !private_sync_allowed())) return false;
   const auto *slot = tone_slot(local_alarms.book(), key);
   if (slot && slot->value.empty()) return false;
   nvs_handle_t handle;

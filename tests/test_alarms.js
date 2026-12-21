@@ -12,7 +12,7 @@ for (const code of [script, audioScript]) {
 assert.ok(!fs.readFileSync(path.join(root, 'index.html'), 'utf8').includes('alarms.js'));
 assert.doesNotMatch(script, /alarm-status|alarm_sync_error|alarm_unknown_holiday|alarm_sound_unavailable/,
     'alarm faults must not create automatic main-screen status text');
-const loopTones = ['digital', 'pulse', 'sonar', 'synthwave', 'jazz', 'metal', 'birds', 'rooster',
+const loopTones = ['webclock', 'digital', 'pulse', 'sonar', 'synthwave', 'jazz', 'metal', 'birds', 'rooster',
     'school_bell', 'wake_zh', 'wake_en', 'wake_ja'];
 
 function browser(storage = {}, usePerformance = false, managed = false) {

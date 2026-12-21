@@ -105,7 +105,9 @@ public final class Ringing extends Service {
             stopAudio();
             playing = id;
             Uri classic = Uri.parse("android.resource://" + getPackageName() + "/" + R.raw.classic);
-            Uri selected = alarm.optString("sound").equals("classic") ? classic :
+            String sound = alarm.optString("sound");
+            Uri selected = sound.equals("webclock") ? Uri.parse("android.resource://" + getPackageName() + "/" + R.raw.webclock) :
+                sound.equals("classic") ? classic :
                 RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM);
             if (selected == null || !startAudio(selected)) startAudio(classic);
             if (alarm.optBoolean("vibrate")) {

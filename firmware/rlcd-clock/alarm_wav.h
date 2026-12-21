@@ -19,6 +19,14 @@ inline uint16_t read_le16(const uint8_t *p) { return uint16_t(p[0]) | (uint16_t(
 
 inline uint32_t read_le32(const uint8_t *p) { return read_le16(p) | (uint32_t(read_le16(p + 2)) << 16); }
 
+// The embedded asset uses a canonical header with no optional chunks.
+inline bool valid_theme(const uint8_t *data, size_t size) {
+  return data && size == 44 + 28 * SAMPLE_RATE * 2 && !std::memcmp(data, "RIFF", 4) &&
+         !std::memcmp(data + 8, "WAVEfmt ", 8) && read_le32(data + 16) == 16 &&
+         read_le16(data + 20) == 1 && read_le16(data + 22) == 1 && read_le32(data + 24) == SAMPLE_RATE &&
+         read_le16(data + 34) == 16 && !std::memcmp(data + 36, "data", 4) && read_le32(data + 40) == size - 44;
+}
+
 // Validates the full declared data range, then returns the prefix to read.
 template<class Read, class Skip>
 inline uint32_t wav_payload(size_t length, Read read, Skip skip, bool require_full = false) {

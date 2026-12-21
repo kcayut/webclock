@@ -16,6 +16,19 @@ def wave(samples=16):
 
 
 class RingtoneTest(unittest.TestCase):
+    def test_theme_is_shared_and_loopable(self):
+        import wave
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        theme = root / 'static/sounds/webclock.wav'
+        self.assertEqual(theme.read_bytes(), (root / 'mobile/android/src/main/res/raw/webclock.wav').read_bytes())
+        with wave.open(str(theme)) as source:
+            self.assertEqual(source.getparams()[:4], (1, 2, 16000, 28 * 16000))
+            pcm = source.readframes(source.getnframes())
+        self.assertEqual(theme.read_bytes()[44:], pcm)
+        self.assertEqual(pcm[:2] + pcm[-2:], bytes(4))
+        self.assertGreater(len(set(pcm)), 128)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -56,7 +69,7 @@ class RingtoneTest(unittest.TestCase):
                 self.assertEqual(response.status_code, 201)
                 return response.json
 
-            self.assertEqual(create('舊鬧鐘')['browser_sound'], 'bell')
+            self.assertEqual(create('未設定預設鈴聲')['browser_sound'], 'webclock')
             self.assertEqual(set_default('sonar').status_code, 200)
             self.assertEqual(clock.load_display_settings()['default_alarm_sound'], 'sonar')
             self.assertEqual(create('新的鬧鐘')['browser_sound'], 'sonar')
@@ -75,7 +88,7 @@ class RingtoneTest(unittest.TestCase):
                 self.assertEqual(ringtones.audio(restored, key), wave())
             listing = self.client.get(schedule_url).json
             self.assertEqual(listing['default_alarm_sound'], key)
-            self.assertEqual([row['browser_sound'] for row in listing['schedules']], ['bell', 'sonar', 'silent'])
+            self.assertEqual([row['browser_sound'] for row in listing['schedules']], ['webclock', 'sonar', 'silent'])
             blocked = self.client.delete(self.url + '/' + key, headers=headers)
             self.assertEqual((blocked.status_code, blocked.json['code']), (409, 'ringtone_is_default'))
             alarm = create('用自訂預設')

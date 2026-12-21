@@ -164,7 +164,8 @@ struct PhoneAlarm: Codable, Equatable {
         let restore = (skipDate != nil || skipHolidays == true) && schedule != self.schedule ? RestoreWeeklyAlarm(id: id) : nil
         return .init(countdownDuration: snooze > 0 ? .init(preAlert: nil, postAlert: TimeInterval(snooze * 60)) : nil,
             schedule: schedule, attributes: attributes, stopIntent: restore,
-            sound: sound == "classic" ? .named("classic.caf") : .default)
+            sound: sound == "webclock" ? .named("webclock.wav") :
+                sound == "classic" ? .named("classic.caf") : .default)
     }
 }
 

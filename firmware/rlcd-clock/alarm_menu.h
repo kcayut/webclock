@@ -45,11 +45,12 @@ struct AlarmItem {
 inline const char *tone_label(Language lang, int value) {
   switch (value) {
     case 1: return "alarm.wav";
-    case 2: return localized(lang, "Chime", "內建鈴聲", "チャイム");
+    case 2: return localized(lang, "Chime", "提示音", "チャイム");
     case 3: return localized(lang, "Beep", "短音", "短音");
     case 4: return "WAV 1";
     case 5: return "WAV 2";
     case 6: return "WAV 3";
+    case 7: return "WebClock";
     default: return localized(lang, "Default", "跟隨預設", "既定");
   }
 }
@@ -245,7 +246,7 @@ struct AlarmMenu {
     const std::string target = defaults ? "default" : selected;
     if (row == (defaults ? 0 : 2)) {
       if (!defaults && item.assigned() && !service.private_sync_allowed()) return;
-      auto next = (service.tone(target) + 1) % 7;
+      auto next = (service.tone(target) + 1) % 8;
       service.set_tone(target, defaults && !next ? 1 : next);
     } else if (row == (defaults ? 1 : 3)) {
       preview_tone = service.tone(target);

@@ -754,11 +754,11 @@
     const canEditRingDuration = (remote, targets, phone) =>
         (!ios && phone) || (supportsServerDuration() && usesServerDuration(remote, targets));
     const newAlarm = () => ({ id: uuid(), name: '', time: '07:00', days: [], date: '',
-        phone: connected() ? defaults().phone : true, enabled: true, sound: 'system', snooze: 5, vibrate: true, remote: null });
+        phone: connected() ? defaults().phone : true, enabled: true, sound: 'webclock', snooze: 5, vibrate: true, remote: null });
     function fromServer(schedule) {
         return { id: uuid(), name: schedule.name, time: schedule.time, days: schedule.rule?.weekdays ??
             (schedule.rule?.dates?.length ? [] : [1, 2, 3, 4, 5, 6, 7]), date: schedule.rule?.dates?.[0] || '', enabled: schedule.enabled,
-            skipHolidays: !!schedule.skip_holidays, phone: false, sound: 'system', snooze: 5, vibrate: true, advanced: isAdvanced(schedule), remote: M.adopt(schedule) };
+            skipHolidays: !!schedule.skip_holidays, phone: false, sound: 'webclock', snooze: 5, vibrate: true, advanced: isAdvanced(schedule), remote: M.adopt(schedule) };
     }
     function isAdvanced(server) {
         return !!(server?.calendar_link || server?.rule?.workday_only ||
@@ -814,7 +814,9 @@
             (advanced ? '<p class="notice">' + t('這筆排程的時間與重複規則可在網頁管理中調整。') + '</p>' :
                 repeatFields(alarm.days, alarm.skipHolidays ?? remote?.desired?.skip_holidays)) +
             '<div class="panel"><label class="field">' + t('名稱') + '<input name="name" placeholder="' + t('鬧鐘') + '" maxlength="60" value="' + safe(alarm.name) + '"></label>' +
-            (!advanced ? '<div data-phone-options><label class="field">' + t('手機鈴聲') + '<select name="sound"><option value="system">' + t('系統預設') + '</option><option value="classic"' +
+            (!advanced ? '<div data-phone-options><label class="field">' + t('手機鈴聲') + '<select name="sound"><option value="webclock"' +
+                (alarm.sound === 'webclock' ? ' selected' : '') + '>WebClock</option><option value="system"' +
+                (alarm.sound !== 'webclock' && alarm.sound !== 'classic' ? ' selected' : '') + '>' + t('系統預設') + '</option><option value="classic"' +
                 (alarm.sound === 'classic' ? ' selected' : '') + '>' + t('經典') + '</option></select></label>' +
                 (!ios ? '<label class="field">' + t('手機震動') + '<input name="vibrate" type="checkbox"' + checked(alarm.vibrate) + '></label>' : '') +
                 '<label class="field">' + t('手機稍後響鈴') + '<select name="snooze">' + [0, 5, 10].map(value =>
@@ -909,7 +911,7 @@
     const deskDayMask = day => 1 << (day - 1);
     const deskValueLabel = value => value ? [value.name || t('鬧鐘'), value.time,
         dayLabel({ weekdays: deskDays.filter(day => value.days & deskDayMask(day)) }),
-        t(value.enabled ? '啟用響鈴' : '停用響鈴'), t(value.tone === 1 ? '短嗶聲' : '一般鈴聲')].join(' · ') : t('無鬧鐘');
+        t(value.enabled ? '啟用響鈴' : '停用響鈴'), t(value.tone === 1 ? '短嗶聲' : '依裝置設定')].join(' · ') : t('無鬧鐘');
 
     const deskAlarmConflict = (row, slot) =>
         '<p class="meta">' + t('裝置版本') + ' · ' + safe(deskValueLabel(row.value)) + '</p>' +
@@ -1025,7 +1027,7 @@
             timePicker(value.time) + repeatFields(deskDays.filter(day => value.days & deskDayMask(day)), !!current.skipHolidays, true) +
             '<div class="panel"><label>' + t('名稱') + '<input name="name" maxlength="48" value="' + safe(value.name) + '"></label>' +
             '<label>' + t('啟用響鈴') + '<input type="checkbox" name="enabled"' + checked(value.enabled) + '></label>' +
-            '<label>' + t('鈴聲') + '<select name="tone"><option value="0">' + t('一般鈴聲') + '</option>' +
+            '<label>' + t('鈴聲') + '<select name="tone"><option value="0">' + t('依裝置設定') + '</option>' +
             '<option value="1"' + (value.tone === 1 ? ' selected' : '') + '>' + t('短嗶聲') + '</option></select></label>' +
             (!existing ? '<label>' + t('也在手機新增一份') + '<input type="checkbox" name="copyPhone"></label>' +
                 '<p class="meta">' + t('儲存後可分別編輯，手機使用本地時間。') + '</p>' : '') + '</div>' +

@@ -152,7 +152,7 @@ firmware/.venv/bin/python tools/build_rlcd_update.py --output "$HOME/rlcd-$(cat 
 
 已啟用的每日鬧鐘可選「跳過下一次」、「恢復響鈴」或「取消鬧鈴」。響鈴時短按 **右鍵** 進入確認，再短按一次停止響鈴。
 
-將自訂音樂存為 FAT32 microSD 根目錄的 `alarm.wav`，插卡並開機後即可作為鬧鈴。音檔格式、轉檔指令和內建提示音的啟用條件見[自訂鬧鈴說明](AUDIO.md)。
+將自訂音樂存為 FAT32 microSD 根目錄的 `alarm.wav`，插卡並開機後在「鬧鐘 → 鈴聲與時長」選 `alarm.wav`。預設的 WebClock 鈴聲不需要記憶卡。音檔格式、轉檔指令和內建提示音的啟用條件見[自訂鬧鈴說明](AUDIO.md)。
 
 ## 維護與移植
 

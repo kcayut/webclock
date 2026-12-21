@@ -862,7 +862,7 @@ const completionTimeout = setTimeout(() => {
     $("schedule-time").value = "23:45";
     await $("add-schedule").trigger("click");
     assert.equal($("schedule-time").value, "07:30", "A new alarm must not inherit a cancelled canonical time");
-    assert.equal($("schedule-sound").value, "bell");
+    assert.equal($("schedule-sound").value, "webclock");
     assert.equal($("schedule-volume").value, "100", "New alarms do not inherit another alarm's volume");
     assert.equal($("schedule-skip-holidays").checked, false);
     $("schedule-repeat-mode").value = "holiday_only";
@@ -912,7 +912,7 @@ const completionTimeout = setTimeout(() => {
     const createRequest = take("/schedules", "POST");
     const created = {id: "weekly", ...JSON.parse(createRequest.options.body), skipped_occurrences: [], next_occurrence: nextDate};
     assert.deepEqual(JSON.parse(createRequest.options.body), {rule: {weekdays: [1, 5]}, enabled: true, skip_holidays: true,
-        browser_sound: "bell", browser_volume: 100, name: "Weekly alarm", type: "alarm", time: "07:30"});
+        browser_sound: "webclock", browser_volume: 100, name: "Weekly alarm", type: "alarm", time: "07:30"});
     reply(createRequest, created);
     await flush();
     scheduleReply(take("/schedules"), [created]);

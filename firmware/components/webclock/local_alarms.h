@@ -89,7 +89,7 @@ struct Slot {
   uint64_t tone_setting(uint8_t tone) const { return (uint64_t(created_rev) << 8) | tone; }
   uint8_t playback_tone(std::optional<uint64_t> setting) const {
     if (value.empty()) return 0;
-    if (setting && (*setting >> 8) == created_rev && uint8_t(*setting) <= 6)
+    if (setting && (*setting >> 8) == created_rev && uint8_t(*setting) <= 7)
       return uint8_t(*setting);  // Explicit zero follows the clock default.
     return value.tone ? 3 : 0;   // The phone may have requested a short beep.
   }

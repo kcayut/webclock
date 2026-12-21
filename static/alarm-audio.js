@@ -11,7 +11,7 @@
         melody: {notes: [523.25, 659.25, 783.99, 659.25, 1046.5], duration: 0.18, wave: 'triangle'}
     };
     var clips = {
-        digital: 'morning-piano', pulse: 'woodland-marimba', sonar: 'harbor-at-dawn',
+        webclock: 'webclock', digital: 'morning-piano', pulse: 'woodland-marimba', sonar: 'harbor-at-dawn',
         synthwave: 'neon-beat', jazz: 'cafe-jazz', metal: 'steel-tide',
         birds: 'birdsong', rooster: 'rooster', school_bell: 'school-bell',
         wake_zh: 'wake-zh', wake_en: 'wake-en', wake_ja: 'wake-ja'
@@ -227,7 +227,8 @@
         var file = 'sounds/' + clips[sound] + '.wav';
         var url = script && script.src ? script.src.replace(/alarm-audio\.js(?=\?|$)/, file) :
             (window.webclockBase || window.location.origin) + '/static/' + file;
-        playback.cancel = loadClip(url, 10, 44 + 2 * 24000 * 10, false, function (buffer) {
+        var theme = sound === 'webclock';
+        playback.cancel = loadClip(url, theme ? 29 : 10, 44 + 2 * (theme ? 16000 * 28 : 24000 * 10), false, function (buffer) {
             if (clipPlayback !== playback) return;
             builtInCache = {sound: sound, buffer: buffer, retryAt: Date.now() + 15000};
             if (!buffer || !isReady() || !startClip(playback, buffer, true)) failed();

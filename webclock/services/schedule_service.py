@@ -14,7 +14,7 @@ from .storage import load_json, save_json, storage_lock
 
 TAIPEI = timezone(timedelta(hours=8), 'Asia/Taipei')
 LEGACY_DEVICE_SOUNDS = ('bell', 'beep', 'digital', 'chime', 'melody', 'pulse', 'sonar', 'silent')
-BROWSER_SOUNDS = (*LEGACY_DEVICE_SOUNDS[:-1], 'synthwave', 'jazz', 'metal', 'birds', 'rooster',
+BROWSER_SOUNDS = ('webclock', *LEGACY_DEVICE_SOUNDS[:-1], 'synthwave', 'jazz', 'metal', 'birds', 'rooster',
                   'school_bell', 'wake_zh', 'wake_en', 'wake_ja', 'silent')
 DEFAULT_RING_DURATION_MINUTES = 10
 FIELDS = {'id', 'name', 'type', 'time', 'rule', 'enabled', 'skipped_occurrences',
@@ -24,6 +24,8 @@ LEGACY_DEVICE_FIELDS = {'sound', 'volume', 'repeat', 'snooze_minutes'}
 
 
 def available_alarm_sound(sound, clips):
+    if sound is None:
+        return 'webclock'
     return sound if sound in BROWSER_SOUNDS or any(clip['id'] == sound for clip in clips) else 'bell'
 
 

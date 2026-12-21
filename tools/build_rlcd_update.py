@@ -18,7 +18,7 @@ from rlcd_layout import LAYOUT, LOADER
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = Path("firmware/rlcd-clock")
-SOURCES = ("VERSION", "firmware/core", "firmware/views", "firmware/components", str(BOARD))
+SOURCES = ("VERSION", "static/sounds/webclock.wav", "firmware/core", "firmware/views", "firmware/components", str(BOARD))
 KEY = Path.home() / ".config/webclock/rlcd-release-p256.pem"
 MANIFEST = "webclock-rlcd-v1.txt"
 BINARY = "webclock-rlcd.bin"

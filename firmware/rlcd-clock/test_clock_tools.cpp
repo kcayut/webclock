@@ -2159,7 +2159,7 @@ int main() {
     bool alarms_muted() const { return muted; }
     void set_alarms_muted(bool value) { muted = value; }
     bool private_sync_allowed() const { return true; }
-    int default_tone = 6, slot_tone = 0, saved_minute = -1;
+    int default_tone = 7, slot_tone = 0, saved_minute = -1;
     unsigned revision = 3;
     int tone(const std::string &key) const { return key == "default" ? default_tone : slot_tone; }
     void set_tone(const std::string &key, int value) {
