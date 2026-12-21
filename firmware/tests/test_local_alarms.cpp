@@ -411,6 +411,10 @@ static void test_workdays() {
   assert(!workday(Rings::day(christmas)));
   assert(workday(Rings::day(1738969200LL)));  // 2025-02-08 make-up Saturday
   assert(!workday(22000));
+  Book saturday = book;
+  saturday.slots[0].value.days = 32;
+  constexpr int64_t makeup = 1738969200LL;
+  assert(rings.next(saturday, makeup - 356 * 86400).stamp == makeup);
   assert(rings.next(book, christmas).stamp == christmas + 3 * 86400);
   auto tick = [&](int64_t now) { rings.tick(book, now, 1, 60000, false, [](int64_t) { return true; }); };
   tick(christmas);

@@ -29,7 +29,7 @@ from webclock.services.storage import load_json, save_json, revision, storage_lo
 from webclock.services.holiday_service import HolidayService
 from webclock.services.schedule_service import (
     BROWSER_SOUNDS, DEFAULT_RING_DURATION_MINUTES, TAIPEI, available_alarm_sound,
-    calendar_link_available, calendar_target_matches, next_event, read_legacy_schedules, read_schedules,
+    calendar_link_available, calendar_target_matches, matches_date, next_event, read_legacy_schedules, read_schedules,
 )
 from webclock.services.display_service import browser_alarm_payload, parse_display_window
 from webclock.services.calendar_display_service import (
@@ -2168,19 +2168,40 @@ def managed_alarms(identity):
     return managed_response(identity, group, notes, schedules, source_revision, payload)
 
 
+def desk_workday_dates(schedule, today):
+    """Keep the managed wire format compatible with date-only desk firmware."""
+    # Weekly boundaries keep the revision stable between polls. Include yesterday
+    # for catch-up and extend far beyond the five-minute lease across midnight.
+    monday = today - timedelta(days=today.weekday())
+    dates = []
+    for offset in range(-1, 35):
+        day = monday + timedelta(days=offset)
+        if matches_date(schedule, holiday_service, day):
+            dates.append(day.isoformat())
+    return dates
+
+
 def managed_alarm_snapshot(identity, *, schedule_revisions=None):
     _, _, rows, _ = managed_content(identity)
     schedules, unsupported = [], []
+    today = datetime.now(TAIPEI).date()
     bytes_left = 128 * 1024  # Device HTTP buffer also carries revisions, receipts and unsupported IDs.
     fields = ('id', 'name', 'time', 'rule', 'enabled', 'skipped_occurrences', 'browser_sound', 'browser_volume')
     for row in sorted(rows, key=lambda item: (not item['enabled'], item['id'])):
         if schedule_revisions is not None:
             schedule_revisions[row['id']] = revision(row)
-        if (row.get('calendar_link') or row['skip_holidays'] or row.get('custom_sound')
+        if (row.get('calendar_link') or row.get('custom_sound')
                 or set(row['rule']) - {'weekdays', 'dates'}):
             unsupported.append(row['id'])
             continue
         item = {key: row[key] for key in fields}
+        if row['skip_holidays']:
+            dates = desk_workday_dates(row, today)
+            if dates:
+                item['rule'] = {'dates': dates}
+            else:
+                # Empty rule means daily, and empty date arrays are invalid.
+                item['enabled'] = False
         item['ring_duration_minutes'] = row.get('ring_duration_minutes', DEFAULT_RING_DURATION_MINUTES)
         size = len(json.dumps(item, ensure_ascii=True)) + 1
         if len(schedules) >= 64 or size > bytes_left:

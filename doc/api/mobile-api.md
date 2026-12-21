@@ -56,7 +56,7 @@ App 透過 `POST /devices/pairing-code` 傳送 `{"capacity":1}` 建立配對碼�
 
 ## 裝置同步
 
-1. 裝置連線後，以自己的 Bearer 呼叫 `GET /api/v2/device/alarm-sync`。Server 回傳此裝置的完整排程快照、`revision`、臺北時區、`server_timestamp`、五分鐘 `lease`、對應的 `lease_token`，以及最近一次 `report`。這個快照供應單次日期、每日與星期鬧鐘，每筆的 `ring_duration_minutes` 可設為 1–60 分鐘，預設 10 分鐘。工作日、假日、行事曆連動及自訂音檔等規則列在 `unsupported_schedule_ids`，繼續由既有網頁鬧鐘流程處理。
+1. 裝置連線後，以自己的 Bearer 呼叫 `GET /api/v2/device/alarm-sync`。Server 回傳此裝置的完整排程快照、`revision`、臺北時區、`server_timestamp`、五分鐘 `lease`、對應的 `lease_token`，以及最近一次 `report`。這個快照供應單次日期、每日與星期鬧鐘，每筆的 `ring_duration_minutes` 可設為 1–60 分鐘，預設 10 分鐘。啟用 `skip_holidays` 的每日、星期或日期鬧鐘由 Server 依台灣辦公日曆展開為本週和後四週的日期，包含前一個週日以供跨日補查。沒有符合日期時，僅在裝置快照中停用該筆。專用工作日或假日規則、行事曆連動及自訂音檔等規則列在 `unsupported_schedule_ids`，繼續由既有網頁鬧鐘流程處理。
 2. 依快照取代裝置的 **Server 排程區**。快照省略的 Server 鬧鐘應移除，停用的鬧鐘應停止。裝置上的獨立每日鬧鐘由本機繼續保存。失去 Server 私有快照租約時，到期停用這份 Server 排程。裝置需按單調時鐘計算租期，重啟後重新取快照。需重新指定群組或解除綁定時，以新快照為準。
 3. 排程寫入完成且時間可信後，送 `POST /api/v2/device/alarm-sync`，本文為 `{"revision":"…","lease_token":"…","sequence":12,"clock_ready":true}`。時間尚未校準可回報 `clock_ready:false`，這時 `applied_at` 為 `null`。快照租約由 Server 驗證，到期或內容改變回 409。較舊序號回 409，相同序號與內容重送取得同一份回報。App 顯示 `applied` 表示最後一次已套用同版快照，實際是否響鈴仍需裝置驗收。`desired:false` 且 `applied` 表示裝置已套用移除該鬧鐘的快照。
 

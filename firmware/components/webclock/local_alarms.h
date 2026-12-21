@@ -410,7 +410,9 @@ struct Rings {
     for (size_t i = 0; i < COUNT; ++i) {
       const auto &s = book.slots[i];
       if (!s.value.enabled) continue;
-      for (auto d = start; d <= start + 7 * (int64_t(history.keys.size()) + 2); ++d) {
+      // A Saturday-only filter may not match until the next make-up workday.
+      const int64_t horizon = s.skip_holidays ? 366 : 7 * (int64_t(history.keys.size()) + 2);
+      for (auto d = start; d <= start + horizon; ++d) {
         const auto t = d * 86400 + s.value.minute * 60 - 28800;
         if (next.stamp && t >= next.stamp) break;
         if (t >= after && due(s, d) && !history.seen(t, key(t, i))) {

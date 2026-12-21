@@ -1,6 +1,6 @@
 """Mobile credentials, optimistic edits and ordered device snapshot acknowledgements."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import tempfile
 import unittest
@@ -538,6 +538,30 @@ class MobileApiTest(unittest.TestCase):
         self.assertEqual(self.call(self.sync, 'POST', dict(ready, sequence=3, revision=after['revision'],
                                     lease_token=after['lease_token']), token).status_code, 200)
         self.assertEqual(self.call(deliveries).json['deliveries'][0]['state'], 'applied')
+
+    def test_mobile_holiday_filter_reaches_desk_and_can_be_removed(self):
+        group = self.group()
+        _, token = self.join(group['id'])
+        alarm, _ = self.create_alarm(group['id'], rule={'weekdays': [1, 2, 3, 4, 5]}, skip_holidays=True)
+        self.assertTrue(alarm['schedule']['skip_holidays'])
+        with patch('webclock.app.datetime', wraps=datetime) as wall:
+            wall.now.return_value = datetime(2026, 12, 24, 23, 59, tzinfo=clock.TAIPEI)
+            snapshot = self.call(self.sync, token=token).json
+        self.assertNotIn('skip_holidays', snapshot['schedules'][0])
+        self.assertEqual(snapshot['unsupported_schedule_ids'], [])
+        dates = snapshot['schedules'][0]['rule']['dates']
+        self.assertIn('2026-12-24', dates)
+        self.assertIn('2026-12-28', dates)
+        self.assertNotIn('2026-12-25', dates)
+        self.assertNotIn('2027-01-01', dates)
+        with patch('webclock.app.desk_workday_dates', return_value=[]):
+            dormant = self.call(self.sync, token=token).json['schedules'][0]
+            self.assertFalse(dormant['enabled'])
+        self.assertEqual(clock.desk_workday_dates(alarm['schedule'], date(2028, 1, 4)), [])
+        result = self.call(self.mobile + '/alarms/' + alarm['schedule']['id'], 'PATCH',
+                           {'skip_holidays': False}, match=alarm['revision'])
+        self.assertEqual(result.status_code, 200, result.json)
+        self.assertEqual(self.call(self.sync, token=token).json['schedules'][0]['rule'], {'weekdays': [1, 2, 3, 4, 5]})
 
     def test_alarm_card_offers_follow_clock_readiness_renewal_and_scope(self):
         group = self.group()
