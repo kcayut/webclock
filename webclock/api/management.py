@@ -73,11 +73,9 @@ def management_api(state_directory, holidays, template_context, calendar_events=
     def schedules():
         return read_schedules(state_directory())
 
-    def store(rows):
-        if getattr(g, 'mobile_authenticated', False):
-            save_schedules(state_directory(), rows, source='mobile')
-        else:
-            save_schedules(state_directory(), rows)
+    def store(rows, *, sound_edit=None):
+        source = 'mobile' if getattr(g, 'mobile_authenticated', False) else 'server'
+        save_schedules(state_directory(), rows, source=source, sound_edit=sound_edit)
 
     def devices():
         directory = device_access().path.parent if device_access else Path(state_directory())
@@ -284,7 +282,7 @@ def management_api(state_directory, holidays, template_context, calendar_events=
                 now = taipei_now()
                 skip_occurrence(row, next_occurrence(row, holidays, now, calendar_events), now, expected)
             rows[rows.index(old)] = row
-            store(rows)
+            store(rows, sound_edit=schedule_id if 'browser_sound' in data else None)
             if mobile:
                 return mobile_alarm_result(row)
             return jsonify(row)

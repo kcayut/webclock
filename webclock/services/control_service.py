@@ -202,9 +202,9 @@ class ControlService:
                 raise ControlError('invalid_request')
         return row
 
-    def save(self, kind, rows):
+    def save(self, kind, rows, *, sound_edit=None):
         if kind == 'schedules':
-            save_schedules(self.directory, rows, source=self.alarm_source)
+            save_schedules(self.directory, rows, source=self.alarm_source, sound_edit=sound_edit)
         else:
             save_events(self.directory, rows)
 
@@ -315,7 +315,8 @@ class ControlService:
                 self.save(kind, [row for row in rows if row['id'] != item_id])
             return dict(status='deleted', id=item_id)
         updated = self.validate(kind, body[key], old=old)
-        self.save(kind, [updated if row['id'] == item_id else row for row in rows])
+        self.save(kind, [updated if row['id'] == item_id else row for row in rows],
+                  sound_edit=item_id if 'browser_sound' in body[key] else None)
         return self.result(kind, updated)
 
     def target(self, kind, item_id, target_kind, target_id, body=None):

@@ -7,6 +7,7 @@
     const $ = id => document.getElementById(id);
     const t = key => labels[key] || key;
     const soundField = $("schedule-sound");
+    let soundEdited = false;
     let defaultAlarmSound = soundField.getAttribute("data-default-sound") || "webclock";
     const isRingtone = value => typeof value === "string" && value.length === 32 && /^[a-f0-9]+$/.test(value);
     let ringtoneNames = new Map(Array.from(soundField.querySelectorAll("[data-ringtone]"), option => [option.value, option.textContent]));
@@ -868,6 +869,7 @@
         scheduleTargetDeviceSignature = "";
         renderScheduleTargets(true);
         $("schedule-id").value = schedule ? schedule.id : "";
+        soundEdited = false;
         selectScheduleSound(schedule ? (schedule.custom_sound || schedule.browser_sound || "bell") : defaultAlarmSound);
         $("schedule-volume").value = String(schedule && schedule.browser_volume != null ? schedule.browser_volume : 100);
         $("schedule-volume-value").textContent = $("schedule-volume").value + "%";
@@ -1024,7 +1026,7 @@
         if (window.AlarmAudio) window.AlarmAudio.stop();
         $("preview-sound").setAttribute("aria-pressed", "false");
     }
-    soundField.addEventListener("change", stopSoundPreview);
+    soundField.addEventListener("change", () => { soundEdited = true; stopSoundPreview(); });
     window.addEventListener("hashchange", stopSoundPreview);
     window.addEventListener("pagehide", stopSoundPreview);
     document.addEventListener("visibilitychange", () => { if (document.hidden) stopSoundPreview(); });
@@ -1160,6 +1162,9 @@
                 if (!choice) return;
                 if (choice.skip) { data.enabled = true; data.skip_next = choice.skip; }
             }
+            // The effective bell may be a temporary fallback for a newer sound.
+            if (!soundEdited && previous && previous.browser_sound === data.browser_sound &&
+                    !previous.custom_sound && !data.custom_sound) delete data.browser_sound;
             const saved = await api("/schedules" + (id ? "/" + encodeURIComponent(id) : ""), json(id ? "PUT" : "POST", data));
             if (skipNext) editorPausedUntil = null;
             acceptScheduleChange(saved.id, saved);

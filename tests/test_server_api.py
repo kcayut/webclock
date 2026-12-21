@@ -107,6 +107,8 @@ class ServerApiTest(unittest.TestCase):
         for name, changes in [('other', {'enabled': False}), ('wake', {'time': '08:30'})]:
             self.assertEqual(self.client.put('/api/v1/schedules/' + name, json=changes).status_code, 200)
             self.assertEqual(json.loads(path.read_text())[0]['browser_sound'], 'future-tone')
+        self.assertEqual(self.client.put('/api/v1/schedules/wake', json={'browser_sound': 'bell'}).status_code, 200)
+        self.assertEqual(json.loads(path.read_text())[0]['browser_sound'], 'bell')
         self.assertEqual(self.client.put('/api/v1/schedules/wake', json={'browser_sound': 'webclock'}).status_code, 200)
         self.assertEqual(json.loads(path.read_text())[0]['browser_sound'], 'webclock')
 

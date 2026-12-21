@@ -244,15 +244,15 @@ def schedule_origins(directory):
                 if '_origin' in row}
 
 
-def save_schedules(directory, rows, *, source='server'):
+def save_schedules(directory, rows, *, source='server', sound_edit=None):
     """Keep existing device settings inert; editing server data must not erase them."""
     with storage_lock:
         read_schedules(directory)  # Never overwrite malformed stored data.
         path = Path(directory) / 'schedules.json'
-        store_schedule_rows(path, load_json(path, []), rows, source=source)
+        store_schedule_rows(path, load_json(path, []), rows, source=source, sound_edit=sound_edit)
 
 
-def store_schedule_rows(path, raw, rows, *, source):
+def store_schedule_rows(path, raw, rows, *, source, sound_edit=None):
     previous = {row['id']: row for row in raw}
     validated = [validate_schedule(row) for row in rows]
     if len(validated) > 1000 or len({row['id'] for row in validated}) != len(validated):
@@ -265,7 +265,7 @@ def store_schedule_rows(path, raw, rows, *, source):
             data['_origin'] = alarm_origin.changed(data.get('_origin'), bool(old), source)
         # Saving the list after a toggle, time edit or another alarm's change
         # must not replace a newer tone with our temporary playback fallback.
-        if (old and unknown_tone(old.get('browser_sound')) and row['browser_sound'] == 'bell'
+        if (old and row['id'] != sound_edit and unknown_tone(old.get('browser_sound')) and row['browser_sound'] == 'bell'
                 and row.get('custom_sound') == old.get('custom_sound')):
             row = dict(row, browser_sound=old['browser_sound'])
         stored.append(dict(data, **row))

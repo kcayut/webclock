@@ -653,7 +653,7 @@ const completionTimeout = setTimeout(() => {
     await flush();
     const disableRequest = take("/schedules/alarm", "PUT");
     assert.deepEqual(JSON.parse(disableRequest.options.body), {enabled: false}, "Toggle must not overwrite other edits with stale schedule data");
-    const disabled = {...row, name: "Updated elsewhere", enabled: false, next_occurrence: null};
+    const disabled = {...row, browser_sound: "bell", name: "Updated elsewhere", enabled: false, next_occurrence: null};
     reply(disableRequest, disabled);
     await flush();
     assert.equal(qa.get().find(item => item.id === row.id).enabled, false, "Confirmed mutation must render before the follow-up GET");
@@ -696,7 +696,7 @@ const completionTimeout = setTimeout(() => {
     const draftSkipping = button("editor-actions", "skip_next").trigger("click");
     const draftSkipRequest = take("/schedules/alarm", "PUT");
     assert.deepEqual(JSON.parse(draftSkipRequest.options.body), {
-        rule: {}, enabled: true, skip_holidays: false, name: disabled.name, type: "alarm", time: "08:15", browser_sound: "bell", browser_volume: 100, skip_next: enabledOccurrence
+        rule: {}, enabled: true, skip_holidays: false, name: disabled.name, type: "alarm", time: "08:15", browser_volume: 100, skip_next: enabledOccurrence
     }, "Skip atomically saves the currently enabled draft and its new time");
     assert.equal(button("editor-actions", "skip_next").disabled, true, "Do not submit another skip while saving");
     const draftSkipped = {...disabled, ...JSON.parse(draftSkipRequest.options.body), skipped_occurrences: [enabledOccurrence]};
