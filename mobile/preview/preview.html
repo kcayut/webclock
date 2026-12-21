@@ -75,12 +75,12 @@ function plan(){
 }
 const seed=structuredClone(state);
 const scenes={
- phone:['手機單機','沒有連結桌鐘或伺服器。可以新增手機鬧鐘，或試跑計時器。'],
- local:['手機＋桌鐘','手機已取得臥室桌鐘的藍牙授權，未連結伺服器。'],
- server:['手機＋伺服器','手機已登入，帳號下還沒有桌鐘。可試「新增裝置」的模擬掃碼。'],
- remote:['透過伺服器管理桌鐘','手機與桌鐘已連上同一台伺服器。可管理群組與排程，尚未授權藍牙讀取。'],
- all:['三方皆已配對','手機可直接讀取桌鐘，也可透過伺服器管理。點「查看」看回報，或到「鬧鐘」選響鈴位置。'],
- offline:['已配對，桌鐘離線','手機仍連著伺服器。桌鐘的 Wi-Fi 已離線，藍牙仍在附近。可比較兩種排程狀態。']
+ phone:['手機單機','沒有連結裝置或伺服器。可以新增手機鬧鐘，或試跑計時器。'],
+ local:['手機＋裝置','手機已取得臥室時鐘的藍牙授權，未連結伺服器。'],
+ server:['手機＋伺服器','手機已登入，帳號下還沒有裝置。可試「新增裝置」的模擬掃碼。'],
+ remote:['透過伺服器管理裝置','手機與裝置已連上同一台伺服器。可管理群組與排程，尚未授權藍牙讀取。'],
+ all:['三方皆已配對','手機可直接讀取裝置，也可透過伺服器管理。點「查看」看回報，或到「鬧鐘」選響鈴位置。'],
+ offline:['已配對，裝置離線','手機仍連著伺服器。裝置的 Wi-Fi 已離線，藍牙仍在附近。可比較兩種排程狀態。']
 };
 const mode=$('mode');
 for(const [id,[name]] of Object.entries(scenes))mode.add(new Option(name,id));
@@ -92,7 +92,7 @@ const linked=()=>db.devices.length>0;
 const online=()=>db.devices[0]?.online;
 const groups=()=>db.groups.map(({id,name})=>({id,name}));
 function addDevice(){
- db.devices.push({id:'bedroom',name:'臥室桌鐘 · RLCD',enabled:true,can_revoke:true,group_id:db.groups[0]?.id??null,
+ db.devices.push({id:'bedroom',name:'臥室時鐘',enabled:true,can_revoke:true,group_id:db.groups[0]?.id??null,
  group_enabled:true,reported:true,online:mode.value!=='offline',device_type:'rlcd',revision:rev(),alarm_sync:true});
 }
 function targets(){
@@ -195,8 +195,8 @@ function previewCall(req){
  }
  if(op==='scanDeskPairing'&&db.invite&&!linked()){
   db.invite.used++;db.invite.status='used';addDevice();slots.forEach(row=>row.state='synced');
-  $('guide').textContent='伺服器已收到示範桌鐘的回報。點「查看」或切換到鬧鐘清單。';
-  say('已模擬桌鐘確認，請稍候幾秒。');return {};
+  $('guide').textContent='伺服器已收到示範裝置的回報。點「查看」或切換到鬧鐘清單。';
+  say('已模擬裝置確認，請稍候幾秒。');return {};
  }
  if(op==='unlink'){return {}}
  throw Error('unsupported');

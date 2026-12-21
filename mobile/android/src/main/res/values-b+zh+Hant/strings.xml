@@ -6,6 +6,6 @@
     <string name="snooze_minutes">%1$d 分鐘後響鈴</string>
     <string name="snooze_failed">無法設定稍後響鈴</string>
     <string name="stop">停止</string>
-    <string name="desk_qr_prompt">掃描桌鐘螢幕上的配對 QR Code</string>
+    <string name="desk_qr_prompt">掃描裝置螢幕上的配對 QR Code</string>
     <string name="server_qr_prompt">掃描 WebClock 伺服器的 QR Code</string>
 </resources>

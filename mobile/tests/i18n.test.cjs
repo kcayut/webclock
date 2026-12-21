@@ -34,3 +34,17 @@ test('weekdays and city names use the selected locale without changing zone IDs'
     assert.equal(T.findCities('ヨハネスブルク', [], 'ja')[0][0], 'Africa/Johannesburg');
     assert.equal(T.findCities('Taipei', [], 'ja')[0][0], 'Asia/Taipei');
 });
+
+test('hardware labels are generic while user names and world clocks stay intact', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../shared/app.js'), 'utf8');
+    assert.doesNotMatch(source, /桌鐘/);
+    for (const [locale, label] of [['zh-Hant', '裝置'], ['en', 'Device'], ['ja', '端末']]) {
+        assert.equal(I.text(locale, '裝置'), label);
+        assert.notEqual(I.text(locale, '裝置管理'), label);
+        for (const key of ['裝置鬧鐘', '附近裝置', '掃描裝置 QR Code', '手機與伺服器']) {
+            assert.doesNotMatch(I.text(locale, key), /桌鐘|clock|時計/i);
+        }
+        assert.ok(I.text(locale, '編輯 {name}', { name: '臥室桌鐘' }).includes('臥室桌鐘'));
+    }
+    assert.equal(I.text('en', '世界時鐘'), 'World Clock');
+});

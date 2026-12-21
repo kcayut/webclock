@@ -1,4 +1,4 @@
 "NSAlarmKitUsageDescription" = "設定した時刻に WebClock のアラームを鳴らします。";
-"NSCameraUsageDescription" = "WebClock サーバーまたは卓上時計の QR コードを読み取ります。";
-"NSBluetoothAlwaysUsageDescription" = "QR コードを読み取った近くの卓上時計に設定を送信します。";
-"NSLocalNetworkUsageDescription" = "WebClock サーバーに接続してアラームを同期するか、卓上時計に接続してペアリング情報を送信します。";
+"NSCameraUsageDescription" = "WebClock サーバーまたは端末の QR コードを読み取ります。";
+"NSBluetoothAlwaysUsageDescription" = "QR コードを読み取った近くの端末に設定を送信します。";
+"NSLocalNetworkUsageDescription" = "WebClock サーバーに接続してアラームを同期するか、端末に接続してペアリング情報を送信します。";

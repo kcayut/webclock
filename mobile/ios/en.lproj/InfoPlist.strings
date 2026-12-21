@@ -1,4 +1,4 @@
 "NSAlarmKitUsageDescription" = "Ring WebClock alarms at the times you set.";
-"NSCameraUsageDescription" = "Scan the QR code on your WebClock Server or desk clock.";
-"NSBluetoothAlwaysUsageDescription" = "Send settings to the nearby desk clock you scan.";
-"NSLocalNetworkUsageDescription" = "Connect to your WebClock Server to sync alarms, or to your desk clock to send pairing details.";
+"NSCameraUsageDescription" = "Scan the QR code on your WebClock Server or device.";
+"NSBluetoothAlwaysUsageDescription" = "Send settings to the nearby device you scan.";
+"NSLocalNetworkUsageDescription" = "Connect to your WebClock Server to sync alarms, or to your device to send pairing details.";

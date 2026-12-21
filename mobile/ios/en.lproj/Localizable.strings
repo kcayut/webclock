@@ -5,6 +5,6 @@
 "countdown" = "Countdown";
 "restore_weekly" = "Restore weekly alarm";
 "alarm_id" = "Alarm identifier";
-"desk_scan_title" = "Scan desk clock QR code";
+"desk_scan_title" = "Scan device QR code";
 "server_scan_title" = "Scan server QR code";
-"desk_scan_sending" = "Sending desk clock settings…";
+"desk_scan_sending" = "Sending device settings…";

@@ -385,7 +385,7 @@ test('a lost acknowledgement permits retry, a consumed code cannot be sent to a 
     await p.click('screen', 'devices');
     await p.click('pair-desk');
     await p.pair();
-    assert.match(p.node.innerHTML, /已送到桌鐘/);
+    assert.match(p.node.innerHTML, /已送到裝置/);
     await p.submit('rescan-desk-pair');
     p.bridge.invite.used++;
     p.bridge.invite.status = 'full';
@@ -406,20 +406,20 @@ test('a missing hotspot receipt can be retried before the phone regains server a
     await p.pair();
     p.bridge.offline = true;
     await p.submit('rescan-desk-pair');
-    assert.match(p.node.innerHTML, /已送到桌鐘/);
+    assert.match(p.node.innerHTML, /已送到裝置/);
     assert.equal(p.requests.filter(r => r.op === 'scanDeskPairing').length, 2);
 });
 
 test('nearby setup works without a server and sends one confirmed action at a time', async () => {
     const p = await phone(false);
     await p.click('screen', 'devices');
-    assert.match(p.node.innerHTML, /附近桌鐘設定/);
+    assert.match(p.node.innerHTML, /附近裝置/);
     await p.click('nearby', 'wifi');
     assert.match(p.node.innerHTML, /type="password"/);
     await p.submit('nearby', { ssid: '家'.repeat(11), psk: 'password' });
     assert.match(p.node.innerHTML, /32 位元組/);
     await p.submit('nearby', { ssid: '家', psk: 'test-only' });
-    assert.match(p.node.innerHTML, /在桌鐘核對後確認/);
+    assert.match(p.node.innerHTML, /在裝置核對後確認/);
     assert.doesNotMatch(p.node.innerHTML, /test-only/);
     await p.click('nearby', 'alarm');
     await p.submit('nearby', { time: '07:30', enabled: 'on' });
@@ -439,7 +439,7 @@ test('quiet reconnect never invokes BLE automatically and local cancel is harmle
     p.bridge.failure = 'network';
     await p.click('screen', 'devices');
     await p.timers[15000]();
-    assert.match(p.node.innerHTML, /附近桌鐘設定/);
+    assert.match(p.node.innerHTML, /附近裝置/);
     assert.ok(!p.requests.some(r => r.op.startsWith('scanDesk')));
     await p.click('nearby', 'clock');
     p.bridge.scanFailure = 'desk_scan_cancelled';
@@ -450,7 +450,7 @@ test('quiet reconnect never invokes BLE automatically and local cancel is harmle
     assert.match(p.node.innerHTML, /請允許相機與藍牙/);
     p.bridge.scanFailure = 'desk_portal_failed';
     await p.submit('nearby');
-    assert.match(p.node.innerHTML, /請先查看桌鐘是否收到設定/);
+    assert.match(p.node.innerHTML, /請先查看裝置是否收到設定/);
     assert.equal(p.window.clockBack(), true);
     await p.settle();
     assert.match(p.node.innerHTML, /新增裝置/);
@@ -472,7 +472,7 @@ test('Wi-Fi credentials stay out of invitations, browser pairing, server calls, 
     assert.equal(scan.ssid, wifi.ssid);
     assert.doesNotMatch(scan.value, /test-only|Home/);
     await p.submit('rescan-desk-pair');
-    assert.match(p.node.innerHTML, /沿用桌鐘的 Wi-Fi/);
+    assert.match(p.node.innerHTML, /沿用裝置的 Wi-Fi/);
     assert.equal(p.requests.filter(r => r.op === 'scanDeskPairing').length, 1);
     await p.click('use-desk-wifi');
     await p.submit('rescan-desk-pair');
@@ -551,17 +551,17 @@ for (const ios of [false, true]) {
             };
         }});
         await p.click('screen', 'devices');
-        assert.match(p.node.innerHTML, /桌鐘本機鬧鐘/);
+        assert.match(p.node.innerHTML, /裝置鬧鐘/);
         await p.click('desk-alarm-open');
         await p.window.clockResume();
         assert.equal(p.requests.some(req => req.op === 'deskAlarm' || req.op.startsWith('scanDesk')), false);
         p.bridge.scanFailure = 'desk_ble_unavailable';
         await p.click('desk-alarm-pair');
-        assert.match(p.node.innerHTML, /核對桌鐘畫面上的驗證碼 WA345678/);
+        assert.match(p.node.innerHTML, /核對裝置畫面上的驗證碼 WA345678/);
         assert.match(p.node.innerHTML, /請允許相機與藍牙權限/);
         assert.equal(p.requests.find(req => req.op === 'scanDeskSettings').mode, 'alarmAccess');
         await p.click('desk-alarm-list');
-        assert.match(p.node.innerHTML, /桌鐘獨立運作/);
+        assert.match(p.node.innerHTML, /裝置獨立運作/);
         assert.match(p.node.innerHTML, /長按左鍵 3 秒後確認/);
         await p.click('desk-alarm-edit', '0');
         await p.submit('desk-alarm', { name: '中文字'.repeat(6), time: '07:35', days: ['1', '7'], enabled: 'on', tone: '1' });
@@ -574,9 +574,9 @@ for (const ios of [false, true]) {
         await p.click('desk-alarm-edit', '0');
         slots[0].rev++;
         await p.submit('desk-alarm', { name: 'Too late', time: '08:00', days: ['1'], tone: '0' });
-        assert.match(p.node.innerHTML, /桌鐘資料已變更/);
+        assert.match(p.node.innerHTML, /裝置資料已變更/);
         assert.match(p.node.innerHTML, /你要儲存的版本 · Too late/);
-        assert.match(p.node.innerHTML, /桌鐘目前的版本 · 第一組/);
+        assert.match(p.node.innerHTML, /裝置目前的版本 · 第一組/);
         let writes = p.requests.filter(req => req.command?.op === 'set');
         assert.equal(writes.length, 2);
         await p.click('desk-alarm-reapply');
@@ -667,7 +667,7 @@ test('old firmware, full clock and stale revision never silently create unfilter
         const p = await pairedPhone(options);
         await p.click('edit', '');
         await p.submit('alarm', both);
-        assert.match(p.node.innerHTML, /請更新桌鐘韌體|最多可儲存|桌鐘資料已變更/);
+        assert.match(p.node.innerHTML, /請更新裝置韌體|最多可儲存|裝置資料已變更/);
         assert.equal(p.requests.filter(q => q.command?.op === 'set').length, options.stale ? 1 : 0);
         assert.equal(p.bridge.journal.alarms.length, 0);
     }
