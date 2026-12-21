@@ -1,5 +1,10 @@
 (() => {
     const messages = {
+        "桌鐘已儲存，手機尚未確認排程。請檢查手機鬧鐘權限。": ["Clock saved. Check phone alarm permissions. The phone schedule is unconfirmed.", "卓上時計に保存しました。スマホの予約は未確認です。アラーム権限をご確認ください。"],
+        "桌鐘已有相同鬧鐘，已保留原設定。": ["Identical alarm already on the clock. No changes made.", "卓上時計に同じアラームがあるため、設定はそのままです。"],
+        "已儲存到桌鐘。": ["Saved on the clock.", "卓上時計に保存しました。"],
+        "桌鐘每週重複，使用臺北時間。": ["Clock repeats weekly in Taipei time.", "卓上時計は台北時間で毎週繰り返します。"],
+        "兩邊都響": ["Both", "両方"],
         "請重新讀取桌鐘，確認是否已儲存。": ["Read the clock again to verify the change.", "時計を再読み込みして保存を確認してください。"],
         "桌鐘已儲存，手機儲存失敗。請從手機新增。": ["Saved on the clock only. Add the phone alarm separately.", "卓上時計のみ保存しました。スマホのアラームは別に追加してください。"],
         "已分別儲存到手機和桌鐘。": ["Saved separately on phone and clock.", "スマホと卓上時計に個別に保存しました。"],
@@ -9,7 +14,7 @@
         "沒有符合的日期，請調整星期或假日設定。": ["No matching dates. Adjust weekdays or holidays.", "該当日がありません。曜日または休日設定を変更してください。"],
         "（臺北時間）": [" (Taipei time)", "（台北時間）"],
         "下次 {time}": ["Next {time}", "次回 {time}"],
-        "iPhone 預排 6 次，開啟 App 或按停止時補排。": ["iPhone schedules up to 6 alerts ahead. Open the app or tap Stop to refill.", "iPhone は最大6回分を予約。アプリを開くか停止を押すと補充します。"],
+        "iPhone 預排 6 次，開啟 App 或按停止時補排。更換時區請重開 App。": ["iPhone schedules up to 6 alerts ahead. Open the app or tap Stop to refill. Reopen after a time zone change.", "iPhone は最大6回分を予約。アプリを開くか停止を押すと補充します。タイムゾーンを変更したら再度開いてください。"],
         "請更新桌鐘韌體以支援假日不響。": ["Update the clock firmware to skip holidays.", "休日を除くには時計のファームウェアを更新してください。"],
         "依台灣辦公日曆，含補假與補班。{date} 後暫停。": ["Taiwan office calendar, including substitute holidays and make-up workdays. Pauses after {date}.", "台湾の行政機関の暦に従い、振替休日と振替出勤日を反映。{date} 以降は休止します。"],
         "假日不響": ["Skip Taiwan holidays", "台湾の休日は鳴らさない"],

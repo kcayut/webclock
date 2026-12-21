@@ -2187,7 +2187,8 @@ def managed_alarm_snapshot(identity, *, schedule_revisions=None):
     today = datetime.now(TAIPEI).date()
     bytes_left = 128 * 1024  # Device HTTP buffer also carries revisions, receipts and unsupported IDs.
     fields = ('id', 'name', 'time', 'rule', 'enabled', 'skipped_occurrences', 'browser_sound', 'browser_volume')
-    for row in sorted(rows, key=lambda item: (not item['enabled'], item['id'])):
+    candidates = []
+    for row in rows:
         if schedule_revisions is not None:
             schedule_revisions[row['id']] = revision(row)
         if (row.get('calendar_link') or row.get('custom_sound')
@@ -2203,9 +2204,12 @@ def managed_alarm_snapshot(identity, *, schedule_revisions=None):
                 # Empty rule means daily, and empty date arrays are invalid.
                 item['enabled'] = False
         item['ring_duration_minutes'] = row.get('ring_duration_minutes', DEFAULT_RING_DURATION_MINUTES)
+        candidates.append(item)
+    # An empty workday window must not displace an alarm that can ring.
+    for item in sorted(candidates, key=lambda item: (not item['enabled'], item['id'])):
         size = len(json.dumps(item, ensure_ascii=True)) + 1
         if len(schedules) >= 64 or size > bytes_left:
-            unsupported.append(row['id'])
+            unsupported.append(item['id'])
             continue
         schedules.append(item)
         bytes_left -= size

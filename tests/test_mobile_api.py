@@ -539,6 +539,20 @@ class MobileApiTest(unittest.TestCase):
                                     lease_token=after['lease_token']), token).status_code, 200)
         self.assertEqual(self.call(deliveries).json['deliveries'][0]['state'], 'applied')
 
+    def test_no_matching_workdays_do_not_displace_a_daily_alarm(self):
+        row = dict(rule={}, enabled=True, time='07:00', name='Wake', skipped_occurrences=[],
+                   browser_sound='classic', browser_volume=100)
+        rows = [dict(row, id=str(i), skip_holidays=True) for i in range(64)]
+        rows.append(dict(row, id='z', skip_holidays=False))
+        identity = dict(owner_id='owner', device_id='desk', group_id='g',
+                        credential_generation=1, assignment_revision=1)
+        with patch('webclock.app.managed_content', return_value=(None, None, rows, None)), \
+             patch('webclock.app.desk_workday_dates', return_value=[]):
+            snapshot = clock.managed_alarm_snapshot(identity)
+        self.assertEqual(len(snapshot['schedules']), 64)
+        self.assertEqual([s['id'] for s in snapshot['schedules'] if s['enabled']], ['z'])
+        self.assertNotIn('z', snapshot['unsupported_schedule_ids'])
+
     def test_mobile_holiday_filter_reaches_desk_and_can_be_removed(self):
         group = self.group()
         _, token = self.join(group['id'])

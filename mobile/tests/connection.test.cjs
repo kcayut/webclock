@@ -636,7 +636,7 @@ function pairedPhone({ old = false, full = false, stale = false, ios = false } =
     } });
 }
 const both = { name: '通勤', hour: '7', minute: '30', days: ['1', '2', '3', '4', '5'],
-    phone: 'on', directDesk: 'WA123ABC', skipHolidays: 'on', sound: 'classic', snooze: '5' };
+    phone: 'on', location: 'both', deskName: 'WA123ABC', skipHolidays: 'on', sound: 'classic', snooze: '5' };
 
 test('paired clock opens on demand, toggles with revision, and creates two separate workday alarms', async () => {
     for (const ios of [true, false]) {
@@ -650,7 +650,7 @@ test('paired clock opens on demand, toggles with revision, and creates two separ
         await p.click('screen', 'alarms');
         await p.click('edit', '');
         await p.submit('alarm', both);
-        assert.match(p.node.innerHTML, /已分別儲存/);
+        assert.match(p.node.innerHTML, /手機尚未確認排程/);
         const write = p.requests.filter(q => q.command?.op === 'set').at(-1);
         assert.deepEqual(write.command, { op: 'set', slot: 1, rev: 4, skipHolidays: true,
             value: { name: '通勤', time: '07:30', days: 31, enabled: true, tone: 0 } });
@@ -674,8 +674,105 @@ test('old firmware, full clock and stale revision never silently create unfilter
 test('phone and server schedule carry the same holiday preference', async () => {
     const p = await phone(true, ['paired']);
     await p.click('edit', '');
-    const { directDesk, ...fields } = both;
+    const { location, deskName, ...fields } = both;
     await p.submit('alarm', { ...fields, device_ids: ['d'] });
     assert.equal(p.bridge.journal.alarms[0].skipHolidays, true);
     assert.equal(p.requests.find(q => q.route === '/alarms' && q.method === 'POST').body.schedule.skip_holidays, true);
+});
+
+test('lost write receipt completes the phone half after verification without another BLE write', async () => {
+    const p = await pairedPhone();
+    const handle = p.bridge.deskAlarm;
+    let lost = true;
+    p.bridge.deskAlarm = req => {
+        const result = handle(req);
+        if (req.command.op === 'set' && lost) {
+            lost = false;
+            return null;
+        }
+        return result;
+    };
+    await p.click('edit', '');
+    await p.submit('alarm', both);
+    assert.equal(p.bridge.journal.alarms.length, 0);
+    await p.submit('alarm', both);
+    assert.equal(p.bridge.journal.alarms.length, 1);
+    assert.equal(p.requests.filter(q => q.command?.op === 'set').length, 1);
+});
+
+test('stale desk edit preserves both holiday intent and phone copy across explicit reapply', async () => {
+    const p = await pairedPhone();
+    const handle = p.bridge.deskAlarm;
+    let stale = true;
+    p.bridge.deskAlarm = req => {
+        if (req.command.op === 'set' && stale) {
+            stale = false;
+            const result = handle({ command: { op: 'list' } });
+            result.slots[1].rev++;
+            return { ...result, status: 'stale' };
+        }
+        return handle(req);
+    };
+    await p.click('desk-alarm-home');
+    await p.click('desk-alarm-edit', '1');
+    await p.submit('desk-alarm', { ...both, tone: '0', enabled: 'on', copyPhone: 'on' });
+    assert.match(p.node.innerHTML, /你要儲存的版本[^<]*假日不響/);
+    assert.equal(p.bridge.journal.alarms.length, 0);
+    await p.click('desk-alarm-reapply');
+    assert.equal(p.bridge.journal.alarms[0].skipHolidays, true);
+    assert.equal(p.requests.filter(q => q.command?.op === 'set').at(-1).command.skipHolidays, true);
+});
+
+test('a legacy linked weekly alarm adopts the server holiday setting and re-arms the phone', async () => {
+    const initial = alarmJournal();
+    initial.alarms[0].remote = sync.adopt(remoteSchedule);
+    initial.cache.schedules[0] = { ...remoteSchedule, revision: 'new', skip_holidays: true };
+    const p = await phone(true, null, { initial });
+    assert.equal(p.bridge.journal.alarms[0].skipHolidays, true);
+    assert.ok(p.requests.some(q => q.op === 'save' && q.arm && q.state.alarms[0].skipHolidays));
+    await p.click('edit', localId);
+    await p.submit('alarm', { hour: '7', minute: '0', phone: 'on', days: [], name: 'Morning', skipHolidays: 'on' });
+    assert.match(p.node.innerHTML, /假日不響需要重複日期/);
+    assert.deepEqual(p.bridge.journal.alarms[0].days, [1, 3, 5]);
+});
+
+test('resuming a paused server does not replace an independently changed phone holiday switch', async () => {
+    const initial = alarmJournal();
+    initial.cache.schedules[0] = { ...remoteSchedule, skip_holidays: false };
+    initial.alarms[0].remote = sync.adopt(initial.cache.schedules[0]);
+    const p = await phone(true, null, { initial, decision: retention('paused', 'a') });
+    await p.click('edit', localId);
+    await p.submit('alarm', { hour: '6', minute: '30', name: 'Phone alarm', days: ['1', '3', '5'], skipHolidays: 'on' });
+    const resumed = await phone(true, null, { initial: p.bridge.journal, decision: retention('active', 'b') });
+    assert.equal(resumed.bridge.journal.alarms[0].skipHolidays, true);
+    assert.equal(resumed.bridge.journal.alarms[0].remote.desired.skip_holidays, false);
+});
+
+test('editing the time of a once-only filtered server alarm preserves its assigned date', async () => {
+    const initial = alarmJournal();
+    initial.alarms = [];
+    initial.cache.schedules[0] = { ...remoteSchedule, rule: { dates: ['2026-12-28'] }, skip_holidays: true };
+    const p = await phone(true, null, { initial });
+    await p.click('edit', 'server:desk');
+    await p.submit('alarm', { hour: '8', minute: '0', days: [], name: 'Desk clock', group_ids: ['group'], skipHolidays: 'on' });
+    assert.equal(p.bridge.schedules[0].time, '08:00');
+    assert.deepEqual(p.bridge.schedules[0].rule, { dates: ['2026-12-28'] });
+});
+
+test('after an app restart the exact desk alarm is reused without consuming another slot', async () => {
+    const p = await pairedPhone();
+    const handle = p.bridge.deskAlarm;
+    p.bridge.deskAlarm = req => {
+        const result = handle(req);
+        return req.command.op === 'set' ? null : result;
+    };
+    await p.click('edit', '');
+    await p.submit('alarm', both);
+    assert.equal(p.bridge.journal.alarms.length, 0);
+    const retry = await pairedPhone();
+    retry.bridge.deskAlarm = handle;
+    await retry.click('edit', '');
+    await retry.submit('alarm', both);
+    assert.equal(retry.requests.some(q => q.command?.op === 'set'), false);
+    assert.equal(retry.bridge.journal.alarms.length, 1);
 });

@@ -155,6 +155,7 @@
         const work = serial.then(async () => {
             const updated = M.clone(state);
             edit(updated);
+            if (typeof arm === 'function') arm = arm(updated, state);
             const result = await call('save', { state: updated, arm });
             state = updated;
             if (arm) phone = result;
@@ -456,12 +457,22 @@
                 for (const local of next.alarms) {
                     if (!local.remote?.id || outstanding(local) || local.remote.issue) continue;
                     const latest = alarms.schedules.find(item => item.id === local.remote.id);
+                    // A paused phone may have been edited independently. Only migrate
+                    // legacy rows or follow the server while both were in agreement.
+                    const followsServer = local.skipHolidays == null ||
+                        local.skipHolidays === local.remote.base?.skip_holidays;
                     local.remote = latest ? M.adopt(latest) : null;
+                    if (followsServer && local.phone && latest && local.days.length && typeof latest.skip_holidays === 'boolean') {
+                        local.skipHolidays = latest.skip_holidays;
+                    }
                     if (!ios && local.phone && latest && supportsDuration) {
                         local.ring_duration_minutes = local.remote.desired.ring_duration_minutes;
                     }
                 }
                 next.alarms = next.alarms.filter(local => local.phone || outstanding(local) || local.remote?.issue);
+            }, (next, prior) => {
+                const previous = new Map(prior.alarms.filter(a => a.phone).map(a => [a.id, !!a.skipHolidays]));
+                return next.alarms.some(a => a.phone && previous.get(a.id) !== !!a.skipHolidays);
             });
             networkFailures = retryAt = 0;
             syncNotice = !supportsDuration && state.alarms.some(alarm => outstanding(alarm) && M.requiresServerDuration(alarm.remote)) ?
@@ -616,6 +627,8 @@
         const when = server ? dayLabel(alarm.rule || {}) : alarm.days.length
             ? dayLabel({ weekdays: alarm.days }) : active ? t('一次') : (alarm.enabled ? t('已結束') : t('一次'));
         const states = [];
+        if (active && alarm.skipHolidays && alarm.phone && !M.nextLocal(alarm, now))
+            states.push(t('沒有符合的日期，請調整星期或假日設定。'));
         const phoneStatus = phone.items?.[alarm.id];
         const phoneIssue = !server && alarm.phone && (phoneStatus === 'cancel_failed' ||
             (active && (phoneStatus === 'failed' || phone.permission === 'failed')));
@@ -631,7 +644,7 @@
         return '<article class="row ' + (active && !skipped ? '' : 'off') + '">' +
             (locked ? '<div class="alarm-open">' : '<button class="alarm-open" type="button" data-task="edit" data-value="' + safe(ref) +
             '" aria-label="' + safe(t('編輯 {name}', { name: alarmName(alarm) + ' ' + alarm.time })) + '">') + '<time class="alarm-time">' + safe(alarm.time) +
-            '</time><span class="meta"><strong>' + safe(alarmName(alarm)) + '</strong> · ' + safe([when, ...labels, (alarm.skipHolidays || alarm.skip_holidays || remote?.desired?.skip_holidays) && t('假日不響')].filter(Boolean).join(' · ')) +
+            '</time><span class="meta"><strong>' + safe(alarmName(alarm)) + '</strong> · ' + safe([when, ...labels, (alarm.phone ? alarm.skipHolidays : alarm.skip_holidays || remote?.desired?.skip_holidays) && t('假日不響')].filter(Boolean).join(' · ')) +
             (locked ? '</span></div>' : '</span></button><label class="switch"><input type="checkbox" role="switch" data-toggle="' + safe(ref) +
             '" aria-label="' + safe(alarmName(alarm)) + '"' + checked(active && !skipped) + '><span aria-hidden="true"></span></label>') +
             skip + '<div class="alarm-occurrences" data-alarm-occurrences="' + safe(ref) + '"' +
@@ -640,6 +653,7 @@
             (states.length ? '<p class="sync">' + safe(states.join(' · ')) + '</p>' : '') + '</article>';
     }
 
+    const byTime = (a, b) => a.time.localeCompare(b.time);
     const pairedClocks = () => deskKeys.filter(entry => !entry.pending);
     const onDesk = () => screen === 'alarms' && tool === 'desk-alarms';
     function alarmTabs() {
@@ -648,15 +662,26 @@
             button(connected() ? t('手機與伺服器') : t('手機'), 'screen', 'alarms', onDesk() ? '' : 'selected') +
             button(t('桌鐘'), 'desk-alarm-home', '', onDesk() ? 'selected' : '') + '</div>';
     }
+    function directTargets(name) {
+        const choices = [['phone', t('手機')], ['clock', t('桌鐘')], ['both', t('兩邊都響')]];
+        return '<fieldset class="panel direct"><legend>' + t('在哪裡響鈴') + '</legend><div>' +
+            choices.map(([id, label]) => '<label><input type="radio" name="location" value="' + id + '"' +
+                checked(id === 'phone') + '><span>' + label + '</span></label>').join('') +
+            '</div><input type="hidden" name="deskName" value="' + safe(name) + '">' +
+            '<p class="meta" data-location-hint hidden>' + safe(name) + ' · ' + t('桌鐘每週重複，使用臺北時間。') +
+            '<span data-both-hint> ' + t('儲存後可分別編輯，手機使用本地時間。') + '</span></p></fieldset>';
+    }
+
+    const directClock = data => ['clock', 'both'].includes(data.get('location'));
     function alarmsView() {
         if (onDesk()) return (deskAlarmEdit ? '' : alarmTabs()) + deskAlarmsView();
 
-        const alarms = state.alarms.filter(item => !item.deleted && (item.phone || visibleRemote()));
+        const alarms = state.alarms.filter(item => !item.deleted && (item.phone || visibleRemote())).sort(byTime);
         const deletions = visibleRemote() ? state.alarms.filter(item => item.deleted && item.remote) : [];
         const upcoming = alarms.map(alarm => ({ alarm, time: M.nextLocal(alarm) }))
             .filter(item => item.time && phone.items?.[item.alarm.id] === 'armed')
             .sort((a, b) => a.time - b.time)[0];
-        const remoteRows = serverRows();
+        const remoteRows = serverRows().sort(byTime);
         return alarmTabs() + '<section class="next" aria-label="' + t('下次手機響鈴') + '"><p>' + t('下次手機響鈴') + '</p><time>' +
             (upcoming ? safe(upcoming.alarm.time) : '—') + '</time><p>' +
             (upcoming ? safe(dateLabel(upcoming.time) + ' · ' + alarmName(upcoming.alarm)) : t('目前沒有已排程的手機鬧鐘')) + '</p></section>' +
@@ -753,19 +778,16 @@
             timePicker(alarm.time, advanced) +
             (serverEdit ? '<fieldset class="panel targets"><legend>' + t('在哪裡響鈴') + '</legend>' + targetInputs(selected, !advanced) +
                 '<p class="meta">' + t('手機使用本機時區。裝置與群組使用臺北時間。') + '</p></fieldset>' :
-                direct ? '<fieldset class="panel targets"><legend>' + t('在哪裡響鈴') + '</legend>' +
-                    '<label><input type="checkbox" name="phone" checked>' + t('這支手機') + '</label>' +
-                    '<label><input type="checkbox" name="directDesk" value="' + safe(direct) + '">' + t('桌鐘') + ' · ' + safe(direct) +
-                    '</label><p class="meta">' + t('儲存後可分別編輯，手機使用本地時間。') + '</p></fieldset>' : '') +
+                direct ? directTargets(direct) : '') +
             (advanced ? '<p class="notice">' + t('這筆排程的時間與重複規則可在網頁管理中調整。') + '</p>' :
                 repeatFields(alarm.days, alarm.skipHolidays ?? remote?.desired?.skip_holidays)) +
             '<div class="panel"><label class="field">' + t('名稱') + '<input name="name" placeholder="' + t('鬧鐘') + '" maxlength="60" value="' + safe(alarm.name) + '"></label>' +
-            (!advanced ? '<label class="field">' + t('手機鈴聲') + '<select name="sound"><option value="system">' + t('系統預設') + '</option><option value="classic"' +
+            (!advanced ? '<div data-phone-options><label class="field">' + t('手機鈴聲') + '<select name="sound"><option value="system">' + t('系統預設') + '</option><option value="classic"' +
                 (alarm.sound === 'classic' ? ' selected' : '') + '>' + t('經典') + '</option></select></label>' +
                 (!ios ? '<label class="field">' + t('手機震動') + '<input name="vibrate" type="checkbox"' + checked(alarm.vibrate) + '></label>' : '') +
                 '<label class="field">' + t('手機稍後響鈴') + '<select name="snooze">' + [0, 5, 10].map(value =>
                     '<option value="' + value + '"' + (alarm.snooze === value ? ' selected' : '') + '>' + (value ? t('{count} 分鐘', { count: value }) : t('關閉')) + '</option>').join('') +
-                '</select></label>' : '') + '</div>' +
+                '</select></label></div>' : '') + '</div>' +
             '<details class="panel alarm-advanced"><summary>' + t('進階設定') + '</summary>' +
             '<div data-ring-duration-field' + (allowDuration ? '' : ' hidden') + '><label class="field">' + t('響鈴時長') +
             '<span class="ring-duration-value"><input type="number" name="ring_duration_minutes" inputmode="numeric" min="1" max="60" step="1" required value="' +
@@ -892,27 +914,45 @@
             '<label class="holiday">' + t('假日不響') + '<input type="checkbox" role="switch" name="skipHolidays"' +
             checked(filtered) + (available ? '' : ' disabled') + '></label>' +
             '<p class="meta" data-calendar-hint' + (filtered || !available ? '' : ' hidden') + '>' + safe(caption) +
-            (ios && !desk ? ' ' + t('iPhone 預排 6 次，開啟 App 或按停止時補排。') : '') + '</p>' +
+            (ios ? '<span data-ios-window> ' + t('iPhone 預排 6 次，開啟 App 或按停止時補排。更換時區請重開 App。') + '</span>' : '') + '</p>' +
             '<p class="repeat-preview" aria-live="polite" data-repeat-preview></p></fieldset>';
     }
 
     const readTime = data => data.get('time') || ['hour', 'minute'].map(key => String(data.get(key)).padStart(2, '0')).join(':');
+    function singleServerDate(time) {
+        const original = editor?.original?.remote?.desired?.rule?.dates;
+        return original?.length === 1 ? original[0] : M.dateAt(time, 'Asia/Taipei');
+    }
+
     function updateRepeat(form) {
         const preview = form?.querySelector('[data-repeat-preview]');
         if (!preview) return;
         const data = new FormData(form), days = data.getAll('days').map(Number);
         const filtered = data.has('skipHolidays');
-        const desk = form.dataset.form === 'desk-alarm' || data.has('directDesk');
+        const desk = form.dataset.form === 'desk-alarm' || directClock(data);
+        const locationHint = form.querySelector('[data-location-hint]');
+        if (locationHint) {
+            locationHint.hidden = !desk;
+            form.querySelector('[data-both-hint]').hidden = data.get('location') !== 'both';
+            form.querySelector('[data-value="once"]').hidden = desk;
+        }
+        const options = form.querySelector('[data-phone-options]');
+        if (options) {
+            options.hidden = data.get('location') === 'clock' || (editor.serverEdit && !data.has('phone'));
+            form.querySelector('.alarm-advanced').hidden = data.get('location') === 'clock';
+        }
         const time = readTime(data);
         const taipei = desk || (editor?.serverEdit && !data.has('phone'));
         const next = taipei ? M.nextTaipei({ time, rule: days.length ? { weekdays: days } :
-            { dates: [M.dateAt(time, 'Asia/Taipei')] }, skip_holidays: filtered }, new Date()) :
+            { dates: [singleServerDate(time)] }, skip_holidays: filtered }, new Date()) :
             M.nextLocal({ time, days, date: M.dateAt(time), phone: true, enabled: true, skipHolidays: filtered });
         preview.textContent = desk && !days.length ? t('請至少選擇一個響鈴日。') :
             next ? (days.length ? dayLabel({ weekdays: days }) : t('一次')) + ' · ' +
                 t('下次 {time}', { time: dateLabel(next, taipei ? 'Asia/Taipei' : undefined) }) + (taipei ? t('（臺北時間）') : '') :
                 t('沒有符合的日期，請調整星期或假日設定。');
         const hint = form.querySelector('[data-calendar-hint]');
+        if (ios) hint.querySelector('[data-ios-window]').hidden = form.dataset.form === 'desk-alarm' ?
+            !data.has('copyPhone') : data.get('location') === 'clock' || (editor.serverEdit && !data.has('phone'));
         hint.hidden = !filtered && !form.elements.skipHolidays.disabled;
         for (const b of form.querySelectorAll('[data-task="days"]')) {
             const wanted = { once: '', week: '12345', daily: '1234567' }[b.dataset.value];
@@ -924,10 +964,10 @@
         const { slot, remove, review } = deskAlarmEdit;
         const current = deskAlarmSnapshot?.slots[slot];
         if (review) return '<section class="panel"><h2>' + t('核對過期的編輯') + '</h2><p class="meta">' +
-            t('你要儲存的版本') + ' · ' + safe(deskValueLabel(review.value)) + '</p>' +
+            t('你要儲存的版本') + ' · ' + safe(deskValueLabel(review.value)) + (review.skipHolidays ? ' · ' + t('假日不響') : '') + '</p>' +
             (current?.state === 'conflict' ?
                 '<p class="meta">' + t('請先處理桌鐘與伺服器的同步衝突。') + '</p>' + deskAlarmConflict(current, slot) :
-                current ? '<p class="meta">' + t('桌鐘目前的版本') + ' · ' + safe(deskValueLabel(current.value)) + '</p>' : '') +
+                current ? '<p class="meta">' + t('桌鐘目前的版本') + ' · ' + safe(deskValueLabel(current.value)) + (current.skipHolidays ? ' · ' + t('假日不響') : '') + '</p>' : '') +
             '<div class="actions">' + (current ? (current.state === 'conflict' ? '' :
                 button(t('重套我的變更'), 'desk-alarm-reapply', '', 'primary')) : button(t('讀取鬧鐘'), 'desk-alarm-list')) +
             button(t('取消這次編輯'), 'desk-alarm-cancel-edit') + '</div></section>';
@@ -983,12 +1023,18 @@
         if (!deskAlarmSnapshot) return intro + '<section class="panel"><h2>' + name + '</h2>' + manage + '</section>';
         const labels = { local: '僅桌鐘', pending: '等待同步到伺服器', synced: '與伺服器一致', conflict: '同步衝突' };
         const add = deskAlarmSnapshot.slots.findIndex(row => row.value === null && row.state !== 'conflict');
-        const rows = deskAlarmSnapshot.slots.map((row, slot) => {
+        const entries = deskAlarmSnapshot.slots.map((row, slot) => ({ row, slot }));
+        if (onDesk()) entries.sort((a, b) => byTime(a.row.value || { time: '99' }, b.row.value || { time: '99' }));
+        const rows = entries.map(({ row, slot }) => {
             if (!row.value && !['conflict', 'pending'].includes(row.state)) return '';
             if (onDesk() && row.value && row.state !== 'conflict') {
                 const a = row.value;
                 const days = deskDays.filter(day => a.days & deskDayMask(day));
+                const paused = row.skipHolidays && a.enabled && !M.nextTaipei({
+                    time: a.time, rule: { weekdays: days }, skip_holidays: true
+                }, new Date());
                 const subtitle = [dayLabel({ weekdays: days }), row.skipHolidays && t('假日不響'),
+                    paused && t('沒有符合的日期，請調整星期或假日設定。'),
                     deskAlarmSnapshot.linked && t(labels[row.state])].filter(Boolean).join(' · ');
                 return '<article class="row desk-row' + (a.enabled ? '' : ' off') + '">' +
                     button('<time class="alarm-time">' + safe(a.time) + '</time><span class="meta"><strong>' +
@@ -1035,10 +1081,16 @@
 
     async function deskAlarmCommand(command) {
         const progress = app.querySelector('[data-desk-alarm-progress]');
+        const saving = app.querySelector('form button[type="submit"]');
+        const originalLabel = saving?.textContent;
+        if (saving) saving.textContent = t('正在連線桌鐘…');
         if (progress) progress.hidden = false;
         let result;
         try { result = await call('deskAlarm', { name: deskAlarmName, command }); }
-        finally { if (progress) progress.hidden = true; }
+        finally {
+            if (progress) progress.hidden = true;
+            if (saving) saving.textContent = originalLabel;
+        }
         if (command.op === 'unlink' && result?.status === 'ok') {
             deskAlarmConfirm = deskAlarmSnapshot = null;
             deskAlarmName = null;
@@ -1062,9 +1114,12 @@
         if (result?.status !== 'ok' || !snapshotValid) {
             throw new Error(t(result?.status === 'storage' ? '桌鐘無法儲存變更。' : '桌鐘未接受這項操作。'));
         }
-        if (command.op === 'list') await readDeskKeys();
-        if (command.op === 'set' && (command.skipHolidays !== undefined &&
-            !!result.slots[command.slot].skipHolidays !== command.skipHolidays))
+        if (command.op === 'list' && deskKeys.some(entry => entry.name === deskAlarmName && entry.pending))
+            await readDeskKeys();
+        if (command.op === 'set' && !M.equal(result.slots[command.slot].value, command.value))
+            throw new Error(t('請重新讀取桌鐘，確認是否已儲存。'));
+        if (command.op === 'set' && command.skipHolidays !== undefined &&
+            !!result.slots[command.slot].skipHolidays !== command.skipHolidays)
             throw new Error(t('請重新讀取桌鐘，確認是否已儲存。'));
         if (command.op === 'set' || !deskAlarmEdit?.review) deskAlarmEdit = null;
         return true;
@@ -1134,8 +1189,10 @@
         case 'desk-alarm-reapply': {
             const draft = deskAlarmEdit;
             const row = draft && deskAlarmSnapshot?.slots[draft.slot];
-            if (draft?.review && row && row.state !== 'conflict')
-                await deskAlarmCommand({ ...draft.review, rev: row.rev });
+            if (draft?.review && row && row.state !== 'conflict') {
+                const saved = await deskAlarmCommand({ ...draft.review, rev: row.rev });
+                if (saved && draft.copy) await copyToPhone(draft.copy);
+            }
             break;
         }
         case 'desk-alarm-confirm-delete': deskAlarmEdit.remove = true; break;
@@ -1169,12 +1226,14 @@
         if (!validDeskAlarmValue(value)) throw new Error(t('請輸入有效時間，名稱最多 48 位元組且不可含控制字元。'));
         const filter = data.has('skipHolidays');
         const days = data.getAll('days').map(Number);
-        validateFilter(filter, days, value.time, true);
+        if (value.enabled) validateFilter(filter, days, value.time, true);
         const copy = data.has('copyPhone') && !deskAlarmSnapshot.slots[deskAlarmEdit.slot].value;
-        const saved = await deskAlarmCommand({ op: 'set', slot: deskAlarmEdit.slot, rev: deskAlarmEdit.rev, value,
+        const draft = deskAlarmEdit;
+        draft.copy = copy ? { ...newAlarm(), phone: true, name: value.name,
+            time: value.time, days, enabled: value.enabled, skipHolidays: filter } : null;
+        const saved = await deskAlarmCommand({ op: 'set', slot: draft.slot, rev: draft.rev, value,
             ...(deskAlarmSnapshot.workdaysEnd ? { skipHolidays: filter } : {}) });
-        if (saved && copy) await copyToPhone({ ...newAlarm(), phone: true, name: value.name,
-            time: value.time, days, enabled: value.enabled, skipHolidays: filter });
+        if (saved && draft.copy) await copyToPhone(draft.copy);
     }
 
     function validateFilter(enabled, days, time, taipei) {
@@ -1188,7 +1247,8 @@
     async function copyToPhone(alarm) {
         try {
             await keepAlarm(alarm, null, false);
-            notice = t('已分別儲存到手機和桌鐘。');
+            notice = alarm.enabled && (phone.permission !== 'ok' || phone.items?.[alarm.id] !== 'armed') ?
+                t('桌鐘已儲存，手機尚未確認排程。請檢查手機鬧鐘權限。') : t('已分別儲存到手機和桌鐘。');
         } catch { notice = t('桌鐘已儲存，手機儲存失敗。請從手機新增。'); }
     }
 
@@ -1608,7 +1668,10 @@
             Object.entries(tabs).map(([key, [icon, label]]) =>
                 '<button type="button" data-task="screen" data-value="' + key + '"' + (key === screen ? ' aria-current="page"' : '') +
                 '><span aria-hidden="true">' + icon + '</span>' + t(label) + '</button>').join('') + '</nav>';
-        if (!editor) app.innerHTML = base();
+        if (onDesk() && deskAlarmEdit) {
+            app.innerHTML = '<section class="content desk-sheet">' + (notice ? '<p class="notice" role="status">' +
+                safe(notice) + '</p>' : '') + deskAlarmsView() + '</section>';
+        } else if (!editor) app.innerHTML = base();
         else if (ios) app.innerHTML = '<div class="behind" inert>' + base() + '</div><div class="shade" aria-hidden="true"></div>' + editView();
         else app.innerHTML = editView();
         updateRepeat(app.querySelector('form[data-form="alarm"],form[data-form="desk-alarm"]'));
@@ -1655,8 +1718,7 @@
             let rule = previous?.rule;
             if (!advanced) {
                 if (!previous || alarm.time !== original.time || !M.equal(alarm.days, original.days)) {
-                    rule = alarm.days.length ? { weekdays: alarm.days }
-                    : { dates: [M.dateAt(alarm.time, 'Asia/Taipei')] };
+                    rule = alarm.days.length ? { weekdays: alarm.days } : { dates: [singleServerDate(alarm.time)] };
                 }
             }
             const desired = { name: previous && alarm.name === original.name ? previous.name : alarmName(alarm),
@@ -2056,7 +2118,7 @@
         }
     }
     async function createDirect(alarm, data) {
-        const name = data.get('directDesk');
+        const name = data.get('deskName');
         if (editor.existing || !pairedClocks().some(entry => entry.name === name)) throw new Error(t('找不到這組桌鐘授權。請重新掃描桌鐘 QR Code。'));
         const value = { name: alarm.name, time: alarm.time, enabled: true, tone: 0,
             days: alarm.days.reduce((mask, day) => mask | deskDayMask(day), 0) };
@@ -2066,13 +2128,32 @@
         deskAlarmSnapshot = deskAlarmEdit = null;
         await deskAlarmCommand({ op: 'list' });
         if (alarm.skipHolidays && !deskAlarmSnapshot.workdaysEnd) throw new Error(t('請更新桌鐘韌體以支援假日不響。'));
-        const slot = deskAlarmSnapshot.slots.findIndex(row => !row.value && row.state !== 'conflict');
-        if (slot < 0) throw new Error(t('最多可儲存 8 組鬧鐘。'));
-        if (!await deskAlarmCommand({ op: 'set', slot, rev: deskAlarmSnapshot.slots[slot].rev, value,
-            ...(alarm.skipHolidays ? { skipHolidays: true } : {}) })) throw new Error(t('桌鐘資料已變更。請核對清單再操作。'));
+        // A lost reply is ambiguous. Confirm the exact change in the same slot
+        // before completing the phone half, never an unrelated concurrent edit.
+        const previous = editor.attempted;
+        const row = previous && deskAlarmSnapshot.slots[previous.slot];
+        const alreadySaved = deskAlarmSnapshot.slots.some(entry => entry.state !== 'conflict' &&
+            M.equal(entry.value, value) && !!entry.skipHolidays === !!alarm.skipHolidays);
+        if (row?.value) {
+            if (row.state === 'conflict' || row.rev !== previous.rev + 1 || !M.equal(previous.value, value) ||
+                !M.equal(row.value, value) || !!row.skipHolidays !== !!alarm.skipHolidays ||
+                !!previous.skipHolidays !== !!alarm.skipHolidays)
+                throw new Error(t('請重新讀取桌鐘，確認是否已儲存。'));
+        } else if (!alreadySaved) {
+            const slot = deskAlarmSnapshot.slots.findIndex(row => !row.value && row.state !== 'conflict');
+            if (slot < 0) throw new Error(t('最多可儲存 8 組鬧鐘。'));
+            editor.attempted = { op: 'set', slot, rev: deskAlarmSnapshot.slots[slot].rev, value,
+                ...(alarm.skipHolidays ? { skipHolidays: true } : {}) };
+            if (!await deskAlarmCommand(editor.attempted)) {
+                editor.attempted = null; // Definitive stale/conflict. A fresh read can choose another slot.
+                throw new Error(t('桌鐘資料已變更。請核對清單再操作。'));
+            }
+        }
         editor = null;
         tool = 'desk-alarms';
-        if (data.has('phone')) await copyToPhone(alarm);
+        if (data.get('location') === 'both') await copyToPhone(alarm);
+        else notice = alreadySaved ? t('桌鐘已有相同鬧鐘，已保留原設定。') : t('已儲存到桌鐘。');
+        window.scrollTo(0, 0);
     }
 
     async function submit(form, submitter) {
@@ -2099,10 +2180,10 @@
         } else if (kind === 'alarm') {
             editDraft(form);
             const alarm = editor.alarm;
-            if (!alarm.advanced && alarm.skipHolidays && (alarm.days.length || !editor.original.skipHolidays))
-                validateFilter(true, alarm.days, alarm.time, data.has('directDesk') || !alarm.phone);
-            if (data.has('directDesk')) return createDirect(alarm, data);
-            if (!editor.serverEdit && form.elements?.phone && !data.has('phone')) throw new Error(t('請選擇至少一個響鈴位置。'));
+            if (!alarm.advanced && alarm.skipHolidays &&
+                (alarm.days.length || editor.original.days.length || !editor.original.skipHolidays || alarm.phone))
+                validateFilter(true, alarm.days, alarm.time, directClock(data) || !alarm.phone);
+            if (directClock(data)) return createDirect(alarm, data);
             await keepAlarm(editor.alarm, editor.original, connected() && editor.serverEdit);
             editor = null;
             if (refreshWork) flushAfterRefresh = true;
@@ -2340,7 +2421,7 @@
     function stepTime(part, delta) {
         const select = part.querySelector('select');
         if (select.disabled) return;
-        select.selectedIndex = (select.selectedIndex + delta + select.length) % select.length;
+        select.selectedIndex = (select.selectedIndex + delta % select.length + select.length) % select.length;
         updateWheel(part);
     }
 
@@ -2348,14 +2429,13 @@
     app.addEventListener('pointerdown', event => {
         const part = event.target.closest('.time-part');
         if (!part || busy || !event.isPrimary) return;
-        swipe = { part, id: event.pointerId, y: event.clientY, moved: false };
+        swipe = { part, id: event.pointerId, y: event.clientY };
     });
     app.addEventListener('pointermove', event => {
         if (!swipe || swipe.id !== event.pointerId) return;
         const delta = Math.trunc((swipe.y - event.clientY) / 24);
         if (!delta) return;
         swipe.part.setPointerCapture(event.pointerId);
-        swipe.moved = true;
         swipe.y -= delta * 24;
         stepTime(swipe.part, delta);
     });
@@ -2383,7 +2463,7 @@
         if (['alarm', 'desk-alarm'].includes(field.form?.dataset?.form)) {
             const form = field.form;
             if (['hour', 'minute'].includes(field.name)) updateWheel(field.closest('.time-part'));
-            if ((field.name === 'skipHolidays' || field.name === 'directDesk') && field.checked &&
+            if ((field.name === 'skipHolidays' || (field.name === 'location' && field.value !== 'phone')) && field.checked &&
                 !form.querySelector('[name="days"]:checked')) {
                 for (const day of form.querySelectorAll('[name="days"]')) day.checked = true;
             }

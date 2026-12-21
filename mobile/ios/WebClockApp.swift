@@ -50,6 +50,8 @@ struct ClockView: UIViewRepresentable {
             super.init()
             NotificationCenter.default.addObserver(self, selector: #selector(resume),
                 name: UIApplication.didBecomeActiveNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(resume),
+                name: UIApplication.significantTimeChangeNotification, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground),
                 name: UIApplication.didEnterBackgroundNotification, object: nil)
         }
